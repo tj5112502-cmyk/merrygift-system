@@ -1016,12 +1016,119 @@ ${cr ? `<div class="muted">${k(L, 'in_library')}${cr.owner_user_id ? ` · ${esc(
     .map((st) => `<a class="pill" href="/kol/inbox?shop=${shopId}&status=${st}" style="${st === status ? 'background:#e8effc;color:var(--accent)' : ''}">${k(L, st === 'UNREAD' ? 'unread' : st === 'UNREPLIED' ? 'unreplied' : 'all_conv')}</a>`)
     .join(' ');
   const shopSel = shops.length > 1 ? shops.map((s) => `<a class="pill" href="/kol/inbox?shop=${s.id}&status=${status}" style="${s.id === shopId ? 'background:#e8effc;color:var(--accent)' : ''}">${esc(s.name)}</a>`).join(' ') + ' · ' : '';
-  return c.html(page(u, L, '/kol', k(L, 'inbox'), `${subnav(L, 'inbox', await myPending(c.env, u))}<div class="card"><div style="line-height:2;margin-bottom:8px">${shopSel}${tabs}</div>${listHtml}</div>`, flashOf(c)));
+  return c.html(page(u, L, '/kol', k(L, 'inbox'), `${subnav(L, 'inbox', await myPending(c.env, u))}<div class="card"><div style="line-height:2;margin-bottom:8px">${shopSel}${tabs} · <a href="/kol/inbox/triage?shop=${shopId}">${k(L, 'triage')} →</a></div>${listHtml}</div>`, flashOf(c)));
 });
 
 function normHandleSafe(h: unknown) {
   return h ? String(h).trim().replace(/^@/, '').toLowerCase() : null;
 }
+
+// 待回复整理：只读拉最近消息（不调 markRead），关键词分类 + 等待时长排序，不用 AI
+const TRIAGE_TAGS: Array<[string, RegExp]> = [
+  ['complaint', /kecewa|komplain|complain|rusak|bocor|pecah|palsu|refund|retur|tidak sesuai|ga sesuai|gak sesuai|kurang|salah kirim|tolong dong|kok belum/i],
+  ['shipping', /resi|paket|pengiriman|ongkir|kurir|belum (sampai|datang|nyampe|diterima|terima)|sudah (sampai|diterima|terima)|alamat/i],
+  ['sample', /sampel|sample|kirimin|kirim(kan)? produk|free produk|produk gratis|boleh minta|mau coba/i],
+  ['deal', /rate ?card|ratecard|harga|fee|biaya|tarif|kerja ?sama|kolab|collab|endorse|paid|berbayar|budget|price|slot/i],
+  ['commission', /komisi|commission|persen|%/i],
+  ['content', /video|posting|upload|konten|content|draft|link|live|spill/i],
+];
+const TAG_ORDER = ['complaint', 'shipping', 'sample', 'deal', 'commission', 'content', 'other'];
+
+function msgPlain(type: string, raw: string | null): string {
+  let c: any = {};
+  try {
+    c = raw ? JSON.parse(raw) : {};
+  } catch {
+    c = { content: raw };
+  }
+  if (type === 'FREE_SAMPLE_CARD') return '📦 样品申请卡';
+  if (type === 'IMAGE' || type === 'EMOTICONS') return '[图片]';
+  if (type === 'PRODUCT_CARD') return '🛍 商品卡';
+  if (type === 'TARGET_COLLABORATION_CARD') return '🤝 邀约卡';
+  return String(c.content ?? c.title ?? `[${type}]`);
+}
+
+kol.get('/inbox/triage', async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  const shops = await visibleShops(c.env, u);
+  const shopId = Number(c.req.query('shop') ?? shops[0]?.id ?? 0);
+  const nav = subnav(L, 'inbox', await myPending(c.env, u));
+  if (!shops.some((s) => s.id === shopId)) return c.html(page(u, L, '/kol', k(L, 'triage'), `${nav}<div class="card">${k(L, 'none')}</div>`));
+  let err = '';
+  const convs: any[] = [];
+  try {
+    let token: string | undefined;
+    for (let i = 0; i < 2; i++) {
+      const r = await listConversations(c.env, shopId, 'UNREPLIED', token);
+      convs.push(...r.list);
+      if (!r.next) break;
+      token = r.next;
+    }
+    // 并发 6 个拉消息（GET，不标已读）；最多 100 个会话
+    const ids = convs.map((x) => String(x.id ?? x.conversation_id)).slice(0, 100);
+    for (let i = 0; i < ids.length; i += 6) {
+      await Promise.all(ids.slice(i, i + 6).map((id) => fetchMessages(c.env, shopId, id).catch(() => null)));
+    }
+  } catch (e) {
+    err = (e as Error).message;
+  }
+  const handles = convs.map((x) => normHandleSafe(x.username)).filter(Boolean) as string[];
+  const lib = new Map(
+    handles.length
+      ? (await c.env.DB.prepare(`SELECT handle, owner_user_id FROM creators WHERE handle IN (${handles.map(() => '?').join(',')})`).bind(...handles).all<any>()).results.map((x) => [x.handle, x])
+      : [],
+  );
+  const names = await userNames(c.env);
+  const nowS = now();
+  const rows: Array<{ id: string; h: string; cr: any; unread: number; text: string; tags: string[]; rank: number; wait: number; n: number }> = [];
+  for (const cv of convs) {
+    const id = String(cv.id ?? cv.conversation_id);
+    const h = normHandleSafe(cv.username) ?? '';
+    const cr = lib.get(h);
+    if (!seesAllCollabs(u) && cr && cr.owner_user_id != null && cr.owner_user_id !== u.id) continue;
+    const msgs = (
+      await c.env.DB.prepare('SELECT type, content, from_creator, create_time FROM kol_messages WHERE shop_id = ? AND conversation_id = ? ORDER BY IFNULL(create_time, 0) DESC LIMIT 20').bind(shopId, id).all<any>()
+    ).results;
+    // 我方最后一条之后、达人发来的消息
+    const waiting = [];
+    for (const m of msgs) {
+      if (!m.from_creator) break;
+      waiting.push(m);
+    }
+    const pool = waiting.length ? waiting : msgs.filter((m) => m.from_creator).slice(0, 3);
+    const text = pool.map((m) => msgPlain(m.type, m.content)).reverse().join(' / ');
+    const tags = TRIAGE_TAGS.filter(([, re]) => re.test(text)).map(([t]) => t);
+    if (pool.some((m) => m.type === 'FREE_SAMPLE_CARD') && !tags.includes('sample')) tags.push('sample');
+    if (!tags.length) tags.push('other');
+    const firstWait = Math.min(...pool.map((m) => Number(m.create_time) || nowS));
+    rows.push({ id, h, cr, unread: cv.unread_count ?? 0, text, tags, rank: Math.min(...tags.map((t) => TAG_ORDER.indexOf(t))), wait: nowS - firstWait, n: waiting.length });
+  }
+  rows.sort((a, b) => a.rank - b.rank || b.wait - a.wait);
+  const dur = (sec: number) => (sec >= 86400 ? `${Math.floor(sec / 86400)} 天` : sec >= 3600 ? `${Math.floor(sec / 3600)} 小时` : `${Math.max(1, Math.floor(sec / 60))} 分钟`);
+  const counts = TAG_ORDER.map((t) => [t, rows.filter((r) => r.tags.includes(t)).length] as const).filter(([, n]) => n);
+  const shopSel = shops.map((s) => `<a class="pill" href="/kol/inbox/triage?shop=${s.id}" style="${s.id === shopId ? 'background:#e8effc;color:var(--accent)' : ''}">${esc(s.name)}</a>`).join(' ');
+  const table = rows.length
+    ? `<table><tr><th>${k(L, 'triage_tag')}</th><th>${k(L, 'handle')}</th><th>${k(L, 'triage_last')}</th><th>${k(L, 'triage_wait')}</th></tr>${rows
+        .map(
+          (r) => `<tr><td>${r.tags.map((t) => `<span class="pill"${t === 'complaint' ? ' style="background:#fde8e8"' : ''}>${k(L, ('tag_' + t) as any)}</span>`).join(' ')}</td>
+<td><b>@${esc(r.h)}</b> <a href="https://www.tiktok.com/@${encodeURIComponent(r.h)}" target="_blank" rel="noopener">↗</a>${r.cr ? `<div class="muted">${k(L, 'in_library')}${r.cr.owner_user_id ? ` · ${esc(names.get(r.cr.owner_user_id) ?? '')}` : ''}</div>` : ''}</td>
+<td style="max-width:520px">${esc(r.text.slice(0, 280)) || '<span class="muted">—</span>'}${r.n > 1 ? ` <span class="muted">(${r.n})</span>` : ''}<div><a href="/kol/inbox/${shopId}/${encodeURIComponent(r.id)}">${k(L, 'reply_open')}</a></div></td>
+<td${r.wait > 86400 ? ' class="bad"' : ''}>${dur(r.wait)}</td></tr>`,
+        )
+        .join('')}</table>`
+    : `<p class="muted">${k(L, 'none')}</p>`;
+  return c.html(
+    page(
+      u,
+      L,
+      '/kol',
+      k(L, 'triage'),
+      `${nav}<div class="card"><h2>${k(L, 'triage')}</h2><p>${shopSel}</p><p class="muted">${k(L, 'triage_hint')}</p>
+${err ? `<div class="flash err">${esc(err)}</div>` : ''}<p>${counts.map(([t, n]) => `<span class="pill">${k(L, ('tag_' + t) as any)} ${n}</span>`).join(' ')}</p>${table}</div>`,
+    ),
+  );
+});
 
 kol.get('/inbox/:shop/:id', async (c) => {
   const u = c.get('user')!;

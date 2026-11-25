@@ -1,0 +1,38 @@
+name = "merrygift"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+account_id = "303293b7be7db60d6f48e7ba778eb723"
+workers_dev = false
+
+routes = [
+  { pattern = "app.tobiahwork.com", custom_domain = true },
+  { pattern = "api.tobiahwork.com", custom_domain = true },
+]
+
+[vars]
+APP_HOST = "app.tobiahwork.com"
+API_HOST = "api.tobiahwork.com"
+TTS_API_BASE = "https://open-api.tiktokglobalshop.com"
+TTS_AUTH_BASE = "https://auth.tiktok-shops.com"
+TTS_AUTHORIZE_BASE = "https://services.tiktokshop.com/open/authorize"
+CF_ACCOUNT_ID = "303293b7be7db60d6f48e7ba778eb723"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "merrygift-hub"
+database_id = "65dc7796-2be5-467e-8fb7-b6856a9eb458"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "RAW"
+bucket_name = "merrygift-raw"
+
+[triggers]
+crons = ["*/10 * * * *", "7 * * * *", "0 20 * * *"]
+
+[observability]
+enabled = true
+
+[limits]
+cpu_ms = 300000

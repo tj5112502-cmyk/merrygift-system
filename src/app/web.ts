@@ -1,0 +1,463 @@
+// 工作台（app.tobiahwork.com）：登录、角色权限、三语、店铺授权、订单、AI 大脑、设置、操作日志
+import { Hono } from 'hono';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import type { Env, Role, SessionUser } from '../env';
+import { now } from '../env';
+import { runTask, type DataClass } from '../brain/brain';
+import { encryptString, hashPassword, randomToken, sha256Hex, verifyPassword } from '../lib/crypto';
+import { audit, inShopScope, setSetting } from '../lib/db';
+import { buildAuthorizeUrl } from '../hub/oauth';
+import { syncAffiliateOrders, syncOrders } from '../hub/sync';
+import { roleNames, t, type Lang } from './i18n';
+import { esc, money, page, ts } from './layout';
+
+type Vars = { user: SessionUser | null; lang: Lang };
+export const web = new Hono<{ Bindings: Env; Variables: Vars }>();
+
+const SESSION_COOKIE = 'mg_session';
+const SESSION_DAYS = 14;
+const ROLES: Role[] = ['admin', 'supervisor', 'brand_manager', 'bd', 'editor', 'live', 'ops'];
+
+// ---------- 会话、语言、CSRF ----------
+web.use('*', async (c, next) => {
+  let user: SessionUser | null = null;
+  const tok = getCookie(c, SESSION_COOKIE);
+  if (tok) {
+    user = await c.env.DB.prepare(
+      `SELECT u.id, u.username, u.display_name, u.role, u.shop_scope, u.lang FROM sessions s JOIN users u ON u.id = s.user_id
+        WHERE s.id = ? AND s.expires_at > ? AND u.active = 1`,
+    )
+      .bind(await sha256Hex(tok), now())
+      .first<SessionUser>();
+  }
+  c.set('user', user);
+  c.set('lang', ((getCookie(c, 'mg_lang') as Lang) || user?.lang || 'zh') as Lang);
+  // 写操作只接受本站来源的请求（防 CSRF）
+  if (c.req.method === 'POST') {
+    const origin = c.req.header('origin');
+    if (origin && new URL(origin).host !== c.env.APP_HOST) return c.text('bad origin', 403);
+  }
+  await next();
+});
+
+const requireUser = async (c: any, next: any) => {
+  if (!c.get('user')) return c.redirect('/login');
+  await next();
+};
+const requireAdmin = async (c: any, next: any) => {
+  const u = c.get('user');
+  if (!u) return c.redirect('/login');
+  if (u.role !== 'admin') return c.html(page(u, c.get('lang'), '', t(c.get('lang'), 'forbidden'), `<div class="card">${esc(t(c.get('lang'), 'forbidden'))}</div>`), 403);
+  await next();
+};
+const ip = (c: any) => c.req.header('cf-connecting-ip') ?? null;
+
+web.get('/lang/:l', async (c) => {
+  const l = c.req.param('l') as Lang;
+  if (!['zh', 'en', 'id'].includes(l)) return c.redirect('/');
+  setCookie(c, 'mg_lang', l, { path: '/', maxAge: 365 * 86400, sameSite: 'Lax', secure: true });
+  const u = c.get('user');
+  if (u) await c.env.DB.prepare('UPDATE users SET lang = ? WHERE id = ?').bind(l, u.id).run();
+  return c.redirect(c.req.header('referer') ?? '/');
+});
+
+// ---------- 首次设置：没有任何用户时，创建管理员（机主） ----------
+async function hasUsers(env: Env) {
+  const r = await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first<{ n: number }>();
+  return (r?.n ?? 0) > 0;
+}
+
+web.get('/setup', async (c) => {
+  if (await hasUsers(c.env)) return c.redirect('/login');
+  const L = c.get('lang');
+  return c.html(
+    page(null, L, '', t(L, 'setup_title'), `<div class="card"><h1>${esc(t(L, 'setup_title'))}</h1>
+<form method="post" class="inline"><label>${t(L, 'username')}<input name="username" required minlength="3"></label>
+<label>${t(L, 'display_name')}<input name="display_name" required></label>
+<label>${t(L, 'password')}<input name="password" type="password" required minlength="10"></label>
+<button>${t(L, 'create')}</button></form><p class="muted">密码至少 10 位。这个账号拥有最高权限，请妥善保管。</p></div>`),
+  );
+});
+
+web.post('/setup', async (c) => {
+  if (await hasUsers(c.env)) return c.redirect('/login');
+  const f = await c.req.parseBody();
+  const pw = String(f.password ?? '');
+  if (pw.length < 10) return c.redirect('/setup');
+  const t0 = now();
+  await c.env.DB.prepare(
+    `INSERT INTO users (username, display_name, pw_hash, role, shop_scope, lang, active, created_at, updated_at) VALUES (?, ?, ?, 'admin', '*', ?, 1, ?, ?)`,
+  )
+    .bind(String(f.username).trim(), String(f.display_name).trim(), await hashPassword(pw), c.get('lang'), t0, t0)
+    .run();
+  await audit(c.env, { actor_type: 'system', action: 'user.setup_admin', target: String(f.username), ip: ip(c) });
+  return c.redirect('/login');
+});
+
+// ---------- 登录 ----------
+web.get('/login', async (c) => {
+  if (!(await hasUsers(c.env))) return c.redirect('/setup');
+  const L = c.get('lang');
+  const err = c.req.query('e') ? { msg: t(L, 'login_failed'), err: true } : undefined;
+  return c.html(
+    page(null, L, '', t(L, 'login'), `<div class="card" style="max-width:420px;margin:40px auto"><h1>${t(L, 'login')}</h1>
+<form method="post"><p><input name="username" placeholder="${t(L, 'username')}" required style="width:100%"></p>
+<p><input name="password" type="password" placeholder="${t(L, 'password')}" required style="width:100%"></p>
+<button style="width:100%">${t(L, 'login')}</button></form></div>`, err),
+  );
+});
+
+web.post('/login', async (c) => {
+  const f = await c.req.parseBody();
+  const u = await c.env.DB.prepare('SELECT id, pw_hash, active FROM users WHERE username = ?')
+    .bind(String(f.username ?? '').trim())
+    .first<{ id: number; pw_hash: string; active: number }>();
+  if (!u || !u.active || !(await verifyPassword(String(f.password ?? ''), u.pw_hash))) {
+    await audit(c.env, { actor_type: 'user', action: 'auth.login_failed', target: String(f.username ?? ''), ip: ip(c) });
+    return c.redirect('/login?e=1');
+  }
+  const tok = randomToken(32);
+  await c.env.DB.prepare('INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
+    .bind(await sha256Hex(tok), u.id, now() + SESSION_DAYS * 86400, now())
+    .run();
+  setCookie(c, SESSION_COOKIE, tok, { path: '/', httpOnly: true, secure: true, sameSite: 'Lax', maxAge: SESSION_DAYS * 86400 });
+  await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'auth.login', ip: ip(c) });
+  return c.redirect('/');
+});
+
+web.get('/logout', async (c) => {
+  const tok = getCookie(c, SESSION_COOKIE);
+  if (tok) await c.env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(await sha256Hex(tok)).run();
+  deleteCookie(c, SESSION_COOKIE, { path: '/' });
+  return c.redirect('/login');
+});
+
+// ---------- 今日 ----------
+web.get('/', requireUser, async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  const shops = (await c.env.DB.prepare('SELECT id, name, status FROM shops').all<{ id: number; name: string; status: string }>()).results.filter((s) =>
+    inShopScope(u.shop_scope, s.id),
+  );
+  const today = new Date((now() + 7 * 3600) * 1000).toISOString().slice(0, 10);
+  let cards = '';
+  for (const s of shops) {
+    const k = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS n, SUM(total_minor) AS gmv, MAX(currency) AS cur FROM orders
+        WHERE shop_id = ? AND day = ? AND order_type = 'sale' AND status NOT IN ('UNPAID','CANCELLED')`,
+    )
+      .bind(s.id, today)
+      .first<{ n: number; gmv: number | null; cur: string | null }>();
+    const last = await c.env.DB.prepare(`SELECT finished_at, status FROM sync_runs WHERE shop_id = ? AND resource = 'orders' ORDER BY id DESC LIMIT 1`)
+      .bind(s.id)
+      .first<{ finished_at: number; status: string }>();
+    cards += `<div class="card kpi"><h2>${esc(s.name)} <span class="pill">${esc(s.status)}</span></h2>
+<div class="grid"><div><div class="v">${k?.n ?? 0}</div><div class="l">${t(L, 'orders_today')}</div></div>
+<div><div class="v">${money(k?.gmv ?? 0, k?.cur)}</div><div class="l">${t(L, 'gmv_today')}</div></div>
+<div><div class="v" style="font-size:15px">${ts(last?.finished_at)}</div><div class="l">${t(L, 'last_sync')} <span class="${last?.status === 'error' ? 'bad' : 'ok'}">${esc(last?.status ?? '')}</span></div></div></div></div>`;
+  }
+  if (!shops.length) cards = `<div class="card">${t(L, 'no_data')}${u.role === 'admin' ? ` · <a href="/admin/shops">${t(L, 'shops')}</a>` : ''}</div>`;
+  return c.html(page(u, L, '/', t(L, 'today'), `<h1>${t(L, 'today')} · ${today}</h1>${cards}
+<p class="muted">经营日报与异常预警：${t(L, 'coming_soon')}。今日数据来自订单实时同步（雅加达时间）。</p>`));
+});
+
+// ---------- 待开发板块 ----------
+for (const [path, key] of [
+  ['/kol', 'kol'],
+  ['/own', 'own'],
+  ['/products', 'products'],
+  ['/ads', 'ads'],
+] as const) {
+  web.get(path, requireUser, (c) => {
+    const L = c.get('lang');
+    return c.html(page(c.get('user'), L, path, t(L, key), `<div class="card"><h1>${t(L, key)} <span class="pill">${t(L, 'coming_soon')}</span></h1><p class="muted">${t(L, 'coming_soon_note')}</p></div>`));
+  });
+}
+
+// ---------- 订单 ----------
+web.get('/orders', requireUser, async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  const shops = (await c.env.DB.prepare('SELECT id, name FROM shops').all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
+  const shopId = Number(c.req.query('shop') ?? 0);
+  const day = c.req.query('day') ?? '';
+  const ids = shopId && shops.some((s) => s.id === shopId) ? [shopId] : shops.map((s) => s.id);
+  let rows: any[] = [];
+  if (ids.length) {
+    const q = `SELECT o.*, s.name AS shop_name FROM orders o JOIN shops s ON s.id = o.shop_id WHERE o.shop_id IN (${ids.map(() => '?').join(',')})${day ? ' AND o.day = ?' : ''} ORDER BY o.create_time DESC LIMIT 200`;
+    rows = (await c.env.DB.prepare(q).bind(...ids, ...(day ? [day] : [])).all()).results;
+  }
+  const opts = [`<option value="0">${t(L, 'all_shops')}</option>`, ...shops.map((s) => `<option value="${s.id}" ${s.id === shopId ? 'selected' : ''}>${esc(s.name)}</option>`)].join('');
+  const trs = rows
+    .map(
+      (o) =>
+        `<tr><td>${esc(o.shop_name)}</td><td>${esc(o.order_id)}</td><td>${ts(o.create_time)}</td><td><span class="pill">${esc(o.status)}</span>${o.order_type !== 'sale' ? ` <span class="pill">${esc(o.order_type)}</span>` : ''}</td><td>${money(o.total_minor, o.currency)}</td><td>${esc(o.creator_username ?? '')}</td><td>${esc(o.region_l1 ?? '')}</td></tr>`,
+    )
+    .join('');
+  return c.html(
+    page(u, L, '/orders', t(L, 'orders'), `<h1>${t(L, 'orders')}</h1><div class="card"><form class="inline"><label>${t(L, 'shop')}<select name="shop">${opts}</select></label>
+<label>${t(L, 'day')}<input type="date" name="day" value="${esc(day)}"></label><button class="ghost">OK</button></form></div>
+<div class="card"><table><tr><th>${t(L, 'shop')}</th><th>ID</th><th>${t(L, 'day')}</th><th>${t(L, 'status')}</th><th>${t(L, 'amount')}</th><th>${t(L, 'creator')}</th><th>Prov.</th></tr>${trs || `<tr><td colspan="7" class="muted">${t(L, 'no_data')}</td></tr>`}</table>
+<p class="muted">最多显示 200 条；不存买家姓名、电话、地址。利润与来源归因：第 2 期。</p></div>`),
+  );
+});
+
+// ---------- AI 大脑（骨架：选任务 → 发给对应模型） ----------
+web.get('/brain', requireUser, async (c) => {
+  const L = c.get('lang');
+  const routes = (await c.env.DB.prepare('SELECT task, provider, model, note FROM ai_routes ORDER BY task').all<any>()).results;
+  const opts = routes.map((r) => `<option value="${esc(r.task)}">${esc(r.task)} → ${esc(r.provider)}/${esc(r.model)}</option>`).join('');
+  return c.html(
+    page(c.get('user'), L, '/brain', t(L, 'brain'), `<h1>${t(L, 'brain')}</h1><div class="card"><form method="post">
+<p class="inline"><label>${t(L, 'task')}<select name="task">${opts}</select></label>
+<label>数据等级<select name="data_class"><option value="general">普通</option><option value="sensitive">敏感（合同报价/销售/达人资料）</option></select></label></p>
+<p><textarea name="prompt" placeholder="${t(L, 'input')}"></textarea></p><button>${t(L, 'run')}</button></form>
+<p class="muted">敏感数据只会发给数据分析 AI（暂定 Claude）；合同审核为特例可发 DeepSeek。每次调用记入操作日志和费用记录。</p></div>`),
+  );
+});
+
+web.post('/brain', requireUser, async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  const f = await c.req.parseBody();
+  const dc = (String(f.data_class) === 'sensitive' ? 'sensitive' : 'general') as DataClass;
+  const r = await runTask(c.env, { userId: u.id, task: String(f.task), dataClass: dc, prompt: String(f.prompt ?? '') });
+  const body = r.ok
+    ? `<div class="card"><h2>${t(L, 'output')} <span class="pill">${esc(r.provider)}/${esc(r.model)}</span></h2><pre style="white-space:pre-wrap">${esc(r.text)}</pre></div>`
+    : `<div class="card bad">${esc(r.error)}</div>`;
+  return c.html(page(u, L, '/brain', t(L, 'brain'), `<h1>${t(L, 'brain')}</h1>${body}<p><a href="/brain">← ${t(L, 'brain')}</a></p>`));
+});
+
+// ================= 管理员设置 =================
+web.get('/admin', requireAdmin, (c) => {
+  const L = c.get('lang');
+  const items = (['users', 'shops', 'system', 'api_clients', 'audit'] as const)
+    .map((k) => `<li><a href="/admin/${k === 'api_clients' ? 'api-clients' : k}">${t(L, k)}</a></li>`)
+    .join('');
+  return c.html(page(c.get('user'), L, '/admin', t(L, 'settings'), `<h1>${t(L, 'settings')}</h1><div class="card"><ul>${items}</ul></div>`));
+});
+
+// ---------- 人员与权限 ----------
+web.get('/admin/users', requireAdmin, async (c) => {
+  const L = c.get('lang');
+  const users = (await c.env.DB.prepare('SELECT id, username, display_name, role, shop_scope, lang, active FROM users ORDER BY id').all<any>()).results;
+  const roleOpts = (sel: string) => ROLES.map((r) => `<option value="${r}" ${r === sel ? 'selected' : ''}>${esc(roleNames[r][L])}</option>`).join('');
+  const rows = users
+    .map(
+      (u) => `<tr><td>${esc(u.username)}</td><td>${esc(u.display_name)}</td><td><form method="post" action="/admin/users/${u.id}" class="inline">
+<select name="role">${roleOpts(u.role)}</select><input name="shop_scope" value="${esc(u.shop_scope)}" size="6" title="* 或 店铺编号，逗号分隔">
+<select name="active"><option value="1" ${u.active ? 'selected' : ''}>${t(L, 'active')}</option><option value="0" ${u.active ? '' : 'selected'}>${t(L, 'disabled')}</option></select>
+<input name="password" type="password" placeholder="新密码（留空不改）" minlength="10"><button class="ghost">${t(L, 'save')}</button></form></td></tr>`,
+    )
+    .join('');
+  return c.html(
+    page(c.get('user'), L, '/admin', t(L, 'users'), `<h1>${t(L, 'users')}</h1>
+<div class="card"><h2>${t(L, 'create')}</h2><form method="post" action="/admin/users" class="inline">
+<label>${t(L, 'username')}<input name="username" required minlength="3"></label><label>${t(L, 'display_name')}<input name="display_name" required></label>
+<label>${t(L, 'role')}<select name="role">${roleOpts('bd')}</select></label><label>${t(L, 'shop_scope')}<input name="shop_scope" value="*" size="6"></label>
+<label>${t(L, 'password')}<input name="password" type="password" required minlength="10"></label><button>${t(L, 'create')}</button></form>
+<p class="muted">可见店铺填 * 表示全部，或填店铺编号（见「店铺授权」），多个用逗号分隔。员工离职时把状态改为「已停用」，记录会保留。</p></div>
+<div class="card"><table><tr><th>${t(L, 'username')}</th><th>${t(L, 'display_name')}</th><th>${t(L, 'role')} / ${t(L, 'shop_scope')} / ${t(L, 'status')}</th></tr>${rows}</table></div>`),
+  );
+});
+
+web.post('/admin/users', requireAdmin, async (c) => {
+  const f = await c.req.parseBody();
+  const role = String(f.role) as Role;
+  if (!ROLES.includes(role) || String(f.password ?? '').length < 10) return c.redirect('/admin/users');
+  const t0 = now();
+  await c.env.DB.prepare(
+    `INSERT INTO users (username, display_name, pw_hash, role, shop_scope, lang, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'zh', 1, ?, ?)`,
+  )
+    .bind(String(f.username).trim(), String(f.display_name).trim(), await hashPassword(String(f.password)), role, String(f.shop_scope || '*').trim(), t0, t0)
+    .run();
+  await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'user.create', target: String(f.username), after: { role, shop_scope: f.shop_scope }, ip: ip(c) });
+  return c.redirect('/admin/users');
+});
+
+web.post('/admin/users/:id', requireAdmin, async (c) => {
+  const id = Number(c.req.param('id'));
+  const f = await c.req.parseBody();
+  const role = String(f.role) as Role;
+  if (!ROLES.includes(role)) return c.redirect('/admin/users');
+  const me = c.get('user')!;
+  // 不能把自己降级或停用，避免把系统锁死
+  if (id === me.id && (role !== 'admin' || String(f.active) !== '1')) return c.redirect('/admin/users');
+  const before = await c.env.DB.prepare('SELECT role, shop_scope, active FROM users WHERE id = ?').bind(id).first();
+  await c.env.DB.prepare('UPDATE users SET role = ?, shop_scope = ?, active = ?, updated_at = ? WHERE id = ?')
+    .bind(role, String(f.shop_scope || '*').trim(), String(f.active) === '1' ? 1 : 0, now(), id)
+    .run();
+  if (String(f.password ?? '').length >= 10) {
+    await c.env.DB.prepare('UPDATE users SET pw_hash = ? WHERE id = ?').bind(await hashPassword(String(f.password)), id).run();
+    await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
+  }
+  if (String(f.active) !== '1') await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
+  await audit(c.env, { actor_type: 'user', actor_id: me.id, action: 'user.update', target: String(id), before, after: { role, shop_scope: f.shop_scope, active: f.active }, ip: ip(c) });
+  return c.redirect('/admin/users');
+});
+
+// ---------- 店铺授权 ----------
+web.get('/admin/shops', requireAdmin, async (c) => {
+  const L = c.get('lang');
+  const flash = c.req.query('m') ? { msg: String(c.req.query('m')), err: c.req.query('err') === '1' } : undefined;
+  const rows = (
+    await c.env.DB.prepare(
+      `SELECT a.id AS app_id, a.name, a.app_key, a.service_id, s.id AS shop_id, s.name AS shop_name, s.status, s.region,
+              c.access_expires_at, c.refresh_expires_at, c.granted_scopes
+         FROM apps a LEFT JOIN shops s ON s.app_id = a.id LEFT JOIN shop_credentials c ON c.shop_id = s.id ORDER BY a.id`,
+    ).all<any>()
+  ).results;
+  const trs = rows
+    .map((r) => {
+      const scopes: string[] = r.granted_scopes ? JSON.parse(r.granted_scopes) : [];
+      return `<tr><td><b>${esc(r.name)}</b><div class="muted">App Key ${esc(r.app_key)}<br>Service ID ${esc(r.service_id)}</div></td>
+<td>${r.shop_id ? `#${r.shop_id} ${esc(r.shop_name)} <span class="pill">${esc(r.status)}</span><div class="muted">${esc(r.region)} · token 到期 ${ts(r.access_expires_at)} · 授权到期 ${ts(r.refresh_expires_at)}</div>` : `<span class="muted">未授权</span>`}</td>
+<td>${scopes.length ? `<details><summary>${scopes.length} 项</summary><div class="muted">${scopes.map(esc).join('<br>')}</div></details>` : '—'}</td>
+<td><form method="post" action="/admin/shops/${r.app_id}/authorize"><button>${t(L, 'authorize')}</button></form>
+${r.shop_id && r.status === 'active' ? `<form method="post" action="/admin/shops/${r.shop_id}/sync" style="margin-top:6px"><button class="ghost">${t(L, 'sync_now')}</button></form>` : ''}</td></tr>`;
+    })
+    .join('');
+  return c.html(
+    page(c.get('user'), L, '/admin', t(L, 'shops'), `<h1>${t(L, 'shops')}</h1>
+<div class="card"><table><tr><th>App</th><th>${t(L, 'shop')}</th><th>Scopes</th><th></th></tr>${trs || `<tr><td colspan="4" class="muted">${t(L, 'no_data')}</td></tr>`}</table></div>
+<div class="card"><h2>${t(L, 'add_app')}</h2><form method="post" action="/admin/apps" class="inline">
+<label>名称<input name="name" required placeholder="MerryGift"></label><label>App Key<input name="app_key" required></label>
+<label>App Secret<input name="app_secret" type="password" required></label><label>Service ID<input name="service_id" required></label><button>${t(L, 'save')}</button></form>
+<p class="muted">在 Partner Center 的 App 详情页能看到这三项。App Secret 加密保存，保存后任何页面都不再显示。
+每个自用 App 只能绑定一个店：MerryGift 和 Made Anna 各添加一个。<br>
+Partner Center 里该 App 的 Redirect URL 要填 <code>https://${esc(c.env.API_HOST)}/oauth/callback</code>，Webhook URL 填 <code>https://${esc(c.env.API_HOST)}/webhooks/tiktok</code>。</p></div>`, flash),
+  );
+});
+
+web.post('/admin/apps', requireAdmin, async (c) => {
+  const f = await c.req.parseBody();
+  const t0 = now();
+  const appKey = String(f.app_key).trim();
+  const secretEnc = await encryptString(c.env.MASTER_KEY, String(f.app_secret).trim());
+  await c.env.DB.prepare(
+    `INSERT INTO apps (name, app_key, app_secret_enc, service_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(app_key) DO UPDATE SET name = excluded.name, app_secret_enc = excluded.app_secret_enc, service_id = excluded.service_id, updated_at = excluded.updated_at`,
+  )
+    .bind(String(f.name).trim(), appKey, secretEnc, String(f.service_id).trim(), t0, t0)
+    .run();
+  await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'app.upsert', target: appKey, after: { name: f.name, service_id: f.service_id }, ip: ip(c) });
+  return c.redirect('/admin/shops?m=' + encodeURIComponent('已保存，下一步点「去授权」'));
+});
+
+web.post('/admin/shops/:appId/authorize', requireAdmin, async (c) => {
+  const url = await buildAuthorizeUrl(c.env, Number(c.req.param('appId')), c.get('user')!.id);
+  await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'shop.authorize.start', target: c.req.param('appId'), ip: ip(c) });
+  return c.redirect(url);
+});
+
+web.post('/admin/shops/:shopId/sync', requireAdmin, async (c) => {
+  const shopId = Number(c.req.param('shopId'));
+  c.executionCtx.waitUntil(syncOrders(c.env, shopId).then(() => syncAffiliateOrders(c.env, shopId, 30)));
+  await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'sync.manual', shop_id: shopId, ip: ip(c) });
+  return c.redirect('/admin/shops?m=' + encodeURIComponent('已开始同步，几分钟后刷新「今日」查看'));
+});
+
+// ---------- 系统设置：Lark 告警、AI Key、AI 分派 ----------
+const AI_PROVIDERS = ['anthropic', 'google-ai-studio', 'deepseek', 'openai'];
+
+web.get('/admin/system', requireAdmin, async (c) => {
+  const L = c.get('lang');
+  const set = new Set(
+    (await c.env.DB.prepare(`SELECT key FROM settings WHERE key LIKE 'ai_key.%' OR key IN ('lark_webhook','ai_gateway_id')`).all<{ key: string }>()).results.map((r) => r.key),
+  );
+  const routes = (await c.env.DB.prepare('SELECT * FROM ai_routes ORDER BY task').all<any>()).results;
+  const cost = (
+    await c.env.DB.prepare(
+      `SELECT provider, task, COUNT(*) AS calls, SUM(input_tokens) AS tin, SUM(output_tokens) AS tout FROM ai_calls WHERE at > ? AND status = 'ok' GROUP BY provider, task`,
+    )
+      .bind(now() - 30 * 86400)
+      .all<any>()
+  ).results;
+  const flash = c.req.query('m') ? { msg: String(c.req.query('m')) } : undefined;
+  return c.html(
+    page(c.get('user'), L, '/admin', t(L, 'system'), `<h1>${t(L, 'system')}</h1>
+<div class="card"><h2>Lark 告警</h2><form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="lark_webhook">
+<label>群机器人 Webhook 地址 ${set.has('lark_webhook') ? '<span class="pill ok">已设置</span>' : ''}<input name="value" type="password" size="50"></label><button>${t(L, 'save')}</button></form></div>
+<div class="card"><h2>AI 模型密钥</h2>${AI_PROVIDERS.map(
+      (p) => `<form method="post" action="/admin/system/setting" class="inline" style="margin-bottom:8px"><input type="hidden" name="key" value="ai_key.${p}">
+<label>${p} ${set.has('ai_key.' + p) ? '<span class="pill ok">已设置</span>' : '<span class="pill">未设置</span>'}<input name="value" type="password" size="40"></label><button class="ghost">${t(L, 'save')}</button></form>`,
+    ).join('')}
+<form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="ai_gateway_id"><label>AI Gateway 名称 ${set.has('ai_gateway_id') ? '<span class="pill ok">已设置</span>' : '（默认 merrygift）'}<input name="value"></label><button class="ghost">${t(L, 'save')}</button></form>
+<p class="muted">密钥加密保存，保存后不再显示。</p></div>
+<div class="card"><h2>AI 任务分派</h2><table><tr><th>${t(L, 'task')}</th><th>模型</th><th>备用</th><th>可接收数据</th><th>说明</th></tr>
+${routes.map((r) => `<tr><td>${esc(r.task)}</td><td>${esc(r.provider)}/${esc(r.model)}</td><td>${r.fallback_provider ? `${esc(r.fallback_provider)}/${esc(r.fallback_model)}` : '—'}</td><td>${esc(r.allowed_data)}</td><td class="muted">${esc(r.note)}</td></tr>`).join('')}</table>
+<form method="post" action="/admin/system/route" class="inline" style="margin-top:10px"><label>${t(L, 'task')}<select name="task">${routes.map((r) => `<option>${esc(r.task)}</option>`).join('')}</select></label>
+<label>provider<select name="provider">${AI_PROVIDERS.map((p) => `<option>${p}</option>`).join('')}</select></label><label>model<input name="model" required></label><button class="ghost">修改主模型</button></form></div>
+<div class="card"><h2>近 30 天 AI 用量</h2><table><tr><th>provider</th><th>${t(L, 'task')}</th><th>次数</th><th>输入 tokens</th><th>输出 tokens</th></tr>
+${cost.map((r) => `<tr><td>${esc(r.provider)}</td><td>${esc(r.task)}</td><td>${r.calls}</td><td>${r.tin ?? 0}</td><td>${r.tout ?? 0}</td></tr>`).join('') || `<tr><td colspan="5" class="muted">${t(L, 'no_data')}</td></tr>`}</table></div>`, flash),
+  );
+});
+
+web.post('/admin/system/setting', requireAdmin, async (c) => {
+  const f = await c.req.parseBody();
+  const key = String(f.key);
+  const value = String(f.value ?? '').trim();
+  const allowed = key === 'lark_webhook' || key === 'ai_gateway_id' || AI_PROVIDERS.some((p) => key === `ai_key.${p}`);
+  if (!allowed || !value) return c.redirect('/admin/system');
+  await setSetting(c.env, key, value, key !== 'ai_gateway_id');
+  await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'setting.update', target: key, ip: ip(c) });
+  return c.redirect('/admin/system?m=' + encodeURIComponent('已保存'));
+});
+
+web.post('/admin/system/route', requireAdmin, async (c) => {
+  const f = await c.req.parseBody();
+  if (!AI_PROVIDERS.includes(String(f.provider))) return c.redirect('/admin/system');
+  const before = await c.env.DB.prepare('SELECT provider, model FROM ai_routes WHERE task = ?').bind(String(f.task)).first();
+  await c.env.DB.prepare('UPDATE ai_routes SET provider = ?, model = ?, updated_at = ? WHERE task = ?')
+    .bind(String(f.provider), String(f.model).trim(), now(), String(f.task))
+    .run();
+  await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'ai_route.update', target: String(f.task), before, after: { provider: f.provider, model: f.model }, ip: ip(c) });
+  return c.redirect('/admin/system?m=' + encodeURIComponent('已修改'));
+});
+
+// ---------- 接口密钥（给其他模块用，只显示一次） ----------
+web.get('/admin/api-clients', requireAdmin, async (c) => {
+  const L = c.get('lang');
+  const rows = (await c.env.DB.prepare('SELECT id, name, scopes, shop_scope, active, created_at FROM api_clients ORDER BY id').all<any>()).results;
+  const newKey = c.req.query('k');
+  return c.html(
+    page(c.get('user'), L, '/admin', t(L, 'api_clients'), `<h1>${t(L, 'api_clients')}</h1>
+${newKey ? `<div class="flash">新密钥（只显示这一次，请复制保存）：<code>${esc(newKey)}</code></div>` : ''}
+<div class="card"><form method="post" class="inline"><label>名称<input name="name" required placeholder="例如 11 视频监测插件"></label>
+<label>${t(L, 'shop_scope')}<input name="shop_scope" value="*" size="6"></label><button>${t(L, 'create')}</button></form></div>
+<div class="card"><table><tr><th>ID</th><th>名称</th><th>权限</th><th>${t(L, 'shop_scope')}</th><th>${t(L, 'status')}</th><th></th></tr>
+${rows.map((r) => `<tr><td>${r.id}</td><td>${esc(r.name)}</td><td>${esc(r.scopes)}</td><td>${esc(r.shop_scope)}</td><td>${r.active ? t(L, 'active') : t(L, 'disabled')}</td><td>${r.active ? `<form method="post" action="/admin/api-clients/${r.id}/disable"><button class="ghost">停用</button></form>` : ''}</td></tr>`).join('')}</table>
+<p class="muted">调用方式：请求头 <code>Authorization: Bearer 密钥</code>，地址 <code>https://${esc(c.env.API_HOST)}/v1/...</code></p></div>`),
+  );
+});
+
+web.post('/admin/api-clients', requireAdmin, async (c) => {
+  const f = await c.req.parseBody();
+  const key = `mgk_${randomToken(24)}`;
+  await c.env.DB.prepare(`INSERT INTO api_clients (name, key_hash, scopes, shop_scope, active, created_at) VALUES (?, ?, 'read', ?, 1, ?)`)
+    .bind(String(f.name).trim(), await sha256Hex(key), String(f.shop_scope || '*').trim(), now())
+    .run();
+  await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'api_client.create', target: String(f.name), ip: ip(c) });
+  return c.redirect('/admin/api-clients?k=' + encodeURIComponent(key));
+});
+
+web.post('/admin/api-clients/:id/disable', requireAdmin, async (c) => {
+  await c.env.DB.prepare('UPDATE api_clients SET active = 0 WHERE id = ?').bind(Number(c.req.param('id'))).run();
+  await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'api_client.disable', target: c.req.param('id'), ip: ip(c) });
+  return c.redirect('/admin/api-clients');
+});
+
+// ---------- 操作日志 ----------
+web.get('/admin/audit', requireAdmin, async (c) => {
+  const L = c.get('lang');
+  const rows = (
+    await c.env.DB.prepare(
+      `SELECT a.*, u.display_name FROM audit_log a LEFT JOIN users u ON a.actor_type IN ('user','brain') AND u.id = CAST(a.actor_id AS INTEGER) ORDER BY a.id DESC LIMIT 300`,
+    ).all<any>()
+  ).results;
+  return c.html(
+    page(c.get('user'), L, '/admin', t(L, 'audit'), `<h1>${t(L, 'audit')}</h1><div class="card"><table><tr><th>时间</th><th>谁</th><th>操作</th><th>对象</th><th>改前 → 改后</th></tr>
+${rows.map((r) => `<tr><td>${ts(r.at)}</td><td>${esc(r.display_name ?? r.actor_type)}</td><td>${esc(r.action)}</td><td>${esc(r.target ?? '')}${r.shop_id ? ` · 店铺 ${r.shop_id}` : ''}</td><td class="muted" style="font-size:12px">${esc(r.before_json ?? '')}${r.after_json ? ` → ${esc(r.after_json)}` : ''}</td></tr>`).join('')}</table>
+<p class="muted">显示最近 300 条；完整记录长期保存在数据库。</p></div>`),
+  );
+});

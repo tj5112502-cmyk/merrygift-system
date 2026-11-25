@@ -1,0 +1,88 @@
+// 中台内部 API（/v1/*）：其他模块用自己的密钥读取，只读为主
+import { Hono } from 'hono';
+import type { Env } from '../env';
+import { sha256Hex } from '../lib/crypto';
+import { inShopScope } from '../lib/db';
+
+type Client = { id: number; name: string; scopes: string; shop_scope: string };
+export const hubApi = new Hono<{ Bindings: Env; Variables: { client: Client } }>();
+
+hubApi.use('*', async (c, next) => {
+  const auth = c.req.header('authorization') ?? '';
+  const key = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  if (!key) return c.json({ error: 'missing api key' }, 401);
+  const client = await c.env.DB.prepare('SELECT id, name, scopes, shop_scope FROM api_clients WHERE key_hash = ? AND active = 1')
+    .bind(await sha256Hex(key))
+    .first<Client>();
+  if (!client) return c.json({ error: 'invalid api key' }, 401);
+  c.set('client', client);
+  await next();
+});
+
+function shopFilter(c: { get: (k: 'client') => Client }, shopId?: string) {
+  const scope = c.get('client').shop_scope;
+  if (shopId) {
+    const id = Number(shopId);
+    if (!inShopScope(scope, id)) throw new Error('shop not in scope');
+    return { sql: ' AND shop_id = ?', args: [id] as unknown[] };
+  }
+  if (scope === '*') return { sql: '', args: [] as unknown[] };
+  const ids = scope.split(',').map((x) => Number(x));
+  return { sql: ` AND shop_id IN (${ids.map(() => '?').join(',')})`, args: ids as unknown[] };
+}
+
+hubApi.get('/shops', async (c) => {
+  const r = await c.env.DB.prepare('SELECT id, name, region, status, tts_shop_id FROM shops').all();
+  const scope = c.get('client').shop_scope;
+  return c.json({ shops: r.results.filter((s: any) => inShopScope(scope, s.id)) });
+});
+
+hubApi.get('/orders', async (c) => {
+  const f = shopFilter(c, c.req.query('shop_id'));
+  const from = c.req.query('day_from') ?? '0000-00-00';
+  const to = c.req.query('day_to') ?? '9999-99-99';
+  const limit = Math.min(500, Number(c.req.query('limit') ?? 100));
+  const r = await c.env.DB.prepare(`SELECT * FROM orders WHERE day >= ? AND day <= ?${f.sql} ORDER BY create_time DESC LIMIT ?`)
+    .bind(from, to, ...f.args, limit)
+    .all();
+  return c.json({ orders: r.results });
+});
+
+hubApi.get('/orders/:shopId/:orderId', async (c) => {
+  const shopId = Number(c.req.param('shopId'));
+  if (!inShopScope(c.get('client').shop_scope, shopId)) return c.json({ error: 'forbidden' }, 403);
+  const o = await c.env.DB.prepare('SELECT * FROM orders WHERE shop_id = ? AND order_id = ?').bind(shopId, c.req.param('orderId')).first();
+  if (!o) return c.json({ error: 'not found' }, 404);
+  const items = await c.env.DB.prepare('SELECT * FROM order_items WHERE shop_id = ? AND order_id = ?').bind(shopId, c.req.param('orderId')).all();
+  return c.json({ order: o, items: items.results });
+});
+
+hubApi.get('/affiliate-orders', async (c) => {
+  const f = shopFilter(c, c.req.query('shop_id'));
+  const creator = c.req.query('creator');
+  const limit = Math.min(500, Number(c.req.query('limit') ?? 100));
+  const r = await c.env.DB.prepare(
+    `SELECT * FROM affiliate_orders WHERE 1 = 1${f.sql}${creator ? ' AND creator_username = ?' : ''} ORDER BY create_time DESC LIMIT ?`,
+  )
+    .bind(...f.args, ...(creator ? [creator] : []), limit)
+    .all();
+  return c.json({ affiliate_orders: r.results });
+});
+
+hubApi.get('/shops/:shopId/daily', async (c) => {
+  const shopId = Number(c.req.param('shopId'));
+  if (!inShopScope(c.get('client').shop_scope, shopId)) return c.json({ error: 'forbidden' }, 403);
+  const r = await c.env.DB.prepare(
+    `SELECT day, currency, COUNT(*) AS orders, SUM(total_minor) AS gmv_minor
+       FROM orders WHERE shop_id = ? AND order_type = 'sale' AND status NOT IN ('UNPAID','CANCELLED') AND day >= ?
+      GROUP BY day, currency ORDER BY day DESC`,
+  )
+    .bind(shopId, c.req.query('day_from') ?? '0000-00-00')
+    .all();
+  return c.json({ daily: r.results });
+});
+
+hubApi.get('/sync-runs', async (c) => {
+  const r = await c.env.DB.prepare('SELECT * FROM sync_runs ORDER BY id DESC LIMIT 50').all();
+  return c.json({ runs: r.results });
+});

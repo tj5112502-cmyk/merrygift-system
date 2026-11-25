@@ -1,0 +1,67 @@
+// 入口：按域名分流
+//   api.tobiahwork.com → 数据中台（授权回调、TikTok 推送、/v1 内部接口）
+//   app.tobiahwork.com → 工作台
+import { Hono } from 'hono';
+import type { Env } from './env';
+import { now } from './env';
+import { web } from './app/web';
+import { hubApi } from './hub/api';
+import { handleCallback } from './hub/oauth';
+import { refreshExpiringTokens, syncAllAffiliate, syncAllOrders } from './hub/sync';
+import { receiveWebhook, retryPendingEvents } from './hub/webhooks';
+import { dailyBackup, retention } from './ops/backup';
+import { esc } from './app/layout';
+
+const hub = new Hono<{ Bindings: Env }>();
+hub.get('/health', async (c) => {
+  const r = await c.env.DB.prepare('SELECT COUNT(*) AS shops FROM shops').first<{ shops: number }>();
+  return c.json({ ok: true, time: now(), shops: r?.shops ?? 0 });
+});
+hub.get('/oauth/callback', async (c) => {
+  let result: { ok: boolean; message: string };
+  try {
+    result = await handleCallback(c.env, new URL(c.req.url).searchParams);
+  } catch (e) {
+    result = { ok: false, message: `授权失败：${String(e)}` };
+  }
+  const back = `https://${c.env.APP_HOST}/admin/shops?m=${encodeURIComponent(result.message)}${result.ok ? '' : '&err=1'}`;
+  return c.html(`<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="2;url=${esc(back)}"><p style="font:16px sans-serif;padding:40px">${esc(result.message)}</p>`);
+});
+hub.post('/webhooks/tiktok', (c) => receiveWebhook(c.env, c.req.raw, (p) => c.executionCtx.waitUntil(p)));
+hub.route('/v1', hubApi);
+
+export default {
+  async fetch(req: Request, env: Env, ctx: ExecutionContext) {
+    const url = new URL(req.url);
+    // 中台的路径和工作台不重叠：按域名或路径前缀分流（本地开发时域名会被改写，所以也认路径）
+    const hubPath = /^\/(health|oauth\/|webhooks\/|v1\/)/.test(url.pathname);
+    if (url.host === env.API_HOST || hubPath) return hub.fetch(req, env, ctx);
+    return web.fetch(req, env, ctx);
+  },
+
+  async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
+    switch (event.cron) {
+      case '*/10 * * * *': // 每 10 分钟：token 续期、订单增量、补处理推送
+        ctx.waitUntil(
+          (async () => {
+            await refreshExpiringTokens(env);
+            await syncAllOrders(env);
+            await retryPendingEvents(env);
+          })(),
+        );
+        break;
+      case '7 * * * *': // 每小时：联盟订单回看 3 天（佣金结算状态会变）
+        ctx.waitUntil(syncAllAffiliate(env, 3));
+        break;
+      case '0 20 * * *': // 每天 UTC 20:00 = 雅加达 03:00：联盟回看 45 天、备份、清理
+        ctx.waitUntil(
+          (async () => {
+            await syncAllAffiliate(env, 45);
+            await dailyBackup(env);
+            await retention(env);
+          })(),
+        );
+        break;
+    }
+  },
+};

@@ -1,0 +1,31 @@
+{
+  "name": "merrygift-system",
+  "version": "1.0.0",
+  "description": "MerryGift 电商系统：AI 大脑 + 工作台 + TikTok 数据中台",
+  "main": "index.js",
+  "directories": {
+    "doc": "docs"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tj5112502-cmyk/merrygift-system.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/tj5112502-cmyk/merrygift-system/issues"
+  },
+  "homepage": "https://github.com/tj5112502-cmyk/merrygift-system#readme",
+  "dependencies": {
+    "hono": "^4.13.22"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261125.1",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.168.0"
+  }
+}

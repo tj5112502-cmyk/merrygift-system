@@ -1,0 +1,92 @@
+// 本地测试用的 TikTok Shop 模拟服务：校验签名，返回假数据
+// 用法：node scripts/mock-tts.mjs  （监听 8788）
+import http from 'node:http';
+import crypto from 'node:crypto';
+
+const APP_KEY = 'testkey';
+const APP_SECRET = 'testsecret';
+const now = () => Math.floor(Date.now() / 1000);
+
+function sign(path, query, body) {
+  const keys = Object.keys(query).filter((k) => k !== 'sign' && k !== 'access_token').sort();
+  let s = path;
+  for (const k of keys) s += k + query[k];
+  s += body;
+  return crypto.createHmac('sha256', APP_SECRET).update(APP_SECRET + s + APP_SECRET).digest('hex');
+}
+
+const tokens = (n) => ({
+  access_token: `AT_${n}`,
+  access_token_expire_in: now() + 7 * 86400,
+  refresh_token: `RT_${n}`,
+  refresh_token_expire_in: now() + 365 * 86400,
+  open_id: 'open1',
+  seller_name: 'Test Seller',
+  seller_base_region: 'ID',
+  user_type: 0,
+  granted_scopes: ['seller.order.info', 'seller.affiliate_collaboration.read'],
+});
+
+const order = (id, ut) => ({
+  id,
+  status: 'AWAITING_SHIPMENT',
+  create_time: ut - 100,
+  update_time: ut,
+  paid_time: ut - 90,
+  is_cod: false,
+  payment: { currency: 'IDR', total_amount: '150000', sub_total: '140000', shipping_fee: '10000', seller_discount: '0', platform_discount: '5000' },
+  recipient_address: { name: 'SHOULD NOT BE STORED', phone_number: '0812', district_info: [{ address_level: 'L1', address_name: 'Jawa Barat' }] },
+  line_items: [{ id: `${id}-1`, sku_id: 'sku1', product_id: 'p1', product_name: 'Gift Box', sale_price: '140000', original_price: '150000', currency: 'IDR' }],
+});
+
+let calls = { bad_sign: 0, ok: 0 };
+
+http
+  .createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://x');
+    let body = '';
+    for await (const ch of req) body += ch;
+    const q = Object.fromEntries(url.searchParams);
+    const send = (o) => {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify(o));
+    };
+    if (url.pathname === '/__stats') return send(calls);
+    if (url.pathname === '/api/v2/token/get') {
+      if (q.app_key !== APP_KEY || q.app_secret !== APP_SECRET || q.grant_type !== 'authorized_code') return send({ code: 1, message: 'bad token request' });
+      return send({ code: 0, message: 'success', data: tokens(1) });
+    }
+    if (url.pathname === '/api/v2/token/refresh') return send({ code: 0, message: 'success', data: tokens(2) });
+
+    if (q.sign !== sign(url.pathname, q, body) || !req.headers['x-tts-access-token']) {
+      calls.bad_sign++;
+      return send({ code: 106001, message: 'invalid sign' });
+    }
+    calls.ok++;
+    if (url.pathname === '/authorization/202309/shops')
+      return send({ code: 0, message: 'success', data: { shops: [{ id: '7495540735365777507', name: 'MerryGift Test', region: 'ID', seller_type: 'LOCAL', cipher: 'ROW_test', code: 'IDTEST' }] } });
+    if (q.shop_cipher !== 'ROW_test') return send({ code: 2, message: 'missing shop_cipher' });
+    if (url.pathname === '/order/202309/orders/search') {
+      const t = now() - 1000;
+      if (!q.page_token) return send({ code: 0, message: 'success', data: { orders: [order('O1', t), order('O2', t + 10)], next_page_token: 'p2' } });
+      return send({ code: 0, message: 'success', data: { orders: [order('O3', t + 20)], next_page_token: '' } });
+    }
+    if (url.pathname === '/order/202507/orders') return send({ code: 0, message: 'success', data: { orders: q.ids.split(',').map((id) => ({ ...order(id, now()), status: 'IN_TRANSIT' })) } });
+    if (url.pathname === '/affiliate_seller/202410/orders/search')
+      return send({
+        code: 0,
+        message: 'success',
+        data: {
+          orders: [
+            {
+              id: 'O2',
+              create_time: now() - 2000,
+              skus: [{ sku_id: 'sku1', product_id: 'p1', creator_username: 'kreator_a', content_type: 'VIDEO', content_id: 'v123', commission_rate: '1000', quantity: 1, price: { amount: '140000', currency: 'IDR' }, estimated_paid_commission: { amount: '14000', currency: 'IDR' } }],
+            },
+          ],
+          next_page_token: '',
+        },
+      });
+    send({ code: 404, message: 'not mocked ' + url.pathname });
+  })
+  .listen(8788, () => console.log('mock tts on 8788'));

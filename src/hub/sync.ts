@@ -1,0 +1,313 @@
+// 同步服务：token 续期、订单增量同步、联盟订单同步
+import type { Env } from '../env';
+import { jakartaDay, now, toMinor } from '../env';
+import { decryptString } from '../lib/crypto';
+import { audit } from '../lib/db';
+import { loadApp, loadShopCtx, refreshToken, saveCredentials, ttsCall, TtsError } from '../lib/tts';
+import { alert } from '../ops/alerts';
+
+const ORDER_PAGE_SIZE = 100;
+const MAX_PAGES_PER_RUN = 40;
+const BACKFILL_DAYS = 30;
+
+// ---------- token 续期：提前 24 小时刷新 ----------
+export async function refreshExpiringTokens(env: Env) {
+  const soon = now() + 24 * 3600;
+  const rows = await env.DB.prepare(
+    `SELECT c.shop_id, c.refresh_token_enc, c.refresh_expires_at, c.version, s.app_id, s.name
+       FROM shop_credentials c JOIN shops s ON s.id = c.shop_id
+      WHERE s.status = 'active' AND c.access_expires_at < ?`,
+  )
+    .bind(soon)
+    .all<{ shop_id: number; refresh_token_enc: string; refresh_expires_at: number; version: number; app_id: number; name: string }>();
+
+  for (const r of rows.results) {
+    try {
+      const app = await loadApp(env, r.app_id);
+      const t = await refreshToken(env, app, await decryptString(env.MASTER_KEY, r.refresh_token_enc));
+      const ok = await saveCredentials(env, r.shop_id, t, r.version);
+      await audit(env, { actor_type: 'system', action: ok ? 'token.refresh' : 'token.refresh.skipped_concurrent', shop_id: r.shop_id });
+    } catch (e) {
+      await audit(env, { actor_type: 'system', action: 'token.refresh.error', shop_id: r.shop_id, after: { error: String(e) } });
+      await alert(env, `token-${r.shop_id}`, `【MerryGift 中台】店铺「${r.name}」token 续期失败：${String(e)}。如持续失败，请在工作台「店铺授权」重新授权。`);
+    }
+    if (r.refresh_expires_at - now() < 7 * 86400) {
+      await alert(env, `auth-expiry-${r.shop_id}`, `【MerryGift 中台】店铺「${r.name}」的授权将在 7 天内到期，请在工作台「店铺授权」重新授权。`);
+    }
+  }
+}
+
+// ---------- 租约：同一店铺同一资源同时只跑一个任务 ----------
+async function takeLease(env: Env, shopId: number, resource: string, seconds = 600): Promise<number | null> {
+  const t = now();
+  await env.DB.prepare(
+    `INSERT INTO sync_cursors (shop_id, resource, watermark, lease_until, updated_at) VALUES (?, ?, 0, 0, ?)
+     ON CONFLICT(shop_id, resource) DO NOTHING`,
+  )
+    .bind(shopId, resource, t)
+    .run();
+  const r = await env.DB.prepare(
+    `UPDATE sync_cursors SET lease_until = ?, updated_at = ? WHERE shop_id = ? AND resource = ? AND lease_until < ?`,
+  )
+    .bind(t + seconds, t, shopId, resource, t)
+    .run();
+  if ((r.meta.changes ?? 0) === 0) return null;
+  const row = await env.DB.prepare('SELECT watermark FROM sync_cursors WHERE shop_id = ? AND resource = ?').bind(shopId, resource).first<{ watermark: number }>();
+  return row?.watermark ?? 0;
+}
+
+async function releaseLease(env: Env, shopId: number, resource: string, watermark: number | null) {
+  if (watermark === null) {
+    await env.DB.prepare('UPDATE sync_cursors SET lease_until = 0, updated_at = ? WHERE shop_id = ? AND resource = ?').bind(now(), shopId, resource).run();
+  } else {
+    await env.DB.prepare('UPDATE sync_cursors SET lease_until = 0, watermark = ?, updated_at = ? WHERE shop_id = ? AND resource = ?')
+      .bind(watermark, now(), shopId, resource)
+      .run();
+  }
+}
+
+async function startRun(env: Env, shopId: number, resource: string, from: number, to: number) {
+  const r = await env.DB.prepare('INSERT INTO sync_runs (shop_id, resource, started_at, window_from, window_to) VALUES (?, ?, ?, ?, ?)')
+    .bind(shopId, resource, now(), from, to)
+    .run();
+  return r.meta.last_row_id as number;
+}
+
+async function finishRun(env: Env, runId: number, pages: number, rows: number, error?: string) {
+  await env.DB.prepare('UPDATE sync_runs SET finished_at = ?, pages = ?, rows_written = ?, status = ?, error = ? WHERE id = ?')
+    .bind(now(), pages, rows, error ? 'error' : 'ok', error ?? null, runId)
+    .run();
+}
+
+async function activeShops(env: Env) {
+  const r = await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active'`).all<{ id: number; name: string }>();
+  return r.results;
+}
+
+// ---------- 订单 ----------
+export async function upsertOrders(env: Env, shopId: number, orders: any[]) {
+  if (!orders.length) return 0;
+  const t = now();
+  const stmts: D1PreparedStatement[] = [];
+  for (const o of orders) {
+    const p = o.payment ?? {};
+    const lines: any[] = o.line_items ?? [];
+    const allZero = lines.length > 0 && lines.every((l) => Number(l.sale_price ?? 0) === 0);
+    const l1 = (o.recipient_address?.district_info ?? []).find((d: any) => d.address_level === 'L1')?.address_name ?? null;
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO orders (shop_id, order_id, status, currency, total_minor, sub_total_minor, shipping_fee_minor, seller_discount_minor, platform_discount_minor,
+            order_type, region_l1, is_cod, fulfillment_type, shipping_provider, tracking_number, create_time, paid_time, update_time, cancel_time, day, source, synced_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'api', ?)
+         ON CONFLICT(shop_id, order_id) DO UPDATE SET status = excluded.status, currency = excluded.currency, total_minor = excluded.total_minor,
+            sub_total_minor = excluded.sub_total_minor, shipping_fee_minor = excluded.shipping_fee_minor, seller_discount_minor = excluded.seller_discount_minor,
+            platform_discount_minor = excluded.platform_discount_minor, order_type = excluded.order_type, region_l1 = COALESCE(excluded.region_l1, orders.region_l1),
+            is_cod = excluded.is_cod, fulfillment_type = excluded.fulfillment_type, shipping_provider = excluded.shipping_provider,
+            tracking_number = excluded.tracking_number, paid_time = excluded.paid_time, update_time = excluded.update_time,
+            cancel_time = excluded.cancel_time, synced_at = excluded.synced_at`,
+      ).bind(
+        shopId,
+        String(o.id),
+        o.status ?? null,
+        p.currency ?? null,
+        toMinor(p.total_amount),
+        toMinor(p.sub_total),
+        toMinor(p.shipping_fee),
+        toMinor(p.seller_discount),
+        toMinor(p.platform_discount),
+        allZero ? 'zero' : 'sale',
+        l1,
+        o.is_cod ? 1 : 0,
+        o.fulfillment_type ?? null,
+        o.shipping_provider ?? null,
+        o.tracking_number ?? null,
+        o.create_time ?? null,
+        o.paid_time ?? null,
+        o.update_time ?? null,
+        o.cancel_time ?? null,
+        jakartaDay(o.create_time),
+        t,
+      ),
+    );
+    for (const l of lines) {
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO order_items (shop_id, order_id, line_id, product_id, sku_id, seller_sku, product_name, sku_name, currency, sale_price_minor,
+              original_price_minor, seller_discount_minor, platform_discount_minor, display_status, package_status, is_gift)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(shop_id, order_id, line_id) DO UPDATE SET display_status = excluded.display_status, package_status = excluded.package_status,
+              sale_price_minor = excluded.sale_price_minor, seller_discount_minor = excluded.seller_discount_minor, platform_discount_minor = excluded.platform_discount_minor`,
+        ).bind(
+          shopId,
+          String(o.id),
+          String(l.id),
+          l.product_id ?? null,
+          l.sku_id ?? null,
+          l.seller_sku ?? null,
+          l.product_name ?? null,
+          l.sku_name ?? null,
+          l.currency ?? p.currency ?? null,
+          toMinor(l.sale_price),
+          toMinor(l.original_price),
+          toMinor(l.seller_discount),
+          toMinor(l.platform_discount),
+          l.display_status ?? null,
+          l.package_status ?? null,
+          l.is_gift ? 1 : 0,
+        ),
+      );
+    }
+  }
+  // D1 batch 是一个事务；分块避免单批过大
+  for (let i = 0; i < stmts.length; i += 80) await env.DB.batch(stmts.slice(i, i + 80));
+  return orders.length;
+}
+
+export async function syncOrders(env: Env, shopId: number) {
+  const watermark = await takeLease(env, shopId, 'orders');
+  if (watermark === null) return; // 别的任务在跑
+  const from = Math.max(0, (watermark || now() - BACKFILL_DAYS * 86400) - 300); // 回看 5 分钟防漏
+  const to = now();
+  const runId = await startRun(env, shopId, 'orders', from, to);
+  let pages = 0;
+  let rows = 0;
+  let maxUpdate = watermark;
+  try {
+    const ctx = await loadShopCtx(env, shopId);
+    let pageToken: string | undefined;
+    let complete = false;
+    while (pages < MAX_PAGES_PER_RUN) {
+      const data = await ttsCall<{ orders?: any[]; next_page_token?: string }>(env, ctx, '/order/202309/orders/search', {
+        method: 'POST',
+        query: { page_size: ORDER_PAGE_SIZE, sort_field: 'update_time', sort_order: 'ASC', page_token: pageToken },
+        body: { update_time_ge: from, update_time_lt: to },
+        keepRaw: true,
+      });
+      pages++;
+      const list = data.orders ?? [];
+      rows += await upsertOrders(env, shopId, list);
+      for (const o of list) if (o.update_time > maxUpdate) maxUpdate = o.update_time;
+      pageToken = data.next_page_token || undefined;
+      if (!pageToken) {
+        complete = true;
+        break;
+      }
+    }
+    // 全部翻完才推进到窗口末尾；没翻完就停在已处理的最大 update_time
+    await releaseLease(env, shopId, 'orders', complete ? to : maxUpdate);
+    await finishRun(env, runId, pages, rows);
+  } catch (e) {
+    await releaseLease(env, shopId, 'orders', null);
+    await finishRun(env, runId, pages, rows, String(e));
+    await alert(env, `sync-orders-${shopId}`, `【MerryGift 中台】订单同步失败（店铺 ${shopId}）：${String(e)}`);
+  }
+}
+
+export async function fetchOrdersByIds(env: Env, shopId: number, ids: string[]) {
+  const ctx = await loadShopCtx(env, shopId);
+  for (let i = 0; i < ids.length; i += 50) {
+    const data = await ttsCall<{ orders?: any[] }>(env, ctx, '/order/202507/orders', { query: { ids: ids.slice(i, i + 50).join(',') }, keepRaw: true });
+    await upsertOrders(env, shopId, data.orders ?? []);
+  }
+}
+
+// ---------- 联盟订单（按 SKU） ----------
+function bp(rate: unknown): number | null {
+  if (rate === null || rate === undefined || rate === '') return null;
+  const n = Number(rate);
+  return Number.isFinite(n) ? Math.round(n) : null;
+}
+
+export async function syncAffiliateOrders(env: Env, shopId: number, lookbackDays: number) {
+  const resource = `affiliate_orders_${lookbackDays}d`;
+  const lease = await takeLease(env, shopId, resource, 1800);
+  if (lease === null) return;
+  const to = now();
+  const from = to - lookbackDays * 86400;
+  const runId = await startRun(env, shopId, 'affiliate_orders', from, to);
+  let pages = 0;
+  let rows = 0;
+  try {
+    const ctx = await loadShopCtx(env, shopId);
+    let pageToken: string | undefined;
+    do {
+      const data = await ttsCall<{ orders?: any[]; next_page_token?: string }>(env, ctx, '/affiliate_seller/202410/orders/search', {
+        method: 'POST',
+        query: { page_size: 100, page_token: pageToken },
+        body: { create_time_ge: from, create_time_lt: to },
+        keepRaw: true,
+      });
+      pages++;
+      const t = now();
+      const stmts: D1PreparedStatement[] = [];
+      for (const o of data.orders ?? []) {
+        for (const s of o.skus ?? []) {
+          stmts.push(
+            env.DB.prepare(
+              `INSERT INTO affiliate_orders (shop_id, order_id, sku_id, product_id, creator_username, content_type, content_id, open_collaboration_id,
+                  target_collaboration_id, campaign_id, commission_model, commission_rate_bp, quantity, currency, price_minor,
+                  est_commission_base_minor, est_paid_commission_minor, act_commission_base_minor, act_paid_commission_minor,
+                  settlement_status, fully_return, create_time, delivery_time, day, synced_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(shop_id, order_id, sku_id) DO UPDATE SET settlement_status = excluded.settlement_status, fully_return = excluded.fully_return,
+                  act_commission_base_minor = excluded.act_commission_base_minor, act_paid_commission_minor = excluded.act_paid_commission_minor,
+                  est_commission_base_minor = excluded.est_commission_base_minor, est_paid_commission_minor = excluded.est_paid_commission_minor,
+                  delivery_time = excluded.delivery_time, synced_at = excluded.synced_at`,
+            ).bind(
+              shopId,
+              String(o.id),
+              String(s.sku_id),
+              s.product_id ?? null,
+              s.creator_username ?? null,
+              s.content_type ?? null,
+              s.content_id ?? null,
+              s.open_collaboration_id ?? null,
+              s.target_collaboration_id ?? null,
+              s.campaign_id ?? null,
+              s.commission_model ?? null,
+              bp(s.commission_rate),
+              s.quantity ?? null,
+              s.price?.currency ?? null,
+              toMinor(s.price?.amount),
+              toMinor(s.estimated_commission_base?.amount),
+              toMinor(s.estimated_paid_commission?.amount),
+              toMinor(s.actual_commission_base?.amount),
+              toMinor(s.actual_paid_commission?.amount),
+              s.settlement_status ?? null,
+              s.fully_return ?? null,
+              o.create_time ?? null,
+              o.delivery_time ?? null,
+              jakartaDay(o.create_time),
+              t,
+            ),
+          );
+          // 订单表补上带货达人和内容 ID（归因用）
+          stmts.push(
+            env.DB.prepare(
+              `UPDATE orders SET creator_username = COALESCE(creator_username, ?), content_id = COALESCE(content_id, ?) WHERE shop_id = ? AND order_id = ?`,
+            ).bind(s.creator_username ?? null, s.content_id ?? null, shopId, String(o.id)),
+          );
+        }
+      }
+      for (let i = 0; i < stmts.length; i += 80) await env.DB.batch(stmts.slice(i, i + 80));
+      rows += stmts.length / 2;
+      pageToken = data.next_page_token || undefined;
+    } while (pageToken && pages < 200);
+    await releaseLease(env, shopId, resource, to);
+    await finishRun(env, runId, pages, rows);
+  } catch (e) {
+    await releaseLease(env, shopId, resource, null);
+    await finishRun(env, runId, pages, rows, String(e));
+    if (!(e instanceof TtsError && e.isRateLimited)) {
+      await alert(env, `sync-aff-${shopId}`, `【MerryGift 中台】联盟订单同步失败（店铺 ${shopId}）：${String(e)}`);
+    }
+  }
+}
+
+export async function syncAllOrders(env: Env) {
+  for (const s of await activeShops(env)) await syncOrders(env, s.id);
+}
+
+export async function syncAllAffiliate(env: Env, lookbackDays: number) {
+  for (const s of await activeShops(env)) await syncAffiliateOrders(env, s.id, lookbackDays);
+}

@@ -87,6 +87,24 @@ http
           next_page_token: '',
         },
       });
+    if (url.pathname === '/affiliate_seller/202608/marketplace_creators/search') {
+      const b = JSON.parse(body || '{}');
+      const all = [
+        { username: 'Alpha.One', nickname: 'Alpha', creator_open_id: 'OPEN_alpha', follower_count: 52000, gmv: { currency: 'USD', amount: '1530.20' }, video_gmv: { currency: 'USD', amount: '1200' }, live_gmv: { currency: 'USD', amount: '330.2' }, creator_profile: { creator_level: 3, pps_score: '4.1' } },
+        { username: 'gamma_3', nickname: 'Gamma', creator_open_id: 'OPEN_gamma', follower_count: 8000, gmv: { currency: 'USD', amount: '90' }, creator_profile: { creator_level: 1 } },
+      ];
+      const list = b.keyword ? all.filter((x) => x.username.toLowerCase().includes(String(b.keyword).toLowerCase())) : all;
+      calls.market = (calls.market ?? 0) + 1;
+      return send({ code: 0, message: 'success', data: { creators: list, search_key: 'SK1', next_page_token: '' } });
+    }
+    if (url.pathname === '/affiliate_seller/202607/creator_outreach/quota')
+      return send({ code: 0, message: 'success', data: { data: { quota_sum: '50', quota_use: String(calls.invites ?? 0), unlimited: false } } });
+    if (url.pathname === '/affiliate_seller/202508/target_collaborations' && req.method === 'POST') {
+      const b = JSON.parse(body);
+      calls.invites = (calls.invites ?? 0) + 1;
+      calls.lastInvite = b;
+      return send({ code: 0, message: 'success', data: { target_collaboration: { id: '7365861555575916210' }, target_collaboration_conflicts: [] } });
+    }
     send({ code: 404, message: 'not mocked ' + url.pathname });
   })
   .listen(8788, () => console.log('mock tts on 8788'));

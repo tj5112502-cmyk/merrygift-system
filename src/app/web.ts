@@ -367,7 +367,7 @@ const AI_PROVIDERS = ['anthropic', 'google-ai-studio', 'deepseek', 'openai'];
 web.get('/admin/system', requireAdmin, async (c) => {
   const L = c.get('lang');
   const set = new Set(
-    (await c.env.DB.prepare(`SELECT key FROM settings WHERE key LIKE 'ai_key.%' OR key IN ('lark_webhook','ai_gateway_id')`).all<{ key: string }>()).results.map((r) => r.key),
+    (await c.env.DB.prepare(`SELECT key FROM settings WHERE key LIKE 'ai_key.%' OR key IN ('lark_webhook','ai_gateway_id','kol_contact')`).all<{ key: string }>()).results.map((r) => r.key),
   );
   const routes = (await c.env.DB.prepare('SELECT * FROM ai_routes ORDER BY task').all<any>()).results;
   const cost = (
@@ -380,6 +380,8 @@ web.get('/admin/system', requireAdmin, async (c) => {
   const flash = c.req.query('m') ? { msg: String(c.req.query('m')) } : undefined;
   return c.html(
     page(c.get('user'), L, '/admin', t(L, 'system'), `<h1>${t(L, 'system')}</h1>
+<div class="card"><h2>达人邀约联系方式</h2><form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="kol_contact">
+<label>定向邀约里给达人看的 WhatsApp 号码或邮箱 ${set.has('kol_contact') ? '<span class="pill ok">已设置</span>' : ''}<input name="value" size="30" placeholder="62812xxxx 或 bd@merrygift.id"></label><button>${t(L, 'save')}</button></form></div>
 <div class="card"><h2>Lark 告警</h2><form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="lark_webhook">
 <label>群机器人 Webhook 地址 ${set.has('lark_webhook') ? '<span class="pill ok">已设置</span>' : ''}<input name="value" type="password" size="50"></label><button>${t(L, 'save')}</button></form></div>
 <div class="card"><h2>AI 模型密钥</h2>${AI_PROVIDERS.map(
@@ -401,9 +403,9 @@ web.post('/admin/system/setting', requireAdmin, async (c) => {
   const f = await c.req.parseBody();
   const key = String(f.key);
   const value = String(f.value ?? '').trim();
-  const allowed = key === 'lark_webhook' || key === 'ai_gateway_id' || AI_PROVIDERS.some((p) => key === `ai_key.${p}`);
+  const allowed = key === 'lark_webhook' || key === 'ai_gateway_id' || key === 'kol_contact' || AI_PROVIDERS.some((p) => key === `ai_key.${p}`);
   if (!allowed || !value) return c.redirect('/admin/system');
-  await setSetting(c.env, key, value, key !== 'ai_gateway_id');
+  await setSetting(c.env, key, value, key !== 'ai_gateway_id' && key !== 'kol_contact');
   await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'setting.update', target: key, ip: ip(c) });
   return c.redirect('/admin/system?m=' + encodeURIComponent('已保存'));
 });

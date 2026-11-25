@@ -18,6 +18,7 @@ import {
   upsertCreator,
   type Collab,
 } from '../kol/service';
+import { enrichCreator, getQuota, inviteEndTime, searchMarketplace, sendTargetInvite } from '../kol/tiktok';
 import { roleNames, type Lang } from './i18n';
 import { k, stageName, stepLabel } from './kol_i18n';
 import { esc, money, page, ts } from './layout';
@@ -199,7 +200,9 @@ kol.get('/creators', async (c) => {
 ${rows
   .map(
     (r) => `<tr><td><b>@${esc(r.handle)}</b>${r.nickname ? `<div class="muted">${esc(r.nickname)}</div>` : ''}${r.notes ? `<div class="muted">${esc(r.notes)}</div>` : ''}</td>
-<td>${esc(srcName(r.source))}</td><td>${r.follower_count?.toLocaleString('en-US') ?? '—'}</td><td>${money(r.gmv_minor, r.gmv_currency)}</td>
+<td>${esc(srcName(r.source))}</td><td>${r.follower_count?.toLocaleString('en-US') ?? '—'}${r.creator_level ? `<div class="muted">Lv${r.creator_level}</div>` : ''}${
+      shops.length ? `<form method="post" action="/kol/creators/${r.id}/enrich"><button class="ghost" style="padding:2px 8px;font-size:12px" title="${esc(r.profile_synced_at ? ts(r.profile_synced_at) : '')}">${k(L, 'enrich')}</button></form>` : ''
+    }</td><td>${money(r.gmv_minor, r.gmv_currency)}</td>
 <td>${esc(names.get(r.owner_user_id) ?? '—')}</td><td>${r.collabs}</td>
 <td>${shops.length ? `<form method="post" action="/kol/collabs" class="inline"><input type="hidden" name="creator_id" value="${r.id}"><select name="shop_id">${shopOpts}</select>
 <select name="kind"><option value="video">${k(L, 'kind_video')}</option><option value="live">${k(L, 'kind_live')}</option></select><button class="ghost">${k(L, 'new_collab')}</button></form>` : '—'}</td></tr>`,
@@ -207,6 +210,7 @@ ${rows
   .join('')}</table>`
     : `<p class="muted">${esc(k(L, 'none'))}</p>`;
   const body = `${subnav(L, 'creators', await myPending(c.env, u))}
+<div class="card"><a href="/kol/market"><b>${k(L, 'market_search')} →</b></a> <span class="muted">${k(L, 'market_hint')}</span></div>
 <div class="card"><h2>${k(L, 'add_creator')}</h2><form method="post" action="/kol/creators" class="inline">
 <label>${k(L, 'handle')}<textarea name="handles" required placeholder="@username" style="min-height:70px;width:280px"></textarea><span class="muted">${k(L, 'handle_hint')}</span></label>
 <label>${k(L, 'source')}<select name="source">${['bd', 'inbound', 'existing', 'marketplace'].map((s) => `<option value="${s}">${esc(srcName(s))}</option>`).join('')}</select></label>
@@ -222,13 +226,23 @@ kol.post('/creators', async (c) => {
   const handles = String(f.handles ?? '').split(/[\n,，\s]+/).map((h) => h.trim()).filter(Boolean);
   let created = 0;
   let existed = 0;
+  const fresh: number[] = [];
   try {
     for (const h of handles.slice(0, 200)) {
       const r = await upsertCreator(c.env, u, { handle: h, source: String(f.source ?? 'bd'), notes: String(f.notes ?? '') });
-      r.created ? created++ : existed++;
+      r.created ? (created++, fresh.push(r.id)) : existed++;
     }
   } catch (e) {
     return back(c, '/kol/creators', (e as Error).message, true);
+  }
+  // 新加的达人在后台从达人广场补全档案（最多 20 个，失败不影响添加）
+  const shop = (await visibleShops(c.env, u))[0];
+  if (shop && fresh.length) {
+    c.executionCtx.waitUntil(
+      (async () => {
+        for (const id of fresh.slice(0, 20)) await enrichCreator(c.env, shop.id, id).catch(() => false);
+      })(),
+    );
   }
   return back(c, '/kol/creators', `${k(L, 'created_n')} ${created} · ${k(L, 'existed_n')} ${existed}`);
 });
@@ -407,13 +421,27 @@ ${payments
   .join('')}</table></div>`
     : '';
 
-  const inviteCard =
-    col.stage === 'contracted' && op
-      ? `<div class="card"><h2>${k(L, 'record_invite')}</h2><p class="muted">${k(L, 'invite_note')}</p><form method="post" action="/kol/c/${col.id}/invite-record" class="inline">
-<label>${k(L, 'target_collab')}<input name="target_collab_id" required pattern="[0-9]{6,30}"></label><button>${k(L, 'record_invite')}</button></form></div>`
-      : col.target_collab_id
-        ? `<div class="card"><b>${k(L, 'target_collab')}</b>：${esc(col.target_collab_id)} · ${ts(col.invited_at)}</div>`
-        : '';
+  let inviteCard = '';
+  if (col.stage === 'contracted' && op) {
+    let quotaText: string = k(L, 'quota_unknown');
+    try {
+      const q = await getQuota(c.env, col.shop_id);
+      quotaText = q.unlimited ? '∞' : `${q.left} / ${q.sum}`;
+    } catch {
+      /* 配额查不到不影响页面 */
+    }
+    const endDay = new Date((inviteEndTime(col.delivery_date) + 7 * 3600) * 1000).toISOString().slice(0, 10);
+    inviteCard = `<div class="card" style="border-color:var(--accent)"><h2>${k(L, 'invite_send')}</h2><p class="muted">${k(L, 'invite_preview')}</p>
+<table><tr><th>${k(L, 'handle')}</th><td>@${esc(cr.handle)} ${cr.open_id ? '' : `<span class="bad">· ${k(L, 'enrich')}</span>`}</td></tr>
+<tr><th>${k(L, 'products')}</th><td>${products.map((p) => `${esc(p.product_id)} · ${p.commission_bp / 100}%`).join('<br>') || '<span class="bad">—</span>'}</td></tr>
+<tr><th>${k(L, 'invite_end')}</th><td>${endDay}</td></tr><tr><th>${k(L, 'quota_left')}</th><td>${esc(quotaText)}</td></tr></table>
+<form method="post" action="/kol/c/${col.id}/invite" style="margin-top:10px"><label>${k(L, 'invite_message')}<textarea name="message" style="min-height:60px" maxlength="500"></textarea></label>
+<label><input type="checkbox" name="confirm" value="1" required> ${k(L, 'confirm_invite')}</label> <button>${k(L, 'invite_send')}</button></form>
+<details style="margin-top:12px"><summary class="muted">${k(L, 'manual_record')}</summary><form method="post" action="/kol/c/${col.id}/invite-record" class="inline" style="margin-top:8px">
+<label>${k(L, 'target_collab')}<input name="target_collab_id" required pattern="[0-9]{6,30}"></label><button class="ghost">${k(L, 'record_invite')}</button></form></details></div>`;
+  } else if (col.target_collab_id) {
+    inviteCard = `<div class="card"><b>${k(L, 'target_collab')}</b>：${esc(col.target_collab_id)} · ${ts(col.invited_at)}</div>`;
+  }
 
   const approvalHistory = approvals.length
     ? `<div class="card"><h2>${k(L, 'approvers')}</h2><table><tr><th>${k(L, 'step')}</th><th>${k(L, 'role')}</th><th>${k(L, 'status')}</th><th>${k(L, 'comment')}</th><th></th></tr>
@@ -453,6 +481,114 @@ async function loadForOp(c: any) {
   if (!canView(u, col) || !canOperate(u, col.bd_user_id)) throw new KolError('没有权限操作这个合作');
   return { u, col };
 }
+
+// ---------- 达人广场 ----------
+const GMV_RANGES = ['GMV_RANGE_0_100', 'GMV_RANGE_100_1000', 'GMV_RANGE_1000_10000', 'GMV_RANGE_10000_AND_ABOVE'];
+kol.get('/market', async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  const shops = await visibleShops(c.env, u);
+  const shopId = Number(c.req.query('shop') ?? shops[0]?.id ?? 0);
+  const q = {
+    keyword: (c.req.query('keyword') ?? '').trim(),
+    fmin: c.req.query('fmin') ?? '',
+    fmax: c.req.query('fmax') ?? '',
+    gmv: c.req.query('gmv') ?? '',
+    page: c.req.query('page') ?? '',
+    sk: c.req.query('sk') ?? '',
+  };
+  const searched = c.req.query('go') === '1';
+  let results = '';
+  if (searched && shops.some((s) => s.id === shopId)) {
+    try {
+      const r = await searchMarketplace(
+        c.env,
+        shopId,
+        { keyword: q.keyword || undefined, follower_ge: Number(q.fmin) || undefined, follower_le: Number(q.fmax) || undefined, gmv_ranges: GMV_RANGES.includes(q.gmv) ? [q.gmv] : undefined },
+        q.page || undefined,
+        q.sk || undefined,
+      );
+      const handles = r.creators.map((x) => x.username.toLowerCase());
+      const have = new Set(
+        handles.length
+          ? (await c.env.DB.prepare(`SELECT handle FROM creators WHERE handle IN (${handles.map(() => '?').join(',')})`).bind(...handles).all<{ handle: string }>()).results.map((x) => x.handle)
+          : [],
+      );
+      const nextQs = new URLSearchParams({ shop: String(shopId), keyword: q.keyword, fmin: q.fmin, fmax: q.fmax, gmv: q.gmv, go: '1', page: r.next ?? '', sk: r.searchKey ?? '' });
+      results = r.creators.length
+        ? `<form method="post" action="/kol/market/add"><input type="hidden" name="shop_id" value="${shopId}"><table>
+<tr><th></th><th>${k(L, 'handle')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>短视频 / 直播 GMV</th><th>${k(L, 'level')}</th><th>MCN</th></tr>
+${r.creators
+  .map((x) => {
+    const h = x.username.toLowerCase();
+    return `<tr><td>${have.has(h) ? `<span class="pill">${k(L, 'in_library')}</span>` : `<input type="checkbox" name="pick" value="${esc(x.username)}">`}</td>
+<td><b>@${esc(x.username)}</b><div class="muted">${esc(x.nickname ?? '')}</div></td><td>${x.follower_count?.toLocaleString('en-US') ?? '—'}</td>
+<td>${x.gmv ? `${esc(x.gmv.currency)} ${Number(x.gmv.amount).toLocaleString('en-US')}` : '—'}</td>
+<td>${x.video_gmv ? Number(x.video_gmv.amount).toLocaleString('en-US') : '—'} / ${x.live_gmv ? Number(x.live_gmv.amount).toLocaleString('en-US') : '—'}</td>
+<td>${x.creator_profile?.creator_level ?? '—'}</td><td>${esc(x.creator_profile?.creator_bind_mcn_name ?? '')}</td></tr>`;
+  })
+  .join('')}</table><p><button>${k(L, 'add_selected')}</button>${r.next ? ` <a href="/kol/market?${nextQs}">${k(L, 'next_page')} →</a>` : ''}</p></form>`
+        : `<p class="muted">${k(L, 'none')}</p>`;
+    } catch (e) {
+      results = `<div class="flash err">${esc((e as Error).message)}</div>`;
+    }
+  }
+  const body = `${subnav(L, 'creators', await myPending(c.env, u))}<div class="card"><h2>${k(L, 'market_search')}</h2>
+<form method="get" class="inline"><input type="hidden" name="go" value="1">
+<label>店铺<select name="shop">${shops.map((s) => `<option value="${s.id}" ${s.id === shopId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+<label>${k(L, 'keyword')}<input name="keyword" value="${esc(q.keyword)}"></label>
+<label>${k(L, 'followers_min')}<input name="fmin" type="number" min="0" value="${esc(q.fmin)}" style="width:110px"></label>
+<label>${k(L, 'followers_max')}<input name="fmax" type="number" min="0" value="${esc(q.fmax)}" style="width:110px"></label>
+<label>${k(L, 'gmv_range')}<select name="gmv"><option value="">—</option>${GMV_RANGES.map((g) => `<option value="${g}" ${g === q.gmv ? 'selected' : ''}>${g.replace('GMV_RANGE_', '').replace('_AND_ABOVE', '+').replace('_', '–')} USD</option>`).join('')}</select></label>
+<button>${k(L, 'search')}</button></form>${results ? `<div style="margin-top:14px">${results}</div>` : ''}</div>`;
+  return c.html(page(u, L, '/kol', k(L, 'market_search'), body, flashOf(c)));
+});
+
+kol.post('/market/add', async (c) => {
+  const u = c.get('user')!;
+  const f = await c.req.parseBody({ all: true });
+  const picks = ([] as unknown[]).concat(f.pick ?? []).slice(0, 20);
+  const shopId = Number(f.shop_id);
+  if (!inShopScope(u.shop_scope, shopId)) return back(c, '/kol/market', '没有这个店铺的权限', true);
+  let n = 0;
+  for (const p of picks) {
+    try {
+      const r = await upsertCreator(c.env, u, { handle: String(p), source: 'marketplace' });
+      // 档案数据由服务端重新从达人广场取，不用页面传来的数据
+      await enrichCreator(c.env, shopId, r.id).catch(() => false);
+      if (r.created) n++;
+    } catch {
+      /* 单条失败跳过 */
+    }
+  }
+  return back(c, '/kol/creators', `已加入 ${n} 个达人`);
+});
+
+kol.post('/creators/:id/enrich', async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  const shop = (await visibleShops(c.env, u))[0];
+  if (!shop) return back(c, '/kol/creators', '没有可用店铺', true);
+  try {
+    const ok = await enrichCreator(c.env, shop.id, Number(c.req.param('id')));
+    return back(c, '/kol/creators', k(L, ok ? 'enriched' : 'not_in_market'), !ok);
+  } catch (e) {
+    return back(c, '/kol/creators', (e as Error).message, true);
+  }
+});
+
+kol.post('/c/:id/invite', async (c) => {
+  const path = `/kol/c/${c.req.param('id')}`;
+  try {
+    const { u, col } = await loadForOp(c);
+    const f = await c.req.parseBody();
+    if (f.confirm !== '1') throw new KolError('请勾选确认');
+    const r = await sendTargetInvite(c.env, u, col.id, String(f.message ?? '').trim().slice(0, 500));
+    return back(c, path, `已发出定向邀约 ${r.id}${r.conflicts ? `，${r.conflicts} 个商品有冲突` : ''}`);
+  } catch (e) {
+    return back(c, path, (e as Error).message, true);
+  }
+});
 
 kol.post('/c/:id/fields', async (c) => {
   const path = `/kol/c/${c.req.param('id')}`;

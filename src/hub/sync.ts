@@ -350,7 +350,7 @@ export const FAILED_DELIVERY_CODES = new Set([
  * 每小时对「已揽收、还没签收、也没取消」的订单查一次轨迹（同一单至少隔 6 小时），
  * 读到失败节点就记 delivery_failed_at。看板里：派送失败且没签收 = 拒收。
  */
-export async function syncTracking(env: Env, shopId: number, budgetMs = 240_000) {
+export async function syncTracking(env: Env, shopId: number, budgetMs = 180_000) {
   const deadline = Date.now() + budgetMs;
   const runId = await startRun(env, shopId, 'tracking', now(), now());
   let checked = 0;

@@ -122,6 +122,22 @@ http
       calls.lastInvite = b;
       return send({ code: 0, message: 'success', data: { target_collaboration: { id: '7365861555575916210' }, target_collaboration_conflicts: [] } });
     }
+    if (url.pathname === '/affiliate_seller/202508/sample_applications/search') {
+      const b = JSON.parse(body || '{}');
+      const apps = [
+        { id: 'SA1', status: calls.sa1 ?? 'PENDING', is_approvable: true, commission_rate: '0.15', approve_expiration_time: now() + 86400, creator: { creator_open_id: 'OPEN_x', username: 'sample.girl', follower_count: 12000, gmv: { amount: '300', currency: 'USD' }, fulfillment_percentage: '72.5' }, product: { id: 'P1', title: 'Neon Sweetheart 30 mL', sku_name: '30 mL' } },
+        { id: 'SA2', status: 'PENDING', is_approvable: false, disapprovable_reasons: ['Product out of stock'], creator: { username: 'nope_creator', follower_count: 500 }, product: { id: 'P2', title: 'Abyss Bonfire' } },
+        { id: 'SA3', status: 'CONTENT_PENDING', creator: { username: 'slowpoke', follower_count: 9000 }, product: { id: 'P1', title: 'Neon Sweetheart 30 mL' }, tracking_number: 'JX1' },
+      ];
+      const list = b.status ? apps.filter((a) => a.status === b.status) : apps;
+      return send({ code: 0, message: 'success', data: { sample_applications: list, next_page_token: '' } });
+    }
+    if (url.pathname.startsWith('/affiliate_seller/202507/sample_applications/') && url.pathname.endsWith('/review')) {
+      const b = JSON.parse(body);
+      calls.reviews = [...(calls.reviews ?? []), { path: url.pathname, ...b }];
+      if (url.pathname.includes('SA1')) calls.sa1 = b.review_result === 'APPROVE' ? 'AWAITING_SHIPMENT' : 'REJECT_CANCELLED';
+      return send({ code: 0, message: 'success', data: {} });
+    }
     send({ code: 404, message: 'not mocked ' + url.pathname });
   })
   .listen(8788, () => console.log('mock tts on 8788'));

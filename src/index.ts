@@ -10,6 +10,7 @@ import { handleCallback } from './hub/oauth';
 import { refreshExpiringTokens, syncAllAffiliate, syncAllOrders, syncAllTracking } from './hub/sync';
 import { receiveWebhook, retryPendingEvents } from './hub/webhooks';
 import { kolDailyReminders } from './kol/reminders';
+import { syncAllSamples } from './kol/samples';
 import { dailyBackup, retention } from './ops/backup';
 import { esc } from './app/layout';
 
@@ -57,6 +58,7 @@ export default {
         ctx.waitUntil(
           (async () => {
             await syncAllAffiliate(env, 3);
+            await syncAllSamples(env, false);
             await syncAllTracking(env);
           })(),
         );
@@ -65,6 +67,7 @@ export default {
         ctx.waitUntil(
           (async () => {
             await syncAllAffiliate(env, 45);
+            await syncAllSamples(env, true);
             await dailyBackup(env);
             await retention(env);
           })(),

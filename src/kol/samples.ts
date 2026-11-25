@@ -86,7 +86,7 @@ export async function syncAllSamples(env: Env, full: boolean) {
   const shops = (await env.DB.prepare(`SELECT id FROM shops WHERE status = 'active'`).all<{ id: number }>()).results;
   for (const s of shops) {
     try {
-      await syncSamples(env, s.id, full ? null : ACTIVE_STATUSES, full ? 40 : 20);
+      await syncSamples(env, s.id, full ? null : ACTIVE_STATUSES, full ? 40 : 20, 60_000);
     } catch (e) {
       console.error('sample sync', s.id, e);
     }

@@ -11,6 +11,7 @@ import { refreshExpiringTokens, syncAllAffiliate, syncAllOrders, syncAllTracking
 import { receiveWebhook, retryPendingEvents } from './hub/webhooks';
 import { kolDailyReminders } from './kol/reminders';
 import { syncAllSamples } from './kol/samples';
+import { refreshUnread } from './kol/messages';
 import { dailyBackup, retention } from './ops/backup';
 import { esc } from './app/layout';
 
@@ -51,6 +52,7 @@ export default {
             await refreshExpiringTokens(env);
             await syncAllOrders(env);
             await retryPendingEvents(env);
+            await refreshUnread(env);
           })(),
         );
         break;

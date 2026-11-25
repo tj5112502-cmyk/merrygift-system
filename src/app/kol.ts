@@ -21,6 +21,7 @@ import {
   upsertCreator,
   type Collab,
 } from '../kol/service';
+import { fetchMessages, listConversations, markRead, openConversation, sendMessage, type MsgType } from '../kol/messages';
 import { recordManualSample, REJECT_REASONS, reviewSample, setManualStatus, syncSamples, ACTIVE_STATUSES, type RejectReason } from '../kol/samples';
 import { latestReview, runContractReview, type ReviewResult } from '../kol/review';
 import { enrichCreator, getMarketCreator, getQuota, inviteEndTime, searchMarketplace, sendTargetInvite } from '../kol/tiktok';
@@ -102,14 +103,17 @@ async function userNames(env: Env) {
   return new Map(r.results.map((x) => [x.id, x.display_name]));
 }
 
+let unreadCache = 0;
 const subnav = (L: Lang, on: string, pendingCount: number) =>
   `<div class="card" style="padding:10px 14px;display:flex;gap:14px;flex-wrap:wrap">
 <a href="/kol" ${on === 'collabs' ? 'style="font-weight:600"' : ''}>${k(L, 'collabs')}</a>
 <a href="/kol/creators" ${on === 'creators' ? 'style="font-weight:600"' : ''}>${k(L, 'creators')}</a>
 <a href="/kol/samples" ${on === 'samples' ? 'style="font-weight:600"' : ''}>${k(L, 'samples')}</a>
+<a href="/kol/inbox" ${on === 'inbox' ? 'style="font-weight:600"' : ''}>${k(L, 'inbox')}${unreadCache ? ` <span class="pill" style="background:#fde8e8">${unreadCache}</span>` : ''}</a>
 <a href="/kol/approvals" ${on === 'approvals' ? 'style="font-weight:600"' : ''}>${k(L, 'my_approvals')}${pendingCount ? ` <span class="pill" style="background:#fde8e8">${pendingCount}</span>` : ''}</a></div>`;
 
 async function myPending(env: Env, u: SessionUser) {
+  unreadCache = (await env.DB.prepare('SELECT COUNT(*) AS n FROM kol_conversations WHERE unread_count > 0').first<{ n: number }>())?.n ?? 0;
   const roles = u.role === 'admin' ? ['supervisor', 'brand_manager'] : [u.role];
   const r = await env.DB.prepare(
     `SELECT COUNT(*) AS n FROM kol_approvals a JOIN kol_collabs c ON c.id = a.collab_id WHERE a.status = 'pending' AND a.role IN (${roles.map(() => '?').join(',')})`,
@@ -556,7 +560,7 @@ ${approvals
       ? `<details class="card"><summary>${k(L, 'cancel')}</summary><form method="post" action="/kol/c/${col.id}/cancel" class="inline" style="margin-top:8px"><input name="reason" required placeholder="${esc(k(L, 'reason'))}"><button class="ghost">${k(L, 'cancel')}</button></form></details>`
       : '';
 
-  const head = `<div class="card"><h1><a href="https://www.tiktok.com/@${encodeURIComponent(cr.handle)}" target="_blank" rel="noopener" style="color:inherit">@${esc(cr.handle)} ↗</a>${cr.open_id ? ` <a href="/kol/market/creator/${encodeURIComponent(cr.open_id)}?shop=${col.shop_id}" style="font-size:14px;font-weight:400">${k(L, 'creator_detail')}</a>` : ''} <span class="pill">${esc(stageName(L, col.stage))}</span></h1>
+  const head = `<div class="card"><h1><a href="https://www.tiktok.com/@${encodeURIComponent(cr.handle)}" target="_blank" rel="noopener" style="color:inherit">@${esc(cr.handle)} ↗</a>${cr.open_id ? ` <a href="/kol/market/creator/${encodeURIComponent(cr.open_id)}?shop=${col.shop_id}" style="font-size:14px;font-weight:400">${k(L, 'creator_detail')}</a> <form method="post" action="/kol/inbox/open" style="display:inline"><input type="hidden" name="shop_id" value="${col.shop_id}"><input type="hidden" name="open_id" value="${esc(cr.open_id)}"><button class="ghost" style="padding:2px 10px;font-size:13px">${k(L, 'message_creator')}</button></form>` : ''} <span class="pill">${esc(stageName(L, col.stage))}</span></h1>
 <div class="grid"><div><div class="muted">店铺</div>${esc(shop?.name ?? '')}</div><div><div class="muted">${k(L, 'kind')}</div>${k(L, col.kind === 'live' ? 'kind_live' : 'kind_video')}</div>
 <div><div class="muted">${k(L, 'owner')}</div>${esc(names.get(col.bd_user_id ?? 0) ?? '—')}</div><div><div class="muted">${k(L, 'followers')}</div>${cr.follower_count?.toLocaleString('en-US') ?? '—'}</div>
 <div><div class="muted">${k(L, 'gmv30')}</div>${money(cr.gmv_minor, cr.gmv_currency)}</div><div><div class="muted">${k(L, 'quote')}</div>${money(col.quote_minor, col.currency)}</div></div>
@@ -694,6 +698,10 @@ ${x.bio_description ? `<div class="muted" style="white-space:pre-wrap">${esc(x.b
 <div style="margin-top:6px"><a href="https://www.tiktok.com/@${encodeURIComponent(x.username)}" target="_blank" rel="noopener"><b>${k(L, 'open_tiktok')} ↗</b></a>
 ${x.creator_profile?.creator_bind_mcn_name ? ` · MCN ${esc(x.creator_profile.creator_bind_mcn_name)}` : ''}${x.creator_profile?.has_collaborated ? ' · <span class="pill">合作过 / Pernah kerja sama</span>' : ''}</div></div>
 <div>${
+    u.role !== 'brand_manager'
+      ? `<form method="post" action="/kol/inbox/open" style="margin-bottom:6px"><input type="hidden" name="shop_id" value="${shopId}"><input type="hidden" name="open_id" value="${esc(c.req.param('openId'))}"><button class="ghost">${k(L, 'message_creator')}</button></form>`
+      : ''
+  }${
     inLib
       ? `<span class="pill">${k(L, 'in_library')}</span>`
       : `<form method="post" action="/kol/market/add"><input type="hidden" name="shop_id" value="${shopId}"><input type="hidden" name="pick" value="${esc(x.username)}"><button>${k(L, 'add_selected')}</button></form>`
@@ -890,6 +898,173 @@ kol.post('/samples/sync', async (c) => {
     })(),
   );
   return back(c, '/kol/samples', '已开始同步，稍后刷新');
+});
+
+// ---------- 私信（KOL-10） ----------
+function renderMsg(type: string, raw: string | null) {
+  let c: any = {};
+  try {
+    c = raw ? JSON.parse(raw) : {};
+  } catch {
+    c = { content: raw };
+  }
+  switch (type) {
+    case 'TEXT':
+    case 'NOTIFICATION':
+    case 'SYSTEM':
+      return `<div style="white-space:pre-wrap">${esc(c.content ?? '')}</div>`;
+    case 'IMAGE':
+    case 'EMOTICONS':
+      return c.url ? `<img src="${esc(c.url)}" alt="" style="max-width:220px;max-height:220px;border-radius:6px" referrerpolicy="no-referrer">` : '[图片]';
+    case 'PRODUCT_CARD':
+      return `🛍 商品 / Produk ${esc(c.product_id ?? '')}`;
+    case 'TARGET_COLLABORATION_CARD':
+      return `🤝 定向邀约 / Undangan ${esc(c.invitation_group_id ?? c.target_collaboration_id ?? '')}`;
+    case 'FREE_SAMPLE_CARD':
+      return `📦 样品申请 / Sampel ${esc(c.apply_id ?? '')}`;
+    case 'CRM_TEXT_WITH_IMAGE_CARD':
+    case 'CRM_TEXT_WITH_PRODUCTS_CARD':
+      return `<b>${esc(c.title ?? '')}</b><div style="white-space:pre-wrap">${esc(c.content ?? '')}</div>${c.url ? `<img src="${esc(c.url)}" style="max-width:200px" referrerpolicy="no-referrer">` : ''}`;
+    default:
+      return `<span class="muted">[${esc(type)}]</span>`;
+  }
+}
+
+async function canSeeConversation(env: Env, u: SessionUser, shopId: number, convId: string) {
+  if (!inShopScope(u.shop_scope, shopId)) return false;
+  if (seesAllCollabs(u)) return true;
+  const r = await env.DB.prepare(
+    `SELECT cr.owner_user_id FROM kol_conversations cv LEFT JOIN creators cr ON cr.id = cv.creator_id WHERE cv.shop_id = ? AND cv.id = ?`,
+  )
+    .bind(shopId, convId)
+    .first<{ owner_user_id: number | null }>();
+  return !r || r.owner_user_id == null || r.owner_user_id === u.id;
+}
+
+kol.get('/inbox', async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  const shops = await visibleShops(c.env, u);
+  const shopId = Number(c.req.query('shop') ?? shops[0]?.id ?? 0);
+  const status = (['UNREAD', 'UNREPLIED', 'ALL'].includes(c.req.query('status') ?? '') ? c.req.query('status') : 'UNREPLIED') as 'UNREAD' | 'UNREPLIED' | 'ALL';
+  let listHtml = '';
+  if (shops.some((s) => s.id === shopId)) {
+    try {
+      const r = await listConversations(c.env, shopId, status, c.req.query('page') || undefined);
+      const handles = r.list.map((x) => normHandleSafe(x.username)).filter(Boolean) as string[];
+      const lib = new Map(
+        handles.length
+          ? (await c.env.DB.prepare(`SELECT handle, id, owner_user_id, open_id FROM creators WHERE handle IN (${handles.map(() => '?').join(',')})`).bind(...handles).all<any>()).results.map((x) => [x.handle, x])
+          : [],
+      );
+      const names = await userNames(c.env);
+      const rows = r.list.filter((x) => {
+        if (seesAllCollabs(u)) return true;
+        const cr = lib.get(normHandleSafe(x.username) ?? '');
+        return !cr || cr.owner_user_id == null || cr.owner_user_id === u.id;
+      });
+      const nextQs = new URLSearchParams({ shop: String(shopId), status, page: r.next ?? '' });
+      listHtml = rows.length
+        ? `<table>${rows
+            .map((x) => {
+              const h = normHandleSafe(x.username);
+              const cr = h ? lib.get(h) : null;
+              return `<tr><td style="width:44px">${x.avatar ? `<img src="${esc(x.avatar)}" alt="" style="width:36px;height:36px;border-radius:50%" referrerpolicy="no-referrer">` : ''}</td>
+<td><a href="/kol/inbox/${shopId}/${encodeURIComponent(x.id)}"><b>@${esc(x.username ?? '')}</b></a> <a href="https://www.tiktok.com/@${encodeURIComponent(x.username ?? '')}" target="_blank" rel="noopener">↗</a>
+${cr ? `<div class="muted">${k(L, 'in_library')}${cr.owner_user_id ? ` · ${esc(names.get(cr.owner_user_id) ?? '')}` : ''}</div>` : ''}</td>
+<td>${x.unread_count ? `<span class="pill" style="background:#fde8e8">${k(L, 'unread')} ${x.unread_count}</span>` : ''}</td></tr>`;
+            })
+            .join('')}</table>${r.next ? `<p><a href="/kol/inbox?${nextQs}">${k(L, 'more')} →</a></p>` : ''}`
+        : `<p class="muted">${k(L, 'none')}</p>`;
+    } catch (e) {
+      listHtml = `<div class="flash err">${esc((e as Error).message)}</div>`;
+    }
+  }
+  const tabs = (['UNREPLIED', 'UNREAD', 'ALL'] as const)
+    .map((st) => `<a class="pill" href="/kol/inbox?shop=${shopId}&status=${st}" style="${st === status ? 'background:#e8effc;color:var(--accent)' : ''}">${k(L, st === 'UNREAD' ? 'unread' : st === 'UNREPLIED' ? 'unreplied' : 'all_conv')}</a>`)
+    .join(' ');
+  const shopSel = shops.length > 1 ? shops.map((s) => `<a class="pill" href="/kol/inbox?shop=${s.id}&status=${status}" style="${s.id === shopId ? 'background:#e8effc;color:var(--accent)' : ''}">${esc(s.name)}</a>`).join(' ') + ' · ' : '';
+  return c.html(page(u, L, '/kol', k(L, 'inbox'), `${subnav(L, 'inbox', await myPending(c.env, u))}<div class="card"><div style="line-height:2;margin-bottom:8px">${shopSel}${tabs}</div>${listHtml}</div>`, flashOf(c)));
+});
+
+function normHandleSafe(h: unknown) {
+  return h ? String(h).trim().replace(/^@/, '').toLowerCase() : null;
+}
+
+kol.get('/inbox/:shop/:id', async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  const shopId = Number(c.req.param('shop'));
+  const convId = c.req.param('id');
+  if (!(await canSeeConversation(c.env, u, shopId, convId))) return c.text('forbidden', 403);
+  let next: string | undefined;
+  let err = '';
+  try {
+    // 会话还没在本地时先登记（从列表点进来一定有，直接打开链接时可能没有）
+    const r = await fetchMessages(c.env, shopId, convId, c.req.query('page') || undefined);
+    next = r.next;
+    if (!c.req.query('page')) await markRead(c.env, shopId, convId).catch(() => {});
+  } catch (e) {
+    err = (e as Error).message;
+  }
+  const conv = await c.env.DB.prepare('SELECT * FROM kol_conversations WHERE shop_id = ? AND id = ?').bind(shopId, convId).first<any>();
+  const msgs = (
+    await c.env.DB.prepare(`SELECT * FROM kol_messages WHERE shop_id = ? AND conversation_id = ? ORDER BY IFNULL(create_time, 0) DESC LIMIT 200`).bind(shopId, convId).all<any>()
+  ).results.reverse();
+  const names = await userNames(c.env);
+  const tpl = ((await c.env.DB.prepare(`SELECT value FROM settings WHERE key = 'kol_msg_templates'`).first<{ value: string }>())?.value ?? '')
+    .split('\n')
+    .map((l) => l.split('|'))
+    .filter((p) => p.length >= 2 && p[1].trim());
+  const bubbles = msgs
+    .map((m) => {
+      const mine = !m.from_creator;
+      return `<div style="display:flex;justify-content:${mine ? 'flex-end' : 'flex-start'};margin:6px 0"><div style="max-width:72%;padding:8px 12px;border-radius:12px;background:${mine ? '#e8effc' : '#f3f4f6'}">
+${renderMsg(m.type, m.content)}<div class="muted" style="font-size:11px;margin-top:2px">${mine ? esc(m.sent_by ? names.get(m.sent_by) ?? k(L, 'from_us') : k(L, 'from_us')) : k(L, 'from_creator')} · ${ts(m.create_time)}</div></div></div>`;
+    })
+    .join('');
+  const canSend = u.role !== 'brand_manager';
+  const form = canSend
+    ? `<form method="post" action="/kol/inbox/${shopId}/${encodeURIComponent(convId)}/send" style="margin-top:12px">
+${tpl.length ? `<label class="muted">${k(L, 'templates')} <select onchange="if(this.value){this.form.value.value=this.value;this.form.type.value='TEXT'}"><option value="">—</option>${tpl.map((p) => `<option value="${esc(p.slice(1).join('|').replace(/\\n/g, '\n'))}">${esc(p[0])}</option>`).join('')}</select></label>` : ''}
+<div style="display:flex;gap:8px;align-items:flex-start;margin-top:6px"><select name="type"><option value="TEXT">${k(L, 'msg_text')}</option><option value="PRODUCT_CARD">${k(L, 'msg_product')}</option><option value="TARGET_COLLABORATION_CARD">${k(L, 'msg_invite')}</option><option value="FREE_SAMPLE_CARD">${k(L, 'msg_sample')}</option></select>
+<textarea name="value" required maxlength="2000" style="min-height:70px;flex:1"></textarea><button>${k(L, 'send')}</button></div></form>`
+    : '';
+  const handle = conv?.username ?? '';
+  const body = `${subnav(L, 'inbox', await myPending(c.env, u))}<div class="card"><h2>@${esc(handle)} <a href="https://www.tiktok.com/@${encodeURIComponent(handle)}" target="_blank" rel="noopener" style="font-weight:400;font-size:14px">${k(L, 'open_tiktok')} ↗</a></h2>
+${err ? `<div class="flash err">${esc(err)}</div>` : ''}${next ? `<p><a href="/kol/inbox/${shopId}/${encodeURIComponent(convId)}?page=${encodeURIComponent(next)}">↑ ${k(L, 'earlier')}</a></p>` : ''}
+<div style="max-height:60vh;overflow:auto" id="msgs">${bubbles || `<p class="muted">${k(L, 'none')}</p>`}</div>${form}</div>
+<script>var m=document.getElementById('msgs');m.scrollTop=m.scrollHeight</script>`;
+  return c.html(page(u, L, '/kol', `@${handle}`, body, flashOf(c)));
+});
+
+kol.post('/inbox/:shop/:id/send', async (c) => {
+  const u = c.get('user')!;
+  const shopId = Number(c.req.param('shop'));
+  const convId = c.req.param('id');
+  const path = `/kol/inbox/${shopId}/${encodeURIComponent(convId)}`;
+  if (u.role === 'brand_manager' || !(await canSeeConversation(c.env, u, shopId, convId))) return back(c, path, '没有权限', true);
+  const f = await c.req.parseBody();
+  const type = (['TEXT', 'PRODUCT_CARD', 'TARGET_COLLABORATION_CARD', 'FREE_SAMPLE_CARD'].includes(String(f.type)) ? String(f.type) : 'TEXT') as MsgType;
+  try {
+    await sendMessage(c.env, u, shopId, convId, type, String(f.value ?? ''));
+    return c.redirect(path);
+  } catch (e) {
+    return back(c, path, (e as Error).message, true);
+  }
+});
+
+kol.post('/inbox/open', async (c) => {
+  const u = c.get('user')!;
+  const f = await c.req.parseBody();
+  const shopId = Number(f.shop_id);
+  if (u.role === 'brand_manager' || !inShopScope(u.shop_scope, shopId)) return back(c, '/kol/inbox', '没有权限', true);
+  try {
+    const id = await openConversation(c.env, shopId, String(f.open_id ?? ''));
+    return c.redirect(`/kol/inbox/${shopId}/${encodeURIComponent(id)}`);
+  } catch (e) {
+    return back(c, '/kol/inbox', (e as Error).message, true);
+  }
 });
 
 kol.post('/market/add', async (c) => {

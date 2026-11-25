@@ -374,6 +374,7 @@ web.post('/admin/shops/:shopId/sync', requireAdmin, async (c) => {
 const AI_PROVIDERS = ['anthropic', 'google-ai-studio', 'deepseek', 'openai'];
 
 web.get('/admin/system', requireAdmin, async (c) => {
+  const msgTpl = (await getSetting(c.env, 'kol_msg_templates')) ?? '';
   const tplLen = ((await getSetting(c.env, 'kol_contract_template')) ?? '').length;
   const rules = (await getSetting(c.env, 'kol_review_rules')) || DEFAULT_RULES;
   const L = c.get('lang');
@@ -396,6 +397,7 @@ web.get('/admin/system', requireAdmin, async (c) => {
 <form method="post" action="/admin/system/contract-template" enctype="multipart/form-data" class="inline"><input type="file" name="file" accept=".pdf,.docx" required><button class="ghost">上传标准模板</button></form>
 <details style="margin-top:12px"><summary>试审：粘贴一段合同文字看看 AI 会找出什么</summary><form method="post" action="/admin/system/review-trial"><textarea name="text" style="min-height:160px" placeholder="粘贴合同全文"></textarea><button class="ghost">试审</button></form></details>
 <form method="post" action="/admin/system/review-rules" style="margin-top:12px"><label>审核规则（每行一条，AI 按这些规则检查）<textarea name="rules" style="min-height:220px">${esc(rules)}</textarea></label><button class="ghost">保存审核规则</button></form></div>
+<div class="card"><h2>私信话术模板</h2><form method="post" action="/admin/system/msg-templates"><label class="muted">每行一个：名称|内容（内容里换行写 \n）</label><textarea name="tpl" style="min-height:140px" placeholder="首次联系|Halo kak! Kami dari MerryGift...\n寄样确认|Kak, sampel sudah kami kirim, resi: ...">${esc(msgTpl)}</textarea><button class="ghost">保存模板</button></form></div>
 <div class="card"><h2>达人邀约联系方式</h2><form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="kol_contact">
 <label>定向邀约里给达人看的 WhatsApp 号码或邮箱 ${set.has('kol_contact') ? '<span class="pill ok">已设置</span>' : ''}<input name="value" size="30" placeholder="62812xxxx 或 bd@merrygift.id"></label><button>${t(L, 'save')}</button></form></div>
 <div class="card"><h2>Lark 告警</h2><form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="lark_webhook">
@@ -453,6 +455,13 @@ web.post('/admin/system/review-trial', requireAdmin, async (c) => {
   } catch (e) {
     return c.html(page(u, L, '/admin', '试审结果', `<div class="card bad">${esc((e as Error).message)}</div><a href="/admin/system">← 返回</a>`));
   }
+});
+
+web.post('/admin/system/msg-templates', requireAdmin, async (c) => {
+  const f = await c.req.parseBody();
+  await setSetting(c.env, 'kol_msg_templates', String(f.tpl ?? '').trim().slice(0, 20000));
+  await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'kol.templates.update', ip: ip(c) });
+  return c.redirect('/admin/system?m=' + encodeURIComponent('话术模板已保存'));
 });
 
 web.post('/admin/system/review-rules', requireAdmin, async (c) => {

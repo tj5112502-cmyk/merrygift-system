@@ -138,6 +138,16 @@ http
       if (url.pathname.includes('SA1')) calls.sa1 = b.review_result === 'APPROVE' ? 'AWAITING_SHIPMENT' : 'REJECT_CANCELLED';
       return send({ code: 0, message: 'success', data: {} });
     }
+    if (url.pathname === '/affiliate_seller/202412/conversations')
+      return send({ code: 0, message: 'success', data: { has_more: false, conversations: [{ id: 'C1', unread_count: calls.read ? 0 : 2, username: 'alpha.one', creator_im_id: 'IM_A', avatar: '' }, { id: 'C2', unread_count: 0, username: 'stranger_x', creator_im_id: 'IM_S' }] } });
+    if (url.pathname.startsWith('/affiliate_seller/202412/conversation/') && url.pathname.endsWith('/messages'))
+      return send({ code: 0, message: 'success', data: { has_more: false, messages: [
+        { conversation_index: '1', message_body: { id: 'M1', type: 'TEXT', content: JSON.stringify({ content: 'Halo kak, mau sample dong' }), sender_id: 'IM_A', create_time: now() - 3600 } },
+        { conversation_index: '2', message_body: { id: 'M2', type: 'PRODUCT_CARD', content: JSON.stringify({ product_id: '1729' }), sender_id: 'IM_SELLER', create_time: now() - 1800 } },
+      ] } });
+    if (url.pathname === '/affiliate_seller/202412/conversatons/read') { calls.read = true; return send({ code: 0, message: 'success', data: {} }); }
+    if (url.pathname === '/affiliate_seller/202508/conversations' && req.method === 'POST') return send({ code: 0, message: 'success', data: { conversation_id: 'C9', is_new: true, username: 'gamma_3', creator_im_id: 'IM_G' } });
+    if (url.pathname.startsWith('/affiliate_seller/202412/conversations/') && url.pathname.endsWith('/messages')) { calls.sent = [...(calls.sent ?? []), JSON.parse(body)]; return send({ code: 0, message: 'success', data: { message_id: 'SENT' + (calls.sent.length) } }); }
     send({ code: 404, message: 'not mocked ' + url.pathname });
   })
   .listen(8788, () => console.log('mock tts on 8788'));

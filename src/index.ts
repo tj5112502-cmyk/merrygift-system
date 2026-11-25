@@ -9,6 +9,7 @@ import { hubApi } from './hub/api';
 import { handleCallback } from './hub/oauth';
 import { refreshExpiringTokens, syncAllAffiliate, syncAllOrders } from './hub/sync';
 import { receiveWebhook, retryPendingEvents } from './hub/webhooks';
+import { kolDailyReminders } from './kol/reminders';
 import { dailyBackup, retention } from './ops/backup';
 import { esc } from './app/layout';
 
@@ -63,6 +64,9 @@ export default {
             await retention(env);
           })(),
         );
+        break;
+      case '0 1 * * *': // 每天 UTC 01:00 = 雅加达 08:00：达人联盟提醒
+        ctx.waitUntil(kolDailyReminders(env));
         break;
     }
   },

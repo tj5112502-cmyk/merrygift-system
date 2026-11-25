@@ -5,6 +5,9 @@ import { now } from '../env';
 import { audit, inShopScope } from '../lib/db';
 import { canActAs, canOperate, canSeeKol, seesAllCollabs, STAGES, TRIGGERS, type Trigger } from '../kol/rules';
 import {
+  accept,
+  publish,
+  submitVersion,
   cancelCollab,
   createCollab,
   decide,
@@ -351,6 +354,9 @@ kol.get('/c/:id', async (c) => {
   const approvals = (await c.env.DB.prepare('SELECT * FROM kol_approvals WHERE collab_id = ? ORDER BY id DESC').bind(col.id).all<any>()).results;
   const payments = (await c.env.DB.prepare('SELECT * FROM kol_payments WHERE collab_id = ? ORDER BY seq').bind(col.id).all<any>()).results;
   const events = (await c.env.DB.prepare('SELECT * FROM kol_events WHERE collab_id = ? ORDER BY at DESC LIMIT 100').bind(col.id).all<any>()).results;
+  const versions = (await c.env.DB.prepare('SELECT * FROM kol_versions WHERE collab_id = ? ORDER BY kind, version DESC').bind(col.id).all<any>()).results;
+  const vShow = (v: any) =>
+    `${v.body ? `<div style="white-space:pre-wrap;max-height:180px;overflow:auto">${esc(v.body)}</div>` : ''}${v.link ? `<div><a href="${esc(v.link)}" target="_blank" rel="noopener">${esc(v.link)}</a></div>` : ''}${v.file_key ? `<div><a href="/kol/c/${col.id}/vfile/${v.id}">${esc(String(v.file_key).split('/').pop())}</a></div>` : ''}`;
   const op = canOperate(u, col.bd_user_id);
 
   // 我能处理的待审批
@@ -359,7 +365,8 @@ kol.get('/c/:id', async (c) => {
     ? `<div class="card" id="approve" style="border-color:var(--accent)"><h2>${k(L, 'pending')}</h2>${mine
         .map((a) => {
           const pay = a.step === 'payment' ? payments.find((p) => p.id === a.ref_id) : null;
-          return `<form method="post" action="/kol/approvals/${a.id}" class="inline" style="margin-bottom:8px"><b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
+          const ver = a.step === 'script' || a.step === 'draft' ? versions.find((v) => v.id === a.ref_id) : null;
+          return `${ver ? `<div class="card" style="background:#fafbfc">${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}<form method="post" action="/kol/approvals/${a.id}" class="inline" style="margin-bottom:8px"><b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
 <span class="muted">（${esc(roleNames[a.role]?.[L] ?? a.role)}）</span><input name="comment" placeholder="${esc(k(L, 'comment'))}" style="min-width:260px">
 <button name="decision" value="approve">${k(L, 'approve')}</button><button name="decision" value="reject" class="ghost">${k(L, 'reject')}</button></form>`;
         })
@@ -421,6 +428,39 @@ ${payments
   .join('')}</table></div>`
     : '';
 
+  let contentCard = '';
+  if (['invited', 'content', 'published', 'accepted'].includes(col.stage)) {
+    const headUnpaid = payments.some((p) => p.trigger === 'signing' && p.status !== 'paid');
+    const canSubmit = op && ['invited', 'content'].includes(col.stage);
+    const section = (kind: 'brief' | 'script' | 'draft') => {
+      const list = versions.filter((v) => v.kind === kind);
+      const rounds = kind === 'script' ? col.script_rounds : kind === 'draft' ? col.draft_rounds : null;
+      const locked = kind !== 'brief' && headUnpaid;
+      const form =
+        canSubmit && !locked
+          ? `<form method="post" action="/kol/c/${col.id}/version" enctype="multipart/form-data" style="margin-top:8px"><input type="hidden" name="kind" value="${kind}">
+<textarea name="body" placeholder="${esc(k(L, 'text_or_link'))}" style="min-height:70px"></textarea>
+<div class="inline" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px"><input name="link" placeholder="${esc(k(L, 'link'))}" style="min-width:280px"><input type="file" name="file"><button class="ghost">${k(L, 'submit_version')} ${k(L, kind)}</button></div></form>`
+          : '';
+      return `<div style="margin-bottom:14px"><h3 style="margin:6px 0">${k(L, kind)}${rounds != null ? ` <span class="muted" style="font-weight:400;font-size:13px">${k(L, 'rounds_left')} ${rounds}</span>` : ''}</h3>
+${list.length ? `<table>${list.map((v) => `<tr><td style="width:60px">v${v.version}</td><td>${vShow(v)}</td><td style="width:90px">${esc(k(L, v.status))}</td><td class="muted" style="width:150px">${ts(v.created_at)}</td></tr>`).join('')}</table>` : `<span class="muted">${k(L, 'none')}</span>`}
+${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}</div>`;
+    };
+    contentCard = `<div class="card"><h2>${k(L, 'content')}</h2>${section('brief')}${section('script')}${section('draft')}</div>`;
+    if (col.stage === 'content' && op) {
+      contentCard += `<div class="card"><h2>${k(L, 'publish')}</h2><form method="post" action="/kol/c/${col.id}/publish" class="inline"><label>${k(L, 'publish_url')}<input name="url" required placeholder="https://www.tiktok.com/@.../video/..." style="min-width:360px"></label><button>${k(L, 'publish')}</button></form></div>`;
+    }
+    if (col.publish_url) {
+      contentCard += `<div class="card"><b>${k(L, 'publish_url')}</b>：<a href="${esc(col.publish_url)}" target="_blank" rel="noopener">${esc(col.publish_url)}</a> · ${ts(col.published_at)}${col.ad_code ? ` · ${k(L, 'ad_code')} ${esc(col.ad_code)}` : ''}</div>`;
+    }
+    if (col.stage === 'published' && (op || u.role === 'brand_manager')) {
+      contentCard += `<div class="card" style="border-color:var(--accent)"><h2>${k(L, 'accept')}</h2><form method="post" action="/kol/c/${col.id}/accept">
+<label><input type="checkbox" name="matches_draft" value="1" required> ${k(L, 'matches_draft')}</label><br><label><input type="checkbox" name="product_ok" value="1" required> ${k(L, 'product_ok')}</label>
+${col.need_ad_code ? `<br><label>${k(L, 'ad_code')} <input name="ad_code" required></label>` : `<br><label>${k(L, 'ad_code')} <input name="ad_code"></label>`}
+<p><button>${k(L, 'accept_btn')}</button></p></form></div>`;
+    }
+  }
+
   let inviteCard = '';
   if (col.stage === 'contracted' && op) {
     let quotaText: string = k(L, 'quota_unknown');
@@ -472,7 +512,7 @@ ${approvals
 <div><div class="muted">${k(L, 'gmv30')}</div>${money(cr.gmv_minor, cr.gmv_currency)}</div><div><div class="muted">${k(L, 'quote')}</div>${money(col.quote_minor, col.currency)}</div></div>
 ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" style="margin-top:10px"><input type="hidden" name="ids" value="${col.id}"><button>${k(L, 'submit_list')}</button></form>` : ''}</div>`;
 
-  return c.html(page(u, L, '/kol', `@${cr.handle}`, `${subnav(L, '', await myPending(c.env, u))}${head}${approveBox}${contractCard}${inviteCard}${payCard}${approvalHistory}${timeline}${cancelBox}`, flashOf(c)));
+  return c.html(page(u, L, '/kol', `@${cr.handle}`, `${subnav(L, '', await myPending(c.env, u))}${head}${approveBox}${contentCard}${inviteCard}${payCard}${contractCard}${approvalHistory}${timeline}${cancelBox}`, flashOf(c)));
 });
 
 async function loadForOp(c: any) {
@@ -585,6 +625,70 @@ kol.post('/c/:id/invite', async (c) => {
     if (f.confirm !== '1') throw new KolError('请勾选确认');
     const r = await sendTargetInvite(c.env, u, col.id, String(f.message ?? '').trim().slice(0, 500));
     return back(c, path, `已发出定向邀约 ${r.id}${r.conflicts ? `，${r.conflicts} 个商品有冲突` : ''}`);
+  } catch (e) {
+    return back(c, path, (e as Error).message, true);
+  }
+});
+
+kol.post('/c/:id/version', async (c) => {
+  const path = `/kol/c/${c.req.param('id')}`;
+  try {
+    const { u, col } = await loadForOp(c);
+    const f = await c.req.parseBody();
+    const kind = ['brief', 'script', 'draft'].includes(String(f.kind)) ? (String(f.kind) as 'brief' | 'script' | 'draft') : null;
+    if (!kind) throw new KolError('类型不对');
+    const link = String(f.link ?? '').trim();
+    if (link && !/^https?:\/\//i.test(link)) throw new KolError('链接要以 http 开头');
+    let fileKey: string | null = null;
+    const file = f.file as File;
+    if (file instanceof File && file.size) {
+      if (file.size > 100 * 1024 * 1024) throw new KolError('文件不能超过 100MB，视频请用链接');
+      const safe = file.name.replace(/[^\w.\-]+/g, '_').slice(-80);
+      fileKey = `kol/${col.id}/${kind}-${now()}-${safe}`;
+      await c.env.RAW.put(fileKey, file.stream(), { httpMetadata: { contentType: file.type || 'application/octet-stream' } });
+    }
+    const r = await submitVersion(c.env, u, col, kind, { body: String(f.body ?? '').trim() || null, link: link || null, file_key: fileKey });
+    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: `kol.version.${kind}`, target: String(col.id), shop_id: col.shop_id, after: { version: r.version } });
+    return back(c, path, `已提交第 ${r.version} 版`);
+  } catch (e) {
+    return back(c, path, (e as Error).message, true);
+  }
+});
+
+kol.get('/c/:id/vfile/:vid', async (c) => {
+  const u = c.get('user')!;
+  const col = await getCollab(c.env, Number(c.req.param('id'))).catch(() => null);
+  if (!col || !canView(u, col)) return c.text('forbidden', 403);
+  const v = await c.env.DB.prepare('SELECT file_key FROM kol_versions WHERE id = ? AND collab_id = ?').bind(Number(c.req.param('vid')), col.id).first<{ file_key: string | null }>();
+  if (!v?.file_key) return c.notFound();
+  const obj = await c.env.RAW.get(v.file_key);
+  if (!obj) return c.notFound();
+  return new Response(obj.body, {
+    headers: { 'content-type': obj.httpMetadata?.contentType ?? 'application/octet-stream', 'content-disposition': `inline; filename="${v.file_key.split('/').pop()}"`, 'cache-control': 'private, no-store' },
+  });
+});
+
+kol.post('/c/:id/publish', async (c) => {
+  const path = `/kol/c/${c.req.param('id')}`;
+  try {
+    const { u, col } = await loadForOp(c);
+    const f = await c.req.parseBody();
+    await publish(c.env, u, col, String(f.url ?? '').trim());
+    return back(c, path, '已登记发布，尾款节点进入审批');
+  } catch (e) {
+    return back(c, path, (e as Error).message, true);
+  }
+});
+
+kol.post('/c/:id/accept', async (c) => {
+  const path = `/kol/c/${c.req.param('id')}`;
+  const u = c.get('user')!;
+  try {
+    const col = await getCollab(c.env, Number(c.req.param('id')));
+    if (!canView(u, col) || !(canOperate(u, col.bd_user_id) || u.role === 'brand_manager')) throw new KolError('没有权限验收');
+    const f = await c.req.parseBody();
+    await accept(c.env, u, col, { matches_draft: f.matches_draft === '1', product_ok: f.product_ok === '1', ad_code: String(f.ad_code ?? '') });
+    return back(c, path, '验收通过');
   } catch (e) {
     return back(c, path, (e as Error).message, true);
   }

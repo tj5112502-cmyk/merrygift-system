@@ -286,3 +286,96 @@ export async function cancelCollab(env: Env, user: SessionUser, c: Collab, reaso
 export function stepName(step: string) {
   return ({ list: '名单审核', contract: '合同审批', script: '脚本审批', draft: '初稿审批', payment: '付款审批' } as Record<string, string>)[step] ?? step;
 }
+
+// ---------- 内容环节（KOL-13 至 KOL-15） ----------
+export type VersionKind = 'brief' | 'script' | 'draft';
+
+async function headPaymentDone(env: Env, c: Collab) {
+  // 合同里有「签约后」节点的，要付完才开放脚本环节
+  const r = await env.DB.prepare(`SELECT COUNT(*) AS n FROM kol_payments WHERE collab_id = ? AND trigger = 'signing' AND status != 'paid'`)
+    .bind(c.id)
+    .first<{ n: number }>();
+  return (r?.n ?? 0) === 0;
+}
+
+async function latestVersion(env: Env, c: Collab, kind: VersionKind) {
+  return env.DB.prepare('SELECT * FROM kol_versions WHERE collab_id = ? AND kind = ? ORDER BY version DESC LIMIT 1').bind(c.id, kind).first<any>();
+}
+
+export async function submitVersion(
+  env: Env,
+  user: SessionUser,
+  c: Collab,
+  kind: VersionKind,
+  v: { body?: string | null; link?: string | null; file_key?: string | null },
+) {
+  if (!['invited', 'content'].includes(c.stage)) throw new KolError('发出邀约后才能提交 brief、脚本和初稿');
+  if (!v.body && !v.link && !v.file_key) throw new KolError('请填写内容、链接或上传文件');
+  if (kind !== 'brief') {
+    if (!(await headPaymentDone(env, c))) throw new KolError('合同的头款还没登记已付，暂不开放脚本和初稿');
+    const pending = await latestVersion(env, c, kind);
+    if (pending?.status === 'submitted') throw new KolError('上一版还在审批中');
+    // 短视频：脚本通过后才能交初稿；合同写明脚本 0 轮（不需要脚本）的除外
+    if (kind === 'draft' && c.kind === 'video' && c.script_rounds !== 0) {
+      const script = await latestVersion(env, c, 'script');
+      if (script?.status !== 'approved') throw new KolError('脚本通过后才能提交初稿');
+    }
+  }
+  const last = await latestVersion(env, c, kind);
+  const version = (last?.version ?? 0) + 1;
+  const r = await env.DB.prepare(
+    `INSERT INTO kol_versions (collab_id, kind, version, body, file_key, link, status, submitted_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(c.id, kind, version, v.body ?? null, v.file_key ?? null, v.link ?? null, kind === 'brief' ? 'approved' : 'submitted', user.id, now())
+    .run();
+  const vid = r.meta.last_row_id as number;
+  if (c.stage === 'invited') await setStage(env, c, 'content', user);
+  const label = ({ brief: 'brief', script: '脚本', draft: '初稿' } as const)[kind];
+  await event(env, c.id, user.id, 'version', `提交${label}第 ${version} 版`);
+  if (kind !== 'brief') {
+    await openApprovals(env, c, kind, vid, approverRoles(kind, c.quote_minor));
+    // 合同约定的修改轮次：第 N+1 版起提醒
+    const limit = kind === 'script' ? c.script_rounds : c.draft_rounds;
+    if (limit != null && version > limit + 1) {
+      await event(env, c.id, null, 'warn', `${label}已到第 ${version} 版，超过合同约定的 ${limit} 轮修改`);
+    }
+  }
+  return { id: vid, version };
+}
+
+export async function publish(env: Env, user: SessionUser, c: Collab, url: string) {
+  if (c.stage !== 'content') throw new KolError('当前阶段不能登记发布');
+  if (!/^https:\/\/(www\.|vt\.|vm\.|m\.)?tiktok\.com\//i.test(url)) throw new KolError('请贴 TikTok 视频或直播链接');
+  if (c.kind === 'video') {
+    const draft = await latestVersion(env, c, 'draft');
+    if (draft?.status !== 'approved') throw new KolError('初稿审批通过后才能发布');
+  }
+  await env.DB.prepare('UPDATE kol_collabs SET publish_url = ?, published_at = ?, updated_at = ? WHERE id = ?').bind(url, now(), now(), c.id).run();
+  c.publish_url = url;
+  c.published_at = now();
+  await setStage(env, c, 'published', user, url);
+  await triggerPayments(env, c, 'published');
+}
+
+export async function accept(env: Env, user: SessionUser, c: Collab, f: { matches_draft: boolean; product_ok: boolean; ad_code?: string | null }) {
+  if (c.stage !== 'published') throw new KolError('发布后才能验收');
+  if (!f.matches_draft || !f.product_ok) throw new KolError('按审过的初稿发布、挂车商品正确，两项都确认后才能验收通过');
+  const code = (f.ad_code ?? '').trim();
+  if (c.need_ad_code && !code) throw new KolError('合同要求广告授权码，请填写');
+  await env.DB.prepare('UPDATE kol_collabs SET ad_code = ?, accepted_at = ?, updated_at = ? WHERE id = ?').bind(code || null, now(), now(), c.id).run();
+  await setStage(env, c, 'accepted', user);
+}
+
+// 超过合同交付日还没贴发布链接的合作（定时任务每天提醒）
+export async function overdueCollabs(env: Env) {
+  const today = new Date((now() + 7 * 3600) * 1000).toISOString().slice(0, 10);
+  return (
+    await env.DB.prepare(
+      `SELECT k.id, k.delivery_date, cr.handle, u.display_name AS bd FROM kol_collabs k JOIN creators cr ON cr.id = k.creator_id
+         LEFT JOIN users u ON u.id = k.bd_user_id
+        WHERE k.stage IN ('invited','content') AND k.delivery_date IS NOT NULL AND k.delivery_date < ? ORDER BY k.delivery_date`,
+    )
+      .bind(today)
+      .all<{ id: number; delivery_date: string; handle: string; bd: string | null }>()
+  ).results;
+}

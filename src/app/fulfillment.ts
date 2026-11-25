@@ -102,14 +102,40 @@ function fate(r: Row) {
   };
 }
 
-// SKU 名拆成容量和款式：带 ml、g、L、kg、pcs 等单位的是容量，其余是款式
-const CAP_RE = /\d+(?:[.,]\d+)?\s?(ml|mL|ML|l|L|g|gr|gram|kg|pcs|pc|sachet|pack)\b/;
+// SKU 名拆成容量和款式。MerryGift 的 SKU 形如「21 Neon Sweetheart 10 mL + MerryGift Bag Charm」：
+// 容量取数字 + 单位（10 mL）；款式取去掉容量、括号说明和「+ 赠品」之后的部分（21 Neon Sweetheart）
+const CAP_RE = /(\d+(?:[.,]\d+)?)\s?(ml|l|g|gr|gram|kg|pcs|pc|sachet|pack)\b/i;
 export function splitSku(name: string | null) {
-  const parts = String(name ?? '').split(/[,，/|]+/).map((s) => s.trim()).filter(Boolean);
-  const cap = parts.find((p) => CAP_RE.test(p)) ?? null;
-  const style = parts.filter((p) => p !== cap).join(' / ') || null;
+  const raw = String(name ?? '').trim();
+  if (!raw) return { cap: null, style: null };
+  const m = raw.match(CAP_RE);
+  const unit = m ? (m[2].toLowerCase() === 'ml' ? 'mL' : m[2].toLowerCase() === 'l' ? 'L' : m[2].toLowerCase()) : '';
+  const cap = m ? `${m[1].replace(',', '.')} ${unit}` : null;
+  let style = raw
+    .replace(CAP_RE, ' ')
+    .replace(/[（(][^）)]*[）)]/g, ' ')
+    .replace(/\s\+\s.*$/, ' ')
+    .replace(/[,，/|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!style) style = raw;
   return { cap, style };
 }
+
+// 省份名统一：TikTok 返回的有印尼语、英语、带前缀的多种写法
+const PROV_ALIAS: Record<string, string> = {
+  'daerah khusus ibukota jakarta': 'DKI Jakarta', 'dki jakarta': 'DKI Jakarta', jakarta: 'DKI Jakarta', 'special capital region of jakarta': 'DKI Jakarta',
+  'west java': 'Jawa Barat', 'west java province': 'Jawa Barat', 'jawa barat': 'Jawa Barat',
+  'east java': 'Jawa Timur', 'jawa timur': 'Jawa Timur', 'central java': 'Jawa Tengah', 'jawa tengah': 'Jawa Tengah',
+  yogyakarta: 'DI Yogyakarta', 'd.i. yogyakarta': 'DI Yogyakarta', 'di yogyakarta': 'DI Yogyakarta', 'special region of yogyakarta': 'DI Yogyakarta',
+  'riau islands': 'Kepulauan Riau', 'kepulauan riau': 'Kepulauan Riau', 'd.i. aceh': 'Aceh', 'nanggroe aceh darussalam': 'Aceh', aceh: 'Aceh',
+  'north sumatra': 'Sumatera Utara', 'west sumatra': 'Sumatera Barat', 'south sumatra': 'Sumatera Selatan',
+  'north sulawesi': 'Sulawesi Utara', 'south sulawesi': 'Sulawesi Selatan', 'central sulawesi': 'Sulawesi Tengah', 'southeast sulawesi': 'Sulawesi Tenggara',
+  'west kalimantan': 'Kalimantan Barat', 'east kalimantan': 'Kalimantan Timur', 'south kalimantan': 'Kalimantan Selatan', 'central kalimantan': 'Kalimantan Tengah',
+  'west nusa tenggara': 'Nusa Tenggara Barat', 'east nusa tenggara': 'Nusa Tenggara Timur', 'north maluku': 'Maluku Utara',
+  'bangka belitung islands': 'Kepulauan Bangka Belitung', 'west papua': 'Papua Barat',
+};
+export const normProv = (p: string | null) => (p ? PROV_ALIAS[p.trim().toLowerCase()] ?? p.trim() : null);
 
 interface Agg {
   key: string;
@@ -202,6 +228,7 @@ export async function fulfillmentSection(env: Env, u: SessionUser, L: Lang, q: R
       .bind(...shopIds, from, to)
       .all<Row>()
   ).results;
+  for (const r of all) r.region_l1 = normProv(r.region_l1);
 
   // 样品（0 元单）自动排除
   const samples = all.filter((r) => r.order_type !== 'sale').length;

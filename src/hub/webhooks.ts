@@ -19,7 +19,11 @@ export async function receiveWebhook(env: Env, req: Request, waitUntil: (p: Prom
   const shop = await env.DB.prepare('SELECT id, app_id FROM shops WHERE tts_shop_id = ?')
     .bind(String(body.shop_id ?? ''))
     .first<{ id: number; app_id: number }>();
-  if (!shop) return new Response('unknown shop', { status: 401 });
+  if (!shop) {
+    // 平台保存 Webhook 地址时会发测试推送，那时店铺还没授权；回 200 但不处理任何数据
+    await audit(env, { actor_type: 'system', action: 'webhook.unknown_shop', target: String(body.type ?? ''), after: { shop_id: String(body.shop_id ?? '') } });
+    return new Response('ignored');
+  }
 
   const app = await loadApp(env, shop.app_id);
   const sig = (req.headers.get('authorization') ?? '').trim().toLowerCase();

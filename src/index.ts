@@ -28,6 +28,8 @@ hub.get('/oauth/callback', async (c) => {
   return c.html(`<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="2;url=${esc(back)}"><p style="font:16px sans-serif;padding:40px">${esc(result.message)}</p>`);
 });
 hub.post('/webhooks/tiktok', (c) => receiveWebhook(c.env, c.req.raw, (p) => c.executionCtx.waitUntil(p)));
+// 同一个 Webhook 地址可能不能被两个 App 同时登记，所以每个 App 可以用带后缀的地址（例如 /webhooks/tiktok/maiden-anna），验签按店铺来
+hub.post('/webhooks/tiktok/:tag', (c) => receiveWebhook(c.env, c.req.raw, (p) => c.executionCtx.waitUntil(p)));
 hub.route('/v1', hubApi);
 
 export default {

@@ -1,5 +1,6 @@
 import type { SessionUser } from '../env';
 import { t, type Lang } from './i18n';
+import { trMsg } from './msg_i18n';
 
 export const esc = (v: unknown) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -52,7 +53,7 @@ export function page(user: SessionUser | null, lang: Lang, active: string, title
 <title>${esc(title)} · ${esc(t(lang, 'app_name'))}</title><style>${css}</style></head><body>
 <header><span class="brand">${esc(t(lang, 'app_name'))}</span><nav>${nav}</nav>
 <span class="right">${langs}${user ? ` · ${esc(user.display_name)} · <a href="/logout">${esc(t(lang, 'logout'))}</a>` : ''}</span></header>
-<main>${flash ? `<div class="flash ${flash.err ? 'err' : ''}">${esc(flash.msg)}</div>` : ''}${body}</main></body></html>`;
+<main>${flash ? `<div class="flash ${flash.err ? 'err' : ''}">${esc(trMsg(lang, flash.msg))}</div>` : ''}${body}</main></body></html>`;
 }
 
 export function money(minor: number | null | undefined, currency?: string | null) {

@@ -160,7 +160,7 @@ kol.get('/', async (c) => {
     .join(' ');
   const drafts = rows.filter((r) => r.stage === 'draft' && canOperate(u, r.bd_user_id));
   const table = rows.length
-    ? `<form method="post" action="/kol/submit-list"><table><tr><th></th><th>${k(L, 'handle')}</th><th>${esc('店铺')}</th><th>${k(L, 'kind')}</th><th>${k(L, 'stage')}</th><th>${k(L, 'quote')}</th><th>${k(L, 'owner')}</th><th></th></tr>
+    ? `<form method="post" action="/kol/submit-list"><table><tr><th></th><th>${k(L, 'handle')}</th><th>${k(L, 'shop')}</th><th>${k(L, 'kind')}</th><th>${k(L, 'stage')}</th><th>${k(L, 'quote')}</th><th>${k(L, 'owner')}</th><th></th></tr>
 ${rows
   .map(
     (r) => `<tr><td>${r.stage === 'draft' && canOperate(u, r.bd_user_id) ? `<input type="checkbox" name="ids" value="${r.id}">` : ''}</td>
@@ -169,7 +169,7 @@ ${rows
 <td>${money(r.quote_minor, r.currency)}</td><td>${esc(names.get(r.bd_user_id) ?? '—')}</td><td><a href="/kol/c/${r.id}">${k(L, 'open')}</a></td></tr>`,
   )
   .join('')}</table>${drafts.length ? `<p><button>${k(L, 'submit_list')}</button></p>` : ''}</form>`
-    : `<p class="muted">${esc('暂无合作。先到「达人库」添加达人，再加入名单。')}</p>`;
+    : `<p class="muted">${k(L, 'no_collabs')}</p>`;
   return c.html(
     page(u, L, '/kol', k(L, 'collabs'), `${subnav(L, 'collabs', await myPending(c.env, u))}<div class="card"><div style="margin-bottom:10px;line-height:2">${filters}</div>${table}</div>`, flashOf(c)),
   );
@@ -291,7 +291,7 @@ kol.get('/approvals', async (c) => {
   const otherRows = rows.filter((r) => r.step !== 'list');
   const listTable = listRows.length
     ? `<div class="card"><h2>${stepLabel(L, 'list')}（${listRows.length}）</h2><form method="post" action="/kol/approvals/batch"><table>
-<tr><th><input type="checkbox" onclick="document.querySelectorAll('.lb').forEach(x=>x.checked=this.checked)"></th><th>${k(L, 'handle')}</th><th>店铺</th><th>${k(L, 'kind')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'owner')}</th><th></th></tr>
+<tr><th><input type="checkbox" onclick="document.querySelectorAll('.lb').forEach(x=>x.checked=this.checked)"></th><th>${k(L, 'handle')}</th><th>${k(L, 'shop')}</th><th>${k(L, 'kind')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'owner')}</th><th></th></tr>
 ${listRows
   .map(
     (r) => `<tr><td><input class="lb" type="checkbox" name="ids" value="${r.id}"></td><td><a href="/kol/c/${r.collab_id}">@${esc(r.handle)}</a></td><td>${esc(r.shop_name)}</td>
@@ -301,7 +301,7 @@ ${listRows
   .join('')}</table><p><button>${k(L, 'approve_selected')}</button></p></form></div>`
     : '';
   const otherTable = otherRows.length
-    ? `<div class="card"><h2>${esc(k(L, 'pending'))}（${otherRows.length}）</h2><table><tr><th>${k(L, 'step')}</th><th>${k(L, 'handle')}</th><th>店铺</th><th>${k(L, 'amount')}</th><th></th></tr>
+    ? `<div class="card"><h2>${esc(k(L, 'pending'))}（${otherRows.length}）</h2><table><tr><th>${k(L, 'step')}</th><th>${k(L, 'handle')}</th><th>${k(L, 'shop')}</th><th>${k(L, 'amount')}</th><th></th></tr>
 ${otherRows
   .map(
     (r) => `<tr><td>${esc(stepLabel(L, r.step))}${r.pay_label ? ` · ${esc(r.pay_label)}` : ''}</td><td>@${esc(r.handle)}</td><td>${esc(r.shop_name)}</td>
@@ -551,7 +551,7 @@ ${approvals
     .map((e) => {
       let text = e.text ?? '';
       if (e.kind === 'stage') text = text.replace(/^(\w+) → (\w+)/, (_m: string, a: string, b: string) => `${stageName(L, a)} → ${stageName(L, b)}`);
-      return `<tr><td class="muted" style="white-space:nowrap">${ts(e.at)}</td><td>${esc(names.get(e.user_id) ?? '系统')}</td><td>${esc(text)}</td></tr>`;
+      return `<tr><td class="muted" style="white-space:nowrap">${ts(e.at)}</td><td>${esc(names.get(e.user_id) ?? k(L, 'system'))}</td><td>${esc(text)}</td></tr>`;
     })
     .join('')}</table></div>`;
 
@@ -561,7 +561,7 @@ ${approvals
       : '';
 
   const head = `<div class="card"><h1><a href="https://www.tiktok.com/@${encodeURIComponent(cr.handle)}" target="_blank" rel="noopener" style="color:inherit">@${esc(cr.handle)} ↗</a>${cr.open_id ? ` <a href="/kol/market/creator/${encodeURIComponent(cr.open_id)}?shop=${col.shop_id}" style="font-size:14px;font-weight:400">${k(L, 'creator_detail')}</a> <form method="post" action="/kol/inbox/open" style="display:inline"><input type="hidden" name="shop_id" value="${col.shop_id}"><input type="hidden" name="open_id" value="${esc(cr.open_id)}"><button class="ghost" style="padding:2px 10px;font-size:13px">${k(L, 'message_creator')}</button></form>` : ''} <span class="pill">${esc(stageName(L, col.stage))}</span></h1>
-<div class="grid"><div><div class="muted">店铺</div>${esc(shop?.name ?? '')}</div><div><div class="muted">${k(L, 'kind')}</div>${k(L, col.kind === 'live' ? 'kind_live' : 'kind_video')}</div>
+<div class="grid"><div><div class="muted">${k(L, 'shop')}</div>${esc(shop?.name ?? '')}</div><div><div class="muted">${k(L, 'kind')}</div>${k(L, col.kind === 'live' ? 'kind_live' : 'kind_video')}</div>
 <div><div class="muted">${k(L, 'owner')}</div>${esc(names.get(col.bd_user_id ?? 0) ?? '—')}</div><div><div class="muted">${k(L, 'followers')}</div>${cr.follower_count?.toLocaleString('en-US') ?? '—'}</div>
 <div><div class="muted">${k(L, 'gmv30')}</div>${money(cr.gmv_minor, cr.gmv_currency)}</div><div><div class="muted">${k(L, 'quote')}</div>${money(col.quote_minor, col.currency)}</div></div>
 ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" style="margin-top:10px"><input type="hidden" name="ids" value="${col.id}"><button>${k(L, 'submit_list')}</button></form>` : ''}</div>`;
@@ -631,7 +631,7 @@ ${r.creators
   }
   const body = `${subnav(L, 'creators', await myPending(c.env, u))}<div class="card"><h2>${k(L, 'market_search')}</h2>
 <form method="get" class="inline"><input type="hidden" name="go" value="1">
-<label>店铺<select name="shop">${shops.map((s) => `<option value="${s.id}" ${s.id === shopId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+<label>${k(L, 'shop')}<select name="shop">${shops.map((s) => `<option value="${s.id}" ${s.id === shopId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
 <label>${k(L, 'keyword')}<input name="keyword" value="${esc(q.keyword)}"></label>
 <label>${k(L, 'followers_min')}<input name="fmin" type="number" min="0" value="${esc(q.fmin)}" style="width:110px"></label>
 <label>${k(L, 'followers_max')}<input name="fmax" type="number" min="0" value="${esc(q.fmax)}" style="width:110px"></label>
@@ -796,7 +796,7 @@ kol.get('/samples', async (c) => {
               ? esc(k(L, ('rr_' + r.reject_reason) as any))
               : '';
       const pick = tab === 'pending' && canWrite ? `<td>${r.status === 'PENDING' && r.is_approvable !== 0 ? `<input class="sp" type="checkbox" name="ids" value="${r.shop_id}:${esc(r.id)}">` : ''}</td>` : '';
-      return `<tr>${pick}<td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ' · 主动寄样' : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div></td>
+      return `<tr>${pick}<td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ` · ${k(L, 'manual_tag')}` : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div></td>
 <td>${esc(r.product_title ?? '')}${r.sku_name ? `<div class="muted">${esc(r.sku_name)}</div>` : ''}${r.tracking_number ? `<div class="muted">${esc(r.courier ?? '')} ${esc(r.tracking_number)}</div>` : ''}</td>
 <td>${r.follower_count?.toLocaleString('en-US') ?? '—'}</td><td>${money(r.gmv_minor, r.gmv_currency)}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>
 <td><span class="pill">${esc(r.status)}</span>${r.fulfillment_status ? `<div class="muted">${esc(r.fulfillment_status)}</div>` : ''}</td>
@@ -811,9 +811,9 @@ kol.get('/samples', async (c) => {
   const shopOpts = shops.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
   const manual = canWrite
     ? `<details class="card"><summary><b>${k(L, 'manual_sample')}</b></summary><form method="post" action="/kol/samples/manual" class="inline" style="margin-top:10px">
-<label>店铺<select name="shop_id">${shopOpts}</select></label><label>${k(L, 'handle')}<input name="handle" required placeholder="@username"></label>
+<label>${k(L, 'shop')}<select name="shop_id">${shopOpts}</select></label><label>${k(L, 'handle')}<input name="handle" required placeholder="@username"></label>
 <label>${k(L, 'product')}<input name="product" required></label><label>${k(L, 'courier')}<input name="courier" placeholder="J&T / JNE / SiCepat"></label>
-<label>${k(L, 'tracking')}<input name="tracking" required></label><label>合作 #<input name="collab_id" type="number" min="1" style="width:90px"></label>
+<label>${k(L, 'tracking')}<input name="tracking" required></label><label>${k(L, 'collab_no')}<input name="collab_id" type="number" min="1" style="width:90px"></label>
 <label>${k(L, 'notes')}<input name="note"></label><button>${k(L, 'manual_sample')}</button></form></details>`
     : '';
   const syncBtn = u.role === 'admin' || u.role === 'supervisor' ? `<form method="post" action="/kol/samples/sync" style="display:inline"><button class="ghost">${k(L, 'sync_samples')}</button></form>` : '';

@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "MerryGift 视频曲线 · Kurva Video",
+  "version": "1.0.0",
+  "description": "每 15 分钟记录 TikTok 视频的播放、点赞、评论、分享、收藏，画出增长曲线。",
+  "permissions": ["storage", "alarms", "unlimitedStorage"],
+  "host_permissions": ["https://www.tiktok.com/*", "https://vt.tiktok.com/*", "https://vm.tiktok.com/*", "https://m.tiktok.com/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "打开视频曲线" },
+  "icons": { "128": "icon128.png" }
+}

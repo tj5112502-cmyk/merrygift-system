@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>MerryGift 视频曲线 · Kurva Video</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1f2328;--quiet:#646a73;--line:#e3e5e8;--accent:#2f6fde;--bad:#c0392b}
+*{box-sizing:border-box}body{margin:0;font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Noto Sans",sans-serif;background:var(--bg);color:var(--ink)}
+main{max-width:1180px;margin:0 auto;padding:20px}.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin-bottom:16px}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:0 0 10px}.muted{color:var(--quiet)}.bad{color:var(--bad)}
+input,select,textarea{font:inherit;padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:#fff}
+button{font:inherit;padding:7px 14px;border-radius:6px;border:1px solid var(--accent);background:var(--accent);color:#fff;cursor:pointer}button.ghost{background:#fff;color:var(--accent)}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--quiet);font-weight:500;font-size:13px}
+tr.sel{background:#f0f5ff}.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:14px}.chart h3{margin:0 0 4px;font-size:14px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.pill{display:inline-block;padding:1px 8px;border-radius:10px;background:#eef0f3;font-size:12px}
+svg text{font-size:11px;fill:#646a73}
+</style>
+</head>
+<body><main>
+<div class="card"><h1>MerryGift 视频曲线 <span class="muted" style="font-size:14px;font-weight:400">Kurva Video</span></h1>
+<p class="muted">每 15 分钟记录一次播放、点赞、评论、分享、收藏 · Dicatat tiap 15 menit. Chrome 需要开着，电脑不能休眠 · Chrome harus tetap terbuka.</p>
+<form id="add" class="row"><textarea id="urls" placeholder="粘贴 TikTok 视频链接，每行一个 · Tempel tautan video, satu per baris" style="flex:1;min-width:320px;min-height:60px"></textarea>
+<label>追踪 · Lacak <select id="days"><option value="3">3 天 / hari</option><option value="7">7 天 / hari</option><option value="14">14 天 / hari</option></select></label>
+<input id="label" placeholder="备注（达人 / 自营） · Catatan"><button>添加 · Tambah</button></form>
+<p id="msg" class="muted"></p></div>
+<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">视频 · Video</h2>
+<div class="row"><button class="ghost" id="now">立即采集一次 · Ambil sekarang</button><button class="ghost" id="csvAll">导出全部 CSV · Ekspor semua</button></div></div>
+<table id="list"><thead><tr><th>视频 · Video</th><th>播放 · Tayang</th><th>点赞 · Suka</th><th>评论 · Komentar</th><th>分享 · Bagikan</th><th>收藏 · Simpan</th><th>追踪到 · Sampai</th><th></th></tr></thead><tbody></tbody></table></div>
+<div class="card" id="detail" style="display:none"><div class="row" style="justify-content:space-between"><h2 id="dTitle" style="margin:0"></h2>
+<div class="row"><label><input type="radio" name="mode" value="total" checked> 累计 · Total</label><label><input type="radio" name="mode" value="delta"> 每 15 分钟新增 · Per 15 menit</label>
+<button class="ghost" id="csvOne">导出 CSV · Ekspor</button></div></div>
+<p class="muted" id="dSub"></p><div class="charts" id="charts"></div></div>
+</main><script type="module" src="dashboard.js"></script></body></html>

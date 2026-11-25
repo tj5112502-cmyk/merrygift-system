@@ -1483,6 +1483,6 @@ ${rows
     );
   } catch (e) {
     const msg = e instanceof LarkError ? e.message : `Lark 读取出错：${(e as Error).message}`;
-    return c.html(page(u, L, '/kol', k(L, 'quotes'), `${nav}<div class="card"><p class="err">${esc(msg)}</p></div>`));
+    return c.html(page(u, L, '/kol', k(L, 'quotes'), `${nav}<div class="card"><p class="bad">${esc(msg)}</p></div>`));
   }
 });

@@ -1,0 +1,46 @@
+# Design System · MerryGift 工作台
+
+现状记录（取自 src/app/layout.ts），改页面时沿用；新的设计决定补到最后的表里。
+
+## Direction
+**Personality:** Utility & Function — 运营每天盯数、审批、处理达人，信息密度优先。
+**Foundation:** cool neutral（浅灰底 + 白卡片）
+**Depth:** borders-only（1px 浅灰边框，不用阴影）
+
+## Tokens
+### Colors（CSS 变量）
+```
+--bg:#f6f7f9     页面底色
+--card:#fff      卡片
+--ink:#1f2328    正文
+--quiet:#646a73  次要文字（.muted）
+--line:#e3e5e8   边框、表格分隔线
+--accent:#2f6fde 主操作、链接、当前菜单
+--bad:#c0392b    错误、风险（.bad）
+--ok:#1e8e3e     成功（.ok）
+```
+提醒类底色：成功 #e8f5ec，错误/未读 #fbeaea / #fde8e8，标签 #eef0f3，菜单选中 #e8effc。
+
+### Typography
+系统字体栈（含 PingFang SC、Noto Sans，三语都能显示）。正文 14px/1.6；h1 20px；h2 16px；表头 13px 500；KPI 数字 24px 600。
+
+### Spacing & Radius
+内容最大宽 1180px；卡片内边距 16px 18px、间距 16px；控件内边距 7px 9–14px。圆角：控件 6px、卡片 10px、标签 10px。
+手机（≤640px）：页面边距 12px，表格单元 6px 4px、13px。
+
+## Patterns
+- **卡片** `.card`：每个功能块一张。
+- **KPI** `.grid` + `.kpi`（`.v` 数字 / `.l` 说明），自适应最小 220px 一列。
+- **表格**：左对齐，行分隔线，宽表外包 `overflow:auto`。
+- **按钮**：主按钮实心蓝；次要 `button.ghost`（白底蓝字）。一屏只放一个实心主按钮。
+- **表单** `form.inline`：标签在上、横向排列、自动换行。
+- **状态标签** `.pill`，成功加 `.ok`。
+- **提示条** `.flash` / `.flash.err`，由跳转参数 `m` 显示，自动三语翻译。
+- **子导航**：卡片里一行链接，当前项加粗，未读/待办用红底 pill 计数。
+
+## Decisions
+| Decision | Rationale | Date |
+|---|---|---|
+| 服务端渲染 + 一份共享 CSS，不引前端框架 | 页面多为表格和表单，加载快、改动小、省 token | 2026-11 |
+| 只用边框分层 | 数据密集的运营工具，阴影只增加视觉噪音 | 2026-11 |
+| 三语界面（中/英/印尼） | 团队含印尼同事和达人沟通场景 | 2026-11 |

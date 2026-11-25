@@ -1,0 +1,52 @@
+# MerryGift 系统 · 项目说明
+
+TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + 数据中台 + AI 大脑。一个 Cloudflare Worker：app.tobiahwork.com（工作台）、api.tobiahwork.com（中台）。需求规格书 v1 已确认。
+
+## 改代码前先看这里，按需读文件，不要通读
+| 要改的 | 文件 |
+|---|---|
+| 入口、域名分流、cron 接线 | src/index.ts |
+| 页面外壳、CSS、菜单、`esc` | src/app/layout.ts |
+| 首页「今日」、订单、系统设置、店铺管理 | src/app/web.ts |
+| 履约看板（拒收口径、SKU/省份解析） | src/app/fulfillment.ts |
+| 达人联盟所有页面和路由 | src/app/kol.ts（大文件，用 grep 定位 `kol.get('/xxx'`） |
+| 三语文案 | src/app/i18n.ts（通用）、kol_i18n.ts（达人）、msg_i18n.ts（提示语翻译） |
+| 达人业务规则（审批层级、权限） | src/kol/rules.ts、service.ts |
+| 达人 TikTok 接口 / 寄样 / 私信 / 合同审核 / 打分 / 每日提醒 | src/kol/tiktok.ts、samples.ts、messages.ts、review.ts、scoring.ts、reminders.ts |
+| TikTok 签名调用、令牌 | src/lib/tts.ts |
+| 设置读写（加密）、审计 | src/lib/db.ts、crypto.ts |
+| 订单 / 物流同步 | src/hub/sync.ts；Webhook：hub/webhooks.ts |
+| AI 调用与路由 | src/brain/brain.ts（表 ai_routes） |
+| Lark 表格只读 | src/lark/sheets.ts |
+| 数据库结构 | migrations/000N_*.sql（新改动加新文件，不改旧文件） |
+| 本地假 TikTok 接口 | scripts/mock-tts.mjs |
+| 视频曲线 Chrome 插件（独立） | extensions/video-curve/ |
+
+## 硬规则（用户要求，不能破）
+- 不存买家个人信息：只存 `buyer_hash`；R2 原始数据去掉 user_id。
+- 敏感数据（报价、销售、达人资料）只发给 setting `sensitive_providers` 里的模型；例外：合同审核可走 deepseek。
+- 写操作（邀约、私信、样品审批、改价、上下架）必须人点确认；TikTok 写接口 `retries:0`。
+- 密钥只加密存 settings，页面不回显，不写进代码、日志或聊天。
+- GMV 口径：买家实付、不含平台补贴、含取消单（已和 Seller Center 对上）。
+- 拒收 = 已发货 && 未签收 && (取消 || 派送失败)，按订单去重，签收优先。
+
+## 写法约定
+- 服务端拼 HTML（Hono），不引前端框架；所有输出用 `esc()`；样式用 layout.ts 里已有的 class（card / grid / kpi / pill / muted / bad / ok / ghost / form.inline），不要内联新颜色。
+- 界面文案三语（zh / en / id），新字符串加进对应 i18n 字典。
+- 提示用 `back(c, path, msg)` 跳转 + flash。
+- 时间存 unix 秒（`now()`），金额存最小单位（×100）。
+- 界面设计决策见 `.interface-design/system.md`；改页面时沿用，新决策补进去。
+
+## 常用命令
+```bash
+npx tsc --noEmit -p .                       # 类型检查（每次改完必跑）
+npx wrangler dev --port 8787                # 本地，配合 node scripts/mock-tts.mjs
+npx wrangler d1 migrations apply merrygift-hub --local   # / --remote
+npx wrangler deploy                         # 需要 CLOUDFLARE_API_TOKEN
+```
+本地账号：boss / sup / bm / bd1 / bd2 / ed，密码 pass123456。
+
+## 改动方式（省 token）
+- 先 grep 定位，再按行号读片段；只改需要改的地方。
+- 小改动直接做，不需要完整流程；大功能先列方案再动手。
+- 提交信息用中文，一个功能一个提交。

@@ -1,0 +1,582 @@
+// 工作台 · 达人联盟（第 1 期）：达人库、名单、审批、报价与合同、付款节点
+import { Hono } from 'hono';
+import type { Env, SessionUser } from '../env';
+import { now } from '../env';
+import { audit, inShopScope } from '../lib/db';
+import { canActAs, canOperate, canSeeKol, seesAllCollabs, STAGES, TRIGGERS, type Trigger } from '../kol/rules';
+import {
+  cancelCollab,
+  createCollab,
+  decide,
+  event,
+  getCollab,
+  KolError,
+  markPaid,
+  saveContractFields,
+  submitContract,
+  submitList,
+  upsertCreator,
+  type Collab,
+} from '../kol/service';
+import { roleNames, type Lang } from './i18n';
+import { k, stageName, stepLabel } from './kol_i18n';
+import { esc, money, page, ts } from './layout';
+
+type Vars = { user: SessionUser | null; lang: Lang };
+export const kol = new Hono<{ Bindings: Env; Variables: Vars }>();
+
+kol.use('*', async (c, next) => {
+  const u = c.get('user');
+  if (!u) return c.redirect('/login');
+  if (!canSeeKol(u)) return c.html(page(u, c.get('lang'), '/kol', k(c.get('lang'), 'no_kol_access'), `<div class="card">${esc(k(c.get('lang'), 'no_kol_access'))}</div>`), 403);
+  await next();
+});
+
+const back = (c: any, path: string, msg: string, err = false) => c.redirect(`${path}${path.includes('?') ? '&' : '?'}m=${encodeURIComponent(msg)}${err ? '&err=1' : ''}`);
+const flashOf = (c: any) => (c.req.query('m') ? { msg: c.req.query('m') as string, err: c.req.query('err') === '1' } : undefined);
+
+async function visibleShops(env: Env, u: SessionUser) {
+  const r = await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>();
+  return r.results.filter((s) => inShopScope(u.shop_scope, s.id));
+}
+
+function canView(u: SessionUser, c: Collab) {
+  if (!inShopScope(u.shop_scope, c.shop_id)) return false;
+  return seesAllCollabs(u) || c.bd_user_id === u.id;
+}
+
+// "5000000"、"5.000.000"、"5jt"、"1,5jt"、"800k" → 最小单位（×100）
+export function parseIdr(v: unknown): number | null {
+  let s = String(v ?? '').trim().toLowerCase().replace(/\s/g, '');
+  if (!s) return null;
+  let mult = 1;
+  if (s.endsWith('jt')) {
+    mult = 1_000_000;
+    s = s.slice(0, -2).replace(',', '.');
+  } else if (s.endsWith('k') || s.endsWith('rb')) {
+    mult = 1_000;
+    s = s.replace(/(k|rb)$/, '').replace(',', '.');
+  } else {
+    s = s.replace(/[.,]/g, '');
+  }
+  const n = Number(s);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.round(n * mult * 100);
+}
+
+function parseProducts(text: string) {
+  const out: Array<{ product_id: string; commission_bp: number }> = [];
+  for (const line of text.split('\n').map((l) => l.trim()).filter(Boolean)) {
+    const [id, pct] = line.split(/[\s,，]+/);
+    if (!/^\d{6,25}$/.test(id ?? '')) throw new KolError(`商品 ID 不对：${line}`);
+    const p = Number(String(pct ?? '').replace('%', ''));
+    if (!(p > 0 && p <= 80)) throw new KolError(`佣金比例不对：${line}`);
+    out.push({ product_id: id, commission_bp: Math.round(p * 100) });
+  }
+  return out;
+}
+
+function parsePayments(text: string) {
+  const out: Array<{ label: string; percent_bp: number; trigger: Trigger }> = [];
+  for (const line of text.split('\n').map((l) => l.trim()).filter(Boolean)) {
+    const parts = line.split(/\s+/);
+    if (parts.length < 3) throw new KolError(`付款节点格式不对：${line}`);
+    const trigger = parts.pop() as Trigger;
+    const pct = Number(String(parts.pop()).replace('%', ''));
+    const label = parts.join(' ');
+    if (!TRIGGERS.includes(trigger)) throw new KolError(`触发条件只能是 ${TRIGGERS.join(' / ')}：${line}`);
+    if (!(pct > 0 && pct <= 100)) throw new KolError(`比例不对：${line}`);
+    out.push({ label, percent_bp: Math.round(pct * 100), trigger });
+  }
+  return out;
+}
+
+async function userNames(env: Env) {
+  const r = await env.DB.prepare('SELECT id, display_name FROM users').all<{ id: number; display_name: string }>();
+  return new Map(r.results.map((x) => [x.id, x.display_name]));
+}
+
+const subnav = (L: Lang, on: string, pendingCount: number) =>
+  `<div class="card" style="padding:10px 14px;display:flex;gap:14px;flex-wrap:wrap">
+<a href="/kol" ${on === 'collabs' ? 'style="font-weight:600"' : ''}>${k(L, 'collabs')}</a>
+<a href="/kol/creators" ${on === 'creators' ? 'style="font-weight:600"' : ''}>${k(L, 'creators')}</a>
+<a href="/kol/approvals" ${on === 'approvals' ? 'style="font-weight:600"' : ''}>${k(L, 'my_approvals')}${pendingCount ? ` <span class="pill" style="background:#fde8e8">${pendingCount}</span>` : ''}</a></div>`;
+
+async function myPending(env: Env, u: SessionUser) {
+  const roles = u.role === 'admin' ? ['supervisor', 'brand_manager'] : [u.role];
+  const r = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM kol_approvals a JOIN kol_collabs c ON c.id = a.collab_id WHERE a.status = 'pending' AND a.role IN (${roles.map(() => '?').join(',')})`,
+  )
+    .bind(...roles)
+    .first<{ n: number }>();
+  return r?.n ?? 0;
+}
+
+// ---------- 合作列表 ----------
+kol.get('/', async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  const stage = c.req.query('stage') ?? 'active';
+  const where: string[] = [];
+  const binds: unknown[] = [];
+  if (!seesAllCollabs(u)) {
+    where.push('k.bd_user_id = ?');
+    binds.push(u.id);
+  }
+  if (stage === 'active') where.push(`k.stage NOT IN ('accepted','closed','rejected','cancelled')`);
+  else if (STAGES.includes(stage as any)) {
+    where.push('k.stage = ?');
+    binds.push(stage);
+  }
+  const rows = (
+    await c.env.DB.prepare(
+      `SELECT k.*, cr.handle, cr.nickname, cr.follower_count, s.name AS shop_name FROM kol_collabs k
+         JOIN creators cr ON cr.id = k.creator_id JOIN shops s ON s.id = k.shop_id
+        ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY k.updated_at DESC LIMIT 500`,
+    )
+      .bind(...binds)
+      .all<any>()
+  ).results.filter((r) => inShopScope(u.shop_scope, r.shop_id));
+  const names = await userNames(c.env);
+  const counts = (
+    await c.env.DB.prepare(`SELECT stage, COUNT(*) AS n FROM kol_collabs ${seesAllCollabs(u) ? '' : 'WHERE bd_user_id = ?'} GROUP BY stage`)
+      .bind(...(seesAllCollabs(u) ? [] : [u.id]))
+      .all<{ stage: string; n: number }>()
+  ).results;
+  const cnt = new Map(counts.map((x) => [x.stage, x.n]));
+  const filters = [['active', k(L, 'filter_active')], ['all', k(L, 'filter_all')], ...STAGES.map((s) => [s, stageName(L, s)])]
+    .map(([v, label]) => `<a href="/kol?stage=${v}" class="pill" style="${v === stage ? 'background:#e8effc;color:var(--accent)' : ''}">${esc(label)}${cnt.get(v) ? ` ${cnt.get(v)}` : ''}</a>`)
+    .join(' ');
+  const drafts = rows.filter((r) => r.stage === 'draft' && canOperate(u, r.bd_user_id));
+  const table = rows.length
+    ? `<form method="post" action="/kol/submit-list"><table><tr><th></th><th>${k(L, 'handle')}</th><th>${esc('店铺')}</th><th>${k(L, 'kind')}</th><th>${k(L, 'stage')}</th><th>${k(L, 'quote')}</th><th>${k(L, 'owner')}</th><th></th></tr>
+${rows
+  .map(
+    (r) => `<tr><td>${r.stage === 'draft' && canOperate(u, r.bd_user_id) ? `<input type="checkbox" name="ids" value="${r.id}">` : ''}</td>
+<td><b>@${esc(r.handle)}</b>${r.nickname ? `<div class="muted">${esc(r.nickname)}</div>` : ''}</td><td>${esc(r.shop_name)}</td>
+<td>${k(L, r.kind === 'live' ? 'kind_live' : 'kind_video')}</td><td><span class="pill">${esc(stageName(L, r.stage))}</span></td>
+<td>${money(r.quote_minor, r.currency)}</td><td>${esc(names.get(r.bd_user_id) ?? '—')}</td><td><a href="/kol/c/${r.id}">${k(L, 'open')}</a></td></tr>`,
+  )
+  .join('')}</table>${drafts.length ? `<p><button>${k(L, 'submit_list')}</button></p>` : ''}</form>`
+    : `<p class="muted">${esc('暂无合作。先到「达人库」添加达人，再加入名单。')}</p>`;
+  return c.html(
+    page(u, L, '/kol', k(L, 'collabs'), `${subnav(L, 'collabs', await myPending(c.env, u))}<div class="card"><div style="margin-bottom:10px;line-height:2">${filters}</div>${table}</div>`, flashOf(c)),
+  );
+});
+
+kol.post('/submit-list', async (c) => {
+  const u = c.get('user')!;
+  const f = await c.req.parseBody({ all: true });
+  const ids = ([] as unknown[]).concat(f.ids ?? []).map(Number).filter(Boolean);
+  const allowed: number[] = [];
+  for (const id of ids) {
+    const col = await getCollab(c.env, id);
+    if (canView(u, col) && canOperate(u, col.bd_user_id)) allowed.push(id);
+  }
+  const n = await submitList(c.env, u, allowed);
+  return back(c, '/kol', `已提交 ${n} 个达人的名单审核`);
+});
+
+// ---------- 达人库 ----------
+kol.get('/creators', async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  const q = (c.req.query('q') ?? '').trim().toLowerCase().replace(/^@/, '');
+  const rows = (
+    await c.env.DB.prepare(
+      `SELECT cr.*, (SELECT COUNT(*) FROM kol_collabs k WHERE k.creator_id = cr.id) AS collabs FROM creators cr
+        ${q ? 'WHERE cr.handle LIKE ? OR LOWER(IFNULL(cr.nickname, \'\')) LIKE ?' : ''} ORDER BY cr.updated_at DESC LIMIT 300`,
+    )
+      .bind(...(q ? [`%${q}%`, `%${q}%`] : []))
+      .all<any>()
+  ).results;
+  const shops = await visibleShops(c.env, u);
+  const names = await userNames(c.env);
+  const shopOpts = shops.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+  const srcName = (s: string) => k(L, `src_${s}` as any);
+  const list = rows.length
+    ? `<table><tr><th>${k(L, 'handle')}</th><th>${k(L, 'source')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'owner')}</th><th>${k(L, 'collabs')}</th><th>${k(L, 'new_collab')}</th></tr>
+${rows
+  .map(
+    (r) => `<tr><td><b>@${esc(r.handle)}</b>${r.nickname ? `<div class="muted">${esc(r.nickname)}</div>` : ''}${r.notes ? `<div class="muted">${esc(r.notes)}</div>` : ''}</td>
+<td>${esc(srcName(r.source))}</td><td>${r.follower_count?.toLocaleString('en-US') ?? '—'}</td><td>${money(r.gmv_minor, r.gmv_currency)}</td>
+<td>${esc(names.get(r.owner_user_id) ?? '—')}</td><td>${r.collabs}</td>
+<td>${shops.length ? `<form method="post" action="/kol/collabs" class="inline"><input type="hidden" name="creator_id" value="${r.id}"><select name="shop_id">${shopOpts}</select>
+<select name="kind"><option value="video">${k(L, 'kind_video')}</option><option value="live">${k(L, 'kind_live')}</option></select><button class="ghost">${k(L, 'new_collab')}</button></form>` : '—'}</td></tr>`,
+  )
+  .join('')}</table>`
+    : `<p class="muted">${esc(k(L, 'none'))}</p>`;
+  const body = `${subnav(L, 'creators', await myPending(c.env, u))}
+<div class="card"><h2>${k(L, 'add_creator')}</h2><form method="post" action="/kol/creators" class="inline">
+<label>${k(L, 'handle')}<textarea name="handles" required placeholder="@username" style="min-height:70px;width:280px"></textarea><span class="muted">${k(L, 'handle_hint')}</span></label>
+<label>${k(L, 'source')}<select name="source">${['bd', 'inbound', 'existing', 'marketplace'].map((s) => `<option value="${s}">${esc(srcName(s))}</option>`).join('')}</select></label>
+<label>${k(L, 'notes')}<input name="notes"></label><button>${k(L, 'add_creator')}</button></form></div>
+<div class="card"><form method="get" class="inline" style="margin-bottom:10px"><input name="q" value="${esc(q)}" placeholder="@username"><button class="ghost">🔍</button></form>${list}</div>`;
+  return c.html(page(u, L, '/kol', k(L, 'creators'), body, flashOf(c)));
+});
+
+kol.post('/creators', async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  const f = await c.req.parseBody();
+  const handles = String(f.handles ?? '').split(/[\n,，\s]+/).map((h) => h.trim()).filter(Boolean);
+  let created = 0;
+  let existed = 0;
+  try {
+    for (const h of handles.slice(0, 200)) {
+      const r = await upsertCreator(c.env, u, { handle: h, source: String(f.source ?? 'bd'), notes: String(f.notes ?? '') });
+      r.created ? created++ : existed++;
+    }
+  } catch (e) {
+    return back(c, '/kol/creators', (e as Error).message, true);
+  }
+  return back(c, '/kol/creators', `${k(L, 'created_n')} ${created} · ${k(L, 'existed_n')} ${existed}`);
+});
+
+kol.post('/collabs', async (c) => {
+  const u = c.get('user')!;
+  const f = await c.req.parseBody();
+  const shopId = Number(f.shop_id);
+  if (!inShopScope(u.shop_scope, shopId)) return back(c, '/kol/creators', '没有这个店铺的权限', true);
+  try {
+    const id = await createCollab(c.env, u, Number(f.creator_id), shopId, f.kind === 'live' ? 'live' : 'video');
+    return c.redirect(`/kol/c/${id}`);
+  } catch (e) {
+    return back(c, '/kol/creators', (e as Error).message, true);
+  }
+});
+
+// ---------- 待我审批 ----------
+kol.get('/approvals', async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  const roles = u.role === 'admin' ? ['supervisor', 'brand_manager'] : [u.role];
+  const rows = (
+    await c.env.DB.prepare(
+      `SELECT a.*, k.shop_id, k.quote_minor, k.currency, k.kind, k.bd_user_id, cr.handle, cr.follower_count, cr.gmv_minor, cr.gmv_currency, s.name AS shop_name,
+              p.label AS pay_label, p.amount_minor AS pay_amount
+         FROM kol_approvals a JOIN kol_collabs k ON k.id = a.collab_id JOIN creators cr ON cr.id = k.creator_id JOIN shops s ON s.id = k.shop_id
+         LEFT JOIN kol_payments p ON a.step = 'payment' AND p.id = a.ref_id
+        WHERE a.status = 'pending' AND a.role IN (${roles.map(() => '?').join(',')}) ORDER BY a.created_at`,
+    )
+      .bind(...roles)
+      .all<any>()
+  ).results.filter((r) => inShopScope(u.shop_scope, r.shop_id));
+  const names = await userNames(c.env);
+  const listRows = rows.filter((r) => r.step === 'list');
+  const otherRows = rows.filter((r) => r.step !== 'list');
+  const listTable = listRows.length
+    ? `<div class="card"><h2>${stepLabel(L, 'list')}（${listRows.length}）</h2><form method="post" action="/kol/approvals/batch"><table>
+<tr><th><input type="checkbox" onclick="document.querySelectorAll('.lb').forEach(x=>x.checked=this.checked)"></th><th>${k(L, 'handle')}</th><th>店铺</th><th>${k(L, 'kind')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'owner')}</th><th></th></tr>
+${listRows
+  .map(
+    (r) => `<tr><td><input class="lb" type="checkbox" name="ids" value="${r.id}"></td><td><a href="/kol/c/${r.collab_id}">@${esc(r.handle)}</a></td><td>${esc(r.shop_name)}</td>
+<td>${k(L, r.kind === 'live' ? 'kind_live' : 'kind_video')}</td><td>${r.follower_count?.toLocaleString('en-US') ?? '—'}</td><td>${money(r.gmv_minor, r.gmv_currency)}</td><td>${esc(names.get(r.bd_user_id) ?? '—')}</td>
+<td><a href="/kol/c/${r.collab_id}#approve">${k(L, 'reject')}…</a></td></tr>`,
+  )
+  .join('')}</table><p><button>${k(L, 'approve_selected')}</button></p></form></div>`
+    : '';
+  const otherTable = otherRows.length
+    ? `<div class="card"><h2>${esc(k(L, 'pending'))}（${otherRows.length}）</h2><table><tr><th>${k(L, 'step')}</th><th>${k(L, 'handle')}</th><th>店铺</th><th>${k(L, 'amount')}</th><th></th></tr>
+${otherRows
+  .map(
+    (r) => `<tr><td>${esc(stepLabel(L, r.step))}${r.pay_label ? ` · ${esc(r.pay_label)}` : ''}</td><td>@${esc(r.handle)}</td><td>${esc(r.shop_name)}</td>
+<td>${r.step === 'payment' ? money(r.pay_amount, r.currency) : money(r.quote_minor, r.currency)}</td><td><a href="/kol/c/${r.collab_id}#approve">${k(L, 'open')}</a></td></tr>`,
+  )
+  .join('')}</table></div>`
+    : '';
+  const body = `${subnav(L, 'approvals', rows.length)}${listTable}${otherTable}${rows.length ? '' : `<div class="card muted">${esc(k(L, 'none'))}</div>`}`;
+  return c.html(page(u, L, '/kol', k(L, 'my_approvals'), body, flashOf(c)));
+});
+
+kol.post('/approvals/batch', async (c) => {
+  const u = c.get('user')!;
+  const f = await c.req.parseBody({ all: true });
+  const ids = ([] as unknown[]).concat(f.ids ?? []).map(Number).filter(Boolean);
+  let n = 0;
+  for (const id of ids) {
+    const a = await c.env.DB.prepare('SELECT step FROM kol_approvals WHERE id = ?').bind(id).first<{ step: string }>();
+    if (a?.step !== 'list') continue; // 批量只用于名单审核
+    try {
+      await decide(c.env, u, id, true, '');
+      n++;
+    } catch {
+      /* 已处理或无权限的跳过 */
+    }
+  }
+  return back(c, '/kol/approvals', `已通过 ${n} 个`);
+});
+
+kol.post('/approvals/:id', async (c) => {
+  const u = c.get('user')!;
+  const f = await c.req.parseBody();
+  const a = await c.env.DB.prepare('SELECT collab_id FROM kol_approvals WHERE id = ?').bind(Number(c.req.param('id'))).first<{ collab_id: number }>();
+  if (!a) return back(c, '/kol/approvals', '审批不存在', true);
+  try {
+    await decide(c.env, u, Number(c.req.param('id')), f.decision === 'approve', String(f.comment ?? ''));
+    return back(c, `/kol/c/${a.collab_id}`, '已处理');
+  } catch (e) {
+    return back(c, `/kol/c/${a.collab_id}`, (e as Error).message, true);
+  }
+});
+
+// ---------- 合作详情 ----------
+kol.get('/c/:id', async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  let col: Collab;
+  try {
+    col = await getCollab(c.env, Number(c.req.param('id')));
+  } catch {
+    return c.notFound();
+  }
+  if (!canView(u, col)) return c.html(page(u, L, '/kol', '403', `<div class="card">没有权限查看这个合作</div>`), 403);
+  const cr = await c.env.DB.prepare('SELECT * FROM creators WHERE id = ?').bind(col.creator_id).first<any>();
+  const shop = await c.env.DB.prepare('SELECT name FROM shops WHERE id = ?').bind(col.shop_id).first<{ name: string }>();
+  const names = await userNames(c.env);
+  const approvals = (await c.env.DB.prepare('SELECT * FROM kol_approvals WHERE collab_id = ? ORDER BY id DESC').bind(col.id).all<any>()).results;
+  const payments = (await c.env.DB.prepare('SELECT * FROM kol_payments WHERE collab_id = ? ORDER BY seq').bind(col.id).all<any>()).results;
+  const events = (await c.env.DB.prepare('SELECT * FROM kol_events WHERE collab_id = ? ORDER BY at DESC LIMIT 100').bind(col.id).all<any>()).results;
+  const op = canOperate(u, col.bd_user_id);
+
+  // 我能处理的待审批
+  const mine = approvals.filter((a) => a.status === 'pending' && canActAs(u, a.role));
+  const approveBox = mine.length
+    ? `<div class="card" id="approve" style="border-color:var(--accent)"><h2>${k(L, 'pending')}</h2>${mine
+        .map((a) => {
+          const pay = a.step === 'payment' ? payments.find((p) => p.id === a.ref_id) : null;
+          return `<form method="post" action="/kol/approvals/${a.id}" class="inline" style="margin-bottom:8px"><b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
+<span class="muted">（${esc(roleNames[a.role]?.[L] ?? a.role)}）</span><input name="comment" placeholder="${esc(k(L, 'comment'))}" style="min-width:260px">
+<button name="decision" value="approve">${k(L, 'approve')}</button><button name="decision" value="reject" class="ghost">${k(L, 'reject')}</button></form>`;
+        })
+        .join('')}<p class="muted">${k(L, 'comment_required')}</p></div>`
+    : '';
+
+  const products: Array<{ product_id: string; commission_bp: number }> = col.products ? JSON.parse(col.products) : [];
+  const fieldsEditable = op && ['negotiating', 'contract_review'].includes(col.stage);
+  const fileLink = (which: 'contract' | 'invoice', key: string | null) =>
+    key ? `<a href="/kol/c/${col.id}/file/${which}">${esc(key.split('/').pop())}</a>` : `<span class="muted">${k(L, 'none')}</span>`;
+  const uploadForm = (which: 'contract' | 'invoice') =>
+    fieldsEditable
+      ? `<form method="post" action="/kol/c/${col.id}/upload" enctype="multipart/form-data" class="inline" style="margin-top:6px"><input type="hidden" name="which" value="${which}"><input type="file" name="file" accept=".pdf,.doc,.docx,.jpg,.jpeg,.png" required><button class="ghost">${k(L, 'upload')}</button></form>`
+      : '';
+
+  const contractCard =
+    ['draft', 'list_review'].includes(col.stage)
+      ? ''
+      : `<div class="card"><h2>${k(L, 'contract_fields')}</h2>
+<div class="grid"><div><div class="muted">${k(L, 'contract')}</div>${fileLink('contract', col.contract_key)}${uploadForm('contract')}</div>
+<div><div class="muted">${k(L, 'invoice')}</div>${fileLink('invoice', col.invoice_key)}${uploadForm('invoice')}</div></div>
+${
+  fieldsEditable
+    ? `<form method="post" action="/kol/c/${col.id}/fields" style="margin-top:14px"><div class="grid">
+<label>${k(L, 'quote')} (IDR)<br><input name="quote" value="${col.quote_minor ? col.quote_minor / 100 : ''}" placeholder="5000000 / 5jt" required></label>
+<label>${k(L, 'quote_note')}<br><input name="quote_note" value="${esc(col.quote_note ?? '')}"></label>
+<label>${k(L, 'delivery_date')}<br><input type="date" name="delivery_date" value="${esc(col.delivery_date ?? '')}"></label>
+<label>${k(L, 'script_rounds')}<br><input type="number" min="0" name="script_rounds" value="${col.script_rounds ?? ''}"></label>
+<label>${k(L, 'draft_rounds')}<br><input type="number" min="0" name="draft_rounds" value="${col.draft_rounds ?? ''}"></label>
+<label><input type="checkbox" name="need_ad_code" value="1" ${col.need_ad_code ? 'checked' : ''}> ${k(L, 'need_ad_code')}</label>
+${
+  col.kind === 'live'
+    ? `<label>${k(L, 'live_sessions')}<br><input type="number" min="0" name="live_sessions" value="${col.live_sessions ?? ''}"></label>
+<label>${k(L, 'live_minutes')}<br><input type="number" min="0" name="live_minutes" value="${col.live_minutes ?? ''}"></label>
+<label>${k(L, 'live_requirement')}<br><input name="live_requirement" value="${esc(col.live_requirement ?? '')}"></label>`
+    : ''
+}</div>
+<label style="display:block;margin-top:10px">${k(L, 'products')}<br><textarea name="products" style="min-height:70px" placeholder="${esc(k(L, 'products_hint'))}">${esc(products.map((p) => `${p.product_id} ${p.commission_bp / 100}`).join('\n'))}</textarea></label>
+<label style="display:block;margin-top:10px">${k(L, 'payments')}<br><textarea name="payments" style="min-height:70px" placeholder="头款 50 signing\n尾款 50 published">${esc(payments.filter((p) => p.status === 'waiting').map((p) => `${p.label} ${p.percent_bp / 100} ${p.trigger}`).join('\n'))}</textarea>
+<span class="muted">${k(L, 'payments_hint')}</span></label>
+<p><button>${k(L, 'save_fields')}</button></p></form>
+${col.stage === 'negotiating' ? `<form method="post" action="/kol/c/${col.id}/submit-contract"><button>${k(L, 'submit_contract')}</button></form>` : ''}`
+    : `<table style="margin-top:10px"><tr><th>${k(L, 'quote')}</th><td>${money(col.quote_minor, col.currency)}${col.quote_note ? ` · ${esc(col.quote_note)}` : ''}</td></tr>
+<tr><th>${k(L, 'delivery_date')}</th><td>${esc(col.delivery_date ?? '—')}</td></tr>
+<tr><th>${k(L, 'script_rounds')} / ${k(L, 'draft_rounds')}</th><td>${col.script_rounds ?? '—'} / ${col.draft_rounds ?? '—'}</td></tr>
+<tr><th>${k(L, 'need_ad_code')}</th><td>${col.need_ad_code ? '✓' : '—'}</td></tr>
+${col.kind === 'live' ? `<tr><th>${k(L, 'live_sessions')}</th><td>${col.live_sessions ?? '—'} × ${col.live_minutes ?? '—'} min ${esc(col.live_requirement ?? '')}</td></tr>` : ''}
+<tr><th>${k(L, 'products')}</th><td>${products.map((p) => `${esc(p.product_id)} · ${p.commission_bp / 100}%`).join('<br>') || '—'}</td></tr></table>`
+}</div>`;
+
+  const payCard = payments.length
+    ? `<div class="card"><h2>${k(L, 'payments')}</h2><table><tr><th>#</th><th>${k(L, 'payments')}</th><th>%</th><th>${k(L, 'amount')}</th><th>${k(L, 'status')}</th><th></th></tr>
+${payments
+  .map(
+    (p) => `<tr><td>${p.seq}</td><td>${esc(p.label)} <span class="muted">${esc(p.trigger)}</span></td><td>${p.percent_bp / 100}%</td><td>${money(p.amount_minor, col.currency)}</td>
+<td>${esc(k(L, p.status))}${p.paid_at ? `<div class="muted">${ts(p.paid_at)} ${esc(p.paid_note ?? '')}</div>` : ''}</td>
+<td>${p.status === 'approved' && (u.role === 'admin' || u.role === 'supervisor' || op) ? `<form method="post" action="/kol/payments/${p.id}/paid" class="inline"><input name="note" placeholder="${esc(k(L, 'paid_note'))}"><button class="ghost">${k(L, 'mark_paid')}</button></form>` : ''}</td></tr>`,
+  )
+  .join('')}</table></div>`
+    : '';
+
+  const inviteCard =
+    col.stage === 'contracted' && op
+      ? `<div class="card"><h2>${k(L, 'record_invite')}</h2><p class="muted">${k(L, 'invite_note')}</p><form method="post" action="/kol/c/${col.id}/invite-record" class="inline">
+<label>${k(L, 'target_collab')}<input name="target_collab_id" required pattern="[0-9]{6,30}"></label><button>${k(L, 'record_invite')}</button></form></div>`
+      : col.target_collab_id
+        ? `<div class="card"><b>${k(L, 'target_collab')}</b>：${esc(col.target_collab_id)} · ${ts(col.invited_at)}</div>`
+        : '';
+
+  const approvalHistory = approvals.length
+    ? `<div class="card"><h2>${k(L, 'approvers')}</h2><table><tr><th>${k(L, 'step')}</th><th>${k(L, 'role')}</th><th>${k(L, 'status')}</th><th>${k(L, 'comment')}</th><th></th></tr>
+${approvals
+  .map(
+    (a) => `<tr><td>${esc(stepLabel(L, a.step))}</td><td>${esc(roleNames[a.role]?.[L] ?? a.role)}</td><td>${esc(k(L, a.status))}</td><td>${esc(a.comment ?? '')}</td>
+<td class="muted">${esc(names.get(a.decided_by) ?? '')} ${a.decided_at ? ts(a.decided_at) : ts(a.created_at)}</td></tr>`,
+  )
+  .join('')}</table></div>`
+    : '';
+
+  const timeline = `<div class="card"><h2>${k(L, 'timeline')}</h2><table>${events
+    .map((e) => {
+      let text = e.text ?? '';
+      if (e.kind === 'stage') text = text.replace(/^(\w+) → (\w+)/, (_m: string, a: string, b: string) => `${stageName(L, a)} → ${stageName(L, b)}`);
+      return `<tr><td class="muted" style="white-space:nowrap">${ts(e.at)}</td><td>${esc(names.get(e.user_id) ?? '系统')}</td><td>${esc(text)}</td></tr>`;
+    })
+    .join('')}</table></div>`;
+
+  const cancelBox =
+    op && !['accepted', 'closed', 'cancelled'].includes(col.stage)
+      ? `<details class="card"><summary>${k(L, 'cancel')}</summary><form method="post" action="/kol/c/${col.id}/cancel" class="inline" style="margin-top:8px"><input name="reason" required placeholder="${esc(k(L, 'reason'))}"><button class="ghost">${k(L, 'cancel')}</button></form></details>`
+      : '';
+
+  const head = `<div class="card"><h1>@${esc(cr.handle)} <span class="pill">${esc(stageName(L, col.stage))}</span></h1>
+<div class="grid"><div><div class="muted">店铺</div>${esc(shop?.name ?? '')}</div><div><div class="muted">${k(L, 'kind')}</div>${k(L, col.kind === 'live' ? 'kind_live' : 'kind_video')}</div>
+<div><div class="muted">${k(L, 'owner')}</div>${esc(names.get(col.bd_user_id ?? 0) ?? '—')}</div><div><div class="muted">${k(L, 'followers')}</div>${cr.follower_count?.toLocaleString('en-US') ?? '—'}</div>
+<div><div class="muted">${k(L, 'gmv30')}</div>${money(cr.gmv_minor, cr.gmv_currency)}</div><div><div class="muted">${k(L, 'quote')}</div>${money(col.quote_minor, col.currency)}</div></div>
+${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" style="margin-top:10px"><input type="hidden" name="ids" value="${col.id}"><button>${k(L, 'submit_list')}</button></form>` : ''}</div>`;
+
+  return c.html(page(u, L, '/kol', `@${cr.handle}`, `${subnav(L, '', await myPending(c.env, u))}${head}${approveBox}${contractCard}${inviteCard}${payCard}${approvalHistory}${timeline}${cancelBox}`, flashOf(c)));
+});
+
+async function loadForOp(c: any) {
+  const u = c.get('user')!;
+  const col = await getCollab(c.env, Number(c.req.param('id')));
+  if (!canView(u, col) || !canOperate(u, col.bd_user_id)) throw new KolError('没有权限操作这个合作');
+  return { u, col };
+}
+
+kol.post('/c/:id/fields', async (c) => {
+  const path = `/kol/c/${c.req.param('id')}`;
+  try {
+    const { u, col } = await loadForOp(c);
+    const f = await c.req.parseBody();
+    const quote = parseIdr(f.quote);
+    if (!quote) throw new KolError('税前报价格式不对，例如 5000000 或 5jt');
+    const int = (v: unknown) => (v === undefined || v === '' ? null : Math.max(0, Math.round(Number(v))));
+    await saveContractFields(c.env, u, col, {
+      quote_minor: quote,
+      quote_note: String(f.quote_note ?? '').trim() || null,
+      script_rounds: int(f.script_rounds),
+      draft_rounds: int(f.draft_rounds),
+      need_ad_code: f.need_ad_code === '1',
+      delivery_date: /^\d{4}-\d{2}-\d{2}$/.test(String(f.delivery_date ?? '')) ? String(f.delivery_date) : null,
+      live_sessions: int(f.live_sessions),
+      live_minutes: int(f.live_minutes),
+      live_requirement: String(f.live_requirement ?? '').trim() || null,
+      products: parseProducts(String(f.products ?? '')),
+      payments: parsePayments(String(f.payments ?? '')),
+    });
+    return back(c, path, '已保存');
+  } catch (e) {
+    return back(c, path, (e as Error).message, true);
+  }
+});
+
+const MAX_FILE = 20 * 1024 * 1024;
+kol.post('/c/:id/upload', async (c) => {
+  const path = `/kol/c/${c.req.param('id')}`;
+  try {
+    const { u, col } = await loadForOp(c);
+    if (!['negotiating', 'contract_review'].includes(col.stage)) throw new KolError('只有谈判阶段可以上传合同和发票');
+    const f = await c.req.parseBody();
+    const which = f.which === 'invoice' ? 'invoice' : 'contract';
+    const file = f.file as File;
+    if (!(file instanceof File) || !file.size) throw new KolError('请选择文件');
+    if (file.size > MAX_FILE) throw new KolError('文件不能超过 20MB');
+    const safe = file.name.replace(/[^\w.\-]+/g, '_').slice(-80);
+    const key = `kol/${col.id}/${which}-${now()}-${safe}`;
+    await c.env.RAW.put(key, file.stream(), { httpMetadata: { contentType: file.type || 'application/octet-stream' } });
+    await c.env.DB.prepare(`UPDATE kol_collabs SET ${which === 'invoice' ? 'invoice_key' : 'contract_key'} = ?, updated_at = ? WHERE id = ?`)
+      .bind(key, now(), col.id)
+      .run();
+    await event(c.env, col.id, u.id, 'file', `上传${which === 'invoice' ? '发票' : '合同'}：${safe}`);
+    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: `kol.upload.${which}`, target: String(col.id), shop_id: col.shop_id, after: { key } });
+    return back(c, path, '已上传');
+  } catch (e) {
+    return back(c, path, (e as Error).message, true);
+  }
+});
+
+kol.get('/c/:id/file/:which', async (c) => {
+  const u = c.get('user')!;
+  const col = await getCollab(c.env, Number(c.req.param('id'))).catch(() => null);
+  if (!col || !canView(u, col)) return c.text('forbidden', 403);
+  const key = c.req.param('which') === 'invoice' ? col.invoice_key : col.contract_key;
+  if (!key) return c.notFound();
+  const obj = await c.env.RAW.get(key);
+  if (!obj) return c.notFound();
+  return new Response(obj.body, {
+    headers: {
+      'content-type': obj.httpMetadata?.contentType ?? 'application/octet-stream',
+      'content-disposition': `inline; filename="${key.split('/').pop()}"`,
+      'cache-control': 'private, no-store',
+    },
+  });
+});
+
+kol.post('/c/:id/submit-contract', async (c) => {
+  const path = `/kol/c/${c.req.param('id')}`;
+  try {
+    const { u, col } = await loadForOp(c);
+    await submitContract(c.env, u, col);
+    return back(c, path, '已提交合同审批');
+  } catch (e) {
+    return back(c, path, (e as Error).message, true);
+  }
+});
+
+kol.post('/c/:id/invite-record', async (c) => {
+  const path = `/kol/c/${c.req.param('id')}`;
+  try {
+    const { u, col } = await loadForOp(c);
+    if (col.stage !== 'contracted') throw new KolError('合同审批通过后才能登记邀约');
+    const f = await c.req.parseBody();
+    const id = String(f.target_collab_id ?? '').trim();
+    if (!/^\d{6,30}$/.test(id)) throw new KolError('邀约 ID 格式不对');
+    await c.env.DB.prepare(`UPDATE kol_collabs SET target_collab_id = ?, invited_at = ?, stage = 'invited', updated_at = ? WHERE id = ?`)
+      .bind(id, now(), now(), col.id)
+      .run();
+    await event(c.env, col.id, u.id, 'stage', `contracted → invited：${id}`);
+    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'kol.invite.record', target: String(col.id), shop_id: col.shop_id, after: { target_collab_id: id } });
+    return back(c, path, '已登记');
+  } catch (e) {
+    return back(c, path, (e as Error).message, true);
+  }
+});
+
+kol.post('/c/:id/cancel', async (c) => {
+  const path = `/kol/c/${c.req.param('id')}`;
+  try {
+    const { u, col } = await loadForOp(c);
+    const f = await c.req.parseBody();
+    await cancelCollab(c.env, u, col, String(f.reason ?? ''));
+    return back(c, path, '已取消');
+  } catch (e) {
+    return back(c, path, (e as Error).message, true);
+  }
+});
+
+kol.post('/payments/:id/paid', async (c) => {
+  const u = c.get('user')!;
+  const p = await c.env.DB.prepare('SELECT collab_id FROM kol_payments WHERE id = ?').bind(Number(c.req.param('id'))).first<{ collab_id: number }>();
+  if (!p) return c.notFound();
+  const path = `/kol/c/${p.collab_id}`;
+  try {
+    const col = await getCollab(c.env, p.collab_id);
+    if (!canView(u, col) || !(u.role === 'admin' || u.role === 'supervisor' || canOperate(u, col.bd_user_id))) throw new KolError('没有权限');
+    const f = await c.req.parseBody();
+    await markPaid(c.env, u, Number(c.req.param('id')), String(f.note ?? '').trim());
+    return back(c, path, '已登记付款');
+  } catch (e) {
+    return back(c, path, (e as Error).message, true);
+  }
+});

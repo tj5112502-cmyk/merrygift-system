@@ -9,6 +9,7 @@ import { audit, inShopScope, setSetting } from '../lib/db';
 import { buildAuthorizeUrl } from '../hub/oauth';
 import { syncAffiliateOrders, syncOrders } from '../hub/sync';
 import { roleNames, t, type Lang } from './i18n';
+import { kol } from './kol';
 import { esc, money, page, ts } from './layout';
 
 type Vars = { user: SessionUser | null; lang: Lang };
@@ -163,8 +164,9 @@ web.get('/', requireUser, async (c) => {
 });
 
 // ---------- 待开发板块 ----------
+web.route('/kol', kol);
+
 for (const [path, key] of [
-  ['/kol', 'kol'],
   ['/own', 'own'],
   ['/products', 'products'],
   ['/ads', 'ads'],

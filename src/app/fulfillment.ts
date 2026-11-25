@@ -1,0 +1,302 @@
+// 今日页 · 履约看板：同一批订单的最终去向（取消、发货、拒收、签收、未完结），按支付方式、下单日、容量/款式、发货批次、COD 地区、渠道/达人拆分
+import type { Env, SessionUser } from '../env';
+import { now } from '../env';
+import { inShopScope } from '../lib/db';
+import type { Lang } from './i18n';
+import { esc, money } from './layout';
+
+const T = {
+  title: { zh: '履约看板', en: 'Fulfillment', id: 'Pemenuhan' },
+  from: { zh: '下单起日', en: 'Ordered from', id: 'Pesanan dari' },
+  to: { zh: '下单止日', en: 'Ordered to', id: 'Pesanan sampai' },
+  shop: { zh: '店铺', en: 'Shop', id: 'Toko' },
+  all: { zh: '全部', en: 'All', id: 'Semua' },
+  cap: { zh: '容量', en: 'Size', id: 'Ukuran' },
+  style: { zh: '款式', en: 'Variant', id: 'Varian' },
+  pay: { zh: '支付方式', en: 'Payment', id: 'Pembayaran' },
+  prov: { zh: '省份', en: 'Province', id: 'Provinsi' },
+  dup: { zh: '重复订单', en: 'Duplicates', id: 'Pesanan ganda' },
+  dup_keep: { zh: '保留疑似重复', en: 'Keep suspected duplicates', id: 'Pertahankan dugaan ganda' },
+  dup_drop: { zh: '同买家同日只算一单', en: 'One per buyer per day', id: 'Satu per pembeli per hari' },
+  query: { zh: '查询', en: 'Apply', id: 'Terapkan' },
+  reset: { zh: '重置', en: 'Reset', id: 'Atur ulang' },
+  orders: { zh: '订单', en: 'Orders', id: 'Pesanan' },
+  pre_cancel: { zh: '发货前取消', en: 'Cancelled before shipping', id: 'Batal sebelum kirim' },
+  shipped: { zh: '已发货', en: 'Shipped', id: 'Dikirim' },
+  rejected: { zh: '拒收退回', en: 'Rejected / returned', id: 'Ditolak / kembali' },
+  delivered: { zh: '已签收', en: 'Delivered', id: 'Diterima' },
+  open: { zh: '配送未完结', en: 'Still in delivery', id: 'Masih dikirim' },
+  by_id: { zh: '按 Order ID 去重', en: 'Unique by order ID', id: 'Unik per ID pesanan' },
+  of_total: { zh: '总订单', en: 'of all orders', id: 'dari semua pesanan' },
+  by_ship_time: { zh: '按揽收时间', en: 'By carrier pickup time', id: 'Berdasarkan waktu pickup' },
+  open_def: { zh: '已发货 − 拒收 − 签收', en: 'Shipped − rejected − delivered', id: 'Dikirim − ditolak − diterima' },
+  samples_excluded: { zh: '样品 {n} 笔自动排除', en: '{n} sample orders excluded', id: '{n} pesanan sampel dikecualikan' },
+  dup_found: { zh: '疑似重复 {n} 笔', en: '{n} suspected duplicates', id: '{n} dugaan pesanan ganda' },
+  tab_overview: { zh: '履约概览', en: 'Overview', id: 'Ringkasan' },
+  tab_sku: { zh: '容量 / 款式', en: 'Size / variant', id: 'Ukuran / varian' },
+  tab_batch: { zh: '发货批次', en: 'Shipping batches', id: 'Batch pengiriman' },
+  tab_cod: { zh: 'COD 地区', en: 'COD regions', id: 'Wilayah COD' },
+  tab_channel: { zh: '渠道 / 达人', en: 'Channel / creator', id: 'Kanal / kreator' },
+  note: {
+    zh: '拒收率、签收率的分母是本组全部订单；取消率的分母也是本组全部订单。未完结的订单不能当作拒收；新老批次要分开比较。',
+    en: 'Rejection, delivery and cancellation rates use all orders in the group as the denominator. Open orders are not counted as rejected; compare old and new batches separately.',
+    id: 'Penyebut tingkat tolak, terima, dan batal adalah semua pesanan di grup. Pesanan yang belum selesai tidak dihitung ditolak; bandingkan batch lama dan baru secara terpisah.',
+  },
+  by_pay: { zh: '按支付方式', en: 'By payment method', id: 'Per metode pembayaran' },
+  by_day: { zh: '按下单日追踪', en: 'By order date', id: 'Per tanggal pesanan' },
+  by_cap: { zh: '按容量', en: 'By size', id: 'Per ukuran' },
+  by_style: { zh: '按款式', en: 'By variant', id: 'Per varian' },
+  by_sku: { zh: '按 SKU', en: 'By SKU', id: 'Per SKU' },
+  by_batch: { zh: '按发货日（揽收日）', en: 'By ship date (pickup)', id: 'Per tanggal kirim (pickup)' },
+  by_prov: { zh: 'COD 订单按省份', en: 'COD orders by province', id: 'Pesanan COD per provinsi' },
+  by_creator: { zh: '按带货达人', en: 'By creator', id: 'Per kreator' },
+  by_content: { zh: '按内容类型', en: 'By content type', id: 'Per jenis konten' },
+  group: { zh: '分组', en: 'Group', id: 'Grup' },
+  cancel: { zh: '取消', en: 'Cancelled', id: 'Batal' },
+  cancel_rate: { zh: '取消率', en: 'Cancel rate', id: 'Tingkat batal' },
+  reject: { zh: '拒收', en: 'Rejected', id: 'Ditolak' },
+  reject_rate: { zh: '拒收率', en: 'Reject rate', id: 'Tingkat tolak' },
+  sign: { zh: '签收', en: 'Delivered', id: 'Diterima' },
+  sign_rate: { zh: '签收率', en: 'Delivery rate', id: 'Tingkat terima' },
+  open_short: { zh: '未完结', en: 'Open', id: 'Belum selesai' },
+  hint: { zh: '提示', en: 'Note', id: 'Catatan' },
+  still_open: { zh: '仍有未完结', en: 'Still open', id: 'Masih berjalan' },
+  done: { zh: '已完结', en: 'Settled', id: 'Selesai' },
+  gmv: { zh: 'GMV', en: 'GMV', id: 'GMV' },
+  no_creator: { zh: '无达人（自营 / 自然流量）', en: 'No creator (own / organic)', id: 'Tanpa kreator (sendiri / organik)' },
+  not_shipped: { zh: '未发货', en: 'Not shipped', id: 'Belum dikirim' },
+  unknown: { zh: '未知', en: 'Unknown', id: 'Tidak diketahui' },
+  rows_note: { zh: '点击表头排序', en: 'Click a header to sort', id: 'Klik judul kolom untuk mengurutkan' },
+} as const;
+type K = keyof typeof T;
+const tr = (L: Lang, k: K) => T[k][L] ?? T[k].zh;
+
+interface Row {
+  order_id: string;
+  shop_id: number;
+  status: string | null;
+  total_minor: number | null;
+  currency: string | null;
+  order_type: string;
+  is_cod: number | null;
+  region_l1: string | null;
+  creator_username: string | null;
+  content_id: string | null;
+  collection_time: number | null;
+  buyer_hash: string | null;
+  create_time: number | null;
+  day: string | null;
+  ship_day: string | null;
+  skus: string | null; // sku_name 用 \x1f 拼接
+}
+
+const SHIPPED_STATUS = new Set(['IN_TRANSIT', 'DELIVERED', 'COMPLETED']);
+function fate(r: Row) {
+  const shipped = r.collection_time != null || SHIPPED_STATUS.has(r.status ?? '');
+  const cancelled = r.status === 'CANCELLED';
+  return {
+    preCancel: cancelled && !shipped,
+    shipped,
+    rejected: cancelled && shipped,
+    delivered: r.status === 'DELIVERED' || r.status === 'COMPLETED',
+  };
+}
+
+// SKU 名拆成容量和款式：带 ml、g、L、kg、pcs 等单位的是容量，其余是款式
+const CAP_RE = /\d+(?:[.,]\d+)?\s?(ml|mL|ML|l|L|g|gr|gram|kg|pcs|pc|sachet|pack)\b/;
+export function splitSku(name: string | null) {
+  const parts = String(name ?? '').split(/[,，/|]+/).map((s) => s.trim()).filter(Boolean);
+  const cap = parts.find((p) => CAP_RE.test(p)) ?? null;
+  const style = parts.filter((p) => p !== cap).join(' / ') || null;
+  return { cap, style };
+}
+
+interface Agg {
+  key: string;
+  orders: number;
+  cancel: number;
+  shipped: number;
+  rejected: number;
+  delivered: number;
+  gmv: number;
+  currency: string | null;
+}
+function newAgg(key: string): Agg {
+  return { key, orders: 0, cancel: 0, shipped: 0, rejected: 0, delivered: 0, gmv: 0, currency: null };
+}
+function add(a: Agg, r: Row) {
+  const f = fate(r);
+  a.orders++;
+  if (f.preCancel) a.cancel++;
+  if (f.shipped) a.shipped++;
+  if (f.rejected) a.rejected++;
+  if (f.delivered) a.delivered++;
+  a.gmv += r.total_minor ?? 0;
+  a.currency = a.currency ?? r.currency;
+}
+function groupBy(rows: Row[], keys: (r: Row) => string | string[]) {
+  const m = new Map<string, Agg>();
+  for (const r of rows) {
+    const ks = ([] as string[]).concat(keys(r));
+    for (const k of new Set(ks)) {
+      if (!m.has(k)) m.set(k, newAgg(k));
+      add(m.get(k)!, r);
+    }
+  }
+  return [...m.values()];
+}
+
+const pct = (n: number, d: number) => (d ? `${((n / d) * 100).toFixed(2)}%` : '—');
+
+function table(L: Lang, title: string, aggs: Agg[], opts: { sortByKey?: boolean; label?: (k: string) => string } = {}) {
+  const list = [...aggs].sort((a, b) => (opts.sortByKey ? b.key.localeCompare(a.key) : b.orders - a.orders));
+  if (!list.length) return `<h3>${esc(title)}</h3><p class="muted">—</p>`;
+  const head = ['group', 'orders', 'cancel', 'cancel_rate', 'shipped', 'reject', 'reject_rate', 'sign', 'sign_rate', 'open_short', 'gmv', 'hint'] as K[];
+  return `<h3 style="margin:18px 0 8px">${esc(title)}</h3><div style="overflow-x:auto"><table class="sortable"><thead><tr>${head
+    .map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(tr(L, h))} ↕</th>`)
+    .join('')}</tr></thead><tbody>${list
+    .map((a) => {
+      const open = a.shipped - a.rejected - a.delivered;
+      const cells: Array<[string, number | string]> = [
+        [esc(opts.label ? opts.label(a.key) : a.key), a.key],
+        [String(a.orders), a.orders],
+        [String(a.cancel), a.cancel],
+        [pct(a.cancel, a.orders), a.orders ? a.cancel / a.orders : 0],
+        [String(a.shipped), a.shipped],
+        [String(a.rejected), a.rejected],
+        [pct(a.rejected, a.orders), a.orders ? a.rejected / a.orders : 0],
+        [String(a.delivered), a.delivered],
+        [pct(a.delivered, a.orders), a.orders ? a.delivered / a.orders : 0],
+        [String(open), open],
+        [money(a.gmv, a.currency), a.gmv],
+        [esc(tr(L, open > 0 ? 'still_open' : 'done')), open > 0 ? 1 : 0],
+      ];
+      return `<tr>${cells.map(([html, v]) => `<td data-v="${esc(v)}">${html}</td>`).join('')}</tr>`;
+    })
+    .join('')}</tbody></table></div>`;
+}
+
+// 表头点击排序（数字按值，文字按字母）
+const sortScript = `<script>document.querySelectorAll('table.sortable th').forEach(th=>th.addEventListener('click',()=>{const t=th.closest('table'),b=t.tBodies[0],i=+th.dataset.i,asc=th.dataset.asc!=='1';th.dataset.asc=asc?'1':'0';const rows=[...b.rows];rows.sort((x,y)=>{const a=x.cells[i].dataset.v,c=y.cells[i].dataset.v,na=parseFloat(a),nc=parseFloat(c);const r=(!isNaN(na)&&!isNaN(nc))?na-nc:String(a).localeCompare(String(c));return asc?r:-r});rows.forEach(r=>b.appendChild(r))}))</script>`;
+
+export async function fulfillmentSection(env: Env, u: SessionUser, L: Lang, q: Record<string, string | undefined>) {
+  const today = new Date((now() + 7 * 3600) * 1000).toISOString().slice(0, 10);
+  const weekAgo = new Date((now() + 7 * 3600 - 6 * 86400) * 1000).toISOString().slice(0, 10);
+  const isDay = (v?: string) => /^\d{4}-\d{2}-\d{2}$/.test(v ?? '');
+  const from = isDay(q.from) ? q.from! : weekAgo;
+  const to = isDay(q.to) ? q.to! : today;
+  const shops = (await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) =>
+    inShopScope(u.shop_scope, s.id),
+  );
+  const shopId = Number(q.shop ?? 0);
+  const shopIds = shopId && shops.some((s) => s.id === shopId) ? [shopId] : shops.map((s) => s.id);
+  if (!shopIds.length) return '';
+
+  const all = (
+    await env.DB.prepare(
+      `SELECT o.order_id, o.shop_id, o.status, o.total_minor, o.currency, o.order_type, o.is_cod, o.region_l1, o.creator_username, o.content_id,
+              o.collection_time, o.buyer_hash, o.create_time, o.day, o.ship_day,
+              (SELECT GROUP_CONCAT(IFNULL(i.sku_name, ''), char(31)) FROM order_items i WHERE i.shop_id = o.shop_id AND i.order_id = o.order_id) AS skus
+         FROM orders o WHERE o.shop_id IN (${shopIds.map(() => '?').join(',')}) AND o.day BETWEEN ? AND ?`,
+    )
+      .bind(...shopIds, from, to)
+      .all<Row>()
+  ).results;
+
+  // 样品（0 元单）自动排除
+  const samples = all.filter((r) => r.order_type !== 'sale').length;
+  let rows = all.filter((r) => r.order_type === 'sale');
+
+  // 筛选项的可选值（在样品排除后的范围里取）
+  const capSet = new Set<string>();
+  const styleSet = new Set<string>();
+  const provSet = new Set<string>();
+  const skuOf = (r: Row) => String(r.skus ?? '').split('\x1f').filter(Boolean).map(splitSku);
+  for (const r of rows) {
+    for (const s of skuOf(r)) {
+      if (s.cap) capSet.add(s.cap);
+      if (s.style) styleSet.add(s.style);
+    }
+    if (r.region_l1) provSet.add(r.region_l1);
+  }
+
+  if (q.cap) rows = rows.filter((r) => skuOf(r).some((s) => s.cap === q.cap));
+  if (q.style) rows = rows.filter((r) => skuOf(r).some((s) => s.style === q.style));
+  if (q.pay === 'cod') rows = rows.filter((r) => r.is_cod === 1);
+  if (q.pay === 'noncod') rows = rows.filter((r) => r.is_cod !== 1);
+  if (q.prov) rows = rows.filter((r) => r.region_l1 === q.prov);
+
+  // 疑似重复：同一买家同一天下了不止一单
+  const seen = new Map<string, number>();
+  for (const r of rows) if (r.buyer_hash) seen.set(`${r.buyer_hash}|${r.day}`, (seen.get(`${r.buyer_hash}|${r.day}`) ?? 0) + 1);
+  const dupCount = [...seen.values()].reduce((s, n) => s + (n > 1 ? n - 1 : 0), 0);
+  if (q.dup === 'drop') {
+    const kept = new Set<string>();
+    rows = [...rows]
+      .sort((a, b) => (a.create_time ?? 0) - (b.create_time ?? 0))
+      .filter((r) => {
+        if (!r.buyer_hash) return true;
+        const key = `${r.buyer_hash}|${r.day}`;
+        if (kept.has(key)) return false;
+        kept.add(key);
+        return true;
+      });
+  }
+
+  const tot = groupBy(rows, () => 'all')[0] ?? newAgg('all');
+  const open = tot.shipped - tot.rejected - tot.delivered;
+  const card = (label: K, v: number, sub: string) =>
+    `<div class="card kpi" style="margin:0"><div class="l">${esc(tr(L, label))}</div><div class="v">${v.toLocaleString('en-US')}</div><div class="l">${esc(sub)}</div></div>`;
+  const cards = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:14px">
+${card('orders', tot.orders, tr(L, 'by_id'))}
+${card('pre_cancel', tot.cancel, `${pct(tot.cancel, tot.orders)} · ${tot.cancel} / ${tot.orders} ${tr(L, 'of_total')}`)}
+${card('shipped', tot.shipped, tr(L, 'by_ship_time'))}
+${card('rejected', tot.rejected, `${pct(tot.rejected, tot.orders)} · ${tot.rejected} / ${tot.orders} ${tr(L, 'of_total')}`)}
+${card('delivered', tot.delivered, `${pct(tot.delivered, tot.orders)} · ${tot.delivered} / ${tot.orders} ${tr(L, 'of_total')}`)}
+${card('open', open, tr(L, 'open_def'))}</div>`;
+
+  const opt = (v: string, cur: string | undefined, label: string) => `<option value="${esc(v)}" ${v === (cur ?? '') ? 'selected' : ''}>${esc(label)}</option>`;
+  const sorted = (s: Set<string>) => [...s].sort((a, b) => a.localeCompare(b));
+  const tab = ['overview', 'sku', 'batch', 'cod', 'channel'].includes(q.tab ?? '') ? q.tab! : 'overview';
+  const base = new URLSearchParams(Object.entries({ from, to, shop: q.shop ?? '', cap: q.cap ?? '', style: q.style ?? '', pay: q.pay ?? '', prov: q.prov ?? '', dup: q.dup ?? '' }).filter(([, v]) => v));
+  const tabLink = (t: string, label: K) => {
+    const p = new URLSearchParams(base);
+    p.set('tab', t);
+    return `<a href="/?${p}#ful" style="padding:8px 4px;margin-right:18px;${t === tab ? 'border-bottom:3px solid var(--accent);font-weight:600;color:var(--ink)' : 'color:var(--quiet)'}">${esc(tr(L, label))}</a>`;
+  };
+
+  const filters = `<form method="get" action="/#ful" class="inline" style="margin-bottom:6px">
+<label>${tr(L, 'from')}<input type="date" name="from" value="${from}"></label><label>${tr(L, 'to')}<input type="date" name="to" value="${to}"></label>
+${shops.length > 1 ? `<label>${tr(L, 'shop')}<select name="shop">${opt('', q.shop, tr(L, 'all'))}${shops.map((s) => opt(String(s.id), q.shop, s.name)).join('')}</select></label>` : ''}
+<label>${tr(L, 'cap')}<select name="cap">${opt('', q.cap, tr(L, 'all'))}${sorted(capSet).map((v) => opt(v, q.cap, v)).join('')}</select></label>
+<label>${tr(L, 'style')}<select name="style">${opt('', q.style, tr(L, 'all'))}${sorted(styleSet).map((v) => opt(v, q.style, v)).join('')}</select></label>
+<label>${tr(L, 'pay')}<select name="pay">${opt('', q.pay, tr(L, 'all'))}${opt('cod', q.pay, 'COD')}${opt('noncod', q.pay, '非COD / Non-COD')}</select></label>
+<label>${tr(L, 'prov')}<select name="prov">${opt('', q.prov, tr(L, 'all'))}${sorted(provSet).map((v) => opt(v, q.prov, v)).join('')}</select></label>
+<label>${tr(L, 'dup')}<select name="dup">${opt('', q.dup, tr(L, 'dup_keep'))}${opt('drop', q.dup, tr(L, 'dup_drop'))}</select></label>
+<input type="hidden" name="tab" value="${tab}"><button>${tr(L, 'query')}</button> <a href="/#ful">${tr(L, 'reset')}</a></form>
+<p class="muted" style="margin:0 0 12px">${from} — ${to} · ${tr(L, 'samples_excluded').replace('{n}', String(samples))} · ${tr(L, 'dup_found').replace('{n}', String(dupCount))}</p>`;
+
+  let body = '';
+  if (tab === 'overview') {
+    body =
+      table(L, tr(L, 'by_pay'), groupBy(rows, (r) => (r.is_cod === 1 ? 'COD' : '非COD / Non-COD'))) +
+      table(L, tr(L, 'by_day'), groupBy(rows, (r) => r.day ?? tr(L, 'unknown')), { sortByKey: true });
+  } else if (tab === 'sku') {
+    body =
+      table(L, tr(L, 'by_cap'), groupBy(rows, (r) => skuOf(r).map((s) => s.cap ?? tr(L, 'unknown')))) +
+      table(L, tr(L, 'by_style'), groupBy(rows, (r) => skuOf(r).map((s) => s.style ?? tr(L, 'unknown')))) +
+      table(L, tr(L, 'by_sku'), groupBy(rows, (r) => String(r.skus ?? '').split('\x1f').filter(Boolean).map((x) => x || tr(L, 'unknown'))));
+  } else if (tab === 'batch') {
+    body = table(L, tr(L, 'by_batch'), groupBy(rows, (r) => r.ship_day ?? tr(L, 'not_shipped')), { sortByKey: true });
+  } else if (tab === 'cod') {
+    body = table(L, tr(L, 'by_prov'), groupBy(rows.filter((r) => r.is_cod === 1), (r) => r.region_l1 ?? tr(L, 'unknown')));
+  } else {
+    body =
+      table(L, tr(L, 'by_creator'), groupBy(rows, (r) => (r.creator_username ? `@${r.creator_username}` : tr(L, 'no_creator')))) +
+      table(L, tr(L, 'by_content'), groupBy(rows, (r) => (r.creator_username ? (r.content_id ? '达人内容 / Creator content' : '达人（无内容 ID）') : tr(L, 'no_creator'))));
+  }
+
+  return `<div class="card" id="ful"><h2>${tr(L, 'title')}</h2>${filters}${cards}
+<div style="border-bottom:1px solid var(--line);margin-bottom:8px;display:flex;flex-wrap:wrap">${tabLink('overview', 'tab_overview')}${tabLink('sku', 'tab_sku')}${tabLink('batch', 'tab_batch')}${tabLink('cod', 'tab_cod')}${tabLink('channel', 'tab_channel')}</div>
+<p class="muted">${tr(L, 'note')} ${tr(L, 'rows_note')}</p>${body}</div>${sortScript}`;
+}

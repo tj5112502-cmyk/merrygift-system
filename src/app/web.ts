@@ -10,6 +10,7 @@ import { buildAuthorizeUrl } from '../hub/oauth';
 import { syncAffiliateOrders, syncOrders } from '../hub/sync';
 import { roleNames, t, type Lang } from './i18n';
 import { kol } from './kol';
+import { fulfillmentSection } from './fulfillment';
 import { esc, money, page, ts } from './layout';
 
 type Vars = { user: SessionUser | null; lang: Lang };
@@ -159,8 +160,9 @@ web.get('/', requireUser, async (c) => {
 <div><div class="v" style="font-size:15px">${ts(last?.finished_at)}</div><div class="l">${t(L, 'last_sync')} <span class="${last?.status === 'error' ? 'bad' : 'ok'}">${esc(last?.status ?? '')}</span></div></div></div></div>`;
   }
   if (!shops.length) cards = `<div class="card">${t(L, 'no_data')}${u.role === 'admin' ? ` · <a href="/admin/shops">${t(L, 'shops')}</a>` : ''}</div>`;
+  const ful = shops.length ? await fulfillmentSection(c.env, u, L, c.req.query()) : '';
   return c.html(page(u, L, '/', t(L, 'today'), `<h1>${t(L, 'today')} · ${today}</h1>${cards}
-<p class="muted">经营日报与异常预警：${t(L, 'coming_soon')}。今日数据来自订单实时同步（雅加达时间）；GMV 与 Seller Center 同口径：买家实付，不含平台补贴，含取消单。</p>`));
+<p class="muted">经营日报与异常预警：${t(L, 'coming_soon')}。今日数据来自订单实时同步（雅加达时间）；GMV 与 Seller Center 同口径：买家实付，不含平台补贴，含取消单。</p>${ful}`));
 });
 
 // ---------- 待开发板块 ----------

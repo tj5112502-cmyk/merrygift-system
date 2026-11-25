@@ -27,17 +27,34 @@ const tokens = (n) => ({
   granted_scopes: ['seller.order.info', 'seller.affiliate_collaboration.read'],
 });
 
-const order = (id, ut) => ({
+const FATES = [
+  { status: 'AWAITING_SHIPMENT' },
+  { status: 'CANCELLED' },
+  { status: 'CANCELLED', collection_time: 1 },
+  { status: 'DELIVERED', collection_time: 1, delivery_time: 1 },
+  { status: 'IN_TRANSIT', collection_time: 1 },
+];
+const SKUS = ['500ml, Pink', '500ml, Blue', '1L, Pink', 'Gift set'];
+const order = (id, ut) => {
+  const n = [...id].reduce((s, c) => s + c.charCodeAt(0), 0);
+  const f = FATES[n % FATES.length];
+  return {
   id,
-  status: 'AWAITING_SHIPMENT',
+  ...f,
+  collection_time: f.collection_time ? ut - 50 : undefined,
+  delivery_time: f.delivery_time ? ut - 10 : undefined,
+  user_id: 'buyer' + (n % 3),
+  cancel_reason: f.status === 'CANCELLED' ? 'Package delivery failed' : undefined,
+  payment_method_name: n % 2 ? 'COD' : 'DANA',
   create_time: ut - 100,
   update_time: ut,
   paid_time: ut - 90,
-  is_cod: false,
+  is_cod: n % 2 === 1,
   payment: { currency: 'IDR', total_amount: '150000', sub_total: '140000', shipping_fee: '10000', seller_discount: '0', platform_discount: '5000' },
   recipient_address: { name: 'SHOULD NOT BE STORED', phone_number: '0812', district_info: [{ address_level: 'L1', address_name: 'Jawa Barat' }] },
-  line_items: [{ id: `${id}-1`, sku_id: 'sku1', product_id: 'p1', product_name: 'Gift Box', sale_price: '140000', original_price: '150000', currency: 'IDR' }],
-});
+  line_items: [{ id: `${id}-1`, sku_id: 'sku1', product_id: 'p1', product_name: 'Gift Box', sku_name: SKUS[n % SKUS.length], sale_price: '140000', original_price: '150000', currency: 'IDR' }],
+  };
+};
 
 let calls = { bad_sign: 0, ok: 0 };
 
@@ -68,8 +85,8 @@ http
     if (q.shop_cipher !== 'ROW_test') return send({ code: 2, message: 'missing shop_cipher' });
     if (url.pathname === '/order/202309/orders/search') {
       const t = now() - 1000;
-      if (!q.page_token) return send({ code: 0, message: 'success', data: { orders: [order('O1', t), order('O2', t + 10)], next_page_token: 'p2' } });
-      return send({ code: 0, message: 'success', data: { orders: [order('O3', t + 20)], next_page_token: '' } });
+      if (!q.page_token) return send({ code: 0, message: 'success', data: { orders: Array.from({ length: 20 }, (_, i) => order('O' + i, t + i)), next_page_token: 'p2' } });
+      return send({ code: 0, message: 'success', data: { orders: Array.from({ length: 15 }, (_, i) => order('Q' + i, t + 30 + i)), next_page_token: '' } });
     }
     if (url.pathname === '/order/202507/orders') return send({ code: 0, message: 'success', data: { orders: q.ids.split(',').map((id) => ({ ...order(id, now()), status: 'IN_TRANSIT' })) } });
     if (url.pathname === '/affiliate_seller/202410/orders/search')

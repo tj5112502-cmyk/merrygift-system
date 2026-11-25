@@ -174,7 +174,7 @@ export async function ttsCall<T = any>(env: Env, ctx: { app: AppCreds; accessTok
 }
 
 // 原始响应落库前去掉买家个人信息：收件地址只留省级，去掉邮箱、留言、税号
-const PII_KEYS = new Set(['buyer_email', 'buyer_message', 'cpf', 'cpf_name', 'buyer_nickname']);
+const PII_KEYS = new Set(['buyer_email', 'buyer_message', 'cpf', 'cpf_name', 'buyer_nickname', 'user_id']);
 export function stripBuyerPii(v: any): any {
   if (Array.isArray(v)) return v.map(stripBuyerPii);
   if (!v || typeof v !== 'object') return v;

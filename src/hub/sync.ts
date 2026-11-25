@@ -1,3 +1,4 @@
+import { hmacSha256Hex } from '../lib/crypto';
 // 同步服务：token 续期、订单增量同步、联盟订单同步
 import type { Env } from '../env';
 import { jakartaDay, now, toMinor } from '../env';
@@ -101,14 +102,18 @@ export async function upsertOrders(env: Env, shopId: number, orders: any[]) {
     stmts.push(
       env.DB.prepare(
         `INSERT INTO orders (shop_id, order_id, status, currency, total_minor, sub_total_minor, shipping_fee_minor, seller_discount_minor, platform_discount_minor,
-            order_type, region_l1, is_cod, fulfillment_type, shipping_provider, tracking_number, create_time, paid_time, update_time, cancel_time, day, source, synced_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'api', ?)
+            order_type, region_l1, is_cod, fulfillment_type, shipping_provider, tracking_number, create_time, paid_time, update_time, cancel_time, day, source, synced_at,
+            buyer_hash, rts_time, collection_time, delivery_time, cancel_reason, cancel_initiator, payment_method, delivery_option, ship_day)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'api', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(shop_id, order_id) DO UPDATE SET status = excluded.status, currency = excluded.currency, total_minor = excluded.total_minor,
             sub_total_minor = excluded.sub_total_minor, shipping_fee_minor = excluded.shipping_fee_minor, seller_discount_minor = excluded.seller_discount_minor,
             platform_discount_minor = excluded.platform_discount_minor, order_type = excluded.order_type, region_l1 = COALESCE(excluded.region_l1, orders.region_l1),
             is_cod = excluded.is_cod, fulfillment_type = excluded.fulfillment_type, shipping_provider = excluded.shipping_provider,
             tracking_number = excluded.tracking_number, paid_time = excluded.paid_time, update_time = excluded.update_time,
-            cancel_time = excluded.cancel_time, synced_at = excluded.synced_at`,
+            cancel_time = excluded.cancel_time, synced_at = excluded.synced_at, buyer_hash = COALESCE(excluded.buyer_hash, orders.buyer_hash),
+            rts_time = excluded.rts_time, collection_time = excluded.collection_time, delivery_time = excluded.delivery_time,
+            cancel_reason = excluded.cancel_reason, cancel_initiator = excluded.cancel_initiator, payment_method = excluded.payment_method,
+            delivery_option = excluded.delivery_option, ship_day = excluded.ship_day`,
       ).bind(
         shopId,
         String(o.id),
@@ -131,6 +136,15 @@ export async function upsertOrders(env: Env, shopId: number, orders: any[]) {
         o.cancel_time ?? null,
         jakartaDay(o.create_time),
         t,
+        o.user_id ? (await hmacSha256Hex(env.MASTER_KEY, `buyer:${o.user_id}`)).slice(0, 24) : null,
+        o.rts_time ?? null,
+        o.collection_time ?? null,
+        o.delivery_time ?? null,
+        o.cancel_reason ?? null,
+        o.cancellation_initiator ?? null,
+        o.payment_method_name ?? null,
+        o.delivery_option_name ?? null,
+        jakartaDay(o.collection_time),
       ),
     );
     for (const l of lines) {

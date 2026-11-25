@@ -96,6 +96,7 @@ const EXACT: Record<string, Pair> = {
   '邀约 ID 格式不对': ['Invalid invite ID', 'ID undangan tidak valid'],
   '链接要以 http 开头': ['Links must start with http', 'Tautan harus diawali http'],
   验收通过: ['Accepted', 'Diterima'],
+  'AI 返回的打分格式不对，请重试': ['The AI returned an invalid score — please retry', 'Format skor AI tidak valid — coba lagi'],
   'AI 审核完成': ['AI review finished', 'Tinjauan AI selesai'],
   已开始同步: ['Sync started', 'Sinkron dimulai'],
   请上传文件: ['Upload a file', 'Unggah berkas'],
@@ -103,6 +104,8 @@ const EXACT: Record<string, Pair> = {
 
 // 带变量的提示：按正则匹配，$1、$2 是捕获的部分
 const PATTERNS: Array<[RegExp, string, string]> = [
+  [/^AI 打分失败：(.*)$/s, 'AI scoring failed: $1', 'Penilaian AI gagal: $1'],
+  [/^已打分 (\d+) 个$/, 'Scored $1 creators', '$1 kreator dinilai'],
   [/^AI 审核失败：(.*)$/s, 'AI review failed: $1', 'Tinjauan AI gagal: $1'],
   [/^AI 审核失败：AI 审核失败：(.*)$/s, 'AI review failed: $1', 'Tinjauan AI gagal: $1'],
   [/^TikTok 不允许通过：(.*)$/, 'TikTok does not allow approval: $1', 'TikTok tidak mengizinkan: $1'],

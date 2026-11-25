@@ -21,6 +21,7 @@ import {
   upsertCreator,
   type Collab,
 } from '../kol/service';
+import { DIMENSIONS, latestScores, scoreCreator, type ScoreDetail } from '../kol/scoring';
 import { fetchMessages, listConversations, markRead, openConversation, sendMessage, type MsgType } from '../kol/messages';
 import { recordManualSample, REJECT_REASONS, reviewSample, setManualStatus, syncSamples, ACTIVE_STATUSES, type RejectReason } from '../kol/samples';
 import { latestReview, runContractReview, type ReviewResult } from '../kol/review';
@@ -123,6 +124,26 @@ async function myPending(env: Env, u: SessionUser) {
   return r?.n ?? 0;
 }
 
+// ---------- AI 打分展示 ----------
+const recColor: Record<string, string> = { recommend: '#e3f5e8', consider: '#fff4e0', skip: '#fde8e8' };
+function scorePill(L: Lang, sc: { total: number | null; detail: ScoreDetail } | undefined) {
+  if (!sc) return '';
+  const rec = sc.detail?.recommendation ?? '';
+  return `<span class="pill" style="background:${recColor[rec] ?? '#eef0f3'}" title="${esc(L === 'id' ? sc.detail?.summary_id ?? '' : sc.detail?.summary_zh ?? '')}">${sc.total ?? '—'}${rec ? ` · ${esc(k(L, ('rec_' + rec) as any))}` : ''}</span>`;
+}
+function scoreCard(L: Lang, sc: { total: number | null; detail: ScoreDetail; created_at: number } | undefined, action: string) {
+  const d = sc?.detail;
+  const rows = d
+    ? DIMENSIONS.map((dim) => {
+        const x = d.scores?.[dim];
+        return `<tr><td>${k(L, ('dim_' + dim) as any)} <span class="muted">${k(L, 'weight')} ${d.weights?.[dim] ?? ''}</span></td><td><b>${x?.score ?? '—'}</b></td><td>${esc(L === 'id' ? x?.reason_id ?? x?.reason_zh ?? '' : x?.reason_zh ?? '')}</td></tr>`;
+      }).join('')
+    : '';
+  return `<div class="card"><h2>${k(L, 'ai_score')} ${sc ? scorePill(L, sc) : ''}</h2>${
+    d ? `<p>${esc(L === 'id' ? d.summary_id ?? '' : d.summary_zh ?? '')}</p><table>${rows}</table><p class="muted">${ts(sc!.created_at)}</p>` : ''
+  }<form method="post" action="${action}"><button class="ghost">${k(L, sc ? 'rescore' : 'ai_score')}</button></form></div>`;
+}
+
 // ---------- 合作列表 ----------
 kol.get('/', async (c) => {
   const u = c.get('user')!;
@@ -203,16 +224,18 @@ kol.get('/creators', async (c) => {
   ).results;
   const shops = await visibleShops(c.env, u);
   const names = await userNames(c.env);
+  const scores = await latestScores(c.env, rows.map((r) => r.id));
   const shopOpts = shops.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
   const srcName = (s: string) => k(L, `src_${s}` as any);
   const list = rows.length
-    ? `<table><tr><th>${k(L, 'handle')}</th><th>${k(L, 'source')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'owner')}</th><th>${k(L, 'collabs')}</th><th>${k(L, 'new_collab')}</th></tr>
+    ? `<table><tr><th>${k(L, 'handle')}</th><th>${k(L, 'source')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'ai_score')}</th><th>${k(L, 'owner')}</th><th>${k(L, 'collabs')}</th><th>${k(L, 'new_collab')}</th></tr>
 ${rows
   .map(
     (r) => `<tr><td>${r.open_id && shops.length ? `<a href="/kol/market/creator/${encodeURIComponent(r.open_id)}?shop=${shops[0].id}"><b>@${esc(r.handle)}</b></a>` : `<b>@${esc(r.handle)}</b>`} <a href="https://www.tiktok.com/@${encodeURIComponent(r.handle)}" target="_blank" rel="noopener" title="${esc(k(L, 'open_tiktok'))}">↗</a>${r.nickname ? `<div class="muted">${esc(r.nickname)}</div>` : ''}${r.notes ? `<div class="muted">${esc(r.notes)}</div>` : ''}</td>
 <td>${esc(srcName(r.source))}</td><td>${r.follower_count?.toLocaleString('en-US') ?? '—'}${r.creator_level ? `<div class="muted">Lv${r.creator_level}</div>` : ''}${
       shops.length ? `<form method="post" action="/kol/creators/${r.id}/enrich"><button class="ghost" style="padding:2px 8px;font-size:12px" title="${esc(r.profile_synced_at ? ts(r.profile_synced_at) : '')}">${k(L, 'enrich')}</button></form>` : ''
     }</td><td>${money(r.gmv_minor, r.gmv_currency)}</td>
+<td>${scorePill(L, scores.get(r.id))}<form method="post" action="/kol/creators/${r.id}/score"><button class="ghost" style="padding:2px 8px;font-size:12px">${k(L, scores.get(r.id) ? 'rescore' : 'ai_score')}</button></form></td>
 <td>${esc(names.get(r.owner_user_id) ?? '—')}</td><td>${r.collabs}</td>
 <td>${shops.length ? `<form method="post" action="/kol/collabs" class="inline"><input type="hidden" name="creator_id" value="${r.id}"><select name="shop_id">${shopOpts}</select>
 <select name="kind"><option value="video">${k(L, 'kind_video')}</option><option value="live">${k(L, 'kind_live')}</option></select><button class="ghost">${k(L, 'new_collab')}</button></form>` : '—'}</td></tr>`,
@@ -225,7 +248,8 @@ ${rows
 <label>${k(L, 'handle')}<textarea name="handles" required placeholder="@username" style="min-height:70px;width:280px"></textarea><span class="muted">${k(L, 'handle_hint')}</span></label>
 <label>${k(L, 'source')}<select name="source">${['bd', 'inbound', 'existing', 'marketplace'].map((s) => `<option value="${s}">${esc(srcName(s))}</option>`).join('')}</select></label>
 <label>${k(L, 'notes')}<input name="notes"></label><button>${k(L, 'add_creator')}</button></form></div>
-<div class="card"><form method="get" class="inline" style="margin-bottom:10px"><input name="q" value="${esc(q)}" placeholder="@username"><button class="ghost">🔍</button></form>${list}</div>`;
+<div class="card"><form method="get" class="inline" style="margin-bottom:10px"><input name="q" value="${esc(q)}" placeholder="@username"><button class="ghost">🔍</button></form>
+${rows.some((r) => !scores.has(r.id)) ? `<form method="post" action="/kol/score-batch" style="margin-bottom:10px">${rows.filter((r) => !scores.has(r.id)).slice(0, 20).map((r) => `<input type="hidden" name="ids" value="${r.id}">`).join('')}<button class="ghost">${k(L, 'score_batch')}</button></form>` : ''}${list}</div>`;
   return c.html(page(u, L, '/kol', k(L, 'creators'), body, flashOf(c)));
 });
 
@@ -288,14 +312,17 @@ kol.get('/approvals', async (c) => {
   ).results.filter((r) => inShopScope(u.shop_scope, r.shop_id));
   const names = await userNames(c.env);
   const listRows = rows.filter((r) => r.step === 'list');
+  const crIds = listRows.length ? (await c.env.DB.prepare(`SELECT id, creator_id FROM kol_collabs WHERE id IN (${listRows.map(() => '?').join(',')})`).bind(...listRows.map((r) => r.collab_id)).all<{ id: number; creator_id: number }>()).results : [];
+  const crOf = new Map(crIds.map((x) => [x.id, x.creator_id]));
+  const lscores = await latestScores(c.env, [...new Set(crIds.map((x) => x.creator_id))]);
   const otherRows = rows.filter((r) => r.step !== 'list');
   const listTable = listRows.length
     ? `<div class="card"><h2>${stepLabel(L, 'list')}（${listRows.length}）</h2><form method="post" action="/kol/approvals/batch"><table>
-<tr><th><input type="checkbox" onclick="document.querySelectorAll('.lb').forEach(x=>x.checked=this.checked)"></th><th>${k(L, 'handle')}</th><th>${k(L, 'shop')}</th><th>${k(L, 'kind')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'owner')}</th><th></th></tr>
+<tr><th><input type="checkbox" onclick="document.querySelectorAll('.lb').forEach(x=>x.checked=this.checked)"></th><th>${k(L, 'handle')}</th><th>${k(L, 'shop')}</th><th>${k(L, 'kind')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'ai_score')}</th><th>${k(L, 'owner')}</th><th></th></tr>
 ${listRows
   .map(
     (r) => `<tr><td><input class="lb" type="checkbox" name="ids" value="${r.id}"></td><td><a href="/kol/c/${r.collab_id}">@${esc(r.handle)}</a></td><td>${esc(r.shop_name)}</td>
-<td>${k(L, r.kind === 'live' ? 'kind_live' : 'kind_video')}</td><td>${r.follower_count?.toLocaleString('en-US') ?? '—'}</td><td>${money(r.gmv_minor, r.gmv_currency)}</td><td>${esc(names.get(r.bd_user_id) ?? '—')}</td>
+<td>${k(L, r.kind === 'live' ? 'kind_live' : 'kind_video')}</td><td>${r.follower_count?.toLocaleString('en-US') ?? '—'}</td><td>${money(r.gmv_minor, r.gmv_currency)}</td><td>${scorePill(L, lscores.get(crOf.get(r.collab_id) ?? 0))}</td><td>${esc(names.get(r.bd_user_id) ?? '—')}</td>
 <td><a href="/kol/c/${r.collab_id}#approve">${k(L, 'reject')}…</a></td></tr>`,
   )
   .join('')}</table><p><button>${k(L, 'approve_selected')}</button></p></form></div>`
@@ -566,7 +593,9 @@ ${approvals
 <div><div class="muted">${k(L, 'gmv30')}</div>${money(cr.gmv_minor, cr.gmv_currency)}</div><div><div class="muted">${k(L, 'quote')}</div>${money(col.quote_minor, col.currency)}</div></div>
 ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" style="margin-top:10px"><input type="hidden" name="ids" value="${col.id}"><button>${k(L, 'submit_list')}</button></form>` : ''}</div>`;
 
-  return c.html(page(u, L, '/kol', `@${cr.handle}`, `${subnav(L, '', await myPending(c.env, u))}${head}${approveBox}${contentCard}${inviteCard}${reviewCard}${contractCard}${payCard}${approvalHistory}${timeline}${cancelBox}`, flashOf(c)));
+  const sc = (await latestScores(c.env, [col.creator_id])).get(col.creator_id);
+  const scoreBox = ['draft', 'list_review', 'negotiating', 'contract_review'].includes(col.stage) || sc ? scoreCard(L, sc, `/kol/c/${col.id}/score`) : '';
+  return c.html(page(u, L, '/kol', `@${cr.handle}`, `${subnav(L, '', await myPending(c.env, u))}${head}${approveBox}${scoreBox}${contentCard}${inviteCard}${reviewCard}${contractCard}${payCard}${approvalHistory}${timeline}${cancelBox}`, flashOf(c)));
 });
 
 async function loadForOp(c: any) {
@@ -1065,6 +1094,62 @@ kol.post('/inbox/open', async (c) => {
   } catch (e) {
     return back(c, '/kol/inbox', (e as Error).message, true);
   }
+});
+
+// ---------- AI 打分 ----------
+kol.post('/creators/:id/score', async (c) => {
+  const u = c.get('user')!;
+  try {
+    await scoreCreator(c.env, u, Number(c.req.param('id')), null);
+    return back(c, '/kol/creators', '已处理');
+  } catch (e) {
+    return back(c, '/kol/creators', (e as Error).message, true);
+  }
+});
+
+kol.post('/c/:id/score', async (c) => {
+  const u = c.get('user')!;
+  const path = `/kol/c/${c.req.param('id')}`;
+  try {
+    const col = await getCollab(c.env, Number(c.req.param('id')));
+    if (!canView(u, col)) throw new KolError('没有这个合作的权限');
+    await scoreCreator(c.env, u, col.creator_id, col.id);
+    return back(c, path, '已处理');
+  } catch (e) {
+    return back(c, path, (e as Error).message, true);
+  }
+});
+
+// 批量打分：逐个调用，边打边输出进度，避免超时
+kol.post('/score-batch', async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  const f = await c.req.parseBody({ all: true });
+  const ids = ([] as unknown[]).concat(f.ids ?? []).map(Number).filter(Boolean).slice(0, 20);
+  const { readable, writable } = new TransformStream();
+  const w = writable.getWriter();
+  const enc = new TextEncoder();
+  const work = (async () => {
+    await w.write(enc.encode(`<!doctype html><html><head><meta charset="utf-8"></head><body style="font:15px sans-serif;padding:40px;color:#333"><p>${esc(k(L, 'scoring'))}</p>`));
+    let ok = 0;
+    let lastErr = '';
+    for (const id of ids) {
+      try {
+        const r = await scoreCreator(c.env, u, id, null);
+        ok++;
+        await w.write(enc.encode(`<div>#${id} → ${r.total ?? '—'}</div>`));
+      } catch (e) {
+        lastErr = (e as Error).message;
+        await w.write(enc.encode(`<div style="color:#c0392b">#${id} ✗ ${esc(lastErr)}</div>`));
+        if (/HTTP 4\d\d|Key|数据分级/.test(lastErr)) break; // 配置问题不再继续
+      }
+    }
+    const msg = ok ? `已通过 ${ok} 个` : lastErr || '已处理';
+    await w.write(enc.encode(`<script>setTimeout(()=>location.replace(${JSON.stringify(`/kol/creators?m=${encodeURIComponent(ok ? `已打分 ${ok} 个` : msg)}${ok ? '' : '&err=1'}`)}),1200)</script></body></html>`));
+    await w.close().catch(() => {});
+  })();
+  c.executionCtx.waitUntil(work);
+  return new Response(readable, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
 });
 
 kol.post('/market/add', async (c) => {

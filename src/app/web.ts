@@ -7,6 +7,7 @@ import { runTask, type DataClass } from '../brain/brain';
 import { encryptString, hashPassword, randomToken, sha256Hex, verifyPassword } from '../lib/crypto';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import { DEFAULT_RULES, fileToText, trialReview } from '../kol/review';
+import { getWeights } from '../kol/scoring';
 import { buildAuthorizeUrl } from '../hub/oauth';
 import { syncAffiliateOrders, syncOrders, syncTracking } from '../hub/sync';
 import { roleNames, t, type Lang } from './i18n';
@@ -374,6 +375,9 @@ web.post('/admin/shops/:shopId/sync', requireAdmin, async (c) => {
 const AI_PROVIDERS = ['anthropic', 'google-ai-studio', 'deepseek', 'openai'];
 
 web.get('/admin/system', requireAdmin, async (c) => {
+  const scoreTarget = (await getSetting(c.env, 'kol_target_profile')) || '印尼女性为主，18–34 岁，香水 / 美妆个护品类';
+  const scoreWeights = await getWeights(c.env);
+  const sensitiveProviders = (await getSetting(c.env, 'sensitive_providers')) ?? 'anthropic';
   const msgTpl = (await getSetting(c.env, 'kol_msg_templates')) ?? '';
   const tplLen = ((await getSetting(c.env, 'kol_contract_template')) ?? '').length;
   const rules = (await getSetting(c.env, 'kol_review_rules')) || DEFAULT_RULES;
@@ -397,6 +401,11 @@ web.get('/admin/system', requireAdmin, async (c) => {
 <form method="post" action="/admin/system/contract-template" enctype="multipart/form-data" class="inline"><input type="file" name="file" accept=".pdf,.docx" required><button class="ghost">上传标准模板</button></form>
 <details style="margin-top:12px"><summary>试审：粘贴一段合同文字看看 AI 会找出什么</summary><form method="post" action="/admin/system/review-trial"><textarea name="text" style="min-height:160px" placeholder="粘贴合同全文"></textarea><button class="ghost">试审</button></form></details>
 <form method="post" action="/admin/system/review-rules" style="margin-top:12px"><label>审核规则（每行一条，AI 按这些规则检查）<textarea name="rules" style="min-height:220px">${esc(rules)}</textarea></label><button class="ghost">保存审核规则</button></form></div>
+<div class="card"><h2>达人 AI 打分</h2><form method="post" action="/admin/system/scoring">
+<label>目标人群和品类（AI 判断匹配度用）<textarea name="target" style="min-height:60px">${esc(scoreTarget)}</textarea></label>
+<div class="inline" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px">${(['sales', 'fit', 'price', 'history'] as const).map((d) => `<label>${({ sales: '带货能力', fit: '品类和粉丝匹配', price: '报价性价比', history: '历史合作表现' } as const)[d]}权重<input type="number" min="0" max="100" name="w_${d}" value="${scoreWeights[d]}" style="width:80px"></label>`).join('')}</div>
+<button class="ghost" style="margin-top:8px">保存</button></form>
+<p class="muted">敏感数据（合同报价、销售、达人资料）当前可发给：<b>${esc(sensitiveProviders)}</b>。数据分析和打分在 Claude Key 到位前暂用 OpenAI。</p></div>
 <div class="card"><h2>私信话术模板</h2><form method="post" action="/admin/system/msg-templates"><label class="muted">每行一个：名称|内容（内容里换行写 \n）</label><textarea name="tpl" style="min-height:140px" placeholder="首次联系|Halo kak! Kami dari MerryGift...\n寄样确认|Kak, sampel sudah kami kirim, resi: ...">${esc(msgTpl)}</textarea><button class="ghost">保存模板</button></form></div>
 <div class="card"><h2>达人邀约联系方式</h2><form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="kol_contact">
 <label>定向邀约里给达人看的 WhatsApp 号码或邮箱 ${set.has('kol_contact') ? '<span class="pill ok">已设置</span>' : ''}<input name="value" size="30" placeholder="62812xxxx 或 bd@merrygift.id"></label><button>${t(L, 'save')}</button></form></div>
@@ -455,6 +464,17 @@ web.post('/admin/system/review-trial', requireAdmin, async (c) => {
   } catch (e) {
     return c.html(page(u, L, '/admin', '试审结果', `<div class="card bad">${esc((e as Error).message)}</div><a href="/admin/system">← 返回</a>`));
   }
+});
+
+web.post('/admin/system/scoring', requireAdmin, async (c) => {
+  const f = await c.req.parseBody();
+  const w: Record<string, number> = {};
+  for (const d of ['sales', 'fit', 'price', 'history']) w[d] = Math.max(0, Math.min(100, Number(f[`w_${d}`]) || 0));
+  await setSetting(c.env, 'kol_score_weights', JSON.stringify(w));
+  const target = String(f.target ?? '').trim().slice(0, 2000);
+  if (target) await setSetting(c.env, 'kol_target_profile', target);
+  await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'kol.scoring.update', after: w, ip: ip(c) });
+  return c.redirect('/admin/system?m=' + encodeURIComponent('已保存'));
 });
 
 web.post('/admin/system/msg-templates', requireAdmin, async (c) => {

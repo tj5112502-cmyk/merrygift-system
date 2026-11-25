@@ -15,13 +15,14 @@ interface Route {
   allowed_data: string;
 }
 
-// 数据分级规则（已确认）：合同报价、销售数据、达人资料 = sensitive，
-// 只能发给数据分析 AI（暂定 Claude）；特例：合同审核可发 DeepSeek。
-function providerMayReceive(task: string, provider: string, dataClass: DataClass): boolean {
+// 数据分级规则：合同报价、销售数据、达人资料 = sensitive，只能发给「数据分析 AI」。
+// 数据分析 AI 由设置 sensitive_providers 决定（默认 Claude；2026-11-25 机主决定 Claude Key 到位前暂用 OpenAI）。
+// 特例：合同审核可发 DeepSeek。
+async function providerMayReceive(env: Env, task: string, provider: string, dataClass: DataClass): Promise<boolean> {
   if (dataClass === 'general') return true;
-  if (provider === 'anthropic') return true;
   if (task === 'contract_review' && provider === 'deepseek') return true;
-  return false;
+  const allowed = ((await getSetting(env, 'sensitive_providers')) ?? 'anthropic').split(',').map((x) => x.trim());
+  return allowed.includes(provider);
 }
 
 export interface BrainResult {
@@ -45,15 +46,18 @@ export async function runTask(
   const gatewayId = await getSetting(env, 'ai_gateway_id');
   const gatewayToken = await getSetting(env, 'ai_gateway_token');
   let lastErr = '';
+  const errs: string[] = [];
   for (const [provider, model] of candidates) {
-    if (!route.allowed_data.split(',').includes(opts.dataClass) || !providerMayReceive(opts.task, provider, opts.dataClass)) {
+    if (!route.allowed_data.split(',').includes(opts.dataClass) || !(await providerMayReceive(env, opts.task, provider, opts.dataClass))) {
       await logCall(env, opts, provider, model, 'blocked', null, null, 0, '数据分级不允许发给该模型');
       lastErr = '数据分级不允许发给该模型';
+      errs.push(`${provider}：${lastErr}`);
       continue;
     }
     const key = await getSetting(env, `ai_key.${provider}`);
     if (!key) {
       lastErr = `还没有配置 ${provider} 的 API Key`;
+      errs.push(lastErr);
       await logCall(env, opts, provider, model, 'error', null, null, 0, lastErr);
       continue;
     }
@@ -65,10 +69,11 @@ export async function runTask(
       return { ok: true, text, provider, model };
     } catch (e) {
       lastErr = String(e);
+      errs.push(`${provider}：${lastErr.replace(/^Error: /, '')}`);
       await logCall(env, opts, provider, model, 'error', null, null, Date.now() - started, lastErr);
     }
   }
-  return { ok: false, error: lastErr };
+  return { ok: false, error: errs.join('；') || lastErr };
 }
 
 async function logCall(

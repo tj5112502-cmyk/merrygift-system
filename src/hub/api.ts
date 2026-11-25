@@ -73,8 +73,12 @@ hubApi.get('/shops/:shopId/daily', async (c) => {
   const shopId = Number(c.req.param('shopId'));
   if (!inShopScope(c.get('client').shop_scope, shopId)) return c.json({ error: 'forbidden' }, 403);
   const r = await c.env.DB.prepare(
-    `SELECT day, currency, COUNT(*) AS orders, SUM(total_minor) AS gmv_minor
-       FROM orders WHERE shop_id = ? AND order_type = 'sale' AND status NOT IN ('UNPAID','CANCELLED') AND day >= ?
+    // gmv_minor 与 Seller Center 同口径（含取消单、不含平台补贴）；valid_* 为剔除未付款和取消后的数
+    `SELECT day, currency, COUNT(*) AS orders, SUM(total_minor) AS gmv_minor,
+            SUM(status = 'CANCELLED') AS cancelled_orders,
+            SUM(status NOT IN ('UNPAID','CANCELLED')) AS valid_orders,
+            SUM(CASE WHEN status NOT IN ('UNPAID','CANCELLED') THEN total_minor ELSE 0 END) AS valid_gmv_minor
+       FROM orders WHERE shop_id = ? AND day >= ?
       GROUP BY day, currency ORDER BY day DESC`,
   )
     .bind(shopId, c.req.query('day_from') ?? '0000-00-00')

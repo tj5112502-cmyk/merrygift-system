@@ -39,6 +39,7 @@ const dict = {
   active: { zh: '启用', en: 'Active', id: 'Aktif' },
   disabled: { zh: '已停用', en: 'Disabled', id: 'Nonaktif' },
   orders_today: { zh: '今日订单', en: 'Orders today', id: 'Pesanan hari ini' },
+  cancelled: { zh: '其中取消', en: 'cancelled', id: 'dibatalkan' },
   gmv_today: { zh: '今日 GMV', en: 'GMV today', id: 'GMV hari ini' },
   last_sync: { zh: '最近同步', en: 'Last sync', id: 'Sinkron terakhir' },
   sync_now: { zh: '立即同步', en: 'Sync now', id: 'Sinkron sekarang' },

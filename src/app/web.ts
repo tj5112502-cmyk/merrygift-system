@@ -143,22 +143,23 @@ web.get('/', requireUser, async (c) => {
   let cards = '';
   for (const s of shops) {
     const k = await c.env.DB.prepare(
-      `SELECT COUNT(*) AS n, SUM(total_minor) AS gmv, MAX(currency) AS cur FROM orders
-        WHERE shop_id = ? AND day = ? AND order_type = 'sale' AND status NOT IN ('UNPAID','CANCELLED')`,
+      // GMV 口径与 Seller Center 对齐（2026-11-25 核对）：买家实付、不含平台补贴、含取消单
+      `SELECT COUNT(*) AS n, SUM(total_minor) AS gmv, SUM(status = 'CANCELLED') AS cancelled, MAX(currency) AS cur FROM orders
+        WHERE shop_id = ? AND day = ?`,
     )
       .bind(s.id, today)
-      .first<{ n: number; gmv: number | null; cur: string | null }>();
+      .first<{ n: number; gmv: number | null; cancelled: number | null; cur: string | null }>();
     const last = await c.env.DB.prepare(`SELECT finished_at, status FROM sync_runs WHERE shop_id = ? AND resource = 'orders' ORDER BY id DESC LIMIT 1`)
       .bind(s.id)
       .first<{ finished_at: number; status: string }>();
     cards += `<div class="card kpi"><h2>${esc(s.name)} <span class="pill">${esc(s.status)}</span></h2>
-<div class="grid"><div><div class="v">${k?.n ?? 0}</div><div class="l">${t(L, 'orders_today')}</div></div>
+<div class="grid"><div><div class="v">${k?.n ?? 0}</div><div class="l">${t(L, 'orders_today')}${k?.cancelled ? ` · ${t(L, 'cancelled')} ${k.cancelled}` : ''}</div></div>
 <div><div class="v">${money(k?.gmv ?? 0, k?.cur)}</div><div class="l">${t(L, 'gmv_today')}</div></div>
 <div><div class="v" style="font-size:15px">${ts(last?.finished_at)}</div><div class="l">${t(L, 'last_sync')} <span class="${last?.status === 'error' ? 'bad' : 'ok'}">${esc(last?.status ?? '')}</span></div></div></div></div>`;
   }
   if (!shops.length) cards = `<div class="card">${t(L, 'no_data')}${u.role === 'admin' ? ` · <a href="/admin/shops">${t(L, 'shops')}</a>` : ''}</div>`;
   return c.html(page(u, L, '/', t(L, 'today'), `<h1>${t(L, 'today')} · ${today}</h1>${cards}
-<p class="muted">经营日报与异常预警：${t(L, 'coming_soon')}。今日数据来自订单实时同步（雅加达时间）。</p>`));
+<p class="muted">经营日报与异常预警：${t(L, 'coming_soon')}。今日数据来自订单实时同步（雅加达时间）；GMV 与 Seller Center 同口径：买家实付，不含平台补贴，含取消单。</p>`));
 });
 
 // ---------- 待开发板块 ----------

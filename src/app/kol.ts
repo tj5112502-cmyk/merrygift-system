@@ -22,7 +22,7 @@ import {
   type Collab,
 } from '../kol/service';
 import { latestReview, runContractReview, type ReviewResult } from '../kol/review';
-import { enrichCreator, getQuota, inviteEndTime, searchMarketplace, sendTargetInvite } from '../kol/tiktok';
+import { enrichCreator, getMarketCreator, getQuota, inviteEndTime, searchMarketplace, sendTargetInvite } from '../kol/tiktok';
 import { roleNames, type Lang } from './i18n';
 import { k, stageName, stepLabel } from './kol_i18n';
 import { esc, money, page, ts } from './layout';
@@ -203,7 +203,7 @@ kol.get('/creators', async (c) => {
     ? `<table><tr><th>${k(L, 'handle')}</th><th>${k(L, 'source')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'owner')}</th><th>${k(L, 'collabs')}</th><th>${k(L, 'new_collab')}</th></tr>
 ${rows
   .map(
-    (r) => `<tr><td><b>@${esc(r.handle)}</b>${r.nickname ? `<div class="muted">${esc(r.nickname)}</div>` : ''}${r.notes ? `<div class="muted">${esc(r.notes)}</div>` : ''}</td>
+    (r) => `<tr><td>${r.open_id && shops.length ? `<a href="/kol/market/creator/${encodeURIComponent(r.open_id)}?shop=${shops[0].id}"><b>@${esc(r.handle)}</b></a>` : `<b>@${esc(r.handle)}</b>`} <a href="https://www.tiktok.com/@${encodeURIComponent(r.handle)}" target="_blank" rel="noopener" title="${esc(k(L, 'open_tiktok'))}">↗</a>${r.nickname ? `<div class="muted">${esc(r.nickname)}</div>` : ''}${r.notes ? `<div class="muted">${esc(r.notes)}</div>` : ''}</td>
 <td>${esc(srcName(r.source))}</td><td>${r.follower_count?.toLocaleString('en-US') ?? '—'}${r.creator_level ? `<div class="muted">Lv${r.creator_level}</div>` : ''}${
       shops.length ? `<form method="post" action="/kol/creators/${r.id}/enrich"><button class="ghost" style="padding:2px 8px;font-size:12px" title="${esc(r.profile_synced_at ? ts(r.profile_synced_at) : '')}">${k(L, 'enrich')}</button></form>` : ''
     }</td><td>${money(r.gmv_minor, r.gmv_currency)}</td>
@@ -554,7 +554,7 @@ ${approvals
       ? `<details class="card"><summary>${k(L, 'cancel')}</summary><form method="post" action="/kol/c/${col.id}/cancel" class="inline" style="margin-top:8px"><input name="reason" required placeholder="${esc(k(L, 'reason'))}"><button class="ghost">${k(L, 'cancel')}</button></form></details>`
       : '';
 
-  const head = `<div class="card"><h1>@${esc(cr.handle)} <span class="pill">${esc(stageName(L, col.stage))}</span></h1>
+  const head = `<div class="card"><h1><a href="https://www.tiktok.com/@${encodeURIComponent(cr.handle)}" target="_blank" rel="noopener" style="color:inherit">@${esc(cr.handle)} ↗</a>${cr.open_id ? ` <a href="/kol/market/creator/${encodeURIComponent(cr.open_id)}?shop=${col.shop_id}" style="font-size:14px;font-weight:400">${k(L, 'creator_detail')}</a>` : ''} <span class="pill">${esc(stageName(L, col.stage))}</span></h1>
 <div class="grid"><div><div class="muted">店铺</div>${esc(shop?.name ?? '')}</div><div><div class="muted">${k(L, 'kind')}</div>${k(L, col.kind === 'live' ? 'kind_live' : 'kind_video')}</div>
 <div><div class="muted">${k(L, 'owner')}</div>${esc(names.get(col.bd_user_id ?? 0) ?? '—')}</div><div><div class="muted">${k(L, 'followers')}</div>${cr.follower_count?.toLocaleString('en-US') ?? '—'}</div>
 <div><div class="muted">${k(L, 'gmv30')}</div>${money(cr.gmv_minor, cr.gmv_currency)}</div><div><div class="muted">${k(L, 'quote')}</div>${money(col.quote_minor, col.currency)}</div></div>
@@ -610,7 +610,9 @@ ${r.creators
   .map((x) => {
     const h = x.username.toLowerCase();
     return `<tr><td>${have.has(h) ? `<span class="pill">${k(L, 'in_library')}</span>` : `<input type="checkbox" name="pick" value="${esc(x.username)}">`}</td>
-<td><b>@${esc(x.username)}</b><div class="muted">${esc(x.nickname ?? '')}</div></td><td>${x.follower_count?.toLocaleString('en-US') ?? '—'}</td>
+<td>${x.avatar?.url ? `<img src="${esc(x.avatar.url)}" alt="" style="width:32px;height:32px;border-radius:50%;float:left;margin-right:8px" referrerpolicy="no-referrer">` : ''}${
+      x.creator_open_id ? `<a href="/kol/market/creator/${encodeURIComponent(x.creator_open_id)}?shop=${shopId}"><b>@${esc(x.username)}</b></a>` : `<b>@${esc(x.username)}</b>`
+    } <a href="https://www.tiktok.com/@${encodeURIComponent(x.username)}" target="_blank" rel="noopener" title="${esc(k(L, 'open_tiktok'))}">↗</a><div class="muted">${esc(x.nickname ?? '')}</div></td><td>${x.follower_count?.toLocaleString('en-US') ?? '—'}</td>
 <td>${x.gmv ? `${esc(x.gmv.currency)} ${Number(x.gmv.amount).toLocaleString('en-US')}` : '—'}</td>
 <td>${x.video_gmv ? Number(x.video_gmv.amount).toLocaleString('en-US') : '—'} / ${x.live_gmv ? Number(x.live_gmv.amount).toLocaleString('en-US') : '—'}</td>
 <td>${x.creator_profile?.creator_level ?? '—'}</td><td>${esc(x.creator_profile?.creator_bind_mcn_name ?? '')}</td></tr>`;
@@ -630,6 +632,78 @@ ${r.creators
 <label>${k(L, 'gmv_range')}<select name="gmv"><option value="">—</option>${GMV_RANGES.map((g) => `<option value="${g}" ${g === q.gmv ? 'selected' : ''}>${g.replace('GMV_RANGE_', '').replace('_AND_ABOVE', '+').replace('_', '–')} USD</option>`).join('')}</select></label>
 <button>${k(L, 'search')}</button></form>${results ? `<div style="margin-top:14px">${results}</div>` : ''}</div>`;
   return c.html(page(u, L, '/kol', k(L, 'market_search'), body, flashOf(c)));
+});
+
+kol.get('/market/creator/:openId', async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  const shops = await visibleShops(c.env, u);
+  const shopId = Number(c.req.query('shop') ?? shops[0]?.id ?? 0);
+  if (!shops.some((s) => s.id === shopId)) return back(c, '/kol/market', '没有这个店铺的权限', true);
+  let x: any;
+  try {
+    x = await getMarketCreator(c.env, shopId, c.req.param('openId'));
+  } catch (e) {
+    return c.html(page(u, L, '/kol', k(L, 'creator_detail'), `<div class="card bad">${esc((e as Error).message)}</div><a href="javascript:history.back()">←</a>`));
+  }
+  if (!x?.username) return c.html(page(u, L, '/kol', k(L, 'creator_detail'), `<div class="card">${k(L, 'none')}</div>`));
+  const handle = String(x.username).toLowerCase();
+  const inLib = await c.env.DB.prepare('SELECT id FROM creators WHERE handle = ?').bind(handle).first<{ id: number }>();
+  const amt = (o: any) => (o?.amount != null ? `${esc(o.currency ?? '')} ${Number(o.amount).toLocaleString('en-US', { maximumFractionDigits: 2 })}` : `<span class="muted">${k(L, 'not_shared')}</span>`);
+  const num = (v: any) => (v == null ? '—' : Number(v).toLocaleString('en-US'));
+  const bp = (v: any) => (v == null || v === '' ? '—' : `${(Number(v) / 100).toFixed(2)}%`);
+  const share = (v: any) => (v == null ? '—' : `${(Number(v) * 100).toFixed(1)}%`);
+  const kv = (list: any[] | undefined) =>
+    list?.length
+      ? list
+          .map((e) => ({ k: e.key ?? e.name ?? e.range ?? e.location ?? e.gender ?? '', v: Number(e.value ?? e.percentage ?? 0) }))
+          .sort((a, b) => b.v - a.v)
+          .slice(0, 8)
+          .map((e) => `<div>${esc(e.k)} <span class="muted">${e.v > 1 ? e.v.toFixed(1) : (e.v * 100).toFixed(1)}%</span></div>`)
+          .join('')
+      : '—';
+  const pr = x.product_original_price_range;
+  const metrics: Array<[string, string]> = [
+    [k(L, 'followers'), num(x.follower_count)],
+    [k(L, 'gmv30'), amt(x.gmv)],
+    [k(L, 'video_gmv'), amt(x.video_gmv)],
+    [k(L, 'live_gmv'), amt(x.live_gmv)],
+    [k(L, 'units_sold'), x.units_sold != null ? num(x.units_sold) : esc(x.units_sold_range?.formatted_range ?? '—')],
+    [k(L, 'ec_videos'), num(x.ec_video_count)],
+    [k(L, 'ec_lives'), num(x.ec_live_count)],
+    [k(L, 'avg_views'), num(x.avg_ec_video_play_count)],
+    [k(L, 'avg_live_views'), num(x.avg_ec_live_view_count)],
+    [k(L, 'engagement'), bp(x.ec_video_engagement_rate)],
+    [k(L, 'gpm'), amt(x.gpm)],
+    [k(L, 'avg_commission'), x.avg_commission_rate != null ? bp(x.avg_commission_rate) : x.avg_commission_rate_range ? `${bp(x.avg_commission_rate_range.minimum_amount)}–${bp(x.avg_commission_rate_range.maximum_amount)}` : '—'],
+    [k(L, 'products_promoted'), num(x.promoted_product_num)],
+    [k(L, 'brands'), num(x.brand_collaboration_count)],
+    [k(L, 'post_rate'), x.post_rate != null ? `${esc(x.post_rate)}%` : '—'],
+    ['PPS', esc(x.pps ?? x.creator_profile?.pps_score ?? '—')],
+    [k(L, 'rating'), esc(x.rating ?? '—')],
+    [k(L, 'level'), esc(x.creator_profile?.creator_level ?? '—')],
+    [k(L, 'price_range'), pr ? `${esc(pr.currency)} ${Number(pr.minimum_amount).toFixed(2)}–${Number(pr.maximum_amount).toFixed(2)}` : '—'],
+  ];
+  const body = `${subnav(L, 'creators', await myPending(c.env, u))}
+<div class="card"><div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
+${x.avatar?.url ? `<img src="${esc(x.avatar.url)}" alt="" style="width:72px;height:72px;border-radius:50%" referrerpolicy="no-referrer">` : ''}
+<div style="flex:1;min-width:220px"><h1 style="margin:0">@${esc(x.username)} <span class="muted" style="font-size:15px;font-weight:400">${esc(x.nickname ?? '')}</span></h1>
+${x.bio_description ? `<div class="muted" style="white-space:pre-wrap">${esc(x.bio_description)}</div>` : ''}
+<div style="margin-top:6px"><a href="https://www.tiktok.com/@${encodeURIComponent(x.username)}" target="_blank" rel="noopener"><b>${k(L, 'open_tiktok')} ↗</b></a>
+${x.creator_profile?.creator_bind_mcn_name ? ` · MCN ${esc(x.creator_profile.creator_bind_mcn_name)}` : ''}${x.creator_profile?.has_collaborated ? ' · <span class="pill">合作过 / Pernah kerja sama</span>' : ''}</div></div>
+<div>${
+    inLib
+      ? `<span class="pill">${k(L, 'in_library')}</span>`
+      : `<form method="post" action="/kol/market/add"><input type="hidden" name="shop_id" value="${shopId}"><input type="hidden" name="pick" value="${esc(x.username)}"><button>${k(L, 'add_selected')}</button></form>`
+  }</div></div></div>
+<div class="card"><h2>${k(L, 'last30')}</h2><div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">${metrics
+    .map(([l, v]) => `<div><div class="muted" style="font-size:13px">${esc(l)}</div><div style="font-size:16px;font-weight:600">${v}</div></div>`)
+    .join('')}</div></div>
+<div class="card"><h2>${k(L, 'followers_by')}</h2><div class="grid"><div><b>${k(L, 'gender')}</b>${kv(x.follower_gender)}</div><div><b>${k(L, 'age')}</b>${kv(x.follower_age)}</div><div><b>${k(L, 'location')}</b>${kv(x.follower_location)}</div></div></div>
+<div class="card"><div class="grid"><div><h2>${k(L, 'content_mix')}</h2>${(x.content_gmv_distribution ?? []).map((d: any) => `<div>${esc(d.content_type)} <span class="muted">${share(d.value)}</span></div>`).join('') || '—'}</div>
+<div><h2>${k(L, 'category_mix')}</h2>${(x.category_gmv_distribution ?? []).map((d: any) => `<div>${d.category_id === '-1' ? '其他 / Lainnya' : esc(d.category_id)} <span class="muted">${share(d.value)}</span></div>`).join('') || '—'}</div></div></div>
+<p><a href="javascript:history.back()">← ${k(L, 'market_search')}</a></p>`;
+  return c.html(page(u, L, '/kol', `@${x.username}`, body, flashOf(c)));
 });
 
 kol.post('/market/add', async (c) => {

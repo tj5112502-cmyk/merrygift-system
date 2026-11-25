@@ -161,3 +161,10 @@ export async function sendTargetInvite(env: Env, user: SessionUser, collabId: nu
   await audit(env, { actor_type: 'user', actor_id: user.id, action: 'kol.invite.send', target: String(c.id), shop_id: c.shop_id, after: { target_collab_id: id, products } });
   return { id: String(id), conflicts: conflicts.length };
 }
+
+// 达人广场达人详情（近 30 天表现、粉丝画像、品类分布）
+export async function getMarketCreator(env: Env, shopId: number, openId: string) {
+  const ctx = await loadShopCtx(env, shopId);
+  const d = await ttsCall<{ creator?: any }>(env, ctx, `/affiliate_seller/202608/marketplace_creators/${encodeURIComponent(openId)}`);
+  return d.creator ?? null;
+}

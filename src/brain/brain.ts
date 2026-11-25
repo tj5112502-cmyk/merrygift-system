@@ -1,5 +1,5 @@
 // AI 大脑骨架：任务 → 模型路由、数据分级拦截、调用日志与费用记录
-// 所有模型调用都走 Cloudflare AI Gateway 的统一接口（OpenAI 兼容格式）
+// 默认直连各家接口；设置里同时填了 ai_gateway_id 和 ai_gateway_token 时改走 Cloudflare AI Gateway
 import type { Env } from '../env';
 import { now } from '../env';
 import { audit, getSetting } from '../lib/db';
@@ -34,7 +34,7 @@ export interface BrainResult {
 
 export async function runTask(
   env: Env,
-  opts: { userId: number | null; task: string; dataClass: DataClass; system?: string; prompt: string },
+  opts: { userId: number | null; task: string; dataClass: DataClass; system?: string; prompt: string; json?: boolean; maxTokens?: number },
 ): Promise<BrainResult> {
   const route = await env.DB.prepare('SELECT * FROM ai_routes WHERE task = ?').bind(opts.task).first<Route>();
   if (!route) return { ok: false, error: `未知任务：${opts.task}` };
@@ -42,7 +42,8 @@ export async function runTask(
   const candidates: Array<[string, string]> = [[route.provider, route.model]];
   if (route.fallback_provider && route.fallback_model) candidates.push([route.fallback_provider, route.fallback_model]);
 
-  const gatewayId = (await getSetting(env, 'ai_gateway_id')) ?? 'merrygift';
+  const gatewayId = await getSetting(env, 'ai_gateway_id');
+  const gatewayToken = await getSetting(env, 'ai_gateway_token');
   let lastErr = '';
   for (const [provider, model] of candidates) {
     if (!route.allowed_data.split(',').includes(opts.dataClass) || !providerMayReceive(opts.task, provider, opts.dataClass)) {
@@ -58,18 +59,9 @@ export async function runTask(
     }
     const started = Date.now();
     try {
-      const res = await fetch(`https://gateway.ai.cloudflare.com/v1/${env.CF_ACCOUNT_ID}/${gatewayId}/compat/chat/completions`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-        body: JSON.stringify({
-          model: `${provider}/${model}`,
-          messages: [...(opts.system ? [{ role: 'system', content: opts.system }] : []), { role: 'user', content: opts.prompt }],
-        }),
-      });
-      const json: any = await res.json();
-      if (!res.ok) throw new Error(json?.error?.message ?? `HTTP ${res.status}`);
-      const text = json.choices?.[0]?.message?.content ?? '';
-      await logCall(env, opts, provider, model, 'ok', json.usage?.prompt_tokens ?? null, json.usage?.completion_tokens ?? null, Date.now() - started);
+      const r = await callModel({ provider, model, key, gatewayId, gatewayToken, accountId: env.CF_ACCOUNT_ID, system: opts.system, prompt: opts.prompt, json: opts.json, maxTokens: opts.maxTokens });
+      const text = r.text;
+      await logCall(env, opts, provider, model, 'ok', r.inTok, r.outTok, Date.now() - started);
       return { ok: true, text, provider, model };
     } catch (e) {
       lastErr = String(e);
@@ -97,4 +89,57 @@ async function logCall(
     .bind(now(), opts.userId, opts.task, provider, model, opts.dataClass, inTok, outTok, latency, status, error ?? null)
     .run();
   await audit(env, { actor_type: 'brain', actor_id: opts.userId, action: `brain.call.${status}`, target: `${opts.task} → ${provider}/${model}` });
+}
+
+// 各家接口地址（OpenAI 兼容格式；Claude 用自己的 Messages 格式）
+const DIRECT: Record<string, string> = {
+  deepseek: 'https://api.deepseek.com/chat/completions',
+  openai: 'https://api.openai.com/v1/chat/completions',
+  'google-ai-studio': 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+};
+
+async function callModel(o: {
+  provider: string;
+  model: string;
+  key: string;
+  gatewayId: string | null;
+  gatewayToken: string | null;
+  accountId: string;
+  system?: string;
+  prompt: string;
+  json?: boolean;
+  maxTokens?: number;
+}): Promise<{ text: string; inTok: number | null; outTok: number | null }> {
+  const viaGateway = !!(o.gatewayId && o.gatewayToken);
+  const gw = (path: string) => `https://gateway.ai.cloudflare.com/v1/${o.accountId}/${o.gatewayId}/${path}`;
+  const gwHeaders: Record<string, string> = viaGateway ? { 'cf-aig-authorization': `Bearer ${o.gatewayToken}` } : {};
+
+  if (o.provider === 'anthropic') {
+    const res = await fetch(viaGateway ? gw('anthropic/v1/messages') : 'https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': o.key, 'anthropic-version': '2023-06-01', ...gwHeaders },
+      body: JSON.stringify({ model: o.model, max_tokens: o.maxTokens ?? 4096, system: o.system, messages: [{ role: 'user', content: o.prompt }] }),
+    });
+    const j: any = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(errText(j, res.status));
+    return { text: (j.content ?? []).map((c: any) => c.text ?? '').join(''), inTok: j.usage?.input_tokens ?? null, outTok: j.usage?.output_tokens ?? null };
+  }
+
+  const url = viaGateway ? gw('compat/chat/completions') : DIRECT[o.provider];
+  if (!url) throw new Error(`不支持的模型提供方：${o.provider}`);
+  const body: Record<string, unknown> = {
+    model: viaGateway ? `${o.provider}/${o.model}` : o.model,
+    messages: [...(o.system ? [{ role: 'system', content: o.system }] : []), { role: 'user', content: o.prompt }],
+  };
+  if (o.json) body.response_format = { type: 'json_object' };
+  if (o.maxTokens) body.max_tokens = o.maxTokens;
+  const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${o.key}`, ...gwHeaders }, body: JSON.stringify(body) });
+  const j: any = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(errText(j, res.status));
+  return { text: j.choices?.[0]?.message?.content ?? '', inTok: j.usage?.prompt_tokens ?? null, outTok: j.usage?.completion_tokens ?? null };
+}
+
+function errText(j: any, status: number) {
+  const m = j?.error?.message ?? (Array.isArray(j) ? j[0]?.error?.message : null) ?? j?.message;
+  return `HTTP ${status}${m ? `：${String(m).slice(0, 200)}` : ''}`;
 }

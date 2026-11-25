@@ -5,7 +5,8 @@ import type { Env, Role, SessionUser } from '../env';
 import { now } from '../env';
 import { runTask, type DataClass } from '../brain/brain';
 import { encryptString, hashPassword, randomToken, sha256Hex, verifyPassword } from '../lib/crypto';
-import { audit, inShopScope, setSetting } from '../lib/db';
+import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
+import { DEFAULT_RULES, fileToText, trialReview } from '../kol/review';
 import { buildAuthorizeUrl } from '../hub/oauth';
 import { syncAffiliateOrders, syncOrders, syncTracking } from '../hub/sync';
 import { roleNames, t, type Lang } from './i18n';
@@ -373,9 +374,11 @@ web.post('/admin/shops/:shopId/sync', requireAdmin, async (c) => {
 const AI_PROVIDERS = ['anthropic', 'google-ai-studio', 'deepseek', 'openai'];
 
 web.get('/admin/system', requireAdmin, async (c) => {
+  const tplLen = ((await getSetting(c.env, 'kol_contract_template')) ?? '').length;
+  const rules = (await getSetting(c.env, 'kol_review_rules')) || DEFAULT_RULES;
   const L = c.get('lang');
   const set = new Set(
-    (await c.env.DB.prepare(`SELECT key FROM settings WHERE key LIKE 'ai_key.%' OR key IN ('lark_webhook','ai_gateway_id','kol_contact')`).all<{ key: string }>()).results.map((r) => r.key),
+    (await c.env.DB.prepare(`SELECT key FROM settings WHERE key LIKE 'ai_key.%' OR key IN ('lark_webhook','ai_gateway_id','ai_gateway_token','kol_contact')`).all<{ key: string }>()).results.map((r) => r.key),
   );
   const routes = (await c.env.DB.prepare('SELECT * FROM ai_routes ORDER BY task').all<any>()).results;
   const cost = (
@@ -388,6 +391,11 @@ web.get('/admin/system', requireAdmin, async (c) => {
   const flash = c.req.query('m') ? { msg: String(c.req.query('m')) } : undefined;
   return c.html(
     page(c.get('user'), L, '/admin', t(L, 'system'), `<h1>${t(L, 'system')}</h1>
+<div class="card"><h2>合同审核：标准模板与审核规则</h2>
+<p class="muted">标准模板 ${tplLen ? `<span class="pill ok">已上传，${tplLen.toLocaleString('en-US')} 字</span>` : '<span class="pill">未上传</span>'}。上传 Word 或可复制文字的 PDF，AI 审核时逐条对照。</p>
+<form method="post" action="/admin/system/contract-template" enctype="multipart/form-data" class="inline"><input type="file" name="file" accept=".pdf,.docx" required><button class="ghost">上传标准模板</button></form>
+<details style="margin-top:12px"><summary>试审：粘贴一段合同文字看看 AI 会找出什么</summary><form method="post" action="/admin/system/review-trial"><textarea name="text" style="min-height:160px" placeholder="粘贴合同全文"></textarea><button class="ghost">试审</button></form></details>
+<form method="post" action="/admin/system/review-rules" style="margin-top:12px"><label>审核规则（每行一条，AI 按这些规则检查）<textarea name="rules" style="min-height:220px">${esc(rules)}</textarea></label><button class="ghost">保存审核规则</button></form></div>
 <div class="card"><h2>达人邀约联系方式</h2><form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="kol_contact">
 <label>定向邀约里给达人看的 WhatsApp 号码或邮箱 ${set.has('kol_contact') ? '<span class="pill ok">已设置</span>' : ''}<input name="value" size="30" placeholder="62812xxxx 或 bd@merrygift.id"></label><button>${t(L, 'save')}</button></form></div>
 <div class="card"><h2>Lark 告警</h2><form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="lark_webhook">
@@ -396,7 +404,9 @@ web.get('/admin/system', requireAdmin, async (c) => {
       (p) => `<form method="post" action="/admin/system/setting" class="inline" style="margin-bottom:8px"><input type="hidden" name="key" value="ai_key.${p}">
 <label>${p} ${set.has('ai_key.' + p) ? '<span class="pill ok">已设置</span>' : '<span class="pill">未设置</span>'}<input name="value" type="password" size="40"></label><button class="ghost">${t(L, 'save')}</button></form>`,
     ).join('')}
-<form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="ai_gateway_id"><label>AI Gateway 名称 ${set.has('ai_gateway_id') ? '<span class="pill ok">已设置</span>' : '（默认 merrygift）'}<input name="value"></label><button class="ghost">${t(L, 'save')}</button></form>
+<p class="muted">默认直连各家接口。要经 Cloudflare AI Gateway 统一记录，需同时填网关名称和网关令牌。</p>
+<form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="ai_gateway_id"><label>AI Gateway 名称 ${set.has('ai_gateway_id') ? '<span class="pill ok">已设置</span>' : ''}<input name="value"></label><button class="ghost">${t(L, 'save')}</button></form>
+<form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="ai_gateway_token"><label>AI Gateway 令牌 ${set.has('ai_gateway_token') ? '<span class="pill ok">已设置</span>' : ''}<input name="value" type="password"></label><button class="ghost">${t(L, 'save')}</button></form>
 <p class="muted">密钥加密保存，保存后不再显示。</p></div>
 <div class="card"><h2>AI 任务分派</h2><table><tr><th>${t(L, 'task')}</th><th>模型</th><th>备用</th><th>可接收数据</th><th>说明</th></tr>
 ${routes.map((r) => `<tr><td>${esc(r.task)}</td><td>${esc(r.provider)}/${esc(r.model)}</td><td>${r.fallback_provider ? `${esc(r.fallback_provider)}/${esc(r.fallback_model)}` : '—'}</td><td>${esc(r.allowed_data)}</td><td class="muted">${esc(r.note)}</td></tr>`).join('')}</table>
@@ -411,11 +421,47 @@ web.post('/admin/system/setting', requireAdmin, async (c) => {
   const f = await c.req.parseBody();
   const key = String(f.key);
   const value = String(f.value ?? '').trim();
-  const allowed = key === 'lark_webhook' || key === 'ai_gateway_id' || key === 'kol_contact' || AI_PROVIDERS.some((p) => key === `ai_key.${p}`);
+  const allowed = key === 'lark_webhook' || key === 'ai_gateway_id' || key === 'ai_gateway_token' || key === 'kol_contact' || AI_PROVIDERS.some((p) => key === `ai_key.${p}`);
   if (!allowed || !value) return c.redirect('/admin/system');
   await setSetting(c.env, key, value, key !== 'ai_gateway_id' && key !== 'kol_contact');
   await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'setting.update', target: key, ip: ip(c) });
   return c.redirect('/admin/system?m=' + encodeURIComponent('已保存'));
+});
+
+web.post('/admin/system/contract-template', requireAdmin, async (c) => {
+  const f = await c.req.parseBody();
+  const file = f.file as File;
+  if (!(file instanceof File) || !file.size) return c.redirect('/admin/system?m=' + encodeURIComponent('请选择文件'));
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const text = await fileToText(bytes, file.name);
+  if (text.length < 200) return c.redirect('/admin/system?m=' + encodeURIComponent('模板读不出文字，请上传 Word 或可复制文字的 PDF'));
+  await c.env.RAW.put(`kol/template/${now()}-${file.name.replace(/[^\w.\-]+/g, '_')}`, bytes);
+  await setSetting(c.env, 'kol_contract_template', text);
+  await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'kol.template.update', target: file.name, after: { chars: text.length }, ip: ip(c) });
+  return c.redirect('/admin/system?m=' + encodeURIComponent(`标准模板已更新（${text.length} 字）`));
+});
+
+web.post('/admin/system/review-trial', requireAdmin, async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  const f = await c.req.parseBody();
+  const text = String(f.text ?? '').trim();
+  if (text.length < 50) return c.redirect('/admin/system');
+  try {
+    const r = await trialReview(c.env, u, text);
+    return c.html(page(u, L, '/admin', '试审结果', `<div class="card"><h1>试审结果 <span class="muted" style="font-size:13px">${esc(r.provider)}/${esc(r.model)}</span></h1><pre style="white-space:pre-wrap">${esc(JSON.stringify(r.result, null, 2))}</pre><a href="/admin/system">← 返回</a></div>`));
+  } catch (e) {
+    return c.html(page(u, L, '/admin', '试审结果', `<div class="card bad">${esc((e as Error).message)}</div><a href="/admin/system">← 返回</a>`));
+  }
+});
+
+web.post('/admin/system/review-rules', requireAdmin, async (c) => {
+  const f = await c.req.parseBody();
+  const rules = String(f.rules ?? '').trim().slice(0, 8000);
+  if (!rules) return c.redirect('/admin/system');
+  await setSetting(c.env, 'kol_review_rules', rules);
+  await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'kol.rules.update', ip: ip(c) });
+  return c.redirect('/admin/system?m=' + encodeURIComponent('审核规则已保存'));
 });
 
 web.post('/admin/system/route', requireAdmin, async (c) => {

@@ -331,3 +331,59 @@ export async function syncAllOrders(env: Env) {
 export async function syncAllAffiliate(env: Env, lookbackDays: number) {
   for (const s of await activeShops(env)) await syncAffiliateOrders(env, s.id, lookbackDays, 300_000);
 }
+
+// ---------- 物流轨迹：识别派送失败（算拒收） ----------
+// 派送失败 / 退回相关的轨迹节点（TikTok Logistics Action_Code_Name）
+export const FAILED_DELIVERY_CODES = new Set([
+  40601, // 1st_attempt_failed
+  40801, // 2nd_attempt_failed
+  41001, // delivery_twice：第一次派送失败、改期重派
+  41101, // delivery_thrice：第二次派送失败
+  41801, // 3rd_attempt_failed
+  41901, // multiple_attempt_failed
+  60101, // sign_failure：无人签收 / 地址错误 / 不再派送
+  43101, // platform_wh_received：派送不成功的包裹退回仓库
+  43201, // pkg_wh_received
+]);
+
+/**
+ * 每小时对「已揽收、还没签收、也没取消」的订单查一次轨迹（同一单至少隔 6 小时），
+ * 读到失败节点就记 delivery_failed_at。看板里：派送失败且没签收 = 拒收。
+ */
+export async function syncTracking(env: Env, shopId: number, budgetMs = 240_000) {
+  const deadline = Date.now() + budgetMs;
+  const runId = await startRun(env, shopId, 'tracking', now(), now());
+  let checked = 0;
+  let failed = 0;
+  try {
+    const ctx = await loadShopCtx(env, shopId);
+    const rows = (
+      await env.DB.prepare(
+        `SELECT order_id FROM orders WHERE shop_id = ? AND status IN ('IN_TRANSIT','AWAITING_COLLECTION') AND collection_time IS NOT NULL
+            AND delivery_failed_at IS NULL AND collection_time < ? AND (tracked_at IS NULL OR tracked_at < ?)
+          ORDER BY IFNULL(tracked_at, 0), collection_time LIMIT 400`,
+      )
+        .bind(shopId, now() - 86400, now() - 6 * 3600)
+        .all<{ order_id: string }>()
+    ).results;
+    for (const r of rows) {
+      if (Date.now() > deadline) break;
+      const d = await ttsCall<{ tracking?: Array<{ action_code?: number; update_time_millis?: number }> }>(env, ctx, `/fulfillment/202309/orders/${r.order_id}/tracking`);
+      const events = (d.tracking ?? []).filter((e) => e.action_code).sort((a, b) => (a.update_time_millis ?? 0) - (b.update_time_millis ?? 0));
+      const fail = events.find((e) => FAILED_DELIVERY_CODES.has(Number(e.action_code)));
+      const last = events[events.length - 1];
+      await env.DB.prepare('UPDATE orders SET tracked_at = ?, last_track_code = ?, delivery_failed_at = ?, failed_code = ? WHERE shop_id = ? AND order_id = ?')
+        .bind(now(), last?.action_code ?? null, fail ? Math.floor((fail.update_time_millis ?? Date.now()) / 1000) : null, fail?.action_code ?? null, shopId, r.order_id)
+        .run();
+      checked++;
+      if (fail) failed++;
+    }
+    await finishRun(env, runId, checked, failed);
+  } catch (e) {
+    await finishRun(env, runId, checked, failed, String(e));
+  }
+}
+
+export async function syncAllTracking(env: Env) {
+  for (const s of await activeShops(env)) await syncTracking(env, s.id);
+}

@@ -7,7 +7,7 @@ import { now } from './env';
 import { web } from './app/web';
 import { hubApi } from './hub/api';
 import { handleCallback } from './hub/oauth';
-import { refreshExpiringTokens, syncAllAffiliate, syncAllOrders } from './hub/sync';
+import { refreshExpiringTokens, syncAllAffiliate, syncAllOrders, syncAllTracking } from './hub/sync';
 import { receiveWebhook, retryPendingEvents } from './hub/webhooks';
 import { kolDailyReminders } from './kol/reminders';
 import { dailyBackup, retention } from './ops/backup';
@@ -53,8 +53,13 @@ export default {
           })(),
         );
         break;
-      case '7 * * * *': // 每小时：联盟订单回看 3 天（佣金结算状态会变）
-        ctx.waitUntil(syncAllAffiliate(env, 3));
+      case '7 * * * *': // 每小时：联盟订单回看 3 天（佣金结算状态会变）；在途订单查物流轨迹识别派送失败
+        ctx.waitUntil(
+          (async () => {
+            await syncAllAffiliate(env, 3);
+            await syncAllTracking(env);
+          })(),
+        );
         break;
       case '0 20 * * *': // 每天 UTC 20:00 = 雅加达 03:00：联盟回看 45 天、备份、清理
         ctx.waitUntil(

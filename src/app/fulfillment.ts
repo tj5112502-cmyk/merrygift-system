@@ -24,6 +24,7 @@ const T = {
   pre_cancel: { zh: '发货前取消', en: 'Cancelled before shipping', id: 'Batal sebelum kirim' },
   shipped: { zh: '已发货', en: 'Shipped', id: 'Dikirim' },
   rejected: { zh: '拒收退回', en: 'Rejected / returned', id: 'Ditolak / kembali' },
+  rejected_def: { zh: '发货后取消 + 派送失败（按订单去重）', en: 'Cancelled after shipping + failed delivery (unique orders)', id: 'Batal setelah kirim + gagal kirim (unik per pesanan)' },
   delivered: { zh: '已签收', en: 'Delivered', id: 'Diterima' },
   open: { zh: '配送未完结', en: 'Still in delivery', id: 'Masih dikirim' },
   by_id: { zh: '按 Order ID 去重', en: 'Unique by order ID', id: 'Unik per ID pesanan' },
@@ -84,6 +85,7 @@ interface Row {
   content_id: string | null;
   collection_time: number | null;
   buyer_hash: string | null;
+  delivery_failed_at: number | null;
   create_time: number | null;
   day: string | null;
   ship_day: string | null;
@@ -94,11 +96,13 @@ const SHIPPED_STATUS = new Set(['IN_TRANSIT', 'DELIVERED', 'COMPLETED']);
 function fate(r: Row) {
   const shipped = r.collection_time != null || SHIPPED_STATUS.has(r.status ?? '');
   const cancelled = r.status === 'CANCELLED';
+  const delivered = r.status === 'DELIVERED' || r.status === 'COMPLETED';
+  // 拒收 = 发货后取消（派送失败退回），或物流轨迹出现派送失败且最终没有签收；每单只算一次
   return {
     preCancel: cancelled && !shipped,
     shipped,
-    rejected: cancelled && shipped,
-    delivered: r.status === 'DELIVERED' || r.status === 'COMPLETED',
+    rejected: shipped && !delivered && (cancelled || r.delivery_failed_at != null),
+    delivered,
   };
 }
 
@@ -221,7 +225,7 @@ export async function fulfillmentSection(env: Env, u: SessionUser, L: Lang, q: R
   const all = (
     await env.DB.prepare(
       `SELECT o.order_id, o.shop_id, o.status, o.total_minor, o.currency, o.order_type, o.is_cod, o.region_l1, o.creator_username, o.content_id,
-              o.collection_time, o.buyer_hash, o.create_time, o.day, o.ship_day,
+              o.collection_time, o.buyer_hash, o.delivery_failed_at, o.create_time, o.day, o.ship_day,
               (SELECT GROUP_CONCAT(IFNULL(i.sku_name, ''), char(31)) FROM order_items i WHERE i.shop_id = o.shop_id AND i.order_id = o.order_id) AS skus
          FROM orders o WHERE o.shop_id IN (${shopIds.map(() => '?').join(',')}) AND o.day BETWEEN ? AND ?`,
     )
@@ -278,7 +282,7 @@ export async function fulfillmentSection(env: Env, u: SessionUser, L: Lang, q: R
 ${card('orders', tot.orders, tr(L, 'by_id'))}
 ${card('pre_cancel', tot.cancel, `${pct(tot.cancel, tot.orders)} · ${tot.cancel} / ${tot.orders} ${tr(L, 'of_total')}`)}
 ${card('shipped', tot.shipped, tr(L, 'by_ship_time'))}
-${card('rejected', tot.rejected, `${pct(tot.rejected, tot.orders)} · ${tot.rejected} / ${tot.orders} ${tr(L, 'of_total')}`)}
+${card('rejected', tot.rejected, `${pct(tot.rejected, tot.orders)} · ${tot.rejected} / ${tot.orders} ${tr(L, 'of_total')} · ${tr(L, 'rejected_def')}`)}
 ${card('delivered', tot.delivered, `${pct(tot.delivered, tot.orders)} · ${tot.delivered} / ${tot.orders} ${tr(L, 'of_total')}`)}
 ${card('open', open, tr(L, 'open_def'))}</div>`;
 

@@ -7,7 +7,7 @@ import { runTask, type DataClass } from '../brain/brain';
 import { encryptString, hashPassword, randomToken, sha256Hex, verifyPassword } from '../lib/crypto';
 import { audit, inShopScope, setSetting } from '../lib/db';
 import { buildAuthorizeUrl } from '../hub/oauth';
-import { syncAffiliateOrders, syncOrders } from '../hub/sync';
+import { syncAffiliateOrders, syncOrders, syncTracking } from '../hub/sync';
 import { roleNames, t, type Lang } from './i18n';
 import { kol } from './kol';
 import { fulfillmentSection } from './fulfillment';
@@ -319,7 +319,7 @@ web.get('/admin/shops', requireAdmin, async (c) => {
 <td>${r.shop_id ? `#${r.shop_id} ${esc(r.shop_name)} <span class="pill">${esc(r.status)}</span><div class="muted">${esc(r.region)} · token 到期 ${ts(r.access_expires_at)} · 授权到期 ${ts(r.refresh_expires_at)}</div>` : `<span class="muted">未授权</span>`}</td>
 <td>${scopes.length ? `<details><summary>${scopes.length} 项</summary><div class="muted">${scopes.map(esc).join('<br>')}</div></details>` : '—'}</td>
 <td><form method="post" action="/admin/shops/${r.app_id}/authorize"><button>${t(L, 'authorize')}</button></form>
-${r.shop_id && r.status === 'active' ? `<form method="post" action="/admin/shops/${r.shop_id}/sync" style="margin-top:6px"><button class="ghost">${t(L, 'sync_now')}</button></form>` : ''}</td></tr>`;
+${r.shop_id && r.status === 'active' ? `<form method="post" action="/admin/shops/${r.shop_id}/sync" style="margin-top:6px"><button class="ghost">${t(L, 'sync_now')}</button></form><form method="post" action="/admin/shops/${r.shop_id}/track" style="margin-top:6px"><button class="ghost">查物流轨迹</button></form>` : ''}</td></tr>`;
     })
     .join('');
   return c.html(
@@ -353,6 +353,12 @@ web.post('/admin/shops/:appId/authorize', requireAdmin, async (c) => {
   const url = await buildAuthorizeUrl(c.env, Number(c.req.param('appId')), c.get('user')!.id);
   await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'shop.authorize.start', target: c.req.param('appId'), ip: ip(c) });
   return c.redirect(url);
+});
+
+web.post('/admin/shops/:shopId/track', requireAdmin, async (c) => {
+  const shopId = Number(c.req.param('shopId'));
+  c.executionCtx.waitUntil(syncTracking(c.env, shopId, 20_000));
+  return c.redirect('/admin/shops?m=' + encodeURIComponent('已开始查物流轨迹（本次 20 秒），其余由每小时的定时任务继续'));
 });
 
 web.post('/admin/shops/:shopId/sync', requireAdmin, async (c) => {

@@ -26,6 +26,8 @@ import { fetchMessages, listConversations, markRead, openConversation, sendMessa
 import { recordManualSample, REJECT_REASONS, reviewSample, setManualStatus, syncSamples, ACTIVE_STATUSES, type RejectReason } from '../kol/samples';
 import { latestReview, runContractReview, type ReviewResult } from '../kol/review';
 import { enrichCreator, getMarketCreator, getQuota, inviteEndTime, searchMarketplace, sendTargetInvite } from '../kol/tiktok';
+import { getSetting } from '../lib/db';
+import { LarkError, listTabs, readTab, sheetTokenFromUrl } from '../lark/sheets';
 import { roleNames, type Lang } from './i18n';
 import { k, stageName, stepLabel } from './kol_i18n';
 import { esc, money, page, ts } from './layout';
@@ -110,6 +112,7 @@ const subnav = (L: Lang, on: string, pendingCount: number) =>
 <a href="/kol" ${on === 'collabs' ? 'style="font-weight:600"' : ''}>${k(L, 'collabs')}</a>
 <a href="/kol/creators" ${on === 'creators' ? 'style="font-weight:600"' : ''}>${k(L, 'creators')}</a>
 <a href="/kol/samples" ${on === 'samples' ? 'style="font-weight:600"' : ''}>${k(L, 'samples')}</a>
+<a href="/kol/quotes" ${on === 'quotes' ? 'style="font-weight:600"' : ''}>${k(L, 'quotes')}</a>
 <a href="/kol/inbox" ${on === 'inbox' ? 'style="font-weight:600"' : ''}>${k(L, 'inbox')}${unreadCache ? ` <span class="pill" style="background:#fde8e8">${unreadCache}</span>` : ''}</a>
 <a href="/kol/approvals" ${on === 'approvals' ? 'style="font-weight:600"' : ''}>${k(L, 'my_approvals')}${pendingCount ? ` <span class="pill" style="background:#fde8e8">${pendingCount}</span>` : ''}</a></div>`;
 
@@ -1447,5 +1450,39 @@ kol.post('/payments/:id/paid', async (c) => {
     return back(c, path, '已登记付款');
   } catch (e) {
     return back(c, path, (e as Error).message, true);
+  }
+});
+
+// Lark 报价表：只读预览（主管 / 品牌经理 / 管理员）
+kol.get('/quotes', async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  const nav = subnav(L, 'quotes', await myPending(c.env, u));
+  if (!seesAllCollabs(u)) return c.html(page(u, L, '/kol', k(L, 'quotes'), `${nav}<div class="card">${esc(k(L, 'no_kol_access'))}</div>`), 403);
+  const url = await getSetting(c.env, 'lark_quote_sheet');
+  if (!url) return c.html(page(u, L, '/kol', k(L, 'quotes'), `${nav}<div class="card">${esc(k(L, 'quotes_none'))}</div>`));
+  try {
+    const { token, sheetId } = sheetTokenFromUrl(url);
+    const tabs = await listTabs(c.env, token);
+    if (!tabs.length) throw new LarkError('表格里没有工作表');
+    const want = c.req.query('tab') ?? sheetId;
+    const tab = tabs.find((t) => t.sheet_id === want) ?? tabs[0];
+    const rows = await readTab(c.env, token, tab);
+    const width = Math.max(0, ...rows.map((r) => r.length));
+    const tabLinks = tabs
+      .map((t) => `<a href="/kol/quotes?tab=${encodeURIComponent(t.sheet_id)}" ${t.sheet_id === tab.sheet_id ? 'style="font-weight:600"' : ''}>${esc(t.title)}</a>`)
+      .join(' · ');
+    const head = rows[0] ?? [];
+    const table = `<div style="overflow:auto;max-height:70vh"><table><tr><th>#</th>${Array.from({ length: width }, (_, i) => `<th>${esc(head[i] ?? '')}</th>`).join('')}</tr>
+${rows
+  .slice(1)
+  .map((r, i) => `<tr><td class="muted">${i + 2}</td>${Array.from({ length: width }, (_, j) => `<td>${esc(r[j] ?? '')}</td>`).join('')}</tr>`)
+  .join('')}</table></div>`;
+    return c.html(
+      page(u, L, '/kol', k(L, 'quotes'), `${nav}<div class="card"><p>${esc(k(L, 'quotes_tab'))}：${tabLinks}</p><p class="muted">${esc(tab.title)} · ${Math.max(0, rows.length - 1)} ${esc(k(L, 'quotes_rows'))} · ${esc(k(L, 'quotes_readonly'))}</p>${table}</div>`),
+    );
+  } catch (e) {
+    const msg = e instanceof LarkError ? e.message : `Lark 读取出错：${(e as Error).message}`;
+    return c.html(page(u, L, '/kol', k(L, 'quotes'), `${nav}<div class="card"><p class="err">${esc(msg)}</p></div>`));
   }
 });

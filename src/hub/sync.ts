@@ -67,6 +67,10 @@ async function releaseLease(env: Env, shopId: number, resource: string, watermar
 }
 
 async function startRun(env: Env, shopId: number, resource: string, from: number, to: number) {
+  // 被平台中途终止的任务会一直停在 running，超过 30 分钟的标记为中断
+  await env.DB.prepare("UPDATE sync_runs SET status = 'error', error = 'interrupted', finished_at = ? WHERE status = 'running' AND started_at < ?")
+    .bind(now(), now() - 1800)
+    .run();
   const r = await env.DB.prepare('INSERT INTO sync_runs (shop_id, resource, started_at, window_from, window_to) VALUES (?, ?, ?, ?, ?)')
     .bind(shopId, resource, now(), from, to)
     .run();
@@ -163,7 +167,8 @@ export async function upsertOrders(env: Env, shopId: number, orders: any[]) {
   return orders.length;
 }
 
-export async function syncOrders(env: Env, shopId: number) {
+export async function syncOrders(env: Env, shopId: number, budgetMs = 600_000) {
+  const deadline = Date.now() + budgetMs;
   const watermark = await takeLease(env, shopId, 'orders');
   if (watermark === null) return; // 别的任务在跑
   const from = Math.max(0, (watermark || now() - BACKFILL_DAYS * 86400) - 300); // 回看 5 分钟防漏
@@ -176,7 +181,7 @@ export async function syncOrders(env: Env, shopId: number) {
     const ctx = await loadShopCtx(env, shopId);
     let pageToken: string | undefined;
     let complete = false;
-    while (pages < MAX_PAGES_PER_RUN) {
+    while (pages < MAX_PAGES_PER_RUN && Date.now() < deadline) {
       const data = await ttsCall<{ orders?: any[]; next_page_token?: string }>(env, ctx, '/order/202309/orders/search', {
         method: 'POST',
         query: { page_size: ORDER_PAGE_SIZE, sort_field: 'update_time', sort_order: 'ASC', page_token: pageToken },
@@ -218,7 +223,8 @@ function bp(rate: unknown): number | null {
   return Number.isFinite(n) ? Math.round(n) : null;
 }
 
-export async function syncAffiliateOrders(env: Env, shopId: number, lookbackDays: number) {
+export async function syncAffiliateOrders(env: Env, shopId: number, lookbackDays: number, budgetMs = 600_000) {
+  const deadline = Date.now() + budgetMs;
   const resource = `affiliate_orders_${lookbackDays}d`;
   const lease = await takeLease(env, shopId, resource, 1800);
   if (lease === null) return;
@@ -292,7 +298,7 @@ export async function syncAffiliateOrders(env: Env, shopId: number, lookbackDays
       for (let i = 0; i < stmts.length; i += 80) await env.DB.batch(stmts.slice(i, i + 80));
       rows += stmts.length / 2;
       pageToken = data.next_page_token || undefined;
-    } while (pageToken && pages < 200);
+    } while (pageToken && pages < 200 && Date.now() < deadline);
     await releaseLease(env, shopId, resource, to);
     await finishRun(env, runId, pages, rows);
   } catch (e) {
@@ -305,9 +311,9 @@ export async function syncAffiliateOrders(env: Env, shopId: number, lookbackDays
 }
 
 export async function syncAllOrders(env: Env) {
-  for (const s of await activeShops(env)) await syncOrders(env, s.id);
+  for (const s of await activeShops(env)) await syncOrders(env, s.id, 240_000); // 每店 4 分钟，两店不超过定时任务 15 分钟上限
 }
 
 export async function syncAllAffiliate(env: Env, lookbackDays: number) {
-  for (const s of await activeShops(env)) await syncAffiliateOrders(env, s.id, lookbackDays);
+  for (const s of await activeShops(env)) await syncAffiliateOrders(env, s.id, lookbackDays, 300_000);
 }

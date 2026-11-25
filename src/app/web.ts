@@ -352,7 +352,8 @@ web.post('/admin/shops/:appId/authorize', requireAdmin, async (c) => {
 
 web.post('/admin/shops/:shopId/sync', requireAdmin, async (c) => {
   const shopId = Number(c.req.param('shopId'));
-  c.executionCtx.waitUntil(syncOrders(c.env, shopId).then(() => syncAffiliateOrders(c.env, shopId, 30)));
+  // 网页请求的后台任务约 30 秒会被平台终止，所以手动同步只跑 20 秒，剩下的交给定时任务
+  c.executionCtx.waitUntil(syncOrders(c.env, shopId, 20_000));
   await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'sync.manual', shop_id: shopId, ip: ip(c) });
   return c.redirect('/admin/shops?m=' + encodeURIComponent('已开始同步，几分钟后刷新「今日」查看'));
 });

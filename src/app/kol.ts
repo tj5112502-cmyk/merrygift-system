@@ -13,7 +13,8 @@ import {
   event,
   getCollab,
   KolError,
-  markPaid,
+  submitPaymentProof,
+  confirmPayment,
   saveContractFields,
   submitContract,
   submitList,
@@ -148,14 +149,14 @@ async function myPending(env: Env, u: SessionUser) {
     .first<{ n: number }>();
   let n = r?.n ?? 0;
   if (u.role === 'admin' || u.role === 'supervisor') {
-    n += (await env.DB.prepare(`SELECT COUNT(*) AS n FROM kol_payments WHERE status = 'approved'`).first<{ n: number }>())?.n ?? 0;
+    n += (await env.DB.prepare(`SELECT COUNT(*) AS n FROM kol_payments WHERE status = 'proof_submitted'`).first<{ n: number }>())?.n ?? 0;
   }
   if (['admin', 'supervisor', 'bd'].includes(u.role)) {
     n += (
       await env.DB.prepare(
         `SELECT COUNT(*) AS n FROM kol_collabs k WHERE ${MY_COLLABS_SQL} AND k.stage IN ('draft','negotiating','contracted','invited','content','published')
            AND NOT EXISTS (SELECT 1 FROM kol_approvals a WHERE a.collab_id = k.id AND a.status = 'pending')
-           AND NOT EXISTS (SELECT 1 FROM kol_payments p WHERE p.collab_id = k.id AND p.status = 'approved')`,
+           AND NOT EXISTS (SELECT 1 FROM kol_payments p WHERE p.collab_id = k.id AND p.status = 'proof_submitted')`,
       )
         .bind(u.id)
         .first<{ n: number }>()
@@ -264,8 +265,11 @@ function nextStep(L: Lang, col: Collab, approvals: any[], payments: any[], versi
     const steps = [...new Set(pend.map((a) => stepLabel(L, a.step)))].join('、');
     return { text: `${k(L, 'ns_wait')} ${roleTxt(pend.map((a) => a.role))} ${k(L, 'ns_approve')}：${steps}`, who: 'approver' };
   }
+  const live = !['draft', 'list_review', 'cancelled', 'rejected'].includes(col.stage);
+  const proofPay = payments.find((p) => p.status === 'proof_submitted');
+  if (proofPay && live) return { text: `${k(L, 'ns_confirm_paid')}：${proofPay.label}`, who: 'payer' };
   const approvedPay = payments.find((p) => p.status === 'approved');
-  if (approvedPay && !['draft', 'list_review', 'cancelled', 'rejected'].includes(col.stage)) return { text: `${k(L, 'ns_mark_paid')}：${approvedPay.label}`, who: 'payer' };
+  if (approvedPay && live) return { text: `${k(L, 'ns_upload_proof')}：${approvedPay.label}${approvedPay.reject_note ? `（${k(L, 'proof_returned')}）` : ''}`, who: 'bd' };
   const paidHead = !payments.some((p) => p.trigger === 'signing' && p.status !== 'paid');
   const latest = (kind: string) => versions.find((v) => v.kind === kind);
   const bd = (key: string) => ({ text: k(L, key as any), who: 'bd' as const });
@@ -279,7 +283,7 @@ function nextStep(L: Lang, col: Collab, approvals: any[], payments: any[], versi
     case 'invited':
     case 'content':
       if (!latest('brief')) return bd('ns_brief');
-      if (col.kind === 'video' && !paidHead) return { text: k(L, 'head_unpaid'), who: 'payer' };
+      if (col.kind === 'video' && !paidHead) return { text: k(L, 'head_unpaid'), who: 'approver' };
       if (col.kind === 'video' && col.script_rounds !== 0 && latest('script')?.status !== 'approved') return bd('ns_script');
       if (col.kind === 'video' && col.draft_rounds !== 0 && latest('draft')?.status !== 'approved') return bd('ns_draft');
       return bd('ns_publish');
@@ -524,18 +528,22 @@ ${otherRows
   )
   .join('')}</table></div>`
     : '';
-  // 待登记付款（主管 / 管理员）
+  // 待确认付款（主管 / 管理员）：BD 已上传凭证
   const toPay =
     u.role === 'admin' || u.role === 'supervisor'
       ? (
           await c.env.DB.prepare(
-            `SELECT p.*, k.shop_id, k.bd_user_id, k.currency, cr.handle FROM kol_payments p JOIN kol_collabs k ON k.id = p.collab_id JOIN creators cr ON cr.id = k.creator_id WHERE p.status = 'approved' ORDER BY p.updated_at`,
+            `SELECT p.*, k.shop_id, k.bd_user_id, k.currency, cr.handle FROM kol_payments p JOIN kol_collabs k ON k.id = p.collab_id JOIN creators cr ON cr.id = k.creator_id WHERE p.status = 'proof_submitted' ORDER BY p.updated_at`,
           ).all<any>()
         ).results.filter((r) => inShopScope(u.shop_scope, r.shop_id))
       : [];
   const payTable = toPay.length
-    ? `<div class="card"><h2>${k(L, 'todo_pay')}（${toPay.length}）</h2><table>${toPay
-        .map((p) => `<tr><td><a href="/kol/c/${p.collab_id}">@${esc(p.handle)}</a></td><td>${esc(p.label)}</td><td>${money(p.amount_minor, p.currency)}</td><td class="muted">${ts(p.updated_at)}</td><td><a href="/kol/c/${p.collab_id}">${k(L, 'mark_paid')} →</a></td></tr>`)
+    ? `<div class="card"><h2>${k(L, 'todo_pay')}（${toPay.length}）</h2><table><tr><th>${k(L, 'handle')}</th><th>${k(L, 'payments')}</th><th>${k(L, 'amount')}</th><th>${k(L, 'proof')}</th><th></th></tr>${toPay
+        .map(
+          (p) => `<tr><td><a href="/kol/c/${p.collab_id}">@${esc(p.handle)}</a></td><td>${esc(p.label)}</td><td>${money(p.amount_minor, p.currency)}</td>
+<td><a href="/kol/payments/${p.id}/proof" target="_blank">${k(L, 'proof')}</a> · ${esc(p.paid_date ?? '')} · ${esc(p.payee_name ?? '')}<div class="muted" style="font-size:12px">${esc(names.get(p.paid_by) ?? '')} · ${ts(p.updated_at)}</div></td>
+<td><form method="post" action="/kol/payments/${p.id}/confirm" class="inline"><input name="comment" placeholder="${esc(k(L, 'comment'))}" size="12"><button name="decision" value="approve">${k(L, 'confirm_paid')}</button><button name="decision" value="reject" class="ghost">${k(L, 'reject')}</button></form></td></tr>`,
+        )
         .join('')}</table></div>`
     : '';
   // 我负责、轮到我做的合作（含最近被退回、超过交付日）
@@ -721,14 +729,20 @@ ${payments
 <td>${esc(k(L, p.status))}${p.paid_at ? `<div class="muted">${ts(p.paid_at)} ${esc(p.paid_note ?? '')}</div>` : ''}</td>
 <td>${
       p.status === 'paid'
-        ? `${p.proof_key ? `<a href="/kol/payments/${p.id}/proof" target="_blank">${k(L, 'proof')}</a> · ` : ''}${esc(p.paid_date ?? '')} ${esc(p.payee_name ?? '')}`
-        : p.status === 'approved' && (u.role === 'admin' || u.role === 'supervisor')
-          ? `<form method="post" action="/kol/payments/${p.id}/paid" enctype="multipart/form-data" class="inline"><label>${k(L, 'proof')}<input type="file" name="proof" accept=".pdf,.jpg,.jpeg,.png" required></label>
+        ? `${p.proof_key ? `<a href="/kol/payments/${p.id}/proof" target="_blank">${k(L, 'proof')}</a> · ` : ''}${esc(p.paid_date ?? '')} ${esc(p.payee_name ?? '')}${p.paid_by ? ` <span class="muted">(${esc(names.get(p.paid_by) ?? '')})</span>` : ''}`
+        : p.status === 'proof_submitted'
+          ? `${p.proof_key ? `<a href="/kol/payments/${p.id}/proof" target="_blank">${k(L, 'proof')}</a> · ` : ''}${esc(p.paid_date ?? '')} ${esc(p.payee_name ?? '')}${p.paid_by ? ` <span class="muted">(${esc(names.get(p.paid_by) ?? '')})</span>` : ''}${
+              u.role === 'admin' || u.role === 'supervisor'
+                ? `<form method="post" action="/kol/payments/${p.id}/confirm" class="inline" style="margin-top:6px"><input name="comment" placeholder="${esc(k(L, 'comment'))}"><button name="decision" value="approve">${k(L, 'confirm_paid')}</button><button name="decision" value="reject" class="ghost">${k(L, 'reject')}</button></form>`
+                : `<div class="muted">${k(L, 'wait_supervisor_confirm')}</div>`
+            }`
+          : p.status === 'approved' && op
+            ? `${p.reject_note ? `<div class="bad">${k(L, 'proof_returned')}：${esc(p.reject_note)}</div>` : ''}<form method="post" action="/kol/payments/${p.id}/paid" enctype="multipart/form-data" class="inline"><label>${k(L, 'proof')}<input type="file" name="proof" accept=".pdf,.jpg,.jpeg,.png" required></label>
 <label>${k(L, 'paid_date')}<input type="date" name="paid_date" value="${new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10)}" required></label>
-<label>${k(L, 'payee_name')}<input name="payee_name" value="${esc(payments.find((x) => x.payee_name)?.payee_name ?? '')}" required></label><label>${k(L, 'paid_note')}<input name="note"></label><button>${k(L, 'mark_paid')}</button></form>`
-          : p.status === 'approved'
-            ? `<span class="muted">${k(L, 'wait_supervisor_pay')}</span>`
-            : ''
+<label>${k(L, 'payee_name')}<input name="payee_name" value="${esc(payments.find((x) => x.payee_name)?.payee_name ?? '')}" required></label><label>${k(L, 'paid_note')}<input name="note"></label><button>${k(L, 'submit_proof')}</button></form>`
+            : p.status === 'approved'
+              ? `<span class="muted">${k(L, 'wait_bd_proof')}</span>`
+              : ''
     }</td></tr>`,
   )
   .join('')}</table></div>`
@@ -1880,7 +1894,7 @@ kol.post('/payments/:id/paid', async (c) => {
   const path = `/kol/c/${p.collab_id}`;
   try {
     const col = await getCollab(c.env, p.collab_id);
-    if (!canView(u, col) || !(u.role === 'admin' || u.role === 'supervisor')) throw new KolError('只有电商主管和管理员能登记付款');
+    if (!canView(u, col) || !canOperate(u, col.bd_user_id)) throw new KolError('只有负责的 BD、电商主管和管理员能登记付款');
     const f = await c.req.parseBody();
     const file = f.proof as File;
     if (!(file instanceof File) || !file.size) throw new KolError('请上传付款凭证');
@@ -1888,12 +1902,30 @@ kol.post('/payments/:id/paid', async (c) => {
     const key = `kol/${col.id}/payment-${c.req.param('id')}-${now()}-${file.name.replace(/[^\w.\-]+/g, '_').slice(-60)}`;
     await c.env.RAW.put(key, file.stream(), { httpMetadata: { contentType: file.type || 'application/octet-stream' } });
     try {
-      await markPaid(c.env, u, Number(c.req.param('id')), { proof_key: key, paid_date: String(f.paid_date ?? ''), payee_name: String(f.payee_name ?? ''), note: String(f.note ?? '') });
+      await submitPaymentProof(c.env, u, Number(c.req.param('id')), { proof_key: key, paid_date: String(f.paid_date ?? ''), payee_name: String(f.payee_name ?? ''), note: String(f.note ?? '') });
     } catch (e) {
       await c.env.RAW.delete(key);
       throw e;
     }
-    return back(c, path, '已登记付款');
+    return back(c, path, '已上传凭证，等电商主管确认');
+  } catch (e) {
+    return back(c, path, (e as Error).message, true);
+  }
+});
+
+kol.post('/payments/:id/confirm', async (c) => {
+  const u = c.get('user')!;
+  const p = await c.env.DB.prepare('SELECT collab_id FROM kol_payments WHERE id = ?').bind(Number(c.req.param('id'))).first<{ collab_id: number }>();
+  if (!p) return c.notFound();
+  const f = await c.req.parseBody();
+  const ref = c.req.header('referer') ?? '';
+  const path = ref.includes('/kol/approvals') ? '/kol/approvals' : `/kol/c/${p.collab_id}`;
+  try {
+    const col = await getCollab(c.env, p.collab_id);
+    if (!canView(u, col)) throw new KolError('没有权限');
+    const ok = f.decision === 'approve';
+    await confirmPayment(c.env, u, Number(c.req.param('id')), ok, String(f.comment ?? ''));
+    return back(c, path, ok ? '付款已确认' : '已退回凭证');
   } catch (e) {
     return back(c, path, (e as Error).message, true);
   }

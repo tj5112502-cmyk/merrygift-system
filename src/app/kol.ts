@@ -114,6 +114,7 @@ const subnav = (L: Lang, on: string, pendingCount: number) =>
 <a href="/kol" ${on === 'collabs' ? 'style="font-weight:600"' : ''}>${k(L, 'collabs')}</a>
 <a href="/kol/creators" ${on === 'creators' ? 'style="font-weight:600"' : ''}>${k(L, 'creators')}</a>
 <a href="/kol/samples" ${on === 'samples' ? 'style="font-weight:600"' : ''}>${k(L, 'samples')}</a>
+<a href="/kol/assets" ${on === 'assets' ? 'style="font-weight:600"' : ''}>${k(L, 'assets')}</a>
 <a href="/kol/roi" ${on === 'roi' ? 'style="font-weight:600"' : ''}>${k(L, 'roi')}</a>
 <a href="/kol/videos" ${on === 'videos' ? 'style="font-weight:600"' : ''}>${k(L, 'videos')}</a>
 <a href="/kol/quotes" ${on === 'quotes' ? 'style="font-weight:600"' : ''}>${k(L, 'quotes')}</a>
@@ -542,6 +543,7 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
       const tr = await trackForCollab(c.env, col.id);
       if (tr) contentCard += await trackCard(c.env, L, tr, canOperate(u, col.bd_user_id));
       contentCard += await roiCard(c.env, L, col, canOperate(u, col.bd_user_id));
+      contentCard += await assetsCard(c.env, L, u, col);
       contentCard += `<div class="card"><b>${k(L, 'publish_url')}</b>：<a href="${esc(col.publish_url)}" target="_blank" rel="noopener">${esc(col.publish_url)}</a> · ${ts(col.published_at)}${col.ad_code ? ` · ${k(L, 'ad_code')} ${esc(col.ad_code)}` : ''}</div>`;
     }
     if (col.stage === 'published' && (op || u.role === 'brand_manager')) {
@@ -1774,4 +1776,151 @@ ${rows
 <tr><th>${k(L, 'total')}</th><th></th><th></th><th>${money(sum.cost, sum.cur)}</th><th>${money(sum.gmv, sum.cur)}</th><th>${sum.cost ? (sum.gmv / sum.cost).toFixed(2) : '-'}</th><th>${fmtN(sum.views)}</th><th>${sum.views && sum.media ? money(Math.round((sum.media / sum.views) * 1000), sum.cur) : '-'}</th></tr></table></div>`
     : `<p class="muted">${k(L, 'none')}</p>`;
   return c.html(page(u, L, '/kol', k(L, 'roi'), `${nav}<div class="card"><h2>${k(L, 'roi')}</h2><p class="muted">${k(L, 'roi_note')}</p>${table}</div>`, flashOf(c)));
+});
+
+// ---------- KOL-16 素材库 ----------
+const ASSET_MAX = 100 * 1024 * 1024; // Workers 单次请求体上限
+const fmtSize = (n: number | null) => (n == null ? '' : n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`);
+
+function canDeleteAsset(u: SessionUser, a: { uploaded_by: number | null }) {
+  return seesAllCollabs(u) || a.uploaded_by === u.id;
+}
+
+function assetRows(L: Lang, u: SessionUser, list: any[], names: Map<number, string>, withCollab: boolean) {
+  return list
+    .map(
+      (a) => `<tr><td>${a.kind === 'file' ? `📹 <a href="/kol/assets/${a.id}">${esc(a.name)}</a>` : `🔗 <a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.name)}</a>`}
+${a.note ? `<div class="muted">${esc(a.note)}</div>` : ''}</td>
+${withCollab ? `<td><a href="/kol/c/${a.collab_id}">@${esc(a.handle ?? '')}</a></td>` : ''}<td class="muted">${fmtSize(a.size)}</td><td class="muted">${esc(names.get(a.uploaded_by) ?? '')} · ${ts(a.created_at)}</td>
+<td>${canDeleteAsset(u, a) ? `<form method="post" action="/kol/assets/${a.id}/delete" onsubmit="return confirm('${esc(k(L, 'asset_delete_confirm'))}')"><button class="ghost">${k(L, 'delete')}</button></form>` : ''}</td></tr>`,
+    )
+    .join('');
+}
+
+async function assetsCard(env: Env, L: Lang, u: SessionUser, col: any) {
+  const list = (await env.DB.prepare('SELECT * FROM kol_assets WHERE collab_id = ? ORDER BY id DESC').bind(col.id).all<any>()).results;
+  const names = await userNames(env);
+  const canOp = canOperate(u, col.bd_user_id);
+  const forms = canOp
+    ? `<div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:10px">
+<form id="assetUp" class="inline"><label>${k(L, 'asset_upload')}<input type="file" name="file" accept="video/*,image/*" required></label><label>${k(L, 'asset_note')}<input name="note"></label><button>${k(L, 'asset_upload')}</button></form>
+<form method="post" action="/kol/c/${col.id}/assets/link" class="inline"><label>${k(L, 'asset_link')}<input name="url" type="url" required placeholder="https://"></label><label>${k(L, 'asset_note')}<input name="note"></label><button class="ghost">${k(L, 'asset_add_link')}</button></form></div>
+<p id="assetMsg" class="muted"></p>
+<script>(function(){var f=document.getElementById('assetUp');f.addEventListener('submit',function(e){e.preventDefault();var file=f.file.files[0];if(!file)return;
+if(file.size>${ASSET_MAX}){document.getElementById('assetMsg').textContent='> 100MB';return}
+var b=f.querySelector('button');b.disabled=true;document.getElementById('assetMsg').textContent='${k(L, 'uploading')}';
+fetch('/kol/c/${col.id}/assets?name='+encodeURIComponent(file.name)+'&note='+encodeURIComponent(f.note.value),{method:'PUT',body:file,headers:{'Content-Type':file.type||'application/octet-stream'}})
+.then(function(r){return r.json()}).then(function(j){if(j.ok)location.reload();else{document.getElementById('assetMsg').textContent=j.error;b.disabled=false}})
+.catch(function(err){document.getElementById('assetMsg').textContent=String(err);b.disabled=false})})})()</script>`
+    : '';
+  return `<div class="card"><h2>${k(L, 'assets')}</h2><p class="muted">${k(L, 'assets_hint')}</p>
+${list.length ? `<table>${assetRows(L, u, list, names, false)}</table>` : `<p class="muted">${k(L, 'none')}</p>`}${forms}</div>`;
+}
+
+// 直接把请求体流进 R2（不经 multipart，省内存）
+kol.put('/c/:id/assets', async (c) => {
+  try {
+    const { u, col } = await loadForOp(c);
+    const len = Number(c.req.header('content-length') ?? 0);
+    if (!len) throw new KolError('请选择文件');
+    if (len > ASSET_MAX) throw new KolError('文件超过 100MB，请放网盘后贴链接');
+    const name = (c.req.query('name') ?? 'file').slice(0, 200);
+    const safe = name.replace(/[^\w.\-]+/g, '_').slice(-80);
+    const key = `assets/${col.creator_id}/${col.id}/${now()}-${safe}`;
+    const mime = c.req.header('content-type') ?? 'application/octet-stream';
+    await c.env.RAW.put(key, c.req.raw.body!, { httpMetadata: { contentType: mime } });
+    await c.env.DB.prepare('INSERT INTO kol_assets (collab_id, creator_id, kind, r2_key, name, size, mime, note, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(col.id, col.creator_id, 'file', key, name, len, mime, (c.req.query('note') ?? '').slice(0, 300) || null, u.id, now())
+      .run();
+    await event(c.env, col.id, u.id, 'file', `上传素材：${name}`);
+    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'kol.asset.upload', target: String(col.id), shop_id: col.shop_id, after: { key, size: len } });
+    return c.json({ ok: true });
+  } catch (e) {
+    return c.json({ ok: false, error: (e as Error).message }, 400);
+  }
+});
+
+kol.post('/c/:id/assets/link', async (c) => {
+  const path = `/kol/c/${c.req.param('id')}`;
+  try {
+    const { u, col } = await loadForOp(c);
+    const f = await c.req.parseBody();
+    const url = String(f.url ?? '').trim();
+    if (!/^https:\/\//i.test(url)) throw new KolError('请贴 https 开头的链接');
+    let host = url;
+    try {
+      host = new URL(url).hostname;
+    } catch {
+      throw new KolError('链接格式不对');
+    }
+    await c.env.DB.prepare('INSERT INTO kol_assets (collab_id, creator_id, kind, url, name, note, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(col.id, col.creator_id, 'link', url, host, String(f.note ?? '').slice(0, 300) || null, u.id, now())
+      .run();
+    await event(c.env, col.id, u.id, 'file', `添加素材链接：${host}`);
+    return back(c, path, '已添加');
+  } catch (e) {
+    return back(c, path, (e as Error).message, true);
+  }
+});
+
+async function loadAsset(c: any) {
+  const u = c.get('user')!;
+  const a = await c.env.DB.prepare('SELECT * FROM kol_assets WHERE id = ?').bind(Number(c.req.param('aid'))).first();
+  if (!a) return null;
+  const col = await getCollab(c.env, a.collab_id).catch(() => null);
+  if (!col || !canView(u, col)) return null;
+  return { u, a, col };
+}
+
+kol.get('/assets/:aid{[0-9]+}', async (c) => {
+  const x = await loadAsset(c);
+  if (!x || x.a.kind !== 'file') return c.text('forbidden', 403);
+  const obj = await c.env.RAW.get(x.a.r2_key);
+  if (!obj) return c.notFound();
+  return new Response(obj.body, {
+    headers: {
+      'Content-Type': x.a.mime ?? 'application/octet-stream',
+      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(x.a.name)}`,
+      'Content-Length': String(obj.size),
+    },
+  });
+});
+
+kol.post('/assets/:aid{[0-9]+}/delete', async (c) => {
+  const x = await loadAsset(c);
+  if (!x || !canDeleteAsset(x.u, x.a)) return back(c, '/kol/assets', '没有权限删除', true);
+  if (x.a.r2_key) await c.env.RAW.delete(x.a.r2_key);
+  await c.env.DB.prepare('DELETE FROM kol_assets WHERE id = ?').bind(x.a.id).run();
+  await event(c.env, x.col.id, x.u.id, 'file', `删除素材：${x.a.name}`);
+  await audit(c.env, { actor_type: 'user', actor_id: x.u.id, action: 'kol.asset.delete', target: String(x.col.id), shop_id: x.col.shop_id, before: { name: x.a.name, key: x.a.r2_key, url: x.a.url } });
+  const ref = c.req.header('referer') ?? '';
+  return back(c, ref.includes('/kol/c/') ? `/kol/c/${x.col.id}` : '/kol/assets', '已删除');
+});
+
+kol.get('/assets', async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  const q = (c.req.query('q') ?? '').trim().replace(/^@/, '').toLowerCase();
+  const list = (
+    await c.env.DB.prepare(
+      `SELECT a.*, cr.handle, c.shop_id, c.bd_user_id FROM kol_assets a JOIN kol_collabs c ON c.id = a.collab_id JOIN creators cr ON cr.id = a.creator_id
+       ${q ? 'WHERE cr.handle LIKE ?' : ''} ORDER BY a.id DESC LIMIT 300`,
+    )
+      .bind(...(q ? [`%${q}%`] : []))
+      .all<any>()
+  ).results.filter((a) => canView(u, a));
+  const names = await userNames(c.env);
+  const total = list.reduce((s, a) => s + (a.size ?? 0), 0);
+  return c.html(
+    page(
+      u,
+      L,
+      '/kol',
+      k(L, 'assets'),
+      `${subnav(L, 'assets', await myPending(c.env, u))}<div class="card"><h2>${k(L, 'assets')}</h2><p class="muted">${k(L, 'assets_hint')}</p>
+<form class="inline" style="margin-bottom:10px"><label>${k(L, 'handle')}<input name="q" value="${esc(q)}"></label><button class="ghost">🔍</button></form>
+${list.length ? `<table>${assetRows(L, u, list, names, true)}</table><p class="muted">${list.length} · ${fmtSize(total)}</p>` : `<p class="muted">${k(L, 'none')}</p>`}</div>`,
+      flashOf(c),
+    ),
+  );
 });

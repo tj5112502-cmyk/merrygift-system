@@ -10,6 +10,7 @@ import { handleCallback } from './hub/oauth';
 import { refreshExpiringTokens, syncAllAffiliate, syncAllOrders, syncAllTracking } from './hub/sync';
 import { receiveWebhook, retryPendingEvents } from './hub/webhooks';
 import { syncAllFinance } from './hub/finance';
+import { syncAllAfterSales } from './hub/aftersales';
 import { kolDailyReminders } from './kol/reminders';
 import { syncAllSamples } from './kol/samples';
 import { refreshUnread } from './kol/messages';
@@ -73,6 +74,7 @@ export default {
             await syncAllSamples(env, false);
             await syncAllTracking(env);
             await syncAllFinance(env, 7); // 结算单（印尼按天出）
+            await syncAllAfterSales(env); // 退货退款、取消申请（增量）
           })(),
         );
         break;

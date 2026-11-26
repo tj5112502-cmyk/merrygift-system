@@ -110,6 +110,23 @@ http
       return send({ code: 0, message: 'success', data: { next_page_token: '', statement_transactions: [{ id: 'T5', type: 'ORDER', order_id: 'O3', currency: 'IDR',
         settlement_amount: '80000', revenue_amount: '100000', fee_tax_amount: '-15000', shipping_cost_amount: '-5000', adjustment_amount: '0',
         fee_tax_breakdown: { fee: { platform_commission_amount: '-8000', affiliate_commission_amount: '-5000', transaction_fee_amount: '-2000' } } }] } });
+    // 售后：两笔退货退款（一笔已完成、一笔处理中），一笔取消申请
+    if (url.pathname === '/return_refund/202309/returns/search') {
+      const t0 = now() - 2 * 86400;
+      return send({ code: 0, message: 'success', data: { next_page_token: '', return_orders: [
+        { return_id: 'R1', order_id: 'O4', return_type: 'RETURN_AND_REFUND', return_status: 'RETURN_OR_REFUND_REQUEST_COMPLETE', return_reason_text: 'Wrong item sent', role: 'BUYER',
+          create_time: t0, update_time: t0 + 3600, refund_amount: { currency: 'IDR', refund_total: '140000', refund_subtotal: '140000', refund_shipping_fee: '0' },
+          return_line_items: [{ order_line_item_id: 'O4-1', sku_id: 'sku1', refund_amount: { currency: 'IDR', refund_total: '140000' } }] },
+        { return_id: 'R2', order_id: 'O5', return_type: 'REFUND', return_status: 'RETURN_OR_REFUND_REQUEST_PENDING', return_reason_text: 'Damaged packaging', role: 'BUYER',
+          create_time: t0, update_time: t0 + 60, refund_amount: { currency: 'IDR', refund_total: '50000' },
+          return_line_items: [{ order_line_item_id: 'O5-1', sku_id: 'sku1', refund_amount: { currency: 'IDR', refund_total: '50000' } }] },
+      ] } });
+    }
+    if (url.pathname === '/return_refund/202309/cancellations/search')
+      return send({ code: 0, message: 'success', data: { next_page_token: '', cancellations: [
+        { cancel_id: 'C1', order_id: 'O6', cancel_type: 'BUYER_CANCEL', cancel_status: 'CANCELLATION_REQUEST_COMPLETE', cancel_reason_text: 'Changed my mind', role: 'BUYER',
+          create_time: now() - 86400, update_time: now() - 86000, refund_amount: { currency: 'IDR', refund_total: '150000' }, cancel_line_items: [{ order_line_item_id: 'O6-1', sku_id: 'sku1' }] },
+      ] } });
     if (url.pathname === '/affiliate_seller/202410/orders/search')
       return send({
         code: 0,

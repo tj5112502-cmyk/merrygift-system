@@ -10,6 +10,8 @@ import { DEFAULT_RULES, fileToText, trialReview } from '../kol/review';
 import { getWeights } from '../kol/scoring';
 import { buildAuthorizeUrl } from '../hub/oauth';
 import { syncAffiliateOrders, syncOrders, syncTracking } from '../hub/sync';
+import { syncFinance } from '../hub/finance';
+import { syncAfterSales } from '../hub/aftersales';
 import { roleNames, t, type Lang } from './i18n';
 import { kol } from './kol';
 import { fulfillmentSection } from './fulfillment';
@@ -348,7 +350,7 @@ web.get('/admin/shops', requireAdmin, async (c) => {
 <td>${r.shop_id ? `#${r.shop_id} ${esc(r.shop_name)} <span class="pill">${esc(r.status)}</span><div class="muted">${esc(r.region)} · token 到期 ${ts(r.access_expires_at)} · 授权到期 ${ts(r.refresh_expires_at)}</div>` : `<span class="muted">未授权</span>`}</td>
 <td>${scopes.length ? `<details><summary>${scopes.length} 项</summary><div class="muted">${scopes.map(esc).join('<br>')}</div></details>` : '—'}</td>
 <td><form method="post" action="/admin/shops/${r.app_id}/authorize"><button>${t(L, 'authorize')}</button></form>
-${r.shop_id && r.status === 'active' ? `<form method="post" action="/admin/shops/${r.shop_id}/sync" style="margin-top:6px"><button class="ghost">${t(L, 'sync_now')}</button></form><form method="post" action="/admin/shops/${r.shop_id}/track" style="margin-top:6px"><button class="ghost">查物流轨迹</button></form>` : ''}</td></tr>`;
+${r.shop_id && r.status === 'active' ? `<form method="post" action="/admin/shops/${r.shop_id}/sync" style="margin-top:6px"><button class="ghost">${t(L, 'sync_now')}</button></form><form method="post" action="/admin/shops/${r.shop_id}/track" style="margin-top:6px"><button class="ghost">查物流轨迹</button></form><form method="post" action="/admin/shops/${r.shop_id}/finance" style="margin-top:6px"><button class="ghost">同步结算</button></form><form method="post" action="/admin/shops/${r.shop_id}/aftersales" style="margin-top:6px"><button class="ghost">同步售后</button></form>` : ''}</td></tr>`;
     })
     .join('');
   return c.html(
@@ -388,6 +390,25 @@ web.post('/admin/shops/:shopId/track', requireAdmin, async (c) => {
   const shopId = Number(c.req.param('shopId'));
   c.executionCtx.waitUntil(syncTracking(c.env, shopId, 20_000));
   return c.redirect('/admin/shops?m=' + encodeURIComponent('已开始查物流轨迹（本次 20 秒），其余由每小时的定时任务继续'));
+});
+
+// 手动同步结算 / 售后：同样只跑 20 秒左右，剩下的交给每小时的定时任务；结果看「经营」页
+web.post('/admin/shops/:shopId/finance', requireAdmin, async (c) => {
+  const shopId = Number(c.req.param('shopId'));
+  c.executionCtx.waitUntil(syncFinance(c.env, shopId, 45, 20_000));
+  await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'sync.manual.finance', shop_id: shopId, ip: ip(c) });
+  return c.redirect('/admin/shops?m=' + encodeURIComponent('已开始同步结算（回看 45 天，本次 20 秒），一分钟后到「订单与经营」看利润'));
+});
+web.post('/admin/shops/:shopId/aftersales', requireAdmin, async (c) => {
+  const shopId = Number(c.req.param('shopId'));
+  c.executionCtx.waitUntil(
+    (async () => {
+      await syncAfterSales(c.env, shopId, 'return', 12_000);
+      await syncAfterSales(c.env, shopId, 'cancel', 8_000);
+    })(),
+  );
+  await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'sync.manual.aftersales', shop_id: shopId, ip: ip(c) });
+  return c.redirect('/admin/shops?m=' + encodeURIComponent('已开始同步售后（退货退款、取消申请，本次 20 秒），剩下的由每小时的定时任务继续'));
 });
 
 web.post('/admin/shops/:shopId/sync', requireAdmin, async (c) => {

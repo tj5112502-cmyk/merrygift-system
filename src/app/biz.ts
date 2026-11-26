@@ -111,6 +111,12 @@ const T = {
   ],
   dr_title: ['日报（可直接改，改完复制）', 'Report (editable, then copy)', 'Laporan (bisa diedit, lalu salin)'],
   dr_copy: ['复制', 'Copy', 'Salin'],
+  dr_sessions: ['直播场次', 'LIVE sessions', 'Sesi LIVE'],
+  dr_session: ['场次', 'Session', 'Sesi'],
+  dr_start: ['开始', 'Start', 'Mulai'],
+  dr_end: ['结束', 'End', 'Selesai'],
+  dr_hours: ['时长（小时）', 'Hours', 'Jam'],
+  dr_hours_note: ['日报里的时长按时间并集算：同一时间段开了几场只算一次。', 'Report hours use the union of session times: overlapping sessions count once.', 'Jam di laporan memakai gabungan waktu sesi: sesi yang tumpang tindih dihitung sekali.'],
   dr_copied: ['已复制', 'Copied', 'Tersalin'],
   dr_note: [
     '数据来自 TikTok 数据分析接口：GMV、订单与 Seller Center 一致；短视频含达人分享链接；视频曝光为视频带来的商品曝光；转化率 = 短视频订单 ÷ 商品点击。KOC 样品 = 当天创建的样品单。',
@@ -890,6 +896,9 @@ ${inp('visitors', bt(L, 'dr_visitors'))}${inp('adSpend', bt(L, 'dr_ad_spend'), '
 <div class="card"><h2>${esc(bt(L, 'dr_title'))}</h2><textarea id="drText" rows="16" style="width:100%;font-family:inherit"></textarea>
 <button type="button" onclick="navigator.clipboard.writeText(document.getElementById('drText').value).then(()=>{this.textContent='✓ ${esc(bt(L, 'dr_copied'))}'})">${esc(bt(L, 'dr_copy'))}</button>
 <p class="muted" style="font-size:12px">${esc(bt(L, 'dr_note'))}</p></div>
+${a.live?.list.length ? `<div class="card"><h2>${esc(bt(L, 'dr_sessions'))}</h2><div style="overflow-x:auto"><table><tr><th>${esc(bt(L, 'dr_session'))}</th><th>${esc(bt(L, 'dr_start'))}</th><th>${esc(bt(L, 'dr_end'))}</th><th>${esc(bt(L, 'dr_hours'))}</th><th>GMV</th><th>${esc(bt(L, 'orders'))}</th></tr>${a.live.list
+    .map((x) => `<tr><td>${esc(x.title)}</td><td>${ts(x.start)}</td><td>${ts(x.end)}</td><td>${((x.end - x.start) / 3600).toFixed(1)}</td><td>${money(x.gmv, 'IDR')}</td><td>${x.orders}</td></tr>`)
+    .join('')}</table></div><p class="muted" style="font-size:12px">${esc(bt(L, 'dr_hours_note'))}</p></div>` : ''}
 <script>
 const D=${JSON.stringify(data).replace(/</g, '\\u003c')};
 function val(id){const v=document.getElementById(id).value.trim();return v||'___'}

@@ -16,7 +16,7 @@ export interface DayAnalytics {
   latest: string | null;
   shop: { gmv: number; orders: number; impressions: number | null; productPageVisitors: number | null; conversion: number | null } | null;
   video: { gmv: number; orders: number; impressions: number; clicks: number; ctr: number | null } | null;
-  live: { sessions: number; seconds: number; gmv: number; orders: number } | null;
+  live: { sessions: number; seconds: number; gmv: number; orders: number; list: Array<{ title: string; start: number; end: number; gmv: number; orders: number }> } | null;
   errors: string[];
 }
 
@@ -41,20 +41,34 @@ export async function dayAnalytics(env: Env, shopId: number, day: string, liveDa
   // 直播：按场次累加时长、GMV、订单（翻页）
   const live = await call('live', async () => {
     let token: string | undefined;
-    const acc = { sessions: 0, seconds: 0, gmv: 0, orders: 0 };
+    const acc = { sessions: 0, seconds: 0, gmv: 0, orders: 0, list: [] as Array<{ title: string; start: number; end: number; gmv: number; orders: number }> };
     for (let i = 0; i < 10; i++) {
       const d = await ttsCall<any>(env, ctx, '/analytics/202509/shop_lives/performance', {
         query: { ...q(liveDay), page_size: 50, sort_field: 'gmv', sort_order: 'DESC', page_token: token },
       });
       for (const s of d?.live_stream_sessions ?? []) {
+        const g = toMinor(s.sales_performance?.gmv?.amount) ?? 0;
+        const o = Number(s.sales_performance?.sku_orders ?? 0);
         acc.sessions++;
-        acc.seconds += Math.max(0, Number(s.end_time ?? 0) - Number(s.start_time ?? 0));
-        acc.gmv += toMinor(s.sales_performance?.gmv?.amount) ?? 0;
-        acc.orders += Number(s.sales_performance?.sku_orders ?? 0);
+        acc.gmv += g;
+        acc.orders += o;
+        acc.list.push({ title: String(s.title ?? ''), start: Number(s.start_time ?? 0), end: Number(s.end_time ?? 0), gmv: g, orders: o });
       }
       token = d?.next_page_token || undefined;
       if (!token) break;
     }
+    // 时长按时间并集算：同一时间开了几场（多个直播间并行）只算一次
+    const iv = acc.list.map((x) => [x.start, x.end] as [number, number]).filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0]);
+    let curS = -1, curE = -1;
+    for (const [a, b] of iv) {
+      if (a > curE) {
+        if (curE > curS) acc.seconds += curE - curS;
+        curS = a;
+        curE = b;
+      } else curE = Math.max(curE, b);
+    }
+    if (curE > curS) acc.seconds += curE - curS;
+    acc.list.sort((x, y) => x.start - y.start);
     return acc;
   });
   const si = shop?.performance?.intervals?.[0];

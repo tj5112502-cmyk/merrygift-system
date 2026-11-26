@@ -21,7 +21,9 @@ const T = {
   orders: ['订单', 'Orders', 'Pesanan'],
   aov: ['客单价', 'Avg. order value', 'Rata-rata pesanan'],
   cancel_rate: ['取消率（发货前）', 'Cancel rate (pre-ship)', 'Tingkat batal (sebelum kirim)'],
-  reject_rate: ['拒收率', 'Rejection rate', 'Tingkat tolak'],
+  reject_rate: ['拒收率（派送失败）', 'Rejection rate (failed delivery)', 'Tingkat tolak (gagal kirim)'],
+  post_cancel_rate: ['发货后取消率', 'Post-ship cancel rate', 'Tingkat batal setelah kirim'],
+  a_post: ['发货后取消率比前 7 天高', 'Post-ship cancel rate above 7-day average by', 'Tingkat batal setelah kirim di atas rata-rata sebesar'],
   creator_share: ['达人带货占比', 'Creator share', 'Porsi kreator'],
   trend: ['每日走势', 'Daily trend', 'Tren harian'],
   trend_note: ['实线：本期 GMV；虚线：上一周期同位置的 GMV', 'Solid: this period GMV; dashed: previous period', 'Garis penuh: GMV periode ini; putus-putus: periode sebelumnya'],
@@ -70,9 +72,9 @@ const T = {
   p_no_fin: ['还没有结算数据', 'No settlement data yet', 'Belum ada data penyelesaian'],
   p_fin_err: ['结算同步失败（多半是应用没开通 Finance 权限，需要在 Partner Center 开通后重新授权店铺）：', 'Settlement sync failed (likely the app lacks Finance scope — enable it in Partner Center and re-authorize):', 'Sinkronisasi gagal (kemungkinan aplikasi belum punya izin Finance):'],
   p_note: [
-    '到账已扣除平台佣金、交易费、联盟佣金、运费和退款。未结算订单先扣掉已完成的退款，再按预估比例估算；拒收和发货前取消的订单不计到账、不计商品成本。广告费暂未计入。',
-    'Payout is net of platform commission, transaction fees, affiliate commission, shipping and refunds. Unsettled orders: completed refunds are deducted, then the estimate ratio applies; rejected and pre-ship cancelled orders count no payout and no COGS. Ad spend not included yet.',
-    'Pembayaran sudah dipotong komisi platform, biaya transaksi, komisi afiliasi, ongkir, dan refund. Pesanan belum diselesaikan dikurangi refund selesai lalu memakai rasio estimasi; pesanan ditolak dan batal sebelum kirim tidak dihitung. Biaya iklan belum termasuk.',
+    '到账已扣除平台佣金、交易费、联盟佣金、运费和退款。未结算订单先扣掉已完成的退款，再按预估比例估算；拒收、发货前取消、发货后取消的订单不计到账、不计商品成本。广告费暂未计入。',
+    'Payout is net of platform commission, transaction fees, affiliate commission, shipping and refunds. Unsettled orders: completed refunds are deducted, then the estimate ratio applies; rejected, pre-ship and post-ship cancelled orders count no payout and no COGS. Ad spend not included yet.',
+    'Pembayaran sudah dipotong komisi platform, biaya transaksi, komisi afiliasi, ongkir, dan refund. Pesanan belum diselesaikan dikurangi refund selesai lalu memakai rasio estimasi; pesanan ditolak, batal sebelum dan sesudah kirim tidak dihitung. Biaya iklan belum termasuk.',
   ],
   no_access: ['经营数据只有管理员、电商主管、品牌经理能看', 'Business data is visible to admin, supervisor and brand manager only', 'Data bisnis hanya untuk admin, supervisor, dan brand manager'],
   costs_note: [
@@ -232,23 +234,24 @@ async function dailyAgg(env: Env, shopIds: number[], from: string, to: string) {
   return (
     await env.DB.prepare(
       `SELECT o.day, COUNT(*) AS n, SUM(IFNULL(o.total_minor, 0)) AS gmv, MAX(o.currency) AS cur,
-              SUM(${FATE_SQL.preCancel}) AS cancel, SUM(${FATE_SQL.rejected}) AS rejected,
+              SUM(${FATE_SQL.preCancel}) AS cancel, SUM(${FATE_SQL.rejected}) AS rejected, SUM(${FATE_SQL.postCancel}) AS post,
               SUM(CASE WHEN o.creator_username IS NOT NULL THEN IFNULL(o.total_minor, 0) ELSE 0 END) AS creator_gmv,
               SUM(o.is_cod = 1) AS cod
          FROM orders o WHERE o.shop_id IN (${ph}) AND ${SALE} AND o.day BETWEEN ? AND ? GROUP BY o.day ORDER BY o.day`,
     )
       .bind(...shopIds, from, to)
-      .all<{ day: string; n: number; gmv: number; cur: string | null; cancel: number; rejected: number; creator_gmv: number; cod: number }>()
+      .all<{ day: string; n: number; gmv: number; cur: string | null; cancel: number; rejected: number; post: number; creator_gmv: number; cod: number }>()
   ).results;
 }
 
 function sumDays(rows: Awaited<ReturnType<typeof dailyAgg>>) {
-  const s = { n: 0, gmv: 0, cancel: 0, rejected: 0, creator_gmv: 0, cod: 0, cur: null as string | null };
+  const s = { n: 0, gmv: 0, cancel: 0, rejected: 0, post: 0, creator_gmv: 0, cod: 0, cur: null as string | null };
   for (const r of rows) {
     s.n += r.n;
     s.gmv += r.gmv;
     s.cancel += r.cancel;
     s.rejected += r.rejected;
+    s.post += r.post;
     s.creator_gmv += r.creator_gmv;
     s.cod += r.cod;
     s.cur = s.cur ?? r.cur;
@@ -277,14 +280,14 @@ async function skuAgg(env: Env, shopIds: number[], from: string, to: string) {
     await env.DB.prepare(
       `SELECT i.shop_id, i.sku_id, MAX(IFNULL(i.sku_name, i.product_name)) AS name, MAX(i.product_name) AS product, MAX(i.seller_sku) AS seller_sku,
               COUNT(*) AS units, SUM(IFNULL(i.sale_price_minor, 0)) AS sales, MAX(i.currency) AS cur,
-              SUM(${FATE_SQL.preCancel}) AS cancel, SUM(${FATE_SQL.rejected}) AS rejected,
+              SUM(${FATE_SQL.preCancel}) AS cancel, SUM(${FATE_SQL.rejected}) AS rejected, SUM(${FATE_SQL.postCancel}) AS post,
               (SELECT cost_minor FROM sku_costs c WHERE c.shop_id = i.shop_id AND c.sku_id = i.sku_id) AS cost,
               SUM(EXISTS (SELECT 1 FROM after_sale_items x WHERE x.shop_id = i.shop_id AND x.kind = 'return' AND x.line_id = i.line_id)) AS returned
          FROM order_items i JOIN orders o ON o.shop_id = i.shop_id AND o.order_id = i.order_id
         WHERE o.shop_id IN (${ph}) AND ${SALE} AND o.day BETWEEN ? AND ? GROUP BY i.shop_id, i.sku_id`,
     )
       .bind(...shopIds, from, to)
-      .all<{ shop_id: number; sku_id: string; name: string; product: string; seller_sku: string | null; units: number; sales: number; cur: string | null; cancel: number; rejected: number; cost: number | null; returned: number }>()
+      .all<{ shop_id: number; sku_id: string; name: string; product: string; seller_sku: string | null; units: number; sales: number; cur: string | null; cancel: number; rejected: number; post: number; cost: number | null; returned: number }>()
   ).results;
 }
 
@@ -349,9 +352,9 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
   const DB = env.DB;
   const ratioFrom = addDays(jakToday(), -60);
   const [base, ratio, adj, cogs, kol] = await DB.batch([
-    // 本期订单：已结算的取实际到账；未结算、非拒收的按比例估
+    // 本期订单：已结算的取实际到账；未结算、非拒收、非发货后取消的按比例估
     DB.prepare(
-      `WITH po AS (SELECT o.order_id, IFNULL(o.total_minor, 0) AS gmv, o.currency, ${FATE_SQL.preCancel} AS pre, ${FATE_SQL.rejected} AS rej
+      `WITH po AS (SELECT o.order_id, IFNULL(o.total_minor, 0) AS gmv, o.currency, ${FATE_SQL.preCancel} AS pre, (${FATE_SQL.rejected} OR ${FATE_SQL.postCancel}) AS rej
                      FROM orders o WHERE o.shop_id = ?1 AND ${SALE} AND o.day BETWEEN ?2 AND ?3),
             st AS (SELECT t.order_id, SUM(t.settlement_minor) AS s FROM fin_transactions t JOIN po ON po.order_id = t.order_id WHERE t.shop_id = ?1 GROUP BY t.order_id),
             rf AS (SELECT a.order_id, SUM(IFNULL(a.refund_minor, 0)) AS r FROM after_sales a JOIN po ON po.order_id = a.order_id WHERE a.shop_id = ?1 AND ${REFUND_DONE} GROUP BY a.order_id)
@@ -371,12 +374,12 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
       `SELECT IFNULL(SUM(t.settlement_minor), 0) AS adj FROM fin_transactions t JOIN fin_statements s ON s.shop_id = t.shop_id AND s.statement_id = t.statement_id
         WHERE t.shop_id = ? AND t.order_id IS NULL AND s.day BETWEEN ? AND ?`,
     ).bind(shopId, from, to),
-    // 商品成本：发货前取消和拒收的不算（货没出去或退回来了）；每条明细 = 1 件
+    // 商品成本：发货前取消、拒收、发货后取消的不算（货没出去或退回来了）；每条明细 = 1 件
     DB.prepare(
       `SELECT IFNULL(SUM(c.cost_minor), 0) AS cogs, SUM(c.cost_minor IS NULL) AS missing
          FROM order_items i JOIN orders o ON o.shop_id = i.shop_id AND o.order_id = i.order_id
          LEFT JOIN sku_costs c ON c.shop_id = i.shop_id AND c.sku_id = i.sku_id
-        WHERE o.shop_id = ? AND ${SALE} AND o.day BETWEEN ? AND ? AND NOT ${FATE_SQL.preCancel} AND NOT ${FATE_SQL.rejected}`,
+        WHERE o.shop_id = ? AND ${SALE} AND o.day BETWEEN ? AND ? AND NOT ${FATE_SQL.preCancel} AND NOT ${FATE_SQL.rejected} AND NOT ${FATE_SQL.postCancel}`,
     ).bind(shopId, from, to),
     // 达人合作费：本期确认付款的（按打款日期）
     DB.prepare(
@@ -452,6 +455,7 @@ ${kpi(bt(L, 'orders'), String(a.n), delta(a.n, b.n))}
 ${kpi(bt(L, 'aov'), money(a.n ? Math.round(a.gmv / a.n / 100) * 100 : 0, curCy), delta(a.n ? a.gmv / a.n : 0, b.n ? b.gmv / b.n : 0))}
 ${kpi(bt(L, 'cancel_rate'), pct(a.cancel, a.n), rateDelta(a.n ? a.cancel / a.n : 0, b.n ? b.cancel / b.n : 0))}
 ${kpi(bt(L, 'reject_rate'), pct(a.rejected, a.n), rateDelta(a.n ? a.rejected / a.n : 0, b.n ? b.rejected / b.n : 0))}
+${kpi(bt(L, 'post_cancel_rate'), pct(a.post, a.n), rateDelta(a.n ? a.post / a.n : 0, b.n ? b.post / b.n : 0))}
 ${kpi(bt(L, 'creator_share'), pct(a.creator_gmv, a.gmv), rateDelta(a.gmv ? a.creator_gmv / a.gmv : 0, b.gmv ? b.creator_gmv / b.gmv : 0, false))}
 ${kpi(bt(L, 'refunds'), money(rfCur.refunded, curCy), delta(rfCur.refunded, rfPrev.refunded))}
 ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.refunded / a.gmv : 0, b.gmv ? rfPrev.refunded / b.gmv : 0))}
@@ -466,10 +470,10 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
   const dayRows = [...days].reverse().map((d) => {
     const r = byDay.get(d);
     const n = r?.n ?? 0;
-    return `<tr>${td(d, d)}${td(String(n), n)}${td(money(r?.gmv ?? 0, curCy), r?.gmv ?? 0)}${td(pct(r?.cancel ?? 0, n), n ? (r!.cancel / n) : 0)}${td(pct(r?.rejected ?? 0, n), n ? r!.rejected / n : 0)}</tr>`;
+    return `<tr>${td(d, d)}${td(String(n), n)}${td(money(r?.gmv ?? 0, curCy), r?.gmv ?? 0)}${td(pct(r?.cancel ?? 0, n), n ? (r!.cancel / n) : 0)}${td(pct(r?.rejected ?? 0, n), n ? r!.rejected / n : 0)}${td(pct(r?.post ?? 0, n), n ? r!.post / n : 0)}</tr>`;
   });
   const trend = `<div class="card"><h2>${esc(bt(L, 'trend'))}</h2>${trendSvg(curSeries, prevSeries, days)}<p class="muted" style="font-size:12px">${esc(bt(L, 'trend_note'))}</p>
-<details><summary class="muted">${esc(bt(L, 'day'))}</summary>${sortTable([bt(L, 'day'), bt(L, 'orders'), bt(L, 'gmv'), bt(L, 'cancel_rate'), bt(L, 'reject_rate')], dayRows, '—')}</details></div>`;
+<details><summary class="muted">${esc(bt(L, 'day'))}</summary>${sortTable([bt(L, 'day'), bt(L, 'orders'), bt(L, 'gmv'), bt(L, 'cancel_rate'), bt(L, 'reject_rate'), bt(L, 'post_cancel_rate')], dayRows, '—')}</details></div>`;
 
   // 来源
   const srcLabel = (s: string) => (['VIDEO', 'LIVE', 'SHOWCASE', 'LINKSHARE', 'SHOP'].includes(s) ? bt(L, `src_${s}` as K) : s === 'creator' ? bt(L, 'src_creator') : s === 'own' ? bt(L, 'src_own') : s);
@@ -485,10 +489,10 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
   const skuRows = [...skus].sort((x, y) => y.sales - x.sales).slice(0, 30).map((r) => {
     const pu = prevUnits.get(`${r.shop_id}|${r.sku_id}`) ?? 0;
     const name = `${esc(r.name ?? r.sku_id)}${r.seller_sku ? ` <span class="muted" style="font-size:12px">${esc(r.seller_sku)}</span>` : ''}${r.cost == null ? ` <span class="pill">${esc(bt(L, 'no_cost'))}</span>` : ''}`;
-    return `<tr>${td(name, r.name ?? '')}${td(String(r.units), r.units)}${td(money(r.sales, r.cur ?? curCy), r.sales)}${td(pct(r.cancel, r.units), r.units ? r.cancel / r.units : 0)}${td(pct(r.rejected, r.units), r.units ? r.rejected / r.units : 0)}${td(r.returned ? `${r.returned}（${pct(r.returned, r.units)}）` : '0', r.returned)}${td(String(pu), pu)}${td(delta(r.units, pu), pu ? (r.units - pu) / pu : 0)}</tr>`;
+    return `<tr>${td(name, r.name ?? '')}${td(String(r.units), r.units)}${td(money(r.sales, r.cur ?? curCy), r.sales)}${td(pct(r.cancel, r.units), r.units ? r.cancel / r.units : 0)}${td(pct(r.rejected, r.units), r.units ? r.rejected / r.units : 0)}${td(pct(r.post, r.units), r.units ? r.post / r.units : 0)}${td(r.returned ? `${r.returned}（${pct(r.returned, r.units)}）` : '0', r.returned)}${td(String(pu), pu)}${td(delta(r.units, pu), pu ? (r.units - pu) / pu : 0)}</tr>`;
   });
   const products = `<div class="card"><h2>${esc(bt(L, 'products'))}</h2>${sortTable(
-    [bt(L, 'sku'), bt(L, 'units'), bt(L, 'sales'), bt(L, 'cancel_rate'), bt(L, 'reject_rate'), bt(L, 'returned_units'), bt(L, 'units_prev'), bt(L, 'change')],
+    [bt(L, 'sku'), bt(L, 'units'), bt(L, 'sales'), bt(L, 'cancel_rate'), bt(L, 'reject_rate'), bt(L, 'post_cancel_rate'), bt(L, 'returned_units'), bt(L, 'units_prev'), bt(L, 'change')],
     skuRows,
     '—',
   )}</div>`;
@@ -695,11 +699,13 @@ export async function homeDigest(env: Env, u: SessionUser, L: Lang, shops: Array
     const avgGmv = w.gmv / 7, avgN = w.n / 7;
     const cr = a.n ? a.cancel / a.n : 0, wcr = w.n ? w.cancel / w.n : 0;
     const rr = a.n ? a.rejected / a.n : 0, wrr = w.n ? w.rejected / w.n : 0;
+    const pr = a.n ? a.post / a.n : 0, wpr = w.n ? w.post / w.n : 0;
     const cy = a.cur ?? w.cur ?? 'IDR';
-    rows.push(`<tr><td>${esc(s.name)}</td><td>${money(a.gmv, cy)} ${delta(a.gmv, avgGmv)}</td><td>${a.n} ${delta(a.n, avgN)}</td><td>${pct(a.cancel, a.n)} ${rateDelta(cr, wcr)}</td><td>${pct(a.rejected, a.n)} ${rateDelta(rr, wrr)}</td></tr>`);
+    rows.push(`<tr><td>${esc(s.name)}</td><td>${money(a.gmv, cy)} ${delta(a.gmv, avgGmv)}</td><td>${a.n} ${delta(a.n, avgN)}</td><td>${pct(a.cancel, a.n)} ${rateDelta(cr, wcr)}</td><td>${pct(a.rejected, a.n)} ${rateDelta(rr, wrr)}</td><td>${pct(a.post, a.n)} ${rateDelta(pr, wpr)}</td></tr>`);
     if (avgGmv > 0 && a.gmv < avgGmv * 0.7) alerts.push(`${esc(s.name)}：${esc(bt(L, 'a_gmv'))} ${(((avgGmv - a.gmv) / avgGmv) * 100).toFixed(0)}%`);
     if (a.n >= 10 && cr - wcr >= 0.05) alerts.push(`${esc(s.name)}：${esc(bt(L, 'a_cancel'))} ${((cr - wcr) * 100).toFixed(1)} pt`);
     if (a.n >= 10 && rr - wrr >= 0.05) alerts.push(`${esc(s.name)}：${esc(bt(L, 'a_reject'))} ${((rr - wrr) * 100).toFixed(1)} pt`);
+    if (a.n >= 10 && pr - wpr >= 0.05) alerts.push(`${esc(s.name)}：${esc(bt(L, 'a_post'))} ${((pr - wpr) * 100).toFixed(1)} pt`);
     const runs = (
       await env.DB.prepare(
         `SELECT r.resource, r.error, r.finished_at FROM sync_runs r
@@ -711,7 +717,7 @@ export async function homeDigest(env: Env, u: SessionUser, L: Lang, shops: Array
     for (const r of runs) alerts.push(`${esc(s.name)}：${esc(bt(L, 'a_sync'))}（${esc(r.resource)}，${ts(r.finished_at)}）${esc(String(r.error ?? '').slice(0, 120))}`);
   }
   return `<div class="card"><h2>${esc(bt(L, 'digest'))} · ${y} <span class="muted" style="font-size:13px;font-weight:400">${esc(bt(L, 'vs_prev'))}：${esc(bt(L, 'avg7'))}（${wFrom} ~ ${wTo}）</span></h2>
-<div style="overflow-x:auto"><table><tr><th>${esc(bt(L, 'shop'))}</th><th>${esc(bt(L, 'gmv'))}</th><th>${esc(bt(L, 'orders'))}</th><th>${esc(bt(L, 'cancel_rate'))}</th><th>${esc(bt(L, 'reject_rate'))}</th></tr>${rows.join('')}</table></div>
+<div style="overflow-x:auto"><table><tr><th>${esc(bt(L, 'shop'))}</th><th>${esc(bt(L, 'gmv'))}</th><th>${esc(bt(L, 'orders'))}</th><th>${esc(bt(L, 'cancel_rate'))}</th><th>${esc(bt(L, 'reject_rate'))}</th><th>${esc(bt(L, 'post_cancel_rate'))}</th></tr>${rows.join('')}</table></div>
 ${alerts.length ? alerts.map((x) => `<div class="bad">⚠ ${x}</div>`).join('') : `<div class="ok">${esc(bt(L, 'all_ok'))}</div>`}
 ${canSeeBiz(u) ? `<p><a href="/orders?p=7">${esc(bt(L, 'to_biz'))} →</a></p>` : ''}</div>`;
 }

@@ -362,7 +362,8 @@ export const FAILED_DELIVERY_CODES = new Set([
 
 /**
  * 每小时对「已揽收、还没签收、也没取消」的订单查一次轨迹（同一单至少隔 6 小时），
- * 读到失败节点就记 delivery_failed_at。看板里：派送失败且没签收 = 拒收。
+ * 读到失败节点就记 delivery_failed_at。看板里：派送失败且没签收 = 拒收；发货后取消但没有派送失败 = 发货后取消（途中退回）。
+ * 发货后已取消、从没查过轨迹的订单补查一次。
  */
 export async function syncTracking(env: Env, shopId: number, budgetMs = 180_000) {
   const deadline = Date.now() + budgetMs;
@@ -380,9 +381,26 @@ export async function syncTracking(env: Env, shopId: number, budgetMs = 180_000)
         .bind(shopId, now() - 86400, now() - 6 * 3600)
         .all<{ order_id: string }>()
     ).results;
-    for (const r of rows) {
+    // 另外：发货后被取消、但从没查过轨迹的订单（多是第一次同步时已经取消了），各补查一次，用来区分「派送失败（拒收）」和「途中取消」
+    const cancelled = (
+      await env.DB.prepare(
+        `SELECT order_id FROM orders WHERE shop_id = ? AND status = 'CANCELLED' AND collection_time IS NOT NULL AND tracked_at IS NULL AND delivery_failed_at IS NULL
+          ORDER BY collection_time DESC LIMIT 300`,
+      )
+        .bind(shopId)
+        .all<{ order_id: string }>()
+    ).results.map((r) => ({ ...r, once: true }));
+    for (const r of [...rows.map((x) => ({ ...x, once: false })), ...cancelled]) {
       if (Date.now() > deadline) break;
-      const d = await ttsCall<{ tracking?: Array<{ action_code?: number; update_time_millis?: number }> }>(env, ctx, `/fulfillment/202309/orders/${r.order_id}/tracking`);
+      let d: { tracking?: Array<{ action_code?: number; update_time_millis?: number }> };
+      try {
+        d = await ttsCall(env, ctx, `/fulfillment/202309/orders/${r.order_id}/tracking`);
+      } catch (e) {
+        if (!r.once) throw e;
+        // 已取消的订单查不到轨迹也记为已查，不再重复查
+        await env.DB.prepare('UPDATE orders SET tracked_at = ? WHERE shop_id = ? AND order_id = ?').bind(now(), shopId, r.order_id).run();
+        continue;
+      }
       const events = (d.tracking ?? []).filter((e) => e.action_code).sort((a, b) => (a.update_time_millis ?? 0) - (b.update_time_millis ?? 0));
       const fail = events.find((e) => FAILED_DELIVERY_CODES.has(Number(e.action_code)));
       const last = events[events.length - 1];

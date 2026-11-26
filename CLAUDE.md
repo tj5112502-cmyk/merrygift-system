@@ -28,7 +28,8 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 - 写操作（邀约、私信、样品审批、改价、上下架）必须人点确认；TikTok 写接口 `retries:0`。
 - 密钥只加密存 settings，页面不回显，不写进代码、日志或聊天。
 - GMV 口径：买家实付、不含平台补贴、含取消单（已和 Seller Center 对上）。
-- 拒收 = 已发货 && 未签收 && (取消 || 派送失败)，按订单去重，签收优先。
+- 拒收 = 已发货 && 未签收 && 派送失败（物流轨迹失败节点，或取消原因是派送失败/拒收），按订单去重，签收优先。
+- 发货后取消 = 已发货 && 未签收 && 取消 && 没有派送失败（途中退回），单独统计，不算拒收。口径在 fulfillment.ts 的 `fate()` / `FATE_SQL`，两处同步改。
 
 ## 写法约定
 - 服务端拼 HTML（Hono），不引前端框架；所有输出用 `esc()`；样式用 layout.ts 里已有的 class（card / grid / kpi / pill / muted / bad / ok / ghost / form.inline），不要内联新颜色。

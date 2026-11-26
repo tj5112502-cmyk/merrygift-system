@@ -23,14 +23,18 @@ const T = {
   orders: { zh: '订单', en: 'Orders', id: 'Pesanan' },
   pre_cancel: { zh: '发货前取消', en: 'Cancelled before shipping', id: 'Batal sebelum kirim' },
   shipped: { zh: '已发货', en: 'Shipped', id: 'Dikirim' },
-  rejected: { zh: '拒收退回', en: 'Rejected / returned', id: 'Ditolak / kembali' },
-  rejected_def: { zh: '发货后取消 + 派送失败（按订单去重）', en: 'Cancelled after shipping + failed delivery (unique orders)', id: 'Batal setelah kirim + gagal kirim (unik per pesanan)' },
+  rejected: { zh: '拒收（派送失败）', en: 'Rejected (failed delivery)', id: 'Ditolak (gagal kirim)' },
+  rejected_def: { zh: '快递派送失败、没有签收（按订单去重）', en: 'Courier delivery failed, not delivered (unique orders)', id: 'Kurir gagal mengantar, tidak diterima (unik per pesanan)' },
+  post_cancel: { zh: '发货后取消', en: 'Cancelled after shipping', id: 'Batal setelah kirim' },
+  post_cancel_def: { zh: '已发货、途中被取消退回，没有派送失败记录', en: 'Shipped, cancelled in transit, no failed delivery', id: 'Sudah dikirim, dibatalkan di jalan, tanpa gagal kirim' },
+  post_cancel_short: { zh: '发货后取消', en: 'Post-ship cancel', id: 'Batal stlh kirim' },
+  post_cancel_rate: { zh: '发货后取消率', en: 'Post-ship cancel rate', id: 'Tingkat batal stlh kirim' },
   delivered: { zh: '已签收', en: 'Delivered', id: 'Diterima' },
   open: { zh: '配送未完结', en: 'Still in delivery', id: 'Masih dikirim' },
   by_id: { zh: '按 Order ID 去重', en: 'Unique by order ID', id: 'Unik per ID pesanan' },
   of_total: { zh: '总订单', en: 'of all orders', id: 'dari semua pesanan' },
   by_ship_time: { zh: '按揽收时间', en: 'By carrier pickup time', id: 'Berdasarkan waktu pickup' },
-  open_def: { zh: '已发货 − 拒收 − 签收', en: 'Shipped − rejected − delivered', id: 'Dikirim − ditolak − diterima' },
+  open_def: { zh: '已发货 − 拒收 − 发货后取消 − 签收', en: 'Shipped − rejected − post-ship cancel − delivered', id: 'Dikirim − ditolak − batal stlh kirim − diterima' },
   samples_excluded: { zh: '样品 {n} 笔自动排除', en: '{n} sample orders excluded', id: '{n} pesanan sampel dikecualikan' },
   dup_found: { zh: '疑似重复 {n} 笔', en: '{n} suspected duplicates', id: '{n} dugaan pesanan ganda' },
   tab_overview: { zh: '履约概览', en: 'Overview', id: 'Ringkasan' },
@@ -86,6 +90,7 @@ interface Row {
   collection_time: number | null;
   buyer_hash: string | null;
   delivery_failed_at: number | null;
+  cancel_reason: string | null;
   create_time: number | null;
   day: string | null;
   ship_day: string | null;
@@ -93,22 +98,40 @@ interface Row {
 }
 
 const SHIPPED_STATUS = new Set(['IN_TRANSIT', 'DELIVERED', 'COMPLETED']);
+// 「派送失败」的判断：物流轨迹有失败节点，或者 TikTok 给的取消原因说明是派送失败 / 买家拒收
+// （老订单第一次同步时已经取消，可能没有轨迹，靠取消原因补判）。英文 / 印尼文都匹配，小写比较
+export const FAILED_REASON_PATTERNS = [
+  'delivery failed', 'failed delivery', 'failed to deliver', 'undeliver', 'not delivered', 'refuse', 'rejected by', 'buyer rejected',
+  'return to sender', 'ditolak', 'gagal kirim', 'gagal dikirim', 'pengiriman gagal', 'gagal diantar',
+];
+export const isFailedReason = (reason: string | null | undefined) => {
+  const r = String(reason ?? '').toLowerCase();
+  return !!r && FAILED_REASON_PATTERNS.some((p) => r.includes(p));
+};
+const FAILED_SQL = `(o.delivery_failed_at IS NOT NULL OR ${FAILED_REASON_PATTERNS.map((p) => `LOWER(IFNULL(o.cancel_reason, '')) LIKE '%${p}%'`).join(' OR ')})`;
 // 同一套口径的 SQL 写法（经营看板按天/按 SKU 聚合用），改口径时两处一起改。表别名 o = orders
+const SHIPPED_SQL = `(o.collection_time IS NOT NULL OR IFNULL(o.status, '') IN ('IN_TRANSIT','DELIVERED','COMPLETED'))`;
+const DELIVERED_SQL = `(IFNULL(o.status, '') IN ('DELIVERED','COMPLETED'))`;
 export const FATE_SQL = {
-  shipped: `(o.collection_time IS NOT NULL OR IFNULL(o.status, '') IN ('IN_TRANSIT','DELIVERED','COMPLETED'))`,
-  delivered: `(IFNULL(o.status, '') IN ('DELIVERED','COMPLETED'))`,
+  shipped: SHIPPED_SQL,
+  delivered: DELIVERED_SQL,
   preCancel: `(IFNULL(o.status, '') = 'CANCELLED' AND o.collection_time IS NULL)`,
-  rejected: `((o.collection_time IS NOT NULL OR IFNULL(o.status, '') IN ('IN_TRANSIT','DELIVERED','COMPLETED')) AND IFNULL(o.status, '') NOT IN ('DELIVERED','COMPLETED') AND (IFNULL(o.status, '') = 'CANCELLED' OR o.delivery_failed_at IS NOT NULL))`,
+  // 拒收 = 已发货、没签收、派送失败
+  rejected: `(${SHIPPED_SQL} AND NOT ${DELIVERED_SQL} AND ${FAILED_SQL})`,
+  // 发货后取消 = 已发货、没签收、订单取消、没有派送失败（途中被退回）
+  postCancel: `(${SHIPPED_SQL} AND NOT ${DELIVERED_SQL} AND IFNULL(o.status, '') = 'CANCELLED' AND NOT ${FAILED_SQL})`,
 };
 function fate(r: Row) {
   const shipped = r.collection_time != null || SHIPPED_STATUS.has(r.status ?? '');
   const cancelled = r.status === 'CANCELLED';
   const delivered = r.status === 'DELIVERED' || r.status === 'COMPLETED';
-  // 拒收 = 发货后取消（派送失败退回），或物流轨迹出现派送失败且最终没有签收；每单只算一次
+  const failed = r.delivery_failed_at != null || isFailedReason(r.cancel_reason);
+  // 签收优先；拒收 = 已发货没签收且派送失败；发货后取消 = 已发货没签收、取消了、没有派送失败（途中退回）。每单只算一类
   return {
     preCancel: cancelled && !shipped,
     shipped,
-    rejected: shipped && !delivered && (cancelled || r.delivery_failed_at != null),
+    rejected: shipped && !delivered && failed,
+    postCancel: shipped && !delivered && cancelled && !failed,
     delivered,
   };
 }
@@ -154,12 +177,13 @@ interface Agg {
   cancel: number;
   shipped: number;
   rejected: number;
+  postCancel: number;
   delivered: number;
   gmv: number;
   currency: string | null;
 }
 function newAgg(key: string): Agg {
-  return { key, orders: 0, cancel: 0, shipped: 0, rejected: 0, delivered: 0, gmv: 0, currency: null };
+  return { key, orders: 0, cancel: 0, shipped: 0, rejected: 0, postCancel: 0, delivered: 0, gmv: 0, currency: null };
 }
 function add(a: Agg, r: Row) {
   const f = fate(r);
@@ -167,6 +191,7 @@ function add(a: Agg, r: Row) {
   if (f.preCancel) a.cancel++;
   if (f.shipped) a.shipped++;
   if (f.rejected) a.rejected++;
+  if (f.postCancel) a.postCancel++;
   if (f.delivered) a.delivered++;
   a.gmv += r.total_minor ?? 0;
   a.currency = a.currency ?? r.currency;
@@ -188,12 +213,12 @@ const pct = (n: number, d: number) => (d ? `${((n / d) * 100).toFixed(2)}%` : '�
 function table(L: Lang, title: string, aggs: Agg[], opts: { sortByKey?: boolean; label?: (k: string) => string } = {}) {
   const list = [...aggs].sort((a, b) => (opts.sortByKey ? b.key.localeCompare(a.key) : b.orders - a.orders));
   if (!list.length) return `<h3>${esc(title)}</h3><p class="muted">—</p>`;
-  const head = ['group', 'orders', 'cancel', 'cancel_rate', 'shipped', 'reject', 'reject_rate', 'sign', 'sign_rate', 'open_short', 'gmv', 'hint'] as K[];
+  const head = ['group', 'orders', 'cancel', 'cancel_rate', 'shipped', 'reject', 'reject_rate', 'post_cancel_short', 'post_cancel_rate', 'sign', 'sign_rate', 'open_short', 'gmv', 'hint'] as K[];
   return `<h3 style="margin:18px 0 8px">${esc(title)}</h3><div style="overflow-x:auto"><table class="sortable"><thead><tr>${head
     .map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(tr(L, h))} ↕</th>`)
     .join('')}</tr></thead><tbody>${list
     .map((a) => {
-      const open = a.shipped - a.rejected - a.delivered;
+      const open = a.shipped - a.rejected - a.postCancel - a.delivered;
       const cells: Array<[string, number | string]> = [
         [esc(opts.label ? opts.label(a.key) : a.key), a.key],
         [String(a.orders), a.orders],
@@ -202,6 +227,8 @@ function table(L: Lang, title: string, aggs: Agg[], opts: { sortByKey?: boolean;
         [String(a.shipped), a.shipped],
         [String(a.rejected), a.rejected],
         [pct(a.rejected, a.orders), a.orders ? a.rejected / a.orders : 0],
+        [String(a.postCancel), a.postCancel],
+        [pct(a.postCancel, a.orders), a.orders ? a.postCancel / a.orders : 0],
         [String(a.delivered), a.delivered],
         [pct(a.delivered, a.orders), a.orders ? a.delivered / a.orders : 0],
         [String(open), open],
@@ -232,7 +259,7 @@ export async function fulfillmentSection(env: Env, u: SessionUser, L: Lang, q: R
   const all = (
     await env.DB.prepare(
       `SELECT o.order_id, o.shop_id, o.status, o.total_minor, o.currency, o.order_type, o.is_cod, o.region_l1, o.creator_username, o.content_id,
-              o.collection_time, o.buyer_hash, o.delivery_failed_at, o.create_time, o.day, o.ship_day,
+              o.collection_time, o.buyer_hash, o.delivery_failed_at, o.cancel_reason, o.create_time, o.day, o.ship_day,
               (SELECT GROUP_CONCAT(IFNULL(i.sku_name, ''), char(31)) FROM order_items i WHERE i.shop_id = o.shop_id AND i.order_id = o.order_id) AS skus
          FROM orders o WHERE o.shop_id IN (${shopIds.map(() => '?').join(',')}) AND o.day BETWEEN ? AND ?`,
     )
@@ -282,7 +309,7 @@ export async function fulfillmentSection(env: Env, u: SessionUser, L: Lang, q: R
   }
 
   const tot = groupBy(rows, () => 'all')[0] ?? newAgg('all');
-  const open = tot.shipped - tot.rejected - tot.delivered;
+  const open = tot.shipped - tot.rejected - tot.postCancel - tot.delivered;
   const card = (label: K, v: number, sub: string) =>
     `<div class="card kpi" style="margin:0"><div class="l">${esc(tr(L, label))}</div><div class="v">${v.toLocaleString('en-US')}</div><div class="l">${esc(sub)}</div></div>`;
   const cards = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:14px">
@@ -290,6 +317,7 @@ ${card('orders', tot.orders, tr(L, 'by_id'))}
 ${card('pre_cancel', tot.cancel, `${pct(tot.cancel, tot.orders)} · ${tot.cancel} / ${tot.orders} ${tr(L, 'of_total')}`)}
 ${card('shipped', tot.shipped, tr(L, 'by_ship_time'))}
 ${card('rejected', tot.rejected, `${pct(tot.rejected, tot.orders)} · ${tot.rejected} / ${tot.orders} ${tr(L, 'of_total')} · ${tr(L, 'rejected_def')}`)}
+${card('post_cancel', tot.postCancel, `${pct(tot.postCancel, tot.orders)} · ${tot.postCancel} / ${tot.orders} ${tr(L, 'of_total')} · ${tr(L, 'post_cancel_def')}`)}
 ${card('delivered', tot.delivered, `${pct(tot.delivered, tot.orders)} · ${tot.delivered} / ${tot.orders} ${tr(L, 'of_total')}`)}
 ${card('open', open, tr(L, 'open_def'))}</div>`;
 

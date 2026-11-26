@@ -44,7 +44,8 @@ const order = (id, ut) => {
   collection_time: f.collection_time ? ut - 50 : undefined,
   delivery_time: f.delivery_time ? ut - 10 : undefined,
   user_id: 'buyer' + (n % 3),
-  cancel_reason: f.status === 'CANCELLED' ? 'Package delivery failed' : undefined,
+  // 发货后取消的：一半是派送失败（算拒收），一半是途中取消（算发货后取消）
+  cancel_reason: f.status === 'CANCELLED' ? (n % 2 ? 'Package delivery failed' : 'No longer needed') : undefined,
   payment_method_name: n % 2 ? 'COD' : 'DANA',
   create_time: ut - 100,
   update_time: ut,

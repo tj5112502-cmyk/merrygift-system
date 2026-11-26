@@ -5,7 +5,6 @@ import { now } from '../env';
 import { audit, inShopScope } from '../lib/db';
 import { canActAs, canOperate, canSeeKol, seesAllCollabs, STAGES, TRIGGERS, type Trigger } from '../kol/rules';
 import {
-  accept,
   publish,
   submitVersion,
   cancelCollab,
@@ -18,6 +17,10 @@ import {
   saveContractFields,
   submitContract,
   submitList,
+  requestPublishCheck,
+  DIRECT_CANCEL_STAGES,
+  setAdCode,
+  requestChange,
   upsertCreator,
   type Collab,
 } from '../kol/service';
@@ -134,6 +137,7 @@ ${tab('/kol/roi', 'recover', k(L, 'recover'))}</div>`;
   return `${main}<div style="margin:-6px 0 12px">${sub}</div>`;
 };
 
+// 导航上的待办数：待我审批 + 待我登记付款（主管 / 管理员）+ 我负责、轮到我做的合作
 async function myPending(env: Env, u: SessionUser) {
   unreadCache = (await env.DB.prepare('SELECT COUNT(*) AS n FROM kol_conversations WHERE unread_count > 0').first<{ n: number }>())?.n ?? 0;
   const roles = u.role === 'admin' ? ['supervisor', 'brand_manager'] : [u.role];
@@ -142,8 +146,26 @@ async function myPending(env: Env, u: SessionUser) {
   )
     .bind(...roles)
     .first<{ n: number }>();
-  return r?.n ?? 0;
+  let n = r?.n ?? 0;
+  if (u.role === 'admin' || u.role === 'supervisor') {
+    n += (await env.DB.prepare(`SELECT COUNT(*) AS n FROM kol_payments WHERE status = 'approved'`).first<{ n: number }>())?.n ?? 0;
+  }
+  if (['admin', 'supervisor', 'bd'].includes(u.role)) {
+    n += (
+      await env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM kol_collabs k WHERE ${MY_COLLABS_SQL} AND k.stage IN ('draft','negotiating','contracted','invited','content','published')
+           AND NOT EXISTS (SELECT 1 FROM kol_approvals a WHERE a.collab_id = k.id AND a.status = 'pending')
+           AND NOT EXISTS (SELECT 1 FROM kol_payments p WHERE p.collab_id = k.id AND p.status = 'approved')`,
+      )
+        .bind(u.id)
+        .first<{ n: number }>()
+    )?.n ?? 0;
+  }
+  return n;
 }
+
+// 「我负责的合作」：BD 是自己负责的；主管 / 管理员另外兜底还没分配 BD 的
+const MY_COLLABS_SQL = `(k.bd_user_id = ?1 OR (k.bd_user_id IS NULL AND EXISTS (SELECT 1 FROM users me WHERE me.id = ?1 AND me.role IN ('admin','supervisor'))))`;
 
 // ---------- AI 打分展示 ----------
 const recColor: Record<string, string> = { recommend: '#e3f5e8', consider: '#fff4e0', skip: '#fde8e8' };
@@ -233,50 +255,48 @@ function asSection(html: string) {
     .replace(/<\/h2>/, '</h3>');
 }
 
-// 合作详情顶部：下一步做什么、等谁
-function nextStepBanner(L: Lang, col: Collab, approvals: any[], payments: any[], versions: any[]) {
+// 合作的下一步：做什么、该谁做（who：approver 等审批 / payer 等主管登记付款 / bd 负责人自己做）
+type Next = { text: string; who: 'approver' | 'payer' | 'bd' } | null;
+function nextStep(L: Lang, col: Collab, approvals: any[], payments: any[], versions: any[]): Next {
   const pend = approvals.filter((a) => a.status === 'pending');
-  const who = (roles: string[]) => [...new Set(roles)].map((r) => roleNames[r]?.[L] ?? r).join(' + ');
-  let text = '';
+  const roleTxt = (roles: string[]) => [...new Set(roles)].map((r) => roleNames[r]?.[L] ?? r).join(' + ');
   if (pend.length) {
     const steps = [...new Set(pend.map((a) => stepLabel(L, a.step)))].join('、');
-    text = `${k(L, 'ns_wait')} ${who(pend.map((a) => a.role))} ${k(L, 'ns_approve')}：${steps}`;
-  } else {
-    const paidHead = !payments.some((p) => p.trigger === 'signing' && p.status !== 'paid');
-    const approvedPay = payments.find((p) => p.status === 'approved');
-    const latest = (kind: string) => versions.find((v) => v.kind === kind);
-    const bd = k(L, 'ns_bd');
-    switch (col.stage) {
-      case 'draft':
-        text = `${bd}：${k(L, 'ns_submit_list')}`;
-        break;
-      case 'negotiating':
-        text = `${bd}：${!col.contract_key ? k(L, 'ns_upload_contract') : !col.quote_minor ? k(L, 'ns_fill_fields') : k(L, 'ns_submit_contract')}`;
-        break;
-      case 'contracted':
-        text = approvedPay ? `${k(L, 'ns_mark_paid')}：${approvedPay.label}` : `${bd}：${k(L, 'ns_invite')}`;
-        break;
-      case 'invited':
-      case 'content': {
-        if (approvedPay) text = `${k(L, 'ns_mark_paid')}：${approvedPay.label}`;
-        else if (!latest('brief')) text = `${bd}：${k(L, 'ns_brief')}`;
-        else if (col.kind === 'video' && !paidHead) text = k(L, 'head_unpaid');
-        else if (col.kind === 'video' && col.script_rounds !== 0 && latest('script')?.status !== 'approved') text = `${bd}：${k(L, 'ns_script')}`;
-        else if (col.kind === 'video' && latest('draft')?.status !== 'approved') text = `${bd}：${k(L, 'ns_draft')}`;
-        else text = `${bd}：${k(L, 'ns_publish')}`;
-        break;
-      }
-      case 'published':
-        text = approvedPay ? `${k(L, 'ns_mark_paid')}：${approvedPay.label}` : k(L, 'ns_accept');
-        break;
-      case 'accepted':
-        text = `${bd}：${k(L, 'ns_recover')}`;
-        break;
-      default:
-        return '';
-    }
+    return { text: `${k(L, 'ns_wait')} ${roleTxt(pend.map((a) => a.role))} ${k(L, 'ns_approve')}：${steps}`, who: 'approver' };
   }
-  return `<div class="card" style="border-color:var(--accent);padding:10px 14px"><b>${k(L, 'ns_next')}</b>：${esc(text)}</div>`;
+  const approvedPay = payments.find((p) => p.status === 'approved');
+  if (approvedPay && !['draft', 'list_review', 'cancelled', 'rejected'].includes(col.stage)) return { text: `${k(L, 'ns_mark_paid')}：${approvedPay.label}`, who: 'payer' };
+  const paidHead = !payments.some((p) => p.trigger === 'signing' && p.status !== 'paid');
+  const latest = (kind: string) => versions.find((v) => v.kind === kind);
+  const bd = (key: string) => ({ text: k(L, key as any), who: 'bd' as const });
+  switch (col.stage) {
+    case 'draft':
+      return bd('ns_submit_list');
+    case 'negotiating':
+      return bd(!col.contract_key ? 'ns_upload_contract' : !col.quote_minor ? 'ns_fill_fields' : 'ns_submit_contract');
+    case 'contracted':
+      return bd('ns_invite');
+    case 'invited':
+    case 'content':
+      if (!latest('brief')) return bd('ns_brief');
+      if (col.kind === 'video' && !paidHead) return { text: k(L, 'head_unpaid'), who: 'payer' };
+      if (col.kind === 'video' && col.script_rounds !== 0 && latest('script')?.status !== 'approved') return bd('ns_script');
+      if (col.kind === 'video' && col.draft_rounds !== 0 && latest('draft')?.status !== 'approved') return bd('ns_draft');
+      return bd('ns_publish');
+    case 'published':
+      return bd('request_publish_check');
+    case 'accepted':
+      return (col as any).need_ad_code && !(col as any).ad_code ? bd('ns_recover') : null;
+    default:
+      return null;
+  }
+}
+
+function nextStepBanner(L: Lang, col: Collab, approvals: any[], payments: any[], versions: any[]) {
+  const n = nextStep(L, col, approvals, payments, versions);
+  if (!n) return '';
+  const prefix = n.who === 'bd' ? `${k(L, 'ns_bd')}：` : '';
+  return `<div class="card" style="border-color:var(--accent);padding:10px 14px"><b>${k(L, 'ns_next')}</b>：${esc(prefix + n.text)}</div>`;
 }
 
 // 批量补全达人资料：并发 4 个，20 秒内能拉完的当场拉，剩下的放后台继续
@@ -504,8 +524,62 @@ ${otherRows
   )
   .join('')}</table></div>`
     : '';
-  const body = `${subnav(L, 'approvals', rows.length)}${listTable}${otherTable}${rows.length ? '' : `<div class="card muted">${esc(k(L, 'none'))}</div>`}`;
-  return c.html(page(u, L, '/kol', k(L, 'my_approvals'), body, flashOf(c)));
+  // 待登记付款（主管 / 管理员）
+  const toPay =
+    u.role === 'admin' || u.role === 'supervisor'
+      ? (
+          await c.env.DB.prepare(
+            `SELECT p.*, k.shop_id, k.bd_user_id, k.currency, cr.handle FROM kol_payments p JOIN kol_collabs k ON k.id = p.collab_id JOIN creators cr ON cr.id = k.creator_id WHERE p.status = 'approved' ORDER BY p.updated_at`,
+          ).all<any>()
+        ).results.filter((r) => inShopScope(u.shop_scope, r.shop_id))
+      : [];
+  const payTable = toPay.length
+    ? `<div class="card"><h2>${k(L, 'todo_pay')}（${toPay.length}）</h2><table>${toPay
+        .map((p) => `<tr><td><a href="/kol/c/${p.collab_id}">@${esc(p.handle)}</a></td><td>${esc(p.label)}</td><td>${money(p.amount_minor, p.currency)}</td><td class="muted">${ts(p.updated_at)}</td><td><a href="/kol/c/${p.collab_id}">${k(L, 'mark_paid')} →</a></td></tr>`)
+        .join('')}</table></div>`
+    : '';
+  // 我负责、轮到我做的合作（含最近被退回、超过交付日）
+  let mineTable = '';
+  if (['admin', 'supervisor', 'bd'].includes(u.role)) {
+    const cols = (
+      await c.env.DB.prepare(
+        `SELECT k.*, cr.handle FROM kol_collabs k JOIN creators cr ON cr.id = k.creator_id
+          WHERE ${MY_COLLABS_SQL} AND k.stage IN ('draft','negotiating','contracted','invited','content','published','accepted') ORDER BY k.updated_at`,
+      )
+        .bind(u.id)
+        .all<any>()
+    ).results.filter((r) => inShopScope(u.shop_scope, r.shop_id));
+    const ids = cols.map((x) => x.id);
+    const q = async (table: string, order: string) =>
+      ids.length ? (await c.env.DB.prepare(`SELECT * FROM ${table} WHERE collab_id IN (${ids.map(() => '?').join(',')}) ORDER BY ${order}`).bind(...ids).all<any>()).results : [];
+    const [aps, pays, vers] = await Promise.all([q('kol_approvals', 'id DESC'), q('kol_payments', 'seq'), q('kol_versions', 'kind, version DESC')]);
+    const today = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
+    const recent = Math.floor(Date.now() / 1000) - 14 * 86400;
+    const items = cols
+      .map((col) => {
+        const a = aps.filter((x) => x.collab_id === col.id);
+        const nx = nextStep(L, col, a, pays.filter((x) => x.collab_id === col.id), vers.filter((x) => x.collab_id === col.id));
+        if (!nx || nx.who !== 'bd') return null;
+        const lastRej = a.find((x) => x.status === 'rejected' && (x.decided_at ?? 0) > recent);
+        const lastDecided = a.find((x) => x.status === 'approved' || x.status === 'rejected');
+        const returned = lastRej && lastDecided?.id === lastRej.id ? lastRej : null;
+        const overdue = col.delivery_date && col.delivery_date < today && ['invited', 'content'].includes(col.stage);
+        return { col, nx, returned, overdue, rank: returned ? 0 : overdue ? 1 : 2 };
+      })
+      .filter(Boolean) as Array<{ col: any; nx: NonNullable<Next>; returned: any; overdue: boolean; rank: number }>;
+    items.sort((x, y) => x.rank - y.rank);
+    if (items.length)
+      mineTable = `<div class="card"><h2>${k(L, 'todo_mine')}（${items.length}）</h2><table>${items
+        .map(
+          (it) => `<tr><td><a href="/kol/c/${it.col.id}">@${esc(it.col.handle)}</a><div class="muted" style="font-size:12px">${esc(stageName(L, it.col.stage))}</div></td>
+<td>${esc(it.nx.text)}${it.returned ? `<div class="bad" style="font-size:12px">${k(L, 'todo_returned')} · ${esc(stepLabel(L, it.returned.step))}：${esc(it.returned.comment ?? '')}</div>` : ''}${it.overdue ? `<div class="bad" style="font-size:12px">${k(L, 'todo_overdue')} ${esc(it.col.delivery_date)}</div>` : ''}</td>
+<td><a href="/kol/c/${it.col.id}">${k(L, 'open')} →</a></td></tr>`,
+        )
+        .join('')}</table></div>`;
+  }
+  const total = rows.length + toPay.length + (mineTable ? 1 : 0);
+  const body = `${subnav(L, 'approvals', await myPending(c.env, u))}${listTable}${otherTable}${payTable}${mineTable}${total ? '' : `<div class="card muted">${esc(k(L, 'todo_none'))}</div>`}`;
+  return c.html(page(u, L, '/kol', k(L, 'todo'), body, flashOf(c)));
 });
 
 kol.post('/approvals/batch', async (c) => {
@@ -568,7 +642,13 @@ kol.get('/c/:id', async (c) => {
         .map((a) => {
           const pay = a.step === 'payment' ? payments.find((p) => p.id === a.ref_id) : null;
           const ver = a.step === 'script' || a.step === 'draft' ? versions.find((v) => v.id === a.ref_id) : null;
-          return `${ver ? `<div class="card" style="background:#fafbfc">${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}<form method="post" action="/kol/approvals/${a.id}" class="inline" style="margin-bottom:8px"><b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
+          const detail =
+            a.step === 'publish'
+              ? `<div class="card" style="background:#fafbfc"><a href="${esc(col.publish_url ?? '')}" target="_blank" rel="noopener">${esc(col.publish_url ?? '')}</a><br>${k(L, 'ad_code')}：${col.ad_code ? esc(col.ad_code) : `<span class="${col.need_ad_code ? 'bad' : 'muted'}">${k(L, 'none')}${col.need_ad_code ? ` · ${k(L, 'need_ad_code')}` : ''}</span>`}<br><span class="muted">${k(L, 'publish_check_items')}</span></div>`
+              : a.step === 'change'
+                ? `<div class="card" style="background:#fafbfc">${k(L, 'see_change_below')}</div>`
+                : '';
+          return `${ver ? `<div class="card" style="background:#fafbfc">${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" class="inline" style="margin-bottom:8px"><b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
 <span class="muted">（${esc(roleNames[a.role]?.[L] ?? a.role)}）</span><input name="comment" placeholder="${esc(k(L, 'comment'))}" style="min-width:260px">
 <button name="decision" value="approve">${k(L, 'approve')}</button><button name="decision" value="reject" class="ghost">${k(L, 'reject')}</button></form>`;
         })
@@ -639,7 +719,17 @@ ${payments
   .map(
     (p) => `<tr><td>${p.seq}</td><td>${esc(p.label)} <span class="muted">${esc(p.trigger)}</span></td><td>${p.percent_bp / 100}%</td><td>${money(p.amount_minor, col.currency)}</td>
 <td>${esc(k(L, p.status))}${p.paid_at ? `<div class="muted">${ts(p.paid_at)} ${esc(p.paid_note ?? '')}</div>` : ''}</td>
-<td>${p.status === 'approved' && (u.role === 'admin' || u.role === 'supervisor' || op) ? `<form method="post" action="/kol/payments/${p.id}/paid" class="inline"><input name="note" placeholder="${esc(k(L, 'paid_note'))}"><button class="ghost">${k(L, 'mark_paid')}</button></form>` : ''}</td></tr>`,
+<td>${
+      p.status === 'paid'
+        ? `${p.proof_key ? `<a href="/kol/payments/${p.id}/proof" target="_blank">${k(L, 'proof')}</a> · ` : ''}${esc(p.paid_date ?? '')} ${esc(p.payee_name ?? '')}`
+        : p.status === 'approved' && (u.role === 'admin' || u.role === 'supervisor')
+          ? `<form method="post" action="/kol/payments/${p.id}/paid" enctype="multipart/form-data" class="inline"><label>${k(L, 'proof')}<input type="file" name="proof" accept=".pdf,.jpg,.jpeg,.png" required></label>
+<label>${k(L, 'paid_date')}<input type="date" name="paid_date" value="${new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10)}" required></label>
+<label>${k(L, 'payee_name')}<input name="payee_name" value="${esc(payments.find((x) => x.payee_name)?.payee_name ?? '')}" required></label><label>${k(L, 'paid_note')}<input name="note"></label><button>${k(L, 'mark_paid')}</button></form>`
+          : p.status === 'approved'
+            ? `<span class="muted">${k(L, 'wait_supervisor_pay')}</span>`
+            : ''
+    }</td></tr>`,
   )
   .join('')}</table></div>`
     : '';
@@ -700,24 +790,26 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
     };
     contentCard = `<div class="card"><h2>${k(L, 'content')}</h2>${section('brief')}${section('script')}${section('draft')}</div>`;
     if (col.stage === 'content' && op) {
-      contentCard += `<div class="card"><h2>${k(L, 'publish')}</h2><form method="post" action="/kol/c/${col.id}/publish" class="inline"><label>${k(L, 'publish_url')}<input name="url" required placeholder="https://www.tiktok.com/@.../video/..." style="min-width:360px"></label><button>${k(L, 'publish')}</button></form></div>`;
+      contentCard += `<div class="card" style="border-color:var(--accent)"><h2>${k(L, 'publish')}</h2><form method="post" action="/kol/c/${col.id}/publish">
+<div class="inline" style="display:flex;gap:8px;flex-wrap:wrap"><label>${k(L, 'publish_url')}<input name="url" required placeholder="https://www.tiktok.com/@.../video/..." style="min-width:360px"></label>
+<label>${k(L, 'ad_code')}${col.need_ad_code ? ` <span class="muted">（${k(L, 'need_ad_code')}）</span>` : ''}<input name="ad_code"></label></div>
+<label><input type="checkbox" name="matches_draft" value="1" required> ${k(L, 'matches_draft')}</label><br><label><input type="checkbox" name="product_ok" value="1" required> ${k(L, 'product_ok')}</label>
+<p class="muted">${k(L, 'publish_check_hint')}</p><button>${k(L, 'publish')}</button></form></div>`;
     }
     if (col.publish_url) {
       // 回收：发布链接和广告码、曲线、投入产出、素材合在一张卡里
       const tr = await trackForCollab(c.env, col.id);
       const parts = [
-        `<p><b>${k(L, 'publish_url')}</b>：<a href="${esc(col.publish_url)}" target="_blank" rel="noopener">${esc(col.publish_url)}</a> · ${ts(col.published_at)}<br><b>${k(L, 'ad_code')}</b>：${col.ad_code ? esc(col.ad_code) : `<span class="${col.need_ad_code ? 'bad' : 'muted'}">${k(L, 'none')}</span>`}</p>`,
+        `<p><b>${k(L, 'publish_url')}</b>：<a href="${esc(col.publish_url)}" target="_blank" rel="noopener">${esc(col.publish_url)}</a> · ${ts(col.published_at)}<br><b>${k(L, 'ad_code')}</b>：${col.ad_code ? esc(col.ad_code) : `<span class="${col.need_ad_code ? 'bad' : 'muted'}">${k(L, 'none')}</span>`}</p>
+${op ? `<form method="post" action="/kol/c/${col.id}/adcode" class="inline"><label>${k(L, 'ad_code')}<input name="ad_code" value="${esc(col.ad_code ?? '')}" required></label><button class="ghost">${k(L, 'save')}</button></form>` : ''}`,
         tr ? asSection(await trackCard(c.env, L, tr, op)) : '',
         asSection(await roiCard(c.env, L, col, op)),
         asSection(await assetsCard(c.env, L, u, col)),
       ];
       recoverCard = `<div class="card" id="recover"><h2>${k(L, 'recover')}</h2>${parts.join('')}</div>`;
     }
-    if (col.stage === 'published' && (op || u.role === 'brand_manager')) {
-      contentCard += `<div class="card" style="border-color:var(--accent)"><h2>${k(L, 'accept')}</h2><form method="post" action="/kol/c/${col.id}/accept">
-<label><input type="checkbox" name="matches_draft" value="1" required> ${k(L, 'matches_draft')}</label><br><label><input type="checkbox" name="product_ok" value="1" required> ${k(L, 'product_ok')}</label>
-${col.need_ad_code ? `<br><label>${k(L, 'ad_code')} <input name="ad_code" required></label>` : `<br><label>${k(L, 'ad_code')} <input name="ad_code"></label>`}
-<p><button>${k(L, 'accept_btn')}</button></p></form></div>`;
+    if (col.stage === 'published' && op && !approvals.some((x) => x.step === 'publish' && x.status === 'pending')) {
+      contentCard += `<div class="card"><form method="post" action="/kol/c/${col.id}/request-check"><button>${k(L, 'request_publish_check')}</button></form></div>`;
     }
   }
 
@@ -761,10 +853,28 @@ ${approvals
     })
     .join('')}</table></div>`;
 
+  const changes = (await c.env.DB.prepare('SELECT * FROM kol_changes WHERE collab_id = ? ORDER BY id DESC').bind(col.id).all<any>()).results;
+  const ended = ['accepted', 'closed', 'cancelled', 'rejected'].includes(col.stage);
+  const changeList = changes.length
+    ? `<table style="margin-bottom:10px">${changes
+        .map(
+          (x) => `<tr><td>${esc(k(L, ('chg_' + x.kind) as any))}</td><td>${x.kind === 'quote' ? `${money(Number(x.old_value) || null, col.currency)} → ${money(x.new_quote_minor, col.currency)}` : x.kind === 'delivery' ? `${esc(x.old_value ?? '—')} → ${esc(x.new_delivery_date)}` : ''}</td><td>${esc(x.reason)}</td><td>${esc(k(L, x.status))}</td><td class="muted">${esc(names.get(x.created_by) ?? '')} · ${ts(x.created_at)}</td></tr>`,
+        )
+        .join('')}</table>`
+    : '';
   const cancelBox =
-    op && !['accepted', 'closed', 'cancelled'].includes(col.stage)
-      ? `<details class="card"><summary>${k(L, 'cancel')}</summary><form method="post" action="/kol/c/${col.id}/cancel" class="inline" style="margin-top:8px"><input name="reason" required placeholder="${esc(k(L, 'reason'))}"><button class="ghost">${k(L, 'cancel')}</button></form></details>`
-      : '';
+    op && !ended
+      ? DIRECT_CANCEL_STAGES.includes(col.stage)
+        ? `<details class="card"><summary>${k(L, 'cancel')}</summary><form method="post" action="/kol/c/${col.id}/cancel" class="inline" style="margin-top:8px"><input name="reason" required placeholder="${esc(k(L, 'reason'))}"><button class="ghost">${k(L, 'cancel')}</button></form></details>`
+        : `<details class="card" ${changes.some((x) => x.status === 'pending') ? 'open' : ''}><summary>${k(L, 'change_or_cancel')}</summary><div style="margin-top:8px">${changeList}
+<form method="post" action="/kol/c/${col.id}/change" class="inline"><label>${k(L, 'change_kind')}<select name="kind">${col.stage === 'negotiating' ? '' : `<option value="quote">${k(L, 'chg_quote')}</option><option value="delivery">${k(L, 'chg_delivery')}</option>`}<option value="cancel">${k(L, 'chg_cancel')}</option></select></label>
+${col.stage === 'negotiating' ? '' : `<label>${k(L, 'new_quote')}<input name="quote" placeholder="5jt"></label><label>${k(L, 'new_delivery')}<input type="date" name="delivery_date"></label>`}
+<label>${k(L, 'reason')}<input name="reason" required style="min-width:220px"></label><button class="ghost">${k(L, 'submit_change')}</button></form>
+<p class="muted">${k(L, 'change_hint')}</p></div></details>`
+      : changeList
+        ? `<div class="card"><h2>${k(L, 'change_or_cancel')}</h2>${changeList}</div>`
+        : '';
+
 
   const head = `<div class="card"><h1><a href="https://www.tiktok.com/@${encodeURIComponent(cr.handle)}" target="_blank" rel="noopener" style="color:inherit">@${esc(cr.handle)} ↗</a>${cr.open_id ? ` <a href="/kol/market/creator/${encodeURIComponent(cr.open_id)}?shop=${col.shop_id}" style="font-size:14px;font-weight:400">${k(L, 'creator_detail')}</a> <form method="post" action="/kol/inbox/open" style="display:inline"><input type="hidden" name="shop_id" value="${col.shop_id}"><input type="hidden" name="open_id" value="${esc(cr.open_id)}"><button class="ghost" style="padding:2px 10px;font-size:13px">${k(L, 'message_creator')}</button></form>` : ''} <span class="pill">${esc(stageName(L, col.stage))}</span></h1>
 <div class="grid"><div><div class="muted">${k(L, 'shop')}</div>${esc(shop?.name ?? '')}</div><div><div class="muted">${k(L, 'kind')}</div>${k(L, col.kind === 'live' ? 'kind_live' : 'kind_video')}</div>
@@ -1530,22 +1640,31 @@ kol.post('/c/:id/publish', async (c) => {
   try {
     const { u, col } = await loadForOp(c);
     const f = await c.req.parseBody();
-    await publish(c.env, u, col, String(f.url ?? '').trim());
-    return back(c, path, '已登记发布，尾款节点进入审批');
+    await publish(c.env, u, col, { url: String(f.url ?? ''), ad_code: String(f.ad_code ?? ''), matches_draft: f.matches_draft === '1', product_ok: f.product_ok === '1' });
+    return back(c, path, '已登记发布，等审核人核对；曲线追踪已开始');
   } catch (e) {
     return back(c, path, (e as Error).message, true);
   }
 });
 
-kol.post('/c/:id/accept', async (c) => {
+kol.post('/c/:id/request-check', async (c) => {
   const path = `/kol/c/${c.req.param('id')}`;
-  const u = c.get('user')!;
   try {
-    const col = await getCollab(c.env, Number(c.req.param('id')));
-    if (!canView(u, col) || !(canOperate(u, col.bd_user_id) || u.role === 'brand_manager')) throw new KolError('没有权限验收');
+    const { u, col } = await loadForOp(c);
+    await requestPublishCheck(c.env, u, col);
+    return back(c, path, '已提交发布核对');
+  } catch (e) {
+    return back(c, path, (e as Error).message, true);
+  }
+});
+
+kol.post('/c/:id/adcode', async (c) => {
+  const path = `/kol/c/${c.req.param('id')}#recover`;
+  try {
+    const { u, col } = await loadForOp(c);
     const f = await c.req.parseBody();
-    await accept(c.env, u, col, { matches_draft: f.matches_draft === '1', product_ok: f.product_ok === '1', ad_code: String(f.ad_code ?? '') });
-    return back(c, path, '验收通过');
+    await setAdCode(c.env, u, col, String(f.ad_code ?? ''));
+    return back(c, path, '已保存广告码');
   } catch (e) {
     return back(c, path, (e as Error).message, true);
   }
@@ -1730,8 +1849,25 @@ kol.post('/c/:id/cancel', async (c) => {
   try {
     const { u, col } = await loadForOp(c);
     const f = await c.req.parseBody();
-    await cancelCollab(c.env, u, col, String(f.reason ?? ''));
-    return back(c, path, '已取消');
+    if (DIRECT_CANCEL_STAGES.includes(col.stage)) {
+      await cancelCollab(c.env, u, col, String(f.reason ?? ''));
+      return back(c, path, '已取消');
+    }
+    await requestChange(c.env, u, col, { kind: 'cancel', reason: String(f.reason ?? '') });
+    return back(c, path, '取消申请已提交，等审核人审批');
+  } catch (e) {
+    return back(c, path, (e as Error).message, true);
+  }
+});
+
+kol.post('/c/:id/change', async (c) => {
+  const path = `/kol/c/${c.req.param('id')}`;
+  try {
+    const { u, col } = await loadForOp(c);
+    const f = await c.req.parseBody();
+    const kind = f.kind === 'delivery' ? 'delivery' : f.kind === 'cancel' ? 'cancel' : 'quote';
+    await requestChange(c.env, u, col, { kind, quote_minor: kind === 'quote' ? parseIdr(f.quote) : null, delivery_date: kind === 'delivery' ? String(f.delivery_date ?? '') : null, reason: String(f.reason ?? '') });
+    return back(c, path, '变更申请已提交，等审核人审批');
   } catch (e) {
     return back(c, path, (e as Error).message, true);
   }
@@ -1744,13 +1880,34 @@ kol.post('/payments/:id/paid', async (c) => {
   const path = `/kol/c/${p.collab_id}`;
   try {
     const col = await getCollab(c.env, p.collab_id);
-    if (!canView(u, col) || !(u.role === 'admin' || u.role === 'supervisor' || canOperate(u, col.bd_user_id))) throw new KolError('没有权限');
+    if (!canView(u, col) || !(u.role === 'admin' || u.role === 'supervisor')) throw new KolError('只有电商主管和管理员能登记付款');
     const f = await c.req.parseBody();
-    await markPaid(c.env, u, Number(c.req.param('id')), String(f.note ?? '').trim());
+    const file = f.proof as File;
+    if (!(file instanceof File) || !file.size) throw new KolError('请上传付款凭证');
+    if (file.size > MAX_FILE) throw new KolError('凭证不能超过 20MB');
+    const key = `kol/${col.id}/payment-${c.req.param('id')}-${now()}-${file.name.replace(/[^\w.\-]+/g, '_').slice(-60)}`;
+    await c.env.RAW.put(key, file.stream(), { httpMetadata: { contentType: file.type || 'application/octet-stream' } });
+    try {
+      await markPaid(c.env, u, Number(c.req.param('id')), { proof_key: key, paid_date: String(f.paid_date ?? ''), payee_name: String(f.payee_name ?? ''), note: String(f.note ?? '') });
+    } catch (e) {
+      await c.env.RAW.delete(key);
+      throw e;
+    }
     return back(c, path, '已登记付款');
   } catch (e) {
     return back(c, path, (e as Error).message, true);
   }
+});
+
+kol.get('/payments/:id/proof', async (c) => {
+  const u = c.get('user')!;
+  const p = await c.env.DB.prepare('SELECT collab_id, proof_key FROM kol_payments WHERE id = ?').bind(Number(c.req.param('id'))).first<{ collab_id: number; proof_key: string | null }>();
+  if (!p?.proof_key) return c.notFound();
+  const col = await getCollab(c.env, p.collab_id).catch(() => null);
+  if (!col || !canView(u, col)) return c.text('forbidden', 403);
+  const obj = await c.env.RAW.get(p.proof_key);
+  if (!obj) return c.notFound();
+  return new Response(obj.body, { headers: { 'Content-Type': obj.httpMetadata?.contentType ?? 'application/octet-stream' } });
 });
 
 // Lark 报价表：只读预览（主管 / 品牌经理 / 管理员）

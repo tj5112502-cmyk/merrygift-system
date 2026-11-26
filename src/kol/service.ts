@@ -250,6 +250,8 @@ export async function decide(env: Env, user: SessionUser, approvalId: number, ap
     if (a.step === 'list') await setStage(env, c, 'draft', user, comment);
     else if (a.step === 'contract') await setStage(env, c, 'negotiating', user, comment);
     else if (a.step === 'payment') await env.DB.prepare(`UPDATE kol_payments SET status = 'waiting', updated_at = ? WHERE id = ?`).bind(now(), a.ref_id).run();
+    else if (a.step === 'change') await env.DB.prepare(`UPDATE kol_changes SET status = 'rejected', decided_at = ? WHERE id = ?`).bind(now(), a.ref_id).run();
+    else if (a.step === 'publish') await setStage(env, c, 'content', user, `发布核对退回：${comment}`);
     else if (a.ref_id) await env.DB.prepare(`UPDATE kol_versions SET status = 'rejected' WHERE id = ?`).bind(a.ref_id).run();
     return c.stage;
   }
@@ -271,32 +273,46 @@ export async function decide(env: Env, user: SessionUser, approvalId: number, ap
       await env.DB.prepare(`UPDATE kol_versions SET status = 'approved' WHERE id = ?`).bind(a.ref_id).run();
       await triggerPayments(env, c, a.step === 'script' ? 'script_approved' : 'draft_approved');
       break;
+    case 'publish':
+      // 发布核对通过 = 验收；尾款这时才进入审批
+      await env.DB.prepare('UPDATE kol_collabs SET accepted_at = ?, updated_at = ? WHERE id = ?').bind(now(), now(), c.id).run();
+      await setStage(env, c, 'accepted', user, '发布核对通过');
+      await triggerPayments(env, c, 'published');
+      break;
+    case 'change':
+      await applyChange(env, user, c, a.ref_id);
+      break;
   }
   return c.stage;
 }
 
-export async function markPaid(env: Env, user: SessionUser, paymentId: number, note: string) {
+export async function markPaid(env: Env, user: SessionUser, paymentId: number, f: { proof_key: string; paid_date: string; payee_name: string; note?: string }) {
+  if (user.role !== 'admin' && user.role !== 'supervisor') throw new KolError('只有电商主管和管理员能登记付款');
   const p = await env.DB.prepare('SELECT * FROM kol_payments WHERE id = ?').bind(paymentId).first<any>();
   if (!p) throw new KolError('付款节点不存在');
   if (p.status !== 'approved') throw new KolError('付款节点审批通过后才能登记已付');
   const c = await getCollab(env, p.collab_id);
-  if (p.trigger === 'published' && !c.published_at) throw new KolError('尾款只能在发布后支付');
-  await env.DB.prepare(`UPDATE kol_payments SET status = 'paid', paid_note = ?, paid_at = ?, updated_at = ? WHERE id = ?`)
-    .bind(note || null, now(), now(), p.id)
+  if (p.trigger === 'published' && !c.accepted_at) throw new KolError('尾款只能在发布核对通过后支付');
+  if (!f.proof_key) throw new KolError('请上传付款凭证');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(f.paid_date)) throw new KolError('请填写打款日期');
+  if (!f.payee_name.trim()) throw new KolError('请填写收款人全名');
+  await env.DB.prepare(`UPDATE kol_payments SET status = 'paid', paid_note = ?, paid_at = ?, proof_key = ?, paid_date = ?, payee_name = ?, paid_by = ?, updated_at = ? WHERE id = ?`)
+    .bind(f.note?.trim() || null, now(), f.proof_key, f.paid_date, f.payee_name.trim(), user.id, now(), p.id)
     .run();
-  await event(env, c.id, user.id, 'payment', `${p.label} 已付${note ? `（${note}）` : ''}`);
-  await audit(env, { actor_type: 'user', actor_id: user.id, action: 'kol.payment.paid', target: String(p.id), shop_id: c.shop_id, after: { amount_minor: p.amount_minor } });
+  await event(env, c.id, user.id, 'payment', `${p.label} 已付 ${p.amount_minor / 100}（${f.paid_date}，收款人 ${f.payee_name.trim()}）`);
+  await audit(env, { actor_type: 'user', actor_id: user.id, action: 'kol.payment.paid', target: String(p.id), shop_id: c.shop_id, after: { amount_minor: p.amount_minor, paid_date: f.paid_date, proof: f.proof_key } });
 }
 
 export async function cancelCollab(env: Env, user: SessionUser, c: Collab, reason: string) {
   if (['accepted', 'closed', 'cancelled'].includes(c.stage)) throw new KolError('这个合作已经结束');
+  if (!DIRECT_CANCEL_STAGES.includes(c.stage)) throw new KolError('进入谈判后取消需要走变更审批');
   if (!reason.trim()) throw new KolError('请填写取消原因');
   await env.DB.prepare(`UPDATE kol_approvals SET status = 'void' WHERE collab_id = ? AND status = 'pending'`).bind(c.id).run();
   await setStage(env, c, 'cancelled', user, reason.trim());
 }
 
 export function stepName(step: string) {
-  return ({ list: '名单审核', contract: '合同审批', script: '脚本审批', draft: '初稿审批', payment: '付款审批' } as Record<string, string>)[step] ?? step;
+  return ({ list: '名单审核', contract: '合同审批', script: '脚本审批', draft: '初稿审批', payment: '付款审批', change: '合作变更', publish: '发布核对' } as Record<string, string>)[step] ?? step;
 }
 
 // ---------- 内容环节（KOL-13 至 KOL-15） ----------
@@ -355,18 +371,22 @@ export async function submitVersion(
   return { id: vid, version };
 }
 
-export async function publish(env: Env, user: SessionUser, c: Collab, url: string) {
+export async function publish(env: Env, user: SessionUser, c: Collab, f: { url: string; ad_code?: string | null; matches_draft: boolean; product_ok: boolean }) {
   if (c.stage !== 'content') throw new KolError('当前阶段不能登记发布');
+  const url = f.url.trim();
   if (!/^https:\/\/(www\.|vt\.|vm\.|m\.)?tiktok\.com\//i.test(url)) throw new KolError('请贴 TikTok 视频或直播链接');
   if (c.kind === 'video') {
     const draft = await latestVersion(env, c, 'draft');
-    if (draft?.status !== 'approved') throw new KolError('初稿审批通过后才能发布');
+    if (draft?.status !== 'approved' && c.draft_rounds !== 0) throw new KolError('初稿审批通过后才能发布');
   }
-  await env.DB.prepare('UPDATE kol_collabs SET publish_url = ?, published_at = ?, updated_at = ? WHERE id = ?').bind(url, now(), now(), c.id).run();
+  if (!f.matches_draft || !f.product_ok) throw new KolError('请确认：按审过的初稿发布、挂车商品正确');
+  const code = (f.ad_code ?? '').trim() || null;
+  await env.DB.prepare('UPDATE kol_collabs SET publish_url = ?, published_at = ?, ad_code = COALESCE(?, ad_code), updated_at = ? WHERE id = ?').bind(url, now(), code, now(), c.id).run();
   c.publish_url = url;
   c.published_at = now();
   await setStage(env, c, 'published', user, url);
-  await triggerPayments(env, c, 'published');
+  // 发布核对：当档审核人确认链接、挂车商品、广告码后才算验收（BD 不能自己验收）
+  await openApprovals(env, c, 'publish', null, approverRoles('publish', c.quote_minor));
   // KOL-14：贴了链接就开始 15 分钟曲线追踪（视频才追；直播链接不追）
   if (c.kind === 'video') {
     const cr = await env.DB.prepare('SELECT handle FROM creators WHERE id = ?').bind(c.creator_id).first<{ handle: string }>();
@@ -374,13 +394,76 @@ export async function publish(env: Env, user: SessionUser, c: Collab, url: strin
   }
 }
 
-export async function accept(env: Env, user: SessionUser, c: Collab, f: { matches_draft: boolean; product_ok: boolean; ad_code?: string | null }) {
-  if (c.stage !== 'published') throw new KolError('发布后才能验收');
-  if (!f.matches_draft || !f.product_ok) throw new KolError('按审过的初稿发布、挂车商品正确，两项都确认后才能验收通过');
-  const code = (f.ad_code ?? '').trim();
-  if (c.need_ad_code && !code) throw new KolError('合同要求广告授权码，请填写');
-  await env.DB.prepare('UPDATE kol_collabs SET ad_code = ?, accepted_at = ?, updated_at = ? WHERE id = ?').bind(code || null, now(), now(), c.id).run();
-  await setStage(env, c, 'accepted', user);
+/** 已发布但没有核对单的（旧数据或核对被作废）重新提交发布核对 */
+export async function requestPublishCheck(env: Env, user: SessionUser, c: Collab) {
+  if (c.stage !== 'published') throw new KolError('只有已发布的合作能提交核对');
+  const p = await env.DB.prepare(`SELECT id FROM kol_approvals WHERE collab_id = ? AND step = 'publish' AND status = 'pending'`).bind(c.id).first();
+  if (p) throw new KolError('已经在等核对');
+  await openApprovals(env, c, 'publish', null, approverRoles('publish', c.quote_minor));
+  await event(env, c.id, user.id, 'publish', '提交发布核对');
+}
+
+export async function setAdCode(env: Env, user: SessionUser, c: Collab, code: string) {
+  if (!['published', 'accepted', 'closed'].includes(c.stage)) throw new KolError('发布后才能填广告码');
+  const v = code.trim();
+  if (!v) throw new KolError('请填写广告码');
+  await env.DB.prepare('UPDATE kol_collabs SET ad_code = ?, updated_at = ? WHERE id = ?').bind(v, now(), c.id).run();
+  await event(env, c.id, user.id, 'ad_code', `广告码：${v}`);
+}
+
+// ---------- 合作变更 / 取消 ----------
+export const DIRECT_CANCEL_STAGES = ['draft', 'list_review'];
+
+export async function requestChange(env: Env, user: SessionUser, c: Collab, f: { kind: 'cancel' | 'quote' | 'delivery'; quote_minor?: number | null; delivery_date?: string | null; reason: string }) {
+  if (['accepted', 'closed', 'cancelled', 'rejected'].includes(c.stage)) throw new KolError('这个合作已经结束');
+  const reason = f.reason.trim();
+  if (!reason) throw new KolError('请填写原因');
+  const pending = await env.DB.prepare(`SELECT id FROM kol_changes WHERE collab_id = ? AND status = 'pending'`).bind(c.id).first();
+  if (pending) throw new KolError('已有一个变更在审批中，处理完再提');
+  let old = '';
+  if (f.kind === 'quote') {
+    if (!f.quote_minor || f.quote_minor <= 0) throw new KolError('请填写新的税前报价');
+    if (['draft', 'list_review', 'negotiating'].includes(c.stage)) throw new KolError('签约前直接在合同要点里改报价');
+    old = String(c.quote_minor ?? '');
+  } else if (f.kind === 'delivery') {
+    if (!f.delivery_date || !/^\d{4}-\d{2}-\d{2}$/.test(f.delivery_date)) throw new KolError('请填写新的交付日期');
+    old = c.delivery_date ?? '';
+  }
+  const t = now();
+  const r = await env.DB.prepare(
+    'INSERT INTO kol_changes (collab_id, kind, new_quote_minor, new_delivery_date, old_value, reason, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  )
+    .bind(c.id, f.kind, f.quote_minor ?? null, f.delivery_date ?? null, old || null, reason, user.id, t)
+    .run();
+  const id = r.meta.last_row_id as number;
+  // 按变更前的金额分档；没有报价的（谈判中取消）给电商主管
+  await openApprovals(env, c, 'change', id, c.quote_minor ? approverRoles('change', c.quote_minor) : ['supervisor']);
+  const label = f.kind === 'cancel' ? '取消合作' : f.kind === 'quote' ? `改报价 ${(c.quote_minor ?? 0) / 100} → ${(f.quote_minor ?? 0) / 100}` : `改交付日期 ${c.delivery_date ?? '—'} → ${f.delivery_date}`;
+  await event(env, c.id, user.id, 'change', `申请${label}：${reason}`);
+  return id;
+}
+
+async function applyChange(env: Env, user: SessionUser, c: Collab, changeId: number) {
+  const ch = await env.DB.prepare('SELECT * FROM kol_changes WHERE id = ?').bind(changeId).first<any>();
+  if (!ch || ch.status !== 'pending') return;
+  await env.DB.prepare(`UPDATE kol_changes SET status = 'approved', decided_at = ? WHERE id = ?`).bind(now(), ch.id).run();
+  if (ch.kind === 'cancel') {
+    await env.DB.prepare(`UPDATE kol_approvals SET status = 'void' WHERE collab_id = ? AND status = 'pending'`).bind(c.id).run();
+    await setStage(env, c, 'cancelled', user, ch.reason);
+  } else if (ch.kind === 'quote') {
+    await env.DB.prepare('UPDATE kol_collabs SET quote_minor = ?, updated_at = ? WHERE id = ?').bind(ch.new_quote_minor, now(), c.id).run();
+    // 还没付的节点按新报价重算金额
+    const ps = (await env.DB.prepare(`SELECT id, percent_bp FROM kol_payments WHERE collab_id = ? AND status IN ('waiting','pending_approval')`).bind(c.id).all<any>()).results;
+    for (const p of ps) {
+      if (p.percent_bp == null) continue;
+      await env.DB.prepare('UPDATE kol_payments SET amount_minor = ?, updated_at = ? WHERE id = ?').bind(paymentAmount(ch.new_quote_minor, p.percent_bp), now(), p.id).run();
+    }
+    await event(env, c.id, user.id, 'change', `报价已改为 ${ch.new_quote_minor / 100}，未付节点 ${ps.length} 个已按新报价重算`);
+  } else if (ch.kind === 'delivery') {
+    await env.DB.prepare('UPDATE kol_collabs SET delivery_date = ?, updated_at = ? WHERE id = ?').bind(ch.new_delivery_date, now(), c.id).run();
+    await event(env, c.id, user.id, 'change', `交付日期已改为 ${ch.new_delivery_date}`);
+  }
+  await audit(env, { actor_type: 'user', actor_id: user.id, action: `kol.change.${ch.kind}`, target: String(c.id), shop_id: c.shop_id, before: { value: ch.old_value }, after: { quote: ch.new_quote_minor, delivery: ch.new_delivery_date } });
 }
 
 // 超过合同交付日还没贴发布链接的合作（定时任务每天提醒）

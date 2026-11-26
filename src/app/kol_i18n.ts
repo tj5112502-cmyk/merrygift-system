@@ -25,6 +25,8 @@ const d = {
   ns_publish: { zh: '达人发布后贴链接', en: 'post the link after the creator publishes', id: 'tempel link setelah kreator posting' },
   ns_accept: { zh: '核对发布并验收', en: 'check the post and accept', id: 'cek postingan dan terima' },
   ns_recover: { zh: '回收素材、广告码，记录合作中的问题和配合度', en: 'collect footage and ad code, log issues and cooperation', id: 'kumpulkan footage dan kode iklan, catat masalah dan kerja sama' },
+  collab_before: { zh: '合作过', en: 'Worked with us', id: 'Pernah kerja sama' },
+  no_market_data: { zh: '达人广场没有资料，请看主页', en: 'Not found in marketplace — check the profile', id: 'Tidak ada di marketplace — cek profil' },
   todo: { zh: '待办', en: 'To-do', id: 'Tugas' },
   recover: { zh: '回收', en: 'Wrap-up', id: 'Rekap' },
   my_approvals: { zh: '待我审批', en: 'Awaiting my approval', id: 'Menunggu persetujuan saya' },

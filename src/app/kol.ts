@@ -279,6 +279,35 @@ function nextStepBanner(L: Lang, col: Collab, approvals: any[], payments: any[],
   return `<div class="card" style="border-color:var(--accent);padding:10px 14px"><b>${k(L, 'ns_next')}</b>：${esc(text)}</div>`;
 }
 
+// 批量补全达人资料：并发 4 个，20 秒内能拉完的当场拉，剩下的放后台继续
+async function enrichMany(env: Env, shopId: number, creatorIds: number[], ctx?: { waitUntil(p: Promise<unknown>): void }) {
+  const stale = Math.floor(Date.now() / 1000) - 7 * 86400;
+  const need: number[] = [];
+  for (const id of [...new Set(creatorIds)]) {
+    const r = await env.DB.prepare('SELECT profile_synced_at FROM creators WHERE id = ?').bind(id).first<{ profile_synced_at: number | null }>();
+    if (!r?.profile_synced_at || r.profile_synced_at < stale) need.push(id);
+  }
+  const notFound: string[] = [];
+  let done = 0;
+  const one = async (id: number) => {
+    try {
+      if (await enrichCreator(env, shopId, id)) done++;
+      else {
+        const h = await env.DB.prepare('SELECT handle FROM creators WHERE id = ?').bind(id).first<{ handle: string }>();
+        notFound.push(`@${h?.handle ?? id}`);
+      }
+    } catch {
+      /* 单个失败不影响提报 */
+    }
+  };
+  const deadline = Date.now() + 20_000;
+  let i = 0;
+  for (; i < need.length && Date.now() < deadline; i += 4) await Promise.all(need.slice(i, i + 4).map(one));
+  const rest = need.slice(i);
+  if (rest.length && ctx) ctx.waitUntil((async () => { for (const id of rest) await one(id); })());
+  return { done, notFound, later: rest.length };
+}
+
 // 一步提报：贴账号 → 建达人（已有就复用）→ 建合作 → 直接提交名单审核
 async function proposeCard(env: Env, L: Lang, u: SessionUser) {
   if (!['admin', 'supervisor', 'bd'].includes(u.role)) return '';
@@ -303,17 +332,26 @@ kol.post('/propose', async (c) => {
     const handles = String(f.handles ?? '').split(/[\n,，\s]+/).map((h) => h.trim()).filter(Boolean);
     if (!handles.length) throw new KolError('请填达人账号');
     const ids: number[] = [];
+    const creatorIds: number[] = [];
     const skipped: string[] = [];
     for (const h of handles.slice(0, 100)) {
       try {
         const cr = await upsertCreator(c.env, u, { handle: h, notes: String(f.notes ?? '').trim() || undefined });
         ids.push(await createCollab(c.env, u, cr.id, shopId, kind));
+        creatorIds.push(cr.id);
       } catch (e) {
         skipped.push(`${h}（${(e as Error).message}）`);
       }
     }
+    // 从达人广场（联盟后台）拉资料：粉丝、GMV、等级、平均播放等，一起带进名单审核；7 天内拉过的不重拉
+    const en = await enrichMany(c.env, shopId, creatorIds, c.executionCtx);
     const n = ids.length ? await submitList(c.env, u, ids) : 0;
-    return back(c, '/kol', `已提报 ${n} 个，等主管审核${skipped.length ? `；跳过 ${skipped.length} 个：${skipped.slice(0, 5).join('；')}` : ''}`, !n);
+    const parts = [`已提报 ${n} 个，等主管审核`];
+    if (en.done) parts.push(`已带上联盟后台资料 ${en.done} 个`);
+    if (en.notFound.length) parts.push(`达人广场搜不到 ${en.notFound.length} 个（${en.notFound.slice(0, 5).join('、')}），审核时请人工看主页`);
+    if (en.later) parts.push(`还有 ${en.later} 个资料在后台补全，稍后刷新`);
+    if (skipped.length) parts.push(`跳过 ${skipped.length} 个：${skipped.slice(0, 5).join('；')}`);
+    return back(c, '/kol', parts.join('；'), !n);
   } catch (e) {
     return back(c, '/kol', (e as Error).message, true);
   }
@@ -424,7 +462,8 @@ kol.get('/approvals', async (c) => {
   const roles = u.role === 'admin' ? ['supervisor', 'brand_manager'] : [u.role];
   const rows = (
     await c.env.DB.prepare(
-      `SELECT a.*, k.shop_id, k.quote_minor, k.currency, k.kind, k.bd_user_id, cr.handle, cr.follower_count, cr.gmv_minor, cr.gmv_currency, s.name AS shop_name,
+      `SELECT a.*, k.shop_id, k.quote_minor, k.currency, k.kind, k.bd_user_id, cr.handle, cr.nickname, cr.follower_count, cr.gmv_minor, cr.gmv_currency,
+              cr.video_gmv_minor, cr.live_gmv_minor, cr.avg_video_views, cr.units_sold_range, cr.creator_level, cr.has_collaborated, cr.mcn_name, cr.profile_synced_at, cr.notes AS cr_notes, s.name AS shop_name,
               p.label AS pay_label, p.amount_minor AS pay_amount
          FROM kol_approvals a JOIN kol_collabs k ON k.id = a.collab_id JOIN creators cr ON cr.id = k.creator_id JOIN shops s ON s.id = k.shop_id
          LEFT JOIN kol_payments p ON a.step = 'payment' AND p.id = a.ref_id
@@ -441,11 +480,17 @@ kol.get('/approvals', async (c) => {
   const otherRows = rows.filter((r) => r.step !== 'list');
   const listTable = listRows.length
     ? `<div class="card"><h2>${stepLabel(L, 'list')}（${listRows.length}）</h2><form method="post" action="/kol/approvals/batch"><table>
-<tr><th><input type="checkbox" onclick="document.querySelectorAll('.lb').forEach(x=>x.checked=this.checked)"></th><th>${k(L, 'handle')}</th><th>${k(L, 'shop')}</th><th>${k(L, 'kind')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'ai_score')}</th><th>${k(L, 'owner')}</th><th></th></tr>
+<tr><th><input type="checkbox" onclick="document.querySelectorAll('.lb').forEach(x=>x.checked=this.checked)"></th><th>${k(L, 'handle')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'avg_views')}</th><th>${k(L, 'units_sold')}</th><th>${k(L, 'level')}</th><th>${k(L, 'ai_score')}</th><th>${k(L, 'owner')}</th><th></th></tr>
 ${listRows
   .map(
-    (r) => `<tr><td><input class="lb" type="checkbox" name="ids" value="${r.id}"></td><td><a href="/kol/c/${r.collab_id}">@${esc(r.handle)}</a></td><td>${esc(r.shop_name)}</td>
-<td>${k(L, r.kind === 'live' ? 'kind_live' : 'kind_video')}</td><td>${r.follower_count?.toLocaleString('en-US') ?? '—'}</td><td>${money(r.gmv_minor, r.gmv_currency)}</td><td>${scorePill(L, lscores.get(crOf.get(r.collab_id) ?? 0))}</td><td>${esc(names.get(r.bd_user_id) ?? '—')}</td>
+    (r) => `<tr><td><input class="lb" type="checkbox" name="ids" value="${r.id}"></td>
+<td><a href="/kol/c/${r.collab_id}">@${esc(r.handle)}</a> <a href="https://www.tiktok.com/@${encodeURIComponent(r.handle)}" target="_blank" rel="noopener">↗</a>${r.nickname ? ` <span class="muted">${esc(r.nickname)}</span>` : ''}
+<div class="muted" style="font-size:12px">${esc(r.shop_name)} · ${k(L, r.kind === 'live' ? 'kind_live' : 'kind_video')}${r.has_collaborated ? ` · ${k(L, 'collab_before')}` : ''}${r.mcn_name ? ` · MCN ${esc(r.mcn_name)}` : ''}</div>
+${r.profile_synced_at ? '' : `<div class="bad" style="font-size:12px">${k(L, 'no_market_data')}</div>`}${r.cr_notes ? `<div class="muted" style="font-size:12px">${esc(String(r.cr_notes).slice(0, 80))}</div>` : ''}</td>
+<td>${r.follower_count?.toLocaleString('en-US') ?? '—'}</td>
+<td>${money(r.gmv_minor, r.gmv_currency)}${r.video_gmv_minor != null ? `<div class="muted" style="font-size:12px">${k(L, 'kind_video')} ${money(r.video_gmv_minor, r.gmv_currency)}${r.live_gmv_minor ? ` · ${k(L, 'kind_live')} ${money(r.live_gmv_minor, r.gmv_currency)}` : ''}</div>` : ''}</td>
+<td>${r.avg_video_views?.toLocaleString('en-US') ?? '—'}</td><td>${esc(r.units_sold_range ?? '—')}</td><td>${r.creator_level ?? '—'}</td>
+<td>${scorePill(L, lscores.get(crOf.get(r.collab_id) ?? 0))}</td><td>${esc(names.get(r.bd_user_id) ?? '—')}</td>
 <td><a href="/kol/c/${r.collab_id}#approve">${k(L, 'reject')}…</a></td></tr>`,
   )
   .join('')}</table><p><button>${k(L, 'approve_selected')}</button></p></form></div>`

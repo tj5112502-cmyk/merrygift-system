@@ -10,11 +10,12 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 首页「今日」、订单、系统设置、店铺管理 | src/app/web.ts |
 | 履约看板（拒收口径、SKU/省份解析） | src/app/fulfillment.ts |
 | 商品管理（只读列表）、改价/改库存/上下架（发起 → 发起人确认 → TikTok） | src/app/products.ts、product_changes.ts；同步 hub/products.ts |
+| 自营：短视频表现榜、直播场次、视频认领/组员产出、直播排班 | src/app/own.ts；同步 hub/own.ts（官方号 + 营销号，按天） |
 | 达人联盟所有页面和路由 | src/app/kol.ts（大文件，用 grep 定位 `kol.get('/xxx'`） |
 | 三语文案 | src/app/i18n.ts（通用）、kol_i18n.ts（达人）、msg_i18n.ts（提示语翻译） |
 | 达人业务规则（审批层级、权限） | src/kol/rules.ts、service.ts |
 | 达人 TikTok 接口 / 寄样 / 私信 / 合同审核 / 打分 / 每日提醒 | src/kol/tiktok.ts、samples.ts、messages.ts、review.ts、scoring.ts、reminders.ts |
-| TikTok 签名调用、令牌 | src/lib/tts.ts |
+| TikTok 签名调用、令牌；管理员只读探查 `/admin/probe?shop=&path=/analytics/...` | src/lib/tts.ts |
 | 设置读写（加密）、审计 | src/lib/db.ts、crypto.ts |
 | 订单 / 物流同步 | src/hub/sync.ts；Webhook：hub/webhooks.ts |
 | AI 调用与路由 | src/brain/brain.ts（表 ai_routes） |

@@ -13,6 +13,8 @@ import { syncAffiliateOrders, syncOrders, syncTracking } from '../hub/sync';
 import { syncFinance } from '../hub/finance';
 import { syncAfterSales } from '../hub/aftersales';
 import { syncProducts } from '../hub/products';
+import { jakDay, syncOwn } from '../hub/own';
+import { addSlot, claimVideo, deleteSlot, livesPage, ownSubnav, schedulePage, teamPage, videosPage } from './own';
 import { loadShopCtx, stripBuyerPii, ttsCall } from '../lib/tts';
 import { lowStock, productsPage, pt } from './products';
 import { cancelChange, changePage, changesPage, confirmChange, createChange, editPage, pc } from './product_changes';
@@ -187,7 +189,6 @@ ${await homeDigest(c.env, u, L, shops)}${await (async () => {
 web.route('/kol', kol);
 
 for (const [path, key] of [
-  ['/own', 'own'],
   ['/ads', 'ads'],
 ] as const) {
   web.get(path, requireUser, (c) => {
@@ -219,6 +220,34 @@ web.get('/products', requireUser, async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
   return c.html(page(u, L, '/products', t(L, 'products'), `<h1>${t(L, 'products')}</h1>${await productsPage(c.env, u, L, c.req.query())}`, flashQ(c)));
+});
+// 自营：短视频、直播场次、组员产出、直播排班
+web.get('/own', requireUser, (c) => c.redirect('/own/videos'));
+for (const [k, f] of [['videos', videosPage], ['lives', livesPage], ['team', teamPage], ['schedule', schedulePage]] as const) {
+  web.get(`/own/${k}`, requireUser, async (c) => {
+    const u = c.get('user')!;
+    const L = c.get('lang');
+    const q = c.req.query();
+    const qs = k === 'schedule' ? '' : `?shop=${encodeURIComponent(q.shop ?? '')}&range=${encodeURIComponent(q.range ?? '')}`;
+    return c.html(page(u, L, '/own', t(L, 'own'), `<h1>${t(L, 'own')}</h1>${ownSubnav(L, k, qs)}${await f(c.env, u, L, q)}`, flashQ(c)));
+  });
+}
+const safeBack = (v: unknown, dflt: string) => (typeof v === 'string' && v.startsWith('/own/') ? v : dflt);
+for (const un of [false, true])
+  web.post(`/own/videos/:shop/:vid/${un ? 'unclaim' : 'claim'}`, requireUser, async (c) => {
+    const f = await c.req.parseBody();
+    const r = await claimVideo(c.env, c.get('user')!, c.get('lang'), Number(c.req.param('shop')), c.req.param('vid'), f, un);
+    const b = safeBack(f.back, '/own/videos');
+    return c.redirect(`${b}${b.includes('?') ? '&' : '?'}m=${encodeURIComponent(r.msg)}${r.err ? '&err=1' : ''}`);
+  });
+web.post('/own/schedule', requireUser, async (c) => {
+  const r = await addSlot(c.env, c.get('user')!, c.get('lang'), await c.req.parseBody());
+  return c.redirect(`/own/schedule?week=${r.week}&m=${encodeURIComponent(r.msg)}${r.err ? '&err=1' : ''}`);
+});
+web.post('/own/schedule/:id/delete', requireUser, async (c) => {
+  const f = await c.req.parseBody();
+  const r = await deleteSlot(c.env, c.get('user')!, c.get('lang'), Number(c.req.param('id')));
+  return c.redirect(`/own/schedule?week=${encodeURIComponent(String(f.week ?? ''))}&m=${encodeURIComponent(r.msg)}${r.err ? '&err=1' : ''}`);
 });
 // 商品修改：发起 → 发起人核对确认 → 调 TikTok（规则见 product_changes.ts）
 web.get('/products/changes', requireUser, async (c) => {
@@ -425,7 +454,7 @@ web.get('/admin/shops', requireAdmin, async (c) => {
 <td>${r.shop_id ? `#${r.shop_id} ${esc(r.shop_name)} <span class="pill">${esc(r.status)}</span><div class="muted">${esc(r.region)} · token 到期 ${ts(r.access_expires_at)} · 授权到期 ${ts(r.refresh_expires_at)}</div>` : `<span class="muted">未授权</span>`}</td>
 <td>${scopes.length ? `<details><summary>${scopes.length} 项</summary><div class="muted">${scopes.map(esc).join('<br>')}</div></details>` : '—'}</td>
 <td><form method="post" action="/admin/shops/${r.app_id}/authorize"><button>${t(L, 'authorize')}</button></form>
-${r.shop_id && r.status === 'active' ? `<form method="post" action="/admin/shops/${r.shop_id}/sync" style="margin-top:6px"><button class="ghost">${t(L, 'sync_now')}</button></form><form method="post" action="/admin/shops/${r.shop_id}/track" style="margin-top:6px"><button class="ghost">查物流轨迹</button></form><form method="post" action="/admin/shops/${r.shop_id}/finance" style="margin-top:6px"><button class="ghost">同步结算</button></form><form method="post" action="/admin/shops/${r.shop_id}/aftersales" style="margin-top:6px"><button class="ghost">同步售后</button></form><form method="post" action="/admin/shops/${r.shop_id}/products" style="margin-top:6px"><button class="ghost">同步商品</button></form>` : ''}</td></tr>`;
+${r.shop_id && r.status === 'active' ? `<form method="post" action="/admin/shops/${r.shop_id}/sync" style="margin-top:6px"><button class="ghost">${t(L, 'sync_now')}</button></form><form method="post" action="/admin/shops/${r.shop_id}/track" style="margin-top:6px"><button class="ghost">查物流轨迹</button></form><form method="post" action="/admin/shops/${r.shop_id}/finance" style="margin-top:6px"><button class="ghost">同步结算</button></form><form method="post" action="/admin/shops/${r.shop_id}/aftersales" style="margin-top:6px"><button class="ghost">同步售后</button></form><form method="post" action="/admin/shops/${r.shop_id}/products" style="margin-top:6px"><button class="ghost">同步商品</button></form><form method="post" action="/admin/shops/${r.shop_id}/own" style="margin-top:6px"><button class="ghost">同步自营</button></form>` : ''}</td></tr>`;
     })
     .join('');
   return c.html(
@@ -493,6 +522,12 @@ web.post('/admin/shops/:shopId/products', requireAdmin, async (c) => {
   return c.redirect('/admin/shops?m=' + encodeURIComponent('已开始同步商品，稍后到「商品管理」查看'));
 });
 
+web.post('/admin/shops/:shopId/own', requireAdmin, async (c) => {
+  const shopId = Number(c.req.param('shopId'));
+  c.executionCtx.waitUntil(syncOwn(c.env, shopId, Array.from({ length: 30 }, (_, i) => jakDay(-(i + 1))), 25_000));
+  await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'sync.manual.own', shop_id: shopId, ip: ip(c) });
+  return c.redirect('/admin/shops?m=' + encodeURIComponent('已开始同步自营短视频和直播（从昨天往前补，最多 30 天，本次 25 秒），没补完的再点一次'));
+});
 web.post('/admin/shops/:shopId/sync', requireAdmin, async (c) => {
   const shopId = Number(c.req.param('shopId'));
   // 网页请求的后台任务约 30 秒会被平台终止，所以手动同步只跑 20 秒，剩下的交给定时任务

@@ -28,7 +28,7 @@ form.inline{display:flex;gap:8px;flex-wrap:wrap;align-items:end}form.inline labe
 const menu: Array<{ href: string; key: Parameters<typeof t>[1]; soon?: boolean; adminOnly?: boolean }> = [
   { href: '/', key: 'today' },
   { href: '/kol', key: 'kol' },
-  { href: '/own', key: 'own', soon: true },
+  { href: '/own', key: 'own' },
   { href: '/products', key: 'products' },
   { href: '/orders', key: 'orders' },
   { href: '/ads', key: 'ads', soon: true },

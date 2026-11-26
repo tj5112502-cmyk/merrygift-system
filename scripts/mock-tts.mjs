@@ -130,6 +130,22 @@ http
           create_time: now() - 86400, update_time: now() - 86000, refund_amount: { currency: 'IDR', refund_total: '150000' }, cancel_line_items: [{ order_line_item_id: 'O6-1', sku_id: 'sku1' }] },
       ] } });
     // 商品：一个商品两个 SKU（sku1 有销量，sku2 库存少）；改价 / 改库存 / 上下架会改这里的状态
+    // 数据分析：自营视频（官方号 1 条、营销号 2 条，播放随日期变化）、直播 1 场（开播在该日 19:05 WIB）
+    if (url.pathname === '/analytics/202509/shop_videos/performance') {
+      const d = Number(q.start_date_ge.slice(8, 10));
+      const mk = (id, u, views, gmv, orders) => ({ id, username: u, title: `video ${id} #merrygift`, video_post_time: '2026-11-10 12:00:00', duration: 20, views, gmv: { amount: String(gmv), currency: 'IDR' }, sku_orders: orders, items_sold: orders, avg_customers: orders, click_through_rate: '0.0500', products: [{ id: 'p1', name: 'Gift Box Parfum' }] });
+      const list = q.account_type === 'OFFICIAL_ACCOUNTS' ? [mk('V1', 'merrygift_id', 100 + d, 140000, 1)]
+        : q.account_type === 'MARKETING_ACCOUNTS' ? [mk('V2', 'layerfusiondaily', d > 20 ? 5 : 400, 0, 0), mk('V3', 'layerfusionstudio', 0, 0, 0)] : [];
+      return send({ code: 0, message: 'success', data: { latest_available_date: q.start_date_ge, next_page_token: '', total_count: list.length, videos: list } });
+    }
+    if (url.pathname === '/analytics/202509/shop_lives/performance') {
+      const st = Math.floor(Date.parse(`${q.start_date_ge}T19:05:00+07:00`) / 1000);
+      return send({ code: 0, message: 'success', data: { next_page_token: '', total_count: 1, live_stream_sessions: [
+        { id: 'L' + q.start_date_ge, username: 'merrygift_id', title: 'Unbox A merry Day', start_time: String(st), end_time: String(st + 7200),
+          interaction_performance: { viewers: 300, views: 400, product_impressions: 1500, product_clicks: 90, click_through_rate: '6.00%', avg_viewing_duration: '40', comments: 20, likes: 900, new_followers: 4 },
+          sales_performance: { gmv: { amount: '280000', currency: 'IDR' }, sku_orders: 2, items_sold: 2, customers: 2, click_to_order_rate: '2.22%' } },
+      ] } });
+    }
     if (url.pathname === '/product/202502/products/search')
       return send({ code: 0, message: 'success', data: { next_page_token: '', total_count: 1, products: [
         { id: 'p1', title: 'Gift Box Parfum', status: prod.status, create_time: now() - 90 * 86400, update_time: prod.updated, audit: { status: prod.status === 'PENDING' ? 'AUDITING' : 'APPROVED' },

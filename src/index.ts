@@ -12,6 +12,7 @@ import { receiveWebhook, retryPendingEvents } from './hub/webhooks';
 import { syncAllFinance } from './hub/finance';
 import { syncAllAfterSales } from './hub/aftersales';
 import { syncAllProducts } from './hub/products';
+import { syncAllOwn } from './hub/own';
 import { kolDailyReminders } from './kol/reminders';
 import { syncAllSamples } from './kol/samples';
 import { refreshUnread } from './kol/messages';
@@ -77,6 +78,7 @@ export default {
             await syncAllFinance(env, 7); // 结算单（印尼按天出）
             await syncAllAfterSales(env); // 退货退款、取消申请（增量）
             await syncAllProducts(env); // 商品和 SKU（价格、库存、状态）
+            await syncAllOwn(env, 2); // 自营短视频、直播（昨天、前天）
           })(),
         );
         break;
@@ -86,6 +88,7 @@ export default {
             await syncAllAffiliate(env, 45);
             await syncAllSamples(env, true);
             await syncAllFinance(env, 45); // 结算单到账状态可能晚几天才变
+            await syncAllOwn(env, 7); // 自营数据偶尔晚几天补
             await dailyBackup(env);
             await retention(env);
           })(),

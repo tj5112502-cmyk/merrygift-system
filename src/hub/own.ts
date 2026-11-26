@@ -118,8 +118,12 @@ export async function syncOwn(env: Env, shopId: number, days: string[], budgetMs
           rows++;
         }
       }
-      const lives = (await pages(env, ctx, LIVES, { ...base, page_size: 50, sort_field: 'gmv', sort_order: 'DESC', account_type: 'ALL' }, 'live_stream_sessions', deadline)).map(parseLive);
-      calls++;
+      // 直播也只要官方号 + 营销号（ALL 会带上达人自己的直播）
+      const lives: ReturnType<typeof parseLive>[] = [];
+      for (const at of OWN_ACCOUNTS) {
+        lives.push(...(await pages(env, ctx, LIVES, { ...base, page_size: 50, sort_field: 'gmv', sort_order: 'DESC', account_type: at }, 'live_stream_sessions', deadline)).map(parseLive));
+        calls++;
+      }
       for (const l of lives) {
         if (!l.start) continue;
         stmts.push(

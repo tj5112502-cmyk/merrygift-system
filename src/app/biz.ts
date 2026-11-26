@@ -36,6 +36,8 @@ const T = {
   src_VIDEO: ['达人短视频', 'Creator video', 'Video kreator'],
   src_LIVE: ['达人直播', 'Creator live', 'Live kreator'],
   src_SHOWCASE: ['达人橱窗', 'Creator showcase', 'Etalase kreator'],
+  src_LINKSHARE: ['达人分享链接', 'Creator shared link', 'Tautan bagikan kreator'],
+  src_SHOP: ['达人带货（店铺页）', 'Creator (shop page)', 'Kreator (halaman toko)'],
   src_creator: ['达人（其他）', 'Creator (other)', 'Kreator (lainnya)'],
   src_own: ['自营（非联盟）', 'Own (non-affiliate)', 'Sendiri (non-afiliasi)'],
   products: ['商品排行（前 30）', 'Top products (30)', 'Produk teratas (30)'],
@@ -470,7 +472,7 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
 <details><summary class="muted">${esc(bt(L, 'day'))}</summary>${sortTable([bt(L, 'day'), bt(L, 'orders'), bt(L, 'gmv'), bt(L, 'cancel_rate'), bt(L, 'reject_rate')], dayRows, '—')}</details></div>`;
 
   // 来源
-  const srcLabel = (s: string) => (['VIDEO', 'LIVE', 'SHOWCASE'].includes(s) ? bt(L, `src_${s}` as K) : s === 'creator' ? bt(L, 'src_creator') : s === 'own' ? bt(L, 'src_own') : s);
+  const srcLabel = (s: string) => (['VIDEO', 'LIVE', 'SHOWCASE', 'LINKSHARE', 'SHOP'].includes(s) ? bt(L, `src_${s}` as K) : s === 'creator' ? bt(L, 'src_creator') : s === 'own' ? bt(L, 'src_own') : s);
   const prevSrc = new Map(srcPrev.map((r) => [r.src, r]));
   const srcRows = [...srcCur].sort((x, y) => y.gmv - x.gmv).map((r) => {
     const p = prevSrc.get(r.src);

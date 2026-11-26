@@ -59,12 +59,21 @@ function reorderDump(src, dst, order) {
   return tabs;
 }
 
+// 读外键关系：远程 D1 不允许 sqlite_master JOIN pragma_foreign_key_list(m.name)（SQLITE_AUTH），
+// 也不允许太长的 UNION，所以每张表一条语句、用分号拼成一次调用，返回多个结果集
+function fkEdges(db, names) {
+  const sql = names.map((t) => `SELECT '${t}' AS child, "table" AS parent FROM pragma_foreign_key_list('${t}')`).join('; ') + ';';
+  const out = sh(`npx wrangler d1 execute ${db} --remote --json --command ${JSON.stringify(sql)}`);
+  return JSON.parse(out.slice(out.search(/^\[/m))).flatMap((r) => r.results ?? []).filter((e) => e.child !== e.parent);
+}
+
 const stage = process.argv[2];
 
 if (stage === 'check') {
   console.log(sh(`npx wrangler d1 info ${OLD}`));
   const names = tables(OLD);
   console.log('\n表和行数：', counts(OLD, names));
+  console.log(`\n外键关系 ${fkEdges(OLD, names).length} 条`);
   console.log('\n看上面的区域（region / location）。如果已经是 APAC 就不用迁；否则跑 migrate。');
   process.exit(0);
 }
@@ -84,6 +93,23 @@ const leaveMaintenance = () => {
 };
 
 // 1. 维护模式：只读，写操作和推送返回 503（TikTok 会重发推送），定时任务暂停
+// 0. 预检（不进维护模式）：所有只读的远程查询先跑一遍，远程 D1 和本地行为不同的问题在这里暴露，不占维护时间
+const preNames = tables(OLD);
+counts(OLD, preNames);
+const edges = fkEdges(OLD, preNames); // 新库用同一套迁移文件建结构，外键关系和旧库一样
+if (!edges.length) {
+  console.error('❌ 没读到外键关系，无法排序，未进入维护模式，什么都没改');
+  process.exit(1);
+}
+if (!R) {
+  const list = sh('npx wrangler d1 list --json');
+  if (JSON.parse(list.slice(list.search(/^\[/m))).some((d) => d.name === NEW)) {
+    console.error(`❌ 新库 ${NEW} 已经存在（上次留下的），先删掉再跑：npx wrangler d1 delete ${NEW}。未进入维护模式，什么都没改`);
+    process.exit(1);
+  }
+}
+console.log(`预检通过：${preNames.length} 张表，外键关系 ${edges.length} 条`);
+
 sh('npx wrangler deploy --var MAINTENANCE:1');
 console.log('已进入维护模式，等 20 秒让进行中的请求跑完…');
 execSync(R ? 'true' : 'sleep 20');
@@ -114,10 +140,6 @@ try {
   if (missing.length) throw new Error(`新库缺表：${missing.join('、')}`);
   // 按外键依赖排表：父表在前、子表在后。D1 远程导入大文件时分批写入，PRAGMA defer_foreign_keys 跨不了批次，
   // 所以不能靠延迟检查，必须让父表数据先进去（上次迁移就是 video_tracks 排在 kol_deliverables 前面失败的）
-  const edges = q(NEW, `SELECT m.name AS child, p."table" AS parent FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) p WHERE m.type = 'table'`)
-    .filter((e) => e.child !== e.parent);
-  if (!edges.length) throw new Error('没读到外键关系，无法排序（不导入，免得重蹈上次的失败）');
-  console.log(`外键关系 ${edges.length} 条，按依赖排序后导入`);
   const order = topoOrder(newNames, edges);
 
   // 清掉迁移带的初始数据：子表先删

@@ -457,6 +457,9 @@ export async function publish(env: Env, user: SessionUser, c: Collab, f: { deliv
     if ((ok?.n ?? 0) < used + 1) throw new KolError(used ? `第 ${d.seq} 条视频还没有审过的初稿` : '初稿审批通过后才能发布');
   }
   if (!f.matches_draft || !f.product_ok) throw new KolError('请确认：按审过的初稿发布、挂车商品正确');
+  // 同一条链接不能登记两次（同一个合作的另一条交付，或别的合作）
+  const dup = await env.DB.prepare('SELECT collab_id FROM kol_deliverables WHERE publish_url = ? UNION SELECT collab_id FROM video_tracks WHERE url = ? LIMIT 1').bind(url, url).first<{ collab_id: number }>();
+  if (dup) throw new KolError(dup.collab_id === c.id ? '这个链接已经登记过了，每条交付要贴不同的视频' : `这个链接已经登记在合作 #${dup.collab_id}`);
   const code = (f.ad_code ?? '').trim() || null;
   const t = now();
   await env.DB.prepare(`UPDATE kol_deliverables SET status = 'published', publish_url = ?, published_at = ?, ad_code = COALESCE(?, ad_code), updated_at = ? WHERE id = ?`).bind(url, t, code, t, d.id).run();

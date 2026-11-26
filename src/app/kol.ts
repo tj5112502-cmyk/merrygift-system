@@ -52,7 +52,11 @@ kol.use('*', async (c, next) => {
   await next();
 });
 
-const back = (c: any, path: string, msg: string, err = false) => c.redirect(`${path}${path.includes('?') ? '&' : '?'}m=${encodeURIComponent(msg)}${err ? '&err=1' : ''}`);
+// 跳回页面并带提示；路径里的 #锚点 放到最后，否则提示参数会被当成锚点的一部分
+const back = (c: any, path: string, msg: string, err = false) => {
+  const [p, hash] = path.split('#');
+  return c.redirect(`${p}${p.includes('?') ? '&' : '?'}m=${encodeURIComponent(msg)}${err ? '&err=1' : ''}${hash ? `#${hash}` : ''}`);
+};
 const flashOf = (c: any) => (c.req.query('m') ? { msg: c.req.query('m') as string, err: c.req.query('err') === '1' } : undefined);
 
 async function visibleShops(env: Env, u: SessionUser) {

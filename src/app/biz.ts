@@ -68,9 +68,9 @@ const T = {
   p_no_fin: ['还没有结算数据', 'No settlement data yet', 'Belum ada data penyelesaian'],
   p_fin_err: ['结算同步失败（多半是应用没开通 Finance 权限，需要在 Partner Center 开通后重新授权店铺）：', 'Settlement sync failed (likely the app lacks Finance scope — enable it in Partner Center and re-authorize):', 'Sinkronisasi gagal (kemungkinan aplikasi belum punya izin Finance):'],
   p_note: [
-    '到账已扣除平台佣金、交易费、联盟佣金、运费。未结算订单按预估比例估算；拒收和发货前取消的订单不计到账、不计商品成本。广告费暂未计入。',
-    'Payout is net of platform commission, transaction fees, affiliate commission and shipping. Unsettled orders use the estimate ratio; rejected and pre-ship cancelled orders count no payout and no COGS. Ad spend not included yet.',
-    'Pembayaran sudah dipotong komisi platform, biaya transaksi, komisi afiliasi, dan ongkir. Pesanan belum diselesaikan memakai rasio estimasi; pesanan ditolak dan batal sebelum kirim tidak dihitung. Biaya iklan belum termasuk.',
+    '到账已扣除平台佣金、交易费、联盟佣金、运费和退款。未结算订单先扣掉已完成的退款，再按预估比例估算；拒收和发货前取消的订单不计到账、不计商品成本。广告费暂未计入。',
+    'Payout is net of platform commission, transaction fees, affiliate commission, shipping and refunds. Unsettled orders: completed refunds are deducted, then the estimate ratio applies; rejected and pre-ship cancelled orders count no payout and no COGS. Ad spend not included yet.',
+    'Pembayaran sudah dipotong komisi platform, biaya transaksi, komisi afiliasi, ongkir, dan refund. Pesanan belum diselesaikan dikurangi refund selesai lalu memakai rasio estimasi; pesanan ditolak dan batal sebelum kirim tidak dihitung. Biaya iklan belum termasuk.',
   ],
   no_access: ['经营数据只有管理员、电商主管、品牌经理能看', 'Business data is visible to admin, supervisor and brand manager only', 'Data bisnis hanya untuk admin, supervisor, dan brand manager'],
   costs_note: [
@@ -88,6 +88,28 @@ const T = {
   readonly: ['只有管理员和电商主管能改成本', 'Only admin and supervisor can edit costs', 'Hanya admin dan supervisor yang bisa mengubah biaya'],
   none: ['—', '—', '—'],
   digest: ['昨日小结', 'Yesterday', 'Kemarin'],
+  refunds: ['退款额（已完成）', 'Refunded (completed)', 'Refund (selesai)'],
+  refund_rate: ['退款率', 'Refund rate', 'Tingkat refund'],
+  aftersales: ['退货退款', 'Returns & refunds', 'Retur & refund'],
+  as_note: [
+    '按下单日期统计本期订单的售后申请。取消申请的订单已计入取消率；退款率 = 已完成退款额 / GMV。',
+    'After-sales requests for orders placed in this period. Cancelled orders are already in the cancel rate; refund rate = completed refunds / GMV.',
+    'Permintaan purnajual untuk pesanan periode ini. Pesanan batal sudah masuk tingkat batal; tingkat refund = refund selesai / GMV.',
+  ],
+  as_requests: ['申请', 'Requests', 'Permintaan'],
+  as_done: ['已完成', 'Completed', 'Selesai'],
+  as_pending: ['处理中', 'Pending', 'Diproses'],
+  as_closed: ['拒绝或撤销', 'Rejected / withdrawn', 'Ditolak / dibatalkan'],
+  as_by_reason: ['按原因', 'By reason', 'Per alasan'],
+  as_latest: ['最近 20 条', 'Latest 20', '20 terbaru'],
+  reason: ['原因', 'Reason', 'Alasan'],
+  kind: ['类型', 'Type', 'Jenis'],
+  k_return: ['退货退款', 'Return / refund', 'Retur / refund'],
+  k_cancel: ['取消申请', 'Cancellation', 'Pembatalan'],
+  status_col: ['状态', 'Status', 'Status'],
+  refund_amt: ['退款', 'Refund', 'Refund'],
+  returned_units: ['退货件数', 'Returned units', 'Unit retur'],
+  order_id: ['订单号', 'Order ID', 'ID pesanan'],
   avg7: ['前 7 天日均', '7-day daily avg', 'Rata-rata 7 hari'],
   all_ok: ['没有异常', 'No anomalies', 'Tidak ada anomali'],
   a_gmv: ['GMV 比前 7 天日均低', 'GMV below 7-day average by', 'GMV di bawah rata-rata 7 hari sebesar'],
@@ -169,6 +191,39 @@ function trendSvg(cur: number[], prev: number[], labels: string[]) {
 
 // ---------- 取数 ----------
 const SALE = `o.order_type = 'sale'`;
+// 售后状态归类（TikTok 状态名形如 RETURN_OR_REFUND_REQUEST_COMPLETE / CANCELLATION_REQUEST_CANCEL）
+const AS_BUCKET = `CASE WHEN a.status LIKE '%COMPLETE%' OR a.status LIKE '%SUCCESS%' THEN 'done'
+  WHEN a.status LIKE '%REJECT%' OR a.status LIKE '%REQUEST_CANCEL' OR a.status LIKE '%CLOSE%' OR a.status LIKE '%CANCELLED' THEN 'closed' ELSE 'pending' END`;
+const REFUND_DONE = `(a.kind = 'return' AND (a.status LIKE '%COMPLETE%' OR a.status LIKE '%SUCCESS%'))`;
+
+async function refundTotal(env: Env, shopIds: number[], from: string, to: string) {
+  const ph = shopIds.map(() => '?').join(',');
+  const r = await env.DB.prepare(
+    `SELECT IFNULL(SUM(a.refund_minor), 0) AS refunded, COUNT(DISTINCT a.order_id) AS orders FROM after_sales a JOIN orders o ON o.shop_id = a.shop_id AND o.order_id = a.order_id
+      WHERE o.shop_id IN (${ph}) AND ${SALE} AND o.day BETWEEN ? AND ? AND ${REFUND_DONE}`,
+  )
+    .bind(...shopIds, from, to)
+    .first<{ refunded: number; orders: number }>();
+  return { refunded: Number(r?.refunded ?? 0), orders: Number(r?.orders ?? 0) };
+}
+
+async function afterSalesAgg(env: Env, shopIds: number[], from: string, to: string) {
+  const ph = shopIds.map(() => '?').join(',');
+  const base = `FROM after_sales a JOIN orders o ON o.shop_id = a.shop_id AND o.order_id = a.order_id WHERE o.shop_id IN (${ph}) AND ${SALE} AND o.day BETWEEN ? AND ?`;
+  const [buckets, reasons, latest] = await env.DB.batch([
+    env.DB.prepare(`SELECT ${AS_BUCKET} AS b, COUNT(*) AS n FROM after_sales a JOIN orders o ON o.shop_id = a.shop_id AND o.order_id = a.order_id
+      WHERE o.shop_id IN (${ph}) AND ${SALE} AND o.day BETWEEN ? AND ? GROUP BY b`).bind(...shopIds, from, to),
+    env.DB.prepare(`SELECT a.kind, IFNULL(a.reason, '—') AS reason, COUNT(*) AS n, SUM(CASE WHEN ${REFUND_DONE} THEN IFNULL(a.refund_minor, 0) ELSE 0 END) AS refunded
+      ${base} GROUP BY a.kind, IFNULL(a.reason, '—') ORDER BY n DESC LIMIT 30`).bind(...shopIds, from, to),
+    env.DB.prepare(`SELECT a.shop_id, a.kind, a.order_id, a.type, a.status, a.reason, a.refund_minor, a.currency, a.create_time, ${AS_BUCKET} AS b
+      ${base} ORDER BY a.create_time DESC LIMIT 20`).bind(...shopIds, from, to),
+  ]);
+  return {
+    buckets: Object.fromEntries((buckets.results as any[]).map((r) => [r.b, Number(r.n)])) as Record<string, number>,
+    reasons: reasons.results as Array<{ kind: string; reason: string; n: number; refunded: number }>,
+    latest: latest.results as any[],
+  };
+}
 
 async function dailyAgg(env: Env, shopIds: number[], from: string, to: string) {
   const ph = shopIds.map(() => '?').join(',');
@@ -221,12 +276,13 @@ async function skuAgg(env: Env, shopIds: number[], from: string, to: string) {
       `SELECT i.shop_id, i.sku_id, MAX(IFNULL(i.sku_name, i.product_name)) AS name, MAX(i.product_name) AS product, MAX(i.seller_sku) AS seller_sku,
               COUNT(*) AS units, SUM(IFNULL(i.sale_price_minor, 0)) AS sales, MAX(i.currency) AS cur,
               SUM(${FATE_SQL.preCancel}) AS cancel, SUM(${FATE_SQL.rejected}) AS rejected,
-              (SELECT cost_minor FROM sku_costs c WHERE c.shop_id = i.shop_id AND c.sku_id = i.sku_id) AS cost
+              (SELECT cost_minor FROM sku_costs c WHERE c.shop_id = i.shop_id AND c.sku_id = i.sku_id) AS cost,
+              SUM(EXISTS (SELECT 1 FROM after_sale_items x WHERE x.shop_id = i.shop_id AND x.kind = 'return' AND x.line_id = i.line_id)) AS returned
          FROM order_items i JOIN orders o ON o.shop_id = i.shop_id AND o.order_id = i.order_id
         WHERE o.shop_id IN (${ph}) AND ${SALE} AND o.day BETWEEN ? AND ? GROUP BY i.shop_id, i.sku_id`,
     )
       .bind(...shopIds, from, to)
-      .all<{ shop_id: number; sku_id: string; name: string; product: string; seller_sku: string | null; units: number; sales: number; cur: string | null; cancel: number; rejected: number; cost: number | null }>()
+      .all<{ shop_id: number; sku_id: string; name: string; product: string; seller_sku: string | null; units: number; sales: number; cur: string | null; cancel: number; rejected: number; cost: number | null; returned: number }>()
   ).results;
 }
 
@@ -295,11 +351,12 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
     DB.prepare(
       `WITH po AS (SELECT o.order_id, IFNULL(o.total_minor, 0) AS gmv, o.currency, ${FATE_SQL.preCancel} AS pre, ${FATE_SQL.rejected} AS rej
                      FROM orders o WHERE o.shop_id = ?1 AND ${SALE} AND o.day BETWEEN ?2 AND ?3),
-            st AS (SELECT t.order_id, SUM(t.settlement_minor) AS s FROM fin_transactions t JOIN po ON po.order_id = t.order_id WHERE t.shop_id = ?1 GROUP BY t.order_id)
+            st AS (SELECT t.order_id, SUM(t.settlement_minor) AS s FROM fin_transactions t JOIN po ON po.order_id = t.order_id WHERE t.shop_id = ?1 GROUP BY t.order_id),
+            rf AS (SELECT a.order_id, SUM(IFNULL(a.refund_minor, 0)) AS r FROM after_sales a JOIN po ON po.order_id = a.order_id WHERE a.shop_id = ?1 AND ${REFUND_DONE} GROUP BY a.order_id)
        SELECT COUNT(*) AS orders, SUM(po.gmv) AS gmv, MAX(po.currency) AS cur,
               COUNT(st.order_id) AS settled_n, IFNULL(SUM(st.s), 0) AS settled,
-              IFNULL(SUM(CASE WHEN st.order_id IS NULL AND po.pre = 0 AND po.rej = 0 THEN po.gmv END), 0) AS unsettled_gmv
-         FROM po LEFT JOIN st ON st.order_id = po.order_id`,
+              IFNULL(SUM(CASE WHEN st.order_id IS NULL AND po.pre = 0 AND po.rej = 0 THEN MAX(po.gmv - IFNULL(rf.r, 0), 0) END), 0) AS unsettled_gmv
+         FROM po LEFT JOIN st ON st.order_id = po.order_id LEFT JOIN rf ON rf.order_id = po.order_id`,
     ).bind(shopId, from, to),
     // 预估比例：近 60 天已签收且已结算订单的 到账 / GMV
     DB.prepare(
@@ -368,7 +425,7 @@ export async function bizPage(env: Env, u: SessionUser, L: Lang, q: Record<strin
 <span class="muted">${esc(bt(L, 'vs_prev'))}：${P.prevFrom} ~ ${P.prevTo}</span></form></div>`;
   if (!shopIds.length) return filter;
 
-  const [cur, prev, srcCur, srcPrev, skus, skusPrev, creators, regions] = await Promise.all([
+  const [cur, prev, srcCur, srcPrev, skus, skusPrev, creators, regions, rfCur, rfPrev, as] = await Promise.all([
     dailyAgg(env, shopIds, P.from, P.to),
     dailyAgg(env, shopIds, P.prevFrom, P.prevTo),
     sourceAgg(env, shopIds, P.from, P.to),
@@ -377,6 +434,9 @@ export async function bizPage(env: Env, u: SessionUser, L: Lang, q: Record<strin
     skuAgg(env, shopIds, P.prevFrom, P.prevTo),
     creatorAgg(env, shopIds, P.from, P.to),
     regionAgg(env, shopIds, P.from, P.to),
+    refundTotal(env, shopIds, P.from, P.to),
+    refundTotal(env, shopIds, P.prevFrom, P.prevTo),
+    afterSalesAgg(env, shopIds, P.from, P.to),
   ]);
   const a = sumDays(cur);
   const b = sumDays(prev);
@@ -391,6 +451,8 @@ ${kpi(bt(L, 'aov'), money(a.n ? Math.round(a.gmv / a.n) : 0, curCy), delta(a.n ?
 ${kpi(bt(L, 'cancel_rate'), pct(a.cancel, a.n), rateDelta(a.n ? a.cancel / a.n : 0, b.n ? b.cancel / b.n : 0))}
 ${kpi(bt(L, 'reject_rate'), pct(a.rejected, a.n), rateDelta(a.n ? a.rejected / a.n : 0, b.n ? b.rejected / b.n : 0))}
 ${kpi(bt(L, 'creator_share'), pct(a.creator_gmv, a.gmv), rateDelta(a.gmv ? a.creator_gmv / a.gmv : 0, b.gmv ? b.creator_gmv / b.gmv : 0, false))}
+${kpi(bt(L, 'refunds'), money(rfCur.refunded, curCy), delta(rfCur.refunded, rfPrev.refunded))}
+${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.refunded / a.gmv : 0, b.gmv ? rfPrev.refunded / b.gmv : 0))}
 </div></div>`;
 
   // 走势：补齐没有订单的日子
@@ -421,10 +483,10 @@ ${kpi(bt(L, 'creator_share'), pct(a.creator_gmv, a.gmv), rateDelta(a.gmv ? a.cre
   const skuRows = [...skus].sort((x, y) => y.sales - x.sales).slice(0, 30).map((r) => {
     const pu = prevUnits.get(`${r.shop_id}|${r.sku_id}`) ?? 0;
     const name = `${esc(r.name ?? r.sku_id)}${r.seller_sku ? ` <span class="muted" style="font-size:12px">${esc(r.seller_sku)}</span>` : ''}${r.cost == null ? ` <span class="pill">${esc(bt(L, 'no_cost'))}</span>` : ''}`;
-    return `<tr>${td(name, r.name ?? '')}${td(String(r.units), r.units)}${td(money(r.sales, r.cur ?? curCy), r.sales)}${td(pct(r.cancel, r.units), r.units ? r.cancel / r.units : 0)}${td(pct(r.rejected, r.units), r.units ? r.rejected / r.units : 0)}${td(String(pu), pu)}${td(delta(r.units, pu), pu ? (r.units - pu) / pu : 0)}</tr>`;
+    return `<tr>${td(name, r.name ?? '')}${td(String(r.units), r.units)}${td(money(r.sales, r.cur ?? curCy), r.sales)}${td(pct(r.cancel, r.units), r.units ? r.cancel / r.units : 0)}${td(pct(r.rejected, r.units), r.units ? r.rejected / r.units : 0)}${td(r.returned ? `${r.returned}（${pct(r.returned, r.units)}）` : '0', r.returned)}${td(String(pu), pu)}${td(delta(r.units, pu), pu ? (r.units - pu) / pu : 0)}</tr>`;
   });
   const products = `<div class="card"><h2>${esc(bt(L, 'products'))}</h2>${sortTable(
-    [bt(L, 'sku'), bt(L, 'units'), bt(L, 'sales'), bt(L, 'cancel_rate'), bt(L, 'reject_rate'), bt(L, 'units_prev'), bt(L, 'change')],
+    [bt(L, 'sku'), bt(L, 'units'), bt(L, 'sales'), bt(L, 'cancel_rate'), bt(L, 'reject_rate'), bt(L, 'returned_units'), bt(L, 'units_prev'), bt(L, 'change')],
     skuRows,
     '—',
   )}</div>`;
@@ -452,6 +514,27 @@ ${kpi(bt(L, 'creator_share'), pct(a.creator_gmv, a.gmv), rateDelta(a.gmv ? a.cre
     crRows,
     '—',
   )}</div>`;
+
+  // 退货退款
+  const kindLabel = (k: string) => bt(L, k === 'cancel' ? 'k_cancel' : 'k_return');
+  const bucketLabel = (x: string) => bt(L, x === 'done' ? 'as_done' : x === 'closed' ? 'as_closed' : 'as_pending');
+  const asTotal = Object.values(as.buckets).reduce((x, y) => x + y, 0);
+  const reasonRows = as.reasons.map(
+    (r) => `<tr>${td(esc(r.reason), r.reason)}${td(esc(kindLabel(r.kind)), r.kind)}${td(String(r.n), r.n)}${td(pct(r.n, asTotal), asTotal ? r.n / asTotal : 0)}${td(money(r.refunded, curCy), r.refunded)}</tr>`,
+  );
+  const latestRows = as.latest.map(
+    (r) => `<tr>${td(ts(r.create_time), r.create_time ?? 0)}${shopIds.length > 1 ? td(esc(shops.find((s) => s.id === r.shop_id)?.name ?? ''), r.shop_id) : ''}${td(esc(r.order_id), r.order_id)}${td(esc(kindLabel(r.kind)), r.kind)}${td(`<span class="pill">${esc(bucketLabel(r.b))}</span> <span class="muted" style="font-size:12px">${esc(r.status ?? '')}</span>`, r.b)}${td(esc(r.reason ?? ''), r.reason ?? '')}${td(money(r.refund_minor, r.currency ?? curCy), r.refund_minor ?? 0)}</tr>`,
+  );
+  const afterSalesCard = `<div class="card"><h2>${esc(bt(L, 'aftersales'))}</h2>
+<p>${esc(bt(L, 'as_requests'))} <b>${asTotal}</b> · ${esc(bt(L, 'as_done'))} ${as.buckets.done ?? 0} · ${esc(bt(L, 'as_pending'))} ${as.buckets.pending ?? 0} · ${esc(bt(L, 'as_closed'))} ${as.buckets.closed ?? 0}
+ · ${esc(bt(L, 'refunds'))} <b>${money(rfCur.refunded, curCy)}</b>（${esc(bt(L, 'refund_rate'))} ${pct(rfCur.refunded, a.gmv)}）</p>
+<h3>${esc(bt(L, 'as_by_reason'))}</h3>${sortTable([bt(L, 'reason'), bt(L, 'kind'), bt(L, 'as_requests'), bt(L, 'share'), bt(L, 'refunds')], reasonRows, '—')}
+<details><summary>${esc(bt(L, 'as_latest'))}</summary>${sortTable(
+    [bt(L, 'day'), ...(shopIds.length > 1 ? [bt(L, 'shop')] : []), bt(L, 'order_id'), bt(L, 'kind'), bt(L, 'status_col'), bt(L, 'reason'), bt(L, 'refund_amt')],
+    latestRows,
+    '—',
+  )}</details>
+<p class="muted" style="font-size:12px">${esc(bt(L, 'as_note'))}</p></div>`;
 
   // 地区
   const regRows = regions.slice(0, 15).map(
@@ -499,7 +582,7 @@ ${prow(bt(L, 'p_cover'), (p) => `${p.settledOrders} / ${p.orders}`)}
 ${prow(bt(L, 'p_ratio'), (p) => (p.shopId ? (p.ratio === null ? '—' : `${(p.ratio * 100).toFixed(1)}%`) : ''))}
 </table></div>${notes.join('')}<p class="muted" style="font-size:12px">${esc(bt(L, 'p_note'))}</p></div>`;
 
-  return `${filter}${kpis}${trend}${profitCard}${sources}${products}${creatorsCard}${regionsCard}${sortScript}`;
+  return `${filter}${kpis}${trend}${profitCard}${afterSalesCard}${sources}${products}${creatorsCard}${regionsCard}${sortScript}`;
 }
 
 // ---------- SKU 成本 ----------

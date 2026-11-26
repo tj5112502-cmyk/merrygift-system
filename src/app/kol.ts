@@ -642,20 +642,32 @@ kol.get('/c/:id', async (c) => {
     return c.notFound();
   }
   if (!canView(u, col)) return c.html(page(u, L, '/kol', '403', `<div class="card">没有权限查看这个合作</div>`), 403);
-  const cr = await c.env.DB.prepare('SELECT * FROM creators WHERE id = ?').bind(col.creator_id).first<any>();
-  const shop = await c.env.DB.prepare('SELECT name FROM shops WHERE id = ?').bind(col.shop_id).first<{ name: string }>();
-  const names = await userNames(c.env);
-  const approvals = (await c.env.DB.prepare('SELECT * FROM kol_approvals WHERE collab_id = ? ORDER BY id DESC').bind(col.id).all<any>()).results;
-  const payments = (await c.env.DB.prepare('SELECT * FROM kol_payments WHERE collab_id = ? ORDER BY seq').bind(col.id).all<any>()).results;
-  const events = (await c.env.DB.prepare('SELECT * FROM kol_events WHERE collab_id = ? ORDER BY at DESC LIMIT 100').bind(col.id).all<any>()).results;
-  const versions = (await c.env.DB.prepare('SELECT * FROM kol_versions WHERE collab_id = ? ORDER BY kind, version DESC').bind(col.id).all<any>()).results;
+  // 一次往返取完页面要的基础数据（D1 每次查询都要走一趟网络，逐条 await 会让页面慢好几秒）
+  const DB = c.env.DB;
+  const [batch, names] = await Promise.all([
+    DB.batch([
+      DB.prepare('SELECT * FROM creators WHERE id = ?').bind(col.creator_id),
+      DB.prepare('SELECT name FROM shops WHERE id = ?').bind(col.shop_id),
+      DB.prepare('SELECT * FROM kol_approvals WHERE collab_id = ? ORDER BY id DESC').bind(col.id),
+      DB.prepare('SELECT * FROM kol_payments WHERE collab_id = ? ORDER BY seq').bind(col.id),
+      DB.prepare('SELECT * FROM kol_events WHERE collab_id = ? ORDER BY at DESC LIMIT 100').bind(col.id),
+      DB.prepare('SELECT * FROM kol_versions WHERE collab_id = ? ORDER BY kind, version DESC').bind(col.id),
+      DB.prepare('SELECT * FROM kol_deliverables WHERE collab_id = ?').bind(col.id),
+      DB.prepare('SELECT * FROM kol_sample_plans WHERE collab_id = ? ORDER BY id DESC').bind(col.id),
+      DB.prepare('SELECT * FROM kol_changes WHERE collab_id = ? ORDER BY id DESC').bind(col.id),
+    ]),
+    userNames(c.env),
+  ]);
+  const rows = batch.map((r) => r.results as any[]);
+  const cr = rows[0][0];
+  const shop = rows[1][0] as { name: string } | undefined;
+  const [approvals, payments, events, versions, delivs, plans, changes] = rows.slice(2);
+
   const vShow = (v: any) =>
     `${v.body ? `<div style="white-space:pre-wrap;max-height:180px;overflow:auto">${esc(v.body)}</div>` : ''}${v.link ? `<div><a href="${esc(v.link)}" target="_blank" rel="noopener">${esc(v.link)}</a></div>` : ''}${v.file_key ? `<div><a href="/kol/c/${col.id}/vfile/${v.id}">${esc(String(v.file_key).split('/').pop())}</a></div>` : ''}`;
   const op = canOperate(u, col.bd_user_id);
 
   // 我能处理的待审批
-  const delivs = (await c.env.DB.prepare('SELECT * FROM kol_deliverables WHERE collab_id = ?').bind(col.id).all<any>()).results;
-  const planRows = (await c.env.DB.prepare('SELECT * FROM kol_sample_plans WHERE collab_id = ?').bind(col.id).all<any>()).results;
   const mine = approvals.filter((a) => a.status === 'pending' && canActAs(u, a.role));
   const approveBox = mine.length
     ? `<div class="card" id="approve" style="border-color:var(--accent)"><h2>${k(L, 'pending')}</h2>${mine
@@ -663,7 +675,7 @@ kol.get('/c/:id', async (c) => {
           const pay = a.step === 'payment' ? payments.find((p) => p.id === a.ref_id) : null;
           const ver = a.step === 'script' || a.step === 'draft' ? versions.find((v) => v.id === a.ref_id) : null;
           const dv = a.step === 'publish' && a.ref_id ? delivs.find((d) => d.id === a.ref_id) : null;
-          const pl = a.step === 'sample' ? planRows.find((p) => p.id === a.ref_id) : null;
+          const pl = a.step === 'sample' ? plans.find((p) => p.id === a.ref_id) : null;
           const detail =
             a.step === 'publish'
               ? `<div class="card" style="background:#fafbfc">${dv ? `${k(L, 'deliverable')} #${dv.seq} · ` : ''}<a href="${esc(dv?.publish_url ?? col.publish_url ?? '')}" target="_blank" rel="noopener">${esc(dv?.publish_url ?? col.publish_url ?? '')}</a><br>${k(L, 'ad_code')}：${(dv?.ad_code ?? col.ad_code) ? esc(dv?.ad_code ?? col.ad_code) : `<span class="${col.need_ad_code ? 'bad' : 'muted'}">${k(L, 'none')}${col.need_ad_code ? ` · ${k(L, 'need_ad_code')}` : ''}</span>`}<br><span class="muted">${k(L, 'publish_check_items')}</span></div>`
@@ -803,7 +815,6 @@ ${
   let contentCard = '';
   let recoverCard = '';
   const isKoc = !!(col as any).is_koc;
-  const plans = (await c.env.DB.prepare('SELECT * FROM kol_sample_plans WHERE collab_id = ? ORDER BY id DESC').bind(col.id).all<any>()).results;
   (col as any)._plans = plans.length;
   const samplePlanCard = await samplePlansCard(c.env, L, col, plans, op);
   if (['invited', 'content', 'published', 'accepted', 'closed'].includes(col.stage)) {
@@ -869,7 +880,6 @@ ${approvals
     })
     .join('')}</table></div>`;
 
-  const changes = (await c.env.DB.prepare('SELECT * FROM kol_changes WHERE collab_id = ? ORDER BY id DESC').bind(col.id).all<any>()).results;
   const ended = ['accepted', 'closed', 'cancelled', 'rejected'].includes(col.stage);
   const changeList = changes.length
     ? `<table style="margin-bottom:10px">${changes

@@ -116,7 +116,8 @@ const T = {
   dr_start: ['开始', 'Start', 'Mulai'],
   dr_end: ['结束', 'End', 'Selesai'],
   dr_hours: ['时长（小时）', 'Hours', 'Jam'],
-  dr_hours_note: ['日报里的时长按时间并集算：同一时间段开了几场只算一次。', 'Report hours use the union of session times: overlapping sessions count once.', 'Jam di laporan memakai gabungan waktu sesi: sesi yang tumpang tindih dihitung sekali.'],
+  dr_count: ['计入时长', 'Count hours', 'Hitung jam'],
+  dr_hours_note: ['默认只把有订单的场次计入时长（测试场、别人的场次不算），可以手动勾选；同一时间段的场次只算一次。GMV 和订单是全部场次合计。', "By default only sessions with orders count toward hours (tests or others' sessions excluded); tick to include. Overlapping time counts once. GMV and orders cover all sessions.", 'Secara default hanya sesi dengan pesanan yang dihitung jamnya; centang untuk menambah. Waktu yang tumpang tindih dihitung sekali. GMV dan pesanan mencakup semua sesi.'],
   dr_copied: ['已复制', 'Copied', 'Tersalin'],
   dr_note: [
     '数据来自 TikTok 数据分析接口：GMV、订单与 Seller Center 一致；短视频含达人分享链接；视频曝光为视频带来的商品曝光；转化率 = 短视频订单 ÷ 商品点击。KOC 样品 = 当天创建的样品单。',
@@ -877,7 +878,7 @@ export async function dailyReportPage(env: Env, u: SessionUser, L: Lang, q: Reco
     tag, day: md(day), liveDay: md(liveDay),
     gmv: idr(gmv), orders, impressions: a.shop?.impressions ?? '___',
     vGmv: v ? idr(v.gmv) : '___', vOrders: v?.orders ?? '___', vImp: v?.impressions ?? '___', vCtr: p(v?.ctr ?? null), vCvr: p(cvr),
-    hours: hours === null ? '___' : String(hours), lGmv: a.live ? String(Math.round(a.live.gmv / 100)) : '___', lOrders: a.live?.orders ?? '___',
+    hours: hours === null ? '___' : String(hours), sessions: (a.live?.list ?? []).map((x) => [x.start, x.end]), lGmv: a.live ? String(Math.round(a.live.gmv / 100)) : '___', lOrders: a.live?.orders ?? '___',
     koc: koc?.n ?? 0,
   };
   const opt = (id: number, name: string) => `<option value="${id}" ${id === shopId ? 'selected' : ''}>${esc(name)}</option>`;
@@ -896,12 +897,18 @@ ${inp('visitors', bt(L, 'dr_visitors'))}${inp('adSpend', bt(L, 'dr_ad_spend'), '
 <div class="card"><h2>${esc(bt(L, 'dr_title'))}</h2><textarea id="drText" rows="16" style="width:100%;font-family:inherit"></textarea>
 <button type="button" onclick="navigator.clipboard.writeText(document.getElementById('drText').value).then(()=>{this.textContent='✓ ${esc(bt(L, 'dr_copied'))}'})">${esc(bt(L, 'dr_copy'))}</button>
 <p class="muted" style="font-size:12px">${esc(bt(L, 'dr_note'))}</p></div>
-${a.live?.list.length ? `<div class="card"><h2>${esc(bt(L, 'dr_sessions'))}</h2><div style="overflow-x:auto"><table><tr><th>${esc(bt(L, 'dr_session'))}</th><th>${esc(bt(L, 'dr_start'))}</th><th>${esc(bt(L, 'dr_end'))}</th><th>${esc(bt(L, 'dr_hours'))}</th><th>GMV</th><th>${esc(bt(L, 'orders'))}</th></tr>${a.live.list
-    .map((x) => `<tr><td>${esc(x.title)}</td><td>${ts(x.start)}</td><td>${ts(x.end)}</td><td>${((x.end - x.start) / 3600).toFixed(1)}</td><td>${money(x.gmv, 'IDR')}</td><td>${x.orders}</td></tr>`)
+${a.live?.list.length ? `<div class="card"><h2>${esc(bt(L, 'dr_sessions'))}</h2><div style="overflow-x:auto"><table><tr><th>${esc(bt(L, 'dr_count'))}</th><th>${esc(bt(L, 'dr_session'))}</th><th>${esc(bt(L, 'dr_start'))}</th><th>${esc(bt(L, 'dr_end'))}</th><th>${esc(bt(L, 'dr_hours'))}</th><th>GMV</th><th>${esc(bt(L, 'orders'))}</th></tr>${a.live.list
+    .map((x, i) => `<tr><td><input type="checkbox" class="drS" data-i="${i}" ${x.orders > 0 ? 'checked' : ''} onchange="dr()"></td><td>${esc(x.title)}</td><td>${ts(x.start)}</td><td>${ts(x.end)}</td><td>${((x.end - x.start) / 3600).toFixed(1)}</td><td>${money(x.gmv, 'IDR')}</td><td>${x.orders}</td></tr>`)
     .join('')}</table></div><p class="muted" style="font-size:12px">${esc(bt(L, 'dr_hours_note'))}</p></div>` : ''}
 <script>
 const D=${JSON.stringify(data).replace(/</g, '\\u003c')};
 function val(id){const v=document.getElementById(id).value.trim();return v||'___'}
+function hrs(){
+  const boxes=[...document.querySelectorAll('.drS')]; if(!boxes.length) return D.hours;
+  const iv=boxes.filter(b=>b.checked).map(b=>D.sessions[+b.dataset.i]).filter(x=>x[1]>x[0]).sort((a,b)=>a[0]-b[0]);
+  let t=0,s0=-1,e0=-1; for(const [a,b] of iv){ if(a>e0){ if(e0>s0) t+=e0-s0; s0=a; e0=b; } else e0=Math.max(e0,b); } if(e0>s0) t+=e0-s0;
+  return String(Math.round(t/360)/10);
+}
 function dr(){
   const s=parseFloat(val('adSpend')),r=parseFloat(val('adRev'));
   const roas=(s>0&&r>=0)?(r/s).toFixed(2):'___';
@@ -910,7 +917,7 @@ D.tag+D.day+'的订单和店铺曝光数据\\n'+
 'GMV Rp'+D.gmv+'，订单量 '+D.orders+'单，店铺访客 '+val('visitors')+'，产品曝光'+D.impressions+'\\n'+
 '广告投放 '+val('adSpend')+' 美金，收入'+val('adRev')+'，ROAS '+roas+'\\n'+
 '短视频GMV '+D.vGmv+'，订单数 '+D.vOrders+'，视频曝光 '+D.vImp+'，点击率 '+D.vCtr+'，转化率'+D.vCvr+'\\n\\n'+
-D.tag+D.liveDay+'直播情况，\\n时长：'+D.hours+'小时\\nGMV：'+D.lGmv+'\\nROAS；'+val('liveRoas')+'\\n订单数'+D.lOrders+'\\n\\n'+
+D.tag+D.liveDay+'直播情况，\\n时长：'+hrs()+'小时\\nGMV：'+D.lGmv+'\\nROAS；'+val('liveRoas')+'\\n订单数'+D.lOrders+'\\n\\n'+
 'koc今天'+D.koc+'样品\\n\\n店铺分数今天'+val('score')+'分';
 }
 dr();

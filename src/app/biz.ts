@@ -770,7 +770,7 @@ export async function homeDigest(env: Env, u: SessionUser, L: Lang, shops: Array
   return `<div class="card"><h2>${esc(bt(L, 'digest'))} · ${y} <span class="muted" style="font-size:13px;font-weight:400">${esc(bt(L, 'vs_prev'))}：${esc(bt(L, 'avg7'))}（${wFrom} ~ ${wTo}）</span></h2>
 <div style="overflow-x:auto"><table><tr><th>${esc(bt(L, 'shop'))}</th><th>${esc(bt(L, 'gmv'))}</th><th>${esc(bt(L, 'orders'))}</th><th>${esc(bt(L, 'cancel_rate'))}</th><th>${esc(bt(L, 'reject_rate'))}</th><th>${esc(bt(L, 'post_cancel_rate'))}</th></tr>${rows.join('')}</table></div>
 ${alerts.length ? alerts.map((x) => `<div class="bad">⚠ ${x}</div>`).join('') : `<div class="ok">${esc(bt(L, 'all_ok'))}</div>`}
-${canSeeBiz(u) ? `<p><a href="/orders?p=7">${esc(bt(L, 'to_biz'))} →</a></p>` : ''}</div>`;
+${canSeeBiz(u) ? `<p><a href="/orders?p=7">${esc(bt(L, 'to_biz'))} →</a> · <a href="/orders/daily">${esc(bt(L, 'daily'))} →</a></p>` : ''}</div>`;
 }
 
 // ---------- 结算核对（管理员）：找平台的扣款到底记在哪 ----------

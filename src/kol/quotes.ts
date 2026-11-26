@@ -16,7 +16,7 @@ export type PreviewRow = {
   quote: number | null; // 最小单位
   rawQuote: string;
   note: string | null;
-  status: 'ok' | 'same' | 'change' | 'no_creator' | 'no_collab' | 'locked' | 'bad_quote' | 'no_handle' | 'no_permission';
+  status: 'ok' | 'same' | 'change' | 'no_creator' | 'no_collab' | 'locked' | 'bad_quote' | 'empty' | 'no_handle' | 'no_permission';
   collabId?: number;
   stage?: string;
   current?: number | null;
@@ -45,8 +45,10 @@ export function parseQuote(v: string): number | null {
 /** 按表头猜列：账号列、报价列、备注列 */
 export function guessMapping(header: string[]): Mapping {
   const find = (re: RegExp) => header.findIndex((h) => re.test(h));
-  const handleCol = find(/tiktok|akun|username|handle|账号|达人|id/i);
-  const quoteCol = find(/rate ?card|harga|fee|报价|price|biaya|tarif|税前/i);
+  const handleCol = find(/达人id|creator ?id|username|handle|账号|akun|达人|id/i);
+  // 先找「最终成交价」，没有再找一般的报价 / 价格列
+  let quoteCol = find(/最终|成交|final|deal/i);
+  if (quoteCol < 0) quoteCol = find(/rate ?card|harga|fee|报价|价格|price|biaya|tarif|税前/i);
   const noteCol = find(/备注|note|catatan|keterangan/i);
   return { headerRow: 1, handleCol: Math.max(0, handleCol), quoteCol: quoteCol >= 0 ? quoteCol : Math.min(1, header.length - 1), noteCol: noteCol >= 0 ? noteCol : null };
 }
@@ -59,11 +61,16 @@ export async function previewImport(env: Env, u: SessionUser, rows: string[][], 
     const rawHandle = (r[m.handleCol] ?? '').trim();
     const rawQuote = (r[m.quoteCol] ?? '').trim();
     if (!rawHandle && !rawQuote) continue;
-    const handle = rawHandle ? normHandle(rawHandle) : null;
+    const h0 = rawHandle ? normHandle(rawHandle) : '';
+    const handle = /^[a-z0-9._]{2,30}$/.test(h0) ? h0 : null; // 不像 TikTok 账号的（第二行英文表头等）当作没有账号
     const note = m.noteCol != null ? (r[m.noteCol] ?? '').trim() || null : null;
     const base = { row: i + 1, handle, rawQuote, note, quote: parseQuote(rawQuote) };
     if (!handle) {
       out.push({ ...base, status: 'no_handle' });
+      continue;
+    }
+    if (!rawQuote) {
+      out.push({ ...base, status: 'empty' });
       continue;
     }
     if (base.quote == null) {

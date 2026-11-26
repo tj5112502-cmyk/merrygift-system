@@ -237,6 +237,8 @@ const d = {
   qs_no_collab: { zh: '没有进行中的合作', en: 'No active collab', id: 'Tidak ada kerja sama aktif' },
   qs_locked: { zh: '合同已送审，不能改', en: 'Contract submitted, locked', id: 'Kontrak sudah diajukan, terkunci' },
   qs_bad_quote: { zh: '报价看不懂', en: 'Unreadable rate', id: 'Tarif tidak terbaca' },
+  qs_empty: { zh: '还没有成交价', en: 'No final price yet', id: 'Belum ada harga final' },
+  q_hidden: { zh: '下面只列出有报价的行；没有成交价、没有账号的行已折叠', en: 'Only rows with a price are listed; rows without a price or handle are hidden', id: 'Hanya baris dengan harga yang ditampilkan; baris tanpa harga atau akun disembunyikan' },
   qs_no_handle: { zh: '没有账号', en: 'No handle', id: 'Tanpa akun' },
   qs_no_permission: { zh: '不是你负责的', en: 'Not yours', id: 'Bukan milik Anda' },
   quotes_tab: { zh: '工作表', en: 'Tab', id: 'Tab' },

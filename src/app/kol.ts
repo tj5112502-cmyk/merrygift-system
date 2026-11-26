@@ -1619,6 +1619,7 @@ kol.get('/quotes', async (c) => {
 <p>${[...counts].map(([st, n]) => `<span class="pill"${st === 'ok' || st === 'change' ? ' style="background:#e8f5ec"' : ''}>${k(L, ('qs_' + st) as any)} ${n}</span>`).join(' ')}</p>
 <div style="overflow:auto;max-height:60vh"><table><tr><th></th><th>#</th><th>${k(L, 'handle')}</th><th>${k(L, 'quote')}</th><th>${k(L, 'q_current')}</th><th>${k(L, 'status')}</th></tr>
 ${pv
+  .filter((p) => p.status !== 'empty' && p.status !== 'no_handle')
   .map((p) => {
     const can = p.status === 'ok' || p.status === 'change';
     return `<tr><td>${can ? `<input type="checkbox" name="row" value="${p.row}" ${p.status === 'ok' ? 'checked' : ''}>` : ''}</td><td class="muted">${p.row}</td>
@@ -1627,7 +1628,7 @@ ${pv
 <td>${p.current != null ? money(p.current, 'IDR') : '<span class="muted">—</span>'}</td><td${p.status === 'change' ? ' class="bad"' : can ? ' class="ok"' : ' class="muted"'}>${k(L, ('qs_' + p.status) as any)}</td></tr>`;
   })
   .join('')}</table></div>
-<p class="muted">${k(L, 'q_import_hint')}</p>${canImport && u.role !== 'brand_manager' ? `<button>${k(L, 'q_import')}</button>` : ''}</form>`
+<p class="muted">${k(L, 'q_hidden')}。${k(L, 'q_import_hint')}</p>${canImport && u.role !== 'brand_manager' ? `<button>${k(L, 'q_import')}</button>` : ''}</form>`
       : `<p class="muted">${k(L, 'none')}</p>`;
     return wrap(`<div class="card"><p>${sheetSel}</p><p>${esc(k(L, 'quotes_tab'))}：${tabLinks}</p><p class="muted">${esc(tab.title)} · ${Math.max(0, rows.length - headerRow)} ${esc(k(L, 'quotes_rows'))}</p>${mapForm}</div>
 <div class="card"><h2>${k(L, 'q_preview')}</h2>${pvTable}</div>`);

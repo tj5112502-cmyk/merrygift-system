@@ -45,6 +45,7 @@ npx wrangler dev --port 8787                # 本地，配合 node scripts/mock-
 npx wrangler d1 migrations apply merrygift-hub-apac --local   # / --remote
 npx wrangler deploy                         # 需要 CLOUDFLARE_API_TOKEN
 ```
+部署：推到 main 后 GitHub Actions（.github/workflows/deploy.yml）自动类型检查 → 应用新迁移 → 部署 → 健康检查；仓库没配 `CLOUDFLARE_API_TOKEN` 时只做类型检查。迁移只能加新文件，推之前本地跑通。
 本地账号：boss / sup / bm / bd1 / bd2 / ed，密码 pass123456。
 
 ## 改动方式（省 token）

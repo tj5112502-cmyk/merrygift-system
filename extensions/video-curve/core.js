@@ -94,3 +94,50 @@ export async function collectAll(force = false) {
   }
   await saveVideos(videos);
 }
+
+// ---------- 连接中台（DATA-03）：领「到期要采的视频」，采完回写 ----------
+export async function getHub() {
+  const { hub } = await chrome.storage.local.get('hub');
+  return hub && hub.key ? hub : null;
+}
+export async function saveHub(hub) {
+  await chrome.storage.local.set({ hub });
+}
+
+async function hubFetch(hub, path, init = {}) {
+  const res = await fetch(hub.base.replace(/\/$/, '') + path, {
+    ...init,
+    headers: { Authorization: 'Bearer ' + hub.key, 'Content-Type': 'application/json', ...(init.headers || {}) },
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || 'HTTP ' + res.status);
+  return body;
+}
+
+export async function collectHub() {
+  const hub = await getHub();
+  if (!hub) return { skipped: true };
+  const status = { at: Date.now(), done: 0, failed: 0, error: null };
+  try {
+    const { tracks } = await hubFetch(hub, '/v1/tracks/due');
+    for (const t of tracks || []) {
+      try {
+        const v = await resolveUrl(t.url);
+        const st = await fetchStats(v);
+        await hubFetch(hub, `/v1/tracks/${t.id}/samples`, {
+          method: 'POST',
+          body: JSON.stringify({ at: Math.floor(Date.now() / 1000), video_id: v.id, views: st.views, likes: st.likes, comments: st.comments, shares: st.shares, saves: st.saves }),
+        });
+        status.done++;
+      } catch (e) {
+        status.failed++;
+        await hubFetch(hub, `/v1/tracks/${t.id}/samples`, { method: 'POST', body: JSON.stringify({ error: String(e.message || e) }) }).catch(() => {});
+      }
+      await new Promise((r) => setTimeout(r, 1500 + Math.random() * 1500));
+    }
+  } catch (e) {
+    status.error = String(e.message || e);
+  }
+  await chrome.storage.local.set({ hubStatus: status });
+  return status;
+}

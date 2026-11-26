@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import type { Env } from '../env';
 import { sha256Hex } from '../lib/crypto';
 import { inShopScope } from '../lib/db';
+import { dueTracks, getTrack, recordSample } from '../kol/tracking';
 
 type Client = { id: number; name: string; scopes: string; shop_scope: string };
 export const hubApi = new Hono<{ Bindings: Env; Variables: { client: Client } }>();
@@ -89,4 +90,29 @@ hubApi.get('/shops/:shopId/daily', async (c) => {
 hubApi.get('/sync-runs', async (c) => {
   const r = await c.env.DB.prepare('SELECT * FROM sync_runs ORDER BY id DESC LIMIT 50').all();
   return c.json({ runs: r.results });
+});
+
+// ---------- DATA-03：视频监测插件领任务、回写采样（需要密钥带 track 权限） ----------
+function canTrack(c: { get: (k: 'client') => Client }) {
+  return c.get('client').scopes.split(',').map((s) => s.trim()).includes('track');
+}
+function scopeIds(scope: string): number[] | '*' {
+  return scope === '*' ? '*' : scope.split(',').map((x) => Number(x)).filter((x) => x > 0);
+}
+
+hubApi.get('/tracks/due', async (c) => {
+  if (!canTrack(c)) return c.json({ error: 'scope track required' }, 403);
+  return c.json({ tracks: await dueTracks(c.env, scopeIds(c.get('client').shop_scope)), tick_minutes: 15 });
+});
+
+hubApi.post('/tracks/:id/samples', async (c) => {
+  if (!canTrack(c)) return c.json({ error: 'scope track required' }, 403);
+  const tr = await getTrack(c.env, Number(c.req.param('id')));
+  if (!tr || (tr.shop_id != null && !inShopScope(c.get('client').shop_scope, tr.shop_id))) return c.json({ error: 'not found' }, 404);
+  try {
+    await recordSample(c.env, tr, await c.req.json().catch(() => ({})));
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400);
+  }
+  return c.json({ ok: true });
 });

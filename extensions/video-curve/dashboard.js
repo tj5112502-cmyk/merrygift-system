@@ -1,4 +1,4 @@
-import { getSamples, getVideos, resolveUrl, saveVideos } from './core.js';
+import { getHub, getSamples, getVideos, resolveUrl, saveHub, saveVideos } from './core.js';
 
 const $ = (s) => document.querySelector(s);
 const fmt = (n) => (n == null ? '—' : Number(n).toLocaleString('en-US'));
@@ -140,3 +140,35 @@ $('#csvOne').addEventListener('click', async () => selected && download(`video-$
 document.querySelectorAll('input[name=mode]').forEach((r) => r.addEventListener('change', () => selected && renderDetail(selected)));
 chrome.storage.onChanged.addListener(() => render());
 render();
+
+// ---------- 连接中台 ----------
+async function renderHub() {
+  const hub = await getHub();
+  const { hubStatus: st } = await chrome.storage.local.get('hubStatus');
+  if (hub) $('#hubBase').value = hub.base;
+  $('#hubKey').placeholder = hub ? '已连接，留空不改 · Terhubung' : 'mgk_… 密钥 · Kunci';
+  $('#hubMsg').innerHTML = !hub
+    ? '未连接 · Belum terhubung'
+    : st
+      ? `已连接 · 上次同步 ${new Date(st.at).toLocaleString()}：成功 ${st.done}、失败 ${st.failed}${st.error ? ` · <span class="bad">${esc(st.error)}</span>` : ''}`
+      : '已连接，等下一个整 15 分钟同步 · Terhubung';
+}
+$('#hubForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const old = await getHub();
+  const key = $('#hubKey').value.trim() || old?.key;
+  if (!key) return ($('#hubMsg').textContent = '请填密钥 · Isi kunci');
+  await saveHub({ base: $('#hubBase').value.trim() || 'https://api.tobiahwork.com', key });
+  $('#hubKey').value = '';
+  renderHub();
+});
+$('#hubNow').addEventListener('click', async () => {
+  $('#hubMsg').textContent = '同步中… · Menyinkronkan…';
+  await chrome.runtime.sendMessage({ type: 'hub-now' });
+  renderHub();
+});
+$('#hubOff').addEventListener('click', async () => {
+  await chrome.storage.local.remove(['hub', 'hubStatus']);
+  renderHub();
+});
+renderHub();

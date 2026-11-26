@@ -1,6 +1,7 @@
 // 达人联盟的数据操作：建达人、建合作、提交和处理审批、付款节点
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
+import { startTrack } from './tracking';
 import { audit } from '../lib/db';
 import { approverRoles, paymentAmount, type Stage, type Step, type Trigger } from './rules';
 
@@ -355,6 +356,11 @@ export async function publish(env: Env, user: SessionUser, c: Collab, url: strin
   c.published_at = now();
   await setStage(env, c, 'published', user, url);
   await triggerPayments(env, c, 'published');
+  // KOL-14：贴了链接就开始 15 分钟曲线追踪（视频才追；直播链接不追）
+  if (c.kind === 'video') {
+    const cr = await env.DB.prepare('SELECT handle FROM creators WHERE id = ?').bind(c.creator_id).first<{ handle: string }>();
+    await startTrack(env, { url, shopId: c.shop_id, collabId: c.id, handle: cr?.handle ?? null, userId: user.id });
+  }
 }
 
 export async function accept(env: Env, user: SessionUser, c: Collab, f: { matches_draft: boolean; product_ok: boolean; ad_code?: string | null }) {

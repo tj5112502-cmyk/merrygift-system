@@ -23,6 +23,11 @@ svg text{font-size:11px;fill:#646a73}
 <label>追踪 · Lacak <select id="days"><option value="3">3 天 / hari</option><option value="7">7 天 / hari</option><option value="14">14 天 / hari</option></select></label>
 <input id="label" placeholder="备注（达人 / 自营） · Catatan"><button>添加 · Tambah</button></form>
 <p id="msg" class="muted"></p></div>
+<div class="card"><h2>连接中台 · Hubungkan ke hub</h2>
+<p class="muted">连上后，工作台里达人贴了发布链接的视频会自动来这里采集，结果回写到工作台的「视频曲线」。密钥在工作台「设置 → 接口密钥」新建，权限选「视频监测插件」。</p>
+<form id="hubForm" class="row"><input id="hubBase" value="https://api.tobiahwork.com" style="min-width:260px"><input id="hubKey" type="password" placeholder="mgk_… 密钥 · Kunci" style="min-width:260px">
+<button>保存 · Simpan</button><button type="button" class="ghost" id="hubNow">立即同步 · Sinkron</button><button type="button" class="ghost" id="hubOff">断开 · Putus</button></form>
+<p id="hubMsg" class="muted"></p></div>
 <div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">视频 · Video</h2>
 <div class="row"><button class="ghost" id="now">立即采集一次 · Ambil sekarang</button><button class="ghost" id="csvAll">导出全部 CSV · Ekspor semua</button></div></div>
 <table id="list"><thead><tr><th>视频 · Video</th><th>播放 · Tayang</th><th>点赞 · Suka</th><th>评论 · Komentar</th><th>分享 · Bagikan</th><th>收藏 · Simpan</th><th>追踪到 · Sampai</th><th></th></tr></thead><tbody></tbody></table></div>

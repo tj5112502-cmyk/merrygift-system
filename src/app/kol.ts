@@ -28,6 +28,7 @@ import { latestReview, runContractReview, type ReviewResult } from '../kol/revie
 import { enrichCreator, getMarketCreator, getQuota, inviteEndTime, searchMarketplace, sendTargetInvite } from '../kol/tiktok';
 import { getSetting } from '../lib/db';
 import { LarkError, listTabs, readTab, sheetTokenFromUrl } from '../lark/sheets';
+import { curveSvg, getTrack, lastHourGain, markPotential, samplesOf, setPaused, trackForCollab, type Track } from '../kol/tracking';
 import { roleNames, type Lang } from './i18n';
 import { k, stageName, stepLabel } from './kol_i18n';
 import { esc, money, page, ts } from './layout';
@@ -112,6 +113,7 @@ const subnav = (L: Lang, on: string, pendingCount: number) =>
 <a href="/kol" ${on === 'collabs' ? 'style="font-weight:600"' : ''}>${k(L, 'collabs')}</a>
 <a href="/kol/creators" ${on === 'creators' ? 'style="font-weight:600"' : ''}>${k(L, 'creators')}</a>
 <a href="/kol/samples" ${on === 'samples' ? 'style="font-weight:600"' : ''}>${k(L, 'samples')}</a>
+<a href="/kol/videos" ${on === 'videos' ? 'style="font-weight:600"' : ''}>${k(L, 'videos')}</a>
 <a href="/kol/quotes" ${on === 'quotes' ? 'style="font-weight:600"' : ''}>${k(L, 'quotes')}</a>
 <a href="/kol/inbox" ${on === 'inbox' ? 'style="font-weight:600"' : ''}>${k(L, 'inbox')}${unreadCache ? ` <span class="pill" style="background:#fde8e8">${unreadCache}</span>` : ''}</a>
 <a href="/kol/approvals" ${on === 'approvals' ? 'style="font-weight:600"' : ''}>${k(L, 'my_approvals')}${pendingCount ? ` <span class="pill" style="background:#fde8e8">${pendingCount}</span>` : ''}</a></div>`;
@@ -535,6 +537,8 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
       contentCard += `<div class="card"><h2>${k(L, 'publish')}</h2><form method="post" action="/kol/c/${col.id}/publish" class="inline"><label>${k(L, 'publish_url')}<input name="url" required placeholder="https://www.tiktok.com/@.../video/..." style="min-width:360px"></label><button>${k(L, 'publish')}</button></form></div>`;
     }
     if (col.publish_url) {
+      const tr = await trackForCollab(c.env, col.id);
+      if (tr) contentCard += await trackCard(c.env, L, tr, canOperate(u, col.bd_user_id));
       contentCard += `<div class="card"><b>${k(L, 'publish_url')}</b>：<a href="${esc(col.publish_url)}" target="_blank" rel="noopener">${esc(col.publish_url)}</a> · ${ts(col.published_at)}${col.ad_code ? ` · ${k(L, 'ad_code')} ${esc(col.ad_code)}` : ''}</div>`;
     }
     if (col.stage === 'published' && (op || u.role === 'brand_manager')) {
@@ -1595,4 +1599,92 @@ ${rows
     const msg = e instanceof LarkError ? e.message : `Lark 读取出错：${(e as Error).message}`;
     return c.html(page(u, L, '/kol', k(L, 'quotes'), `${nav}<div class="card"><p class="bad">${esc(msg)}</p></div>`));
   }
+});
+
+// ---------- KOL-14 视频曲线 ----------
+const fmtN = (v: number | null | undefined) => (v == null ? '-' : Number(v).toLocaleString('en-US'));
+
+async function trackCard(env: Env, L: Lang, tr: Track, canOp: boolean) {
+  const ss = await samplesOf(env, tr.id);
+  const last = ss[ss.length - 1];
+  const ended = tr.track_until <= Math.floor(Date.now() / 1000);
+  const state = tr.paused ? k(L, 'curve_paused') : ended ? k(L, 'curve_ended') : `${k(L, 'curve_until')} ${ts(tr.track_until)}`;
+  const g = (key: 'views' | 'likes' | 'comments') => {
+    const v = lastHourGain(ss, key);
+    return v == null ? '' : `<div class="muted" style="font-size:12px">${k(L, 'curve_1h')} +${fmtN(v)}</div>`;
+  };
+  const kpis = last
+    ? `<div class="grid" style="margin-bottom:10px">${(['views', 'likes', 'comments'] as const)
+        .map((key, i) => `<div class="kpi"><div class="v" style="color:${['var(--accent)', '#d9822b', 'var(--ok)'][i]}">${fmtN(last[key])}</div><div class="l">${k(L, key)}</div>${g(key)}</div>`)
+        .join('')}</div>`
+    : '';
+  const acts = canOp
+    ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">${tr.potential ? '' : `<form method="post" action="/kol/track/${tr.id}/potential"><button class="ghost">${k(L, 'mark_potential')}</button></form>`}
+<form method="post" action="/kol/track/${tr.id}/${tr.paused ? 'resume' : 'pause'}"><button class="ghost">${k(L, tr.paused ? 'resume' : 'pause')}</button></form></div>`
+    : '';
+  return `<div class="card"><h2>${k(L, 'videos')} ${tr.potential ? `<span class="pill ok">🌟 ${k(L, 'potential')}</span>` : ''}</h2>
+<p class="muted">${state}${tr.last_sample_at ? ` · ${k(L, 'last_sample')} ${ts(tr.last_sample_at)}` : ''}${tr.last_error ? ` · <span class="bad">${esc(tr.last_error)}</span>` : ''}</p>
+${kpis}${ss.length > 1 ? curveSvg(ss) : `<p class="muted">${k(L, 'curve_none')}</p>`}${acts}</div>`;
+}
+
+async function loadTrackForOp(c: any) {
+  const u = c.get('user')!;
+  const tr = await getTrack(c.env, Number(c.req.param('id')));
+  if (!tr) throw new KolError('找不到这条追踪');
+  if (tr.collab_id) {
+    const col = await getCollab(c.env, tr.collab_id);
+    if (!canView(u, col) || !canOperate(u, col.bd_user_id)) throw new KolError('没有权限操作');
+  } else if (!seesAllCollabs(u)) throw new KolError('没有权限操作');
+  return { u, tr, path: tr.collab_id ? `/kol/c/${tr.collab_id}` : '/kol/videos' };
+}
+
+kol.post('/track/:id/potential', async (c) => {
+  try {
+    const { u, tr, path } = await loadTrackForOp(c);
+    await markPotential(c.env, u, tr);
+    return back(c, path, '已标记潜力：追踪延到发布后 7 天，已发通知');
+  } catch (e) {
+    return back(c, '/kol/videos', (e as Error).message, true);
+  }
+});
+for (const [act, paused] of [['pause', true], ['resume', false]] as const) {
+  kol.post(`/track/:id/${act}`, async (c) => {
+    try {
+      const { tr, path } = await loadTrackForOp(c);
+      await setPaused(c.env, tr, paused);
+      return back(c, path, paused ? '已暂停追踪' : '已继续追踪');
+    } catch (e) {
+      return back(c, '/kol/videos', (e as Error).message, true);
+    }
+  });
+}
+
+kol.get('/videos', async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  const nav = subnav(L, 'videos', await myPending(c.env, u));
+  const rows = (
+    await c.env.DB.prepare(
+      `SELECT t.*, c.bd_user_id, c.shop_id AS c_shop,
+         (SELECT views FROM video_samples s WHERE s.track_id = t.id ORDER BY at DESC LIMIT 1) AS v,
+         (SELECT likes FROM video_samples s WHERE s.track_id = t.id ORDER BY at DESC LIMIT 1) AS l,
+         (SELECT comments FROM video_samples s WHERE s.track_id = t.id ORDER BY at DESC LIMIT 1) AS cm,
+         (SELECT views FROM video_samples s WHERE s.track_id = t.id AND s.at <= IFNULL(t.last_sample_at, 0) - 3600 ORDER BY at DESC LIMIT 1) AS v1h
+       FROM video_tracks t LEFT JOIN kol_collabs c ON c.id = t.collab_id
+       ORDER BY (t.track_until > strftime('%s','now') AND t.paused = 0) DESC, t.potential DESC, t.started_at DESC LIMIT 200`,
+    ).all<any>()
+  ).results.filter((r) => (r.collab_id ? inShopScope(u.shop_scope, r.c_shop) && (seesAllCollabs(u) || r.bd_user_id === u.id) : seesAllCollabs(u)));
+  const nowS = Math.floor(Date.now() / 1000);
+  const table = rows.length
+    ? `<table><tr><th>${k(L, 'handle')}</th><th>${k(L, 'views')}</th><th>${k(L, 'curve_1h')}</th><th>${k(L, 'likes')}</th><th>${k(L, 'comments')}</th><th>${k(L, 'status')}</th></tr>${rows
+        .map((r) => {
+          const state = r.paused ? k(L, 'curve_paused') : r.track_until <= nowS ? k(L, 'curve_ended') : `${k(L, 'curve_until')} ${ts(r.track_until)}`;
+          const link = r.collab_id ? `/kol/c/${r.collab_id}` : esc(r.url);
+          return `<tr><td><a href="${link}">@${esc(r.creator_handle ?? '?')}</a> <a href="${esc(r.url)}" target="_blank" rel="noopener">↗</a>${r.potential ? ' <span class="pill ok">🌟</span>' : ''}</td>
+<td>${fmtN(r.v)}</td><td>${r.v != null && r.v1h != null ? `+${fmtN(r.v - r.v1h)}` : '-'}</td><td>${fmtN(r.l)}</td><td>${fmtN(r.cm)}</td>
+<td class="muted">${state}${r.last_error ? ` <span class="bad" title="${esc(r.last_error)}">⚠</span>` : ''}</td></tr>`;
+        })
+        .join('')}</table>`
+    : `<p class="muted">${k(L, 'none')}</p>`;
+  return c.html(page(u, L, '/kol', k(L, 'videos'), `${nav}<div class="card"><h2>${k(L, 'videos')}</h2><p class="muted">${k(L, 'videos_hint')}</p>${table}</div>`, flashOf(c)));
 });

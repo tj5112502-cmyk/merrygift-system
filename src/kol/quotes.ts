@@ -4,11 +4,11 @@ import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit } from '../lib/db';
 import { canOperate } from './rules';
-import { event, KolError, normHandle } from './service';
+import { createCollab, event, importAsNegotiating, KolError, normHandle, upsertCreator } from './service';
 
 export const IMPORT_STAGES = ['draft', 'list_review', 'negotiating'];
 
-export type Mapping = { headerRow: number; handleCol: number; quoteCol: number; noteCol: number | null };
+export type Mapping = { headerRow: number; handleCol: number; quoteCol: number; noteCol: number | null; bdCol: number | null; linkCol: number | null };
 
 export type PreviewRow = {
   row: number; // 表格里的行号（从 1 开始）
@@ -16,7 +16,9 @@ export type PreviewRow = {
   quote: number | null; // 最小单位
   rawQuote: string;
   note: string | null;
-  status: 'ok' | 'same' | 'change' | 'no_creator' | 'no_collab' | 'locked' | 'bad_quote' | 'empty' | 'no_handle' | 'no_permission';
+  // new：达人不在库，会建达人 + 合作；new_collab：达人在库但没有进行中的合作，会建合作；done_in_lark：Lark 里已有发布链接，是历史合作，不导入
+  status: 'ok' | 'same' | 'change' | 'new' | 'new_collab' | 'done_in_lark' | 'locked' | 'bad_quote' | 'empty' | 'no_handle' | 'no_permission';
+  bdName?: string | null;
   collabId?: number;
   stage?: string;
   current?: number | null;
@@ -50,7 +52,16 @@ export function guessMapping(header: string[]): Mapping {
   let quoteCol = find(/最终|成交|final|deal/i);
   if (quoteCol < 0) quoteCol = find(/rate ?card|harga|fee|报价|价格|price|biaya|tarif|税前/i);
   const noteCol = find(/备注|note|catatan|keterangan/i);
-  return { headerRow: 1, handleCol: Math.max(0, handleCol), quoteCol: quoteCol >= 0 ? quoteCol : Math.min(1, header.length - 1), noteCol: noteCol >= 0 ? noteCol : null };
+  const bdCol = find(/负责 ?bd|^bd$|pic/i);
+  const linkCol = find(/上传链接|发布链接|upload|link video|link posting/i);
+  return {
+    headerRow: 1,
+    handleCol: Math.max(0, handleCol),
+    quoteCol: quoteCol >= 0 ? quoteCol : Math.min(1, header.length - 1),
+    noteCol: noteCol >= 0 ? noteCol : null,
+    bdCol: bdCol >= 0 ? bdCol : null,
+    linkCol: linkCol >= 0 ? linkCol : null,
+  };
 }
 
 /** 逐行匹配达人和合作，算出会发生什么（不写库） */
@@ -64,7 +75,9 @@ export async function previewImport(env: Env, u: SessionUser, rows: string[][], 
     const h0 = rawHandle ? normHandle(rawHandle) : '';
     const handle = /^[a-z0-9._]{2,30}$/.test(h0) ? h0 : null; // 不像 TikTok 账号的（第二行英文表头等）当作没有账号
     const note = m.noteCol != null ? (r[m.noteCol] ?? '').trim() || null : null;
-    const base = { row: i + 1, handle, rawQuote, note, quote: parseQuote(rawQuote) };
+    const bdName = m.bdCol != null ? (r[m.bdCol] ?? '').trim() || null : null;
+    const published = m.linkCol != null && /tiktok\.com/i.test(r[m.linkCol] ?? '');
+    const base = { row: i + 1, handle, rawQuote, note, bdName, quote: parseQuote(rawQuote) };
     if (!handle) {
       out.push({ ...base, status: 'no_handle' });
       continue;
@@ -77,9 +90,13 @@ export async function previewImport(env: Env, u: SessionUser, rows: string[][], 
       out.push({ ...base, status: 'bad_quote' });
       continue;
     }
+    if (published) {
+      out.push({ ...base, status: 'done_in_lark' });
+      continue;
+    }
     const cr = await env.DB.prepare('SELECT id FROM creators WHERE handle = ?').bind(handle).first<{ id: number }>();
     if (!cr) {
-      out.push({ ...base, status: 'no_creator' });
+      out.push({ ...base, status: 'new' });
       continue;
     }
     const col = await env.DB.prepare(
@@ -89,7 +106,7 @@ export async function previewImport(env: Env, u: SessionUser, rows: string[][], 
       .bind(cr.id)
       .first<{ id: number; stage: string; quote_minor: number | null; bd_user_id: number | null; shop_id: number; shop_name: string }>();
     if (!col) {
-      out.push({ ...base, status: 'no_collab' });
+      out.push({ ...base, status: 'new_collab' });
       continue;
     }
     const info = { collabId: col.id, stage: col.stage, current: col.quote_minor, shopName: col.shop_name };
@@ -101,19 +118,37 @@ export async function previewImport(env: Env, u: SessionUser, rows: string[][], 
   return out;
 }
 
-/** 写入勾选的行（服务端重新预览一遍，只认 ok / change） */
-export async function applyImport(env: Env, u: SessionUser, preview: PreviewRow[], selected: Set<number>, source: string) {
-  let n = 0;
+/** 写入勾选的行（服务端重新预览一遍，只认 ok / change / new / new_collab） */
+export async function applyImport(env: Env, u: SessionUser, preview: PreviewRow[], selected: Set<number>, source: string, shopId: number) {
+  if (u.role !== 'admin' && u.role !== 'supervisor') {
+    if (preview.some((p) => selected.has(p.row) && (p.status === 'new' || p.status === 'new_collab'))) throw new KolError('只有电商主管和管理员能从报价表新建合作');
+  }
+  const users = (await env.DB.prepare(`SELECT id, display_name, username FROM users WHERE role = 'bd' AND active = 1`).all<{ id: number; display_name: string; username: string }>()).results;
+  const bdOf = (name: string | null | undefined) => {
+    if (!name) return null;
+    const n = name.trim().toLowerCase();
+    return users.find((x) => x.display_name.toLowerCase() === n || x.username.toLowerCase() === n)?.id ?? null;
+  };
+  let updated = 0;
+  let created = 0;
   for (const p of preview) {
-    if (!selected.has(p.row) || (p.status !== 'ok' && p.status !== 'change') || !p.collabId || p.quote == null) continue;
+    if (!selected.has(p.row) || p.quote == null || !p.handle) continue;
+    if (p.status === 'new' || p.status === 'new_collab') {
+      const cr = await upsertCreator(env, u, { handle: p.handle, source: 'bd', notes: `来自 Lark 报价表（${source}）${p.bdName ? `，负责 BD：${p.bdName}` : ''}` });
+      const id = await createCollab(env, u, cr.id, shopId, 'video');
+      await importAsNegotiating(env, u, id, p.quote, p.note, bdOf(p.bdName), `${source} 第 ${p.row} 行`);
+      created++;
+      continue;
+    }
+    if ((p.status !== 'ok' && p.status !== 'change') || !p.collabId) continue;
     const r = await env.DB.prepare(`UPDATE kol_collabs SET quote_minor = ?, quote_note = COALESCE(?, quote_note), updated_at = ? WHERE id = ? AND stage IN (${IMPORT_STAGES.map(() => '?').join(',')})`)
       .bind(p.quote, p.note, now(), p.collabId, ...IMPORT_STAGES)
       .run();
     if (!r.meta.changes) continue;
     await event(env, p.collabId, u.id, 'quote', `从 Lark 报价表导入报价 ${p.quote / 100}（${source} 第 ${p.row} 行）${p.current ? `，原报价 ${p.current / 100}` : ''}`);
     await audit(env, { actor_type: 'user', actor_id: u.id, action: 'kol.quote.import', target: String(p.collabId), before: { quote_minor: p.current ?? null }, after: { quote_minor: p.quote, source, row: p.row } });
-    n++;
+    updated++;
   }
-  if (!n) throw new KolError('没有可导入的行');
-  return n;
+  if (!updated && !created) throw new KolError('没有可导入的行');
+  return { updated, created };
 }

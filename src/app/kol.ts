@@ -1601,34 +1601,49 @@ kol.get('/quotes', async (c) => {
     const headerRow = Math.max(1, Number(c.req.query('hrow') ?? 1) || 1);
     const guess = guessMapping(rows[headerRow - 1] ?? []);
     const num = (q: string, d: number | null) => (c.req.query(q) == null || c.req.query(q) === '' ? d : Number(c.req.query(q)));
-    const m: Mapping = { headerRow, handleCol: num('hc', guess.handleCol) ?? 0, quoteCol: num('qc', guess.quoteCol) ?? 1, noteCol: num('nc', guess.noteCol) };
+    const m: Mapping = {
+      headerRow,
+      handleCol: num('hc', guess.handleCol) ?? 0,
+      quoteCol: num('qc', guess.quoteCol) ?? 1,
+      noteCol: num('nc', guess.noteCol),
+      bdCol: num('bc', guess.bdCol),
+      linkCol: num('lc', guess.linkCol),
+    };
+    const shops = await visibleShops(c.env, u);
     const head = rows[headerRow - 1] ?? [];
     const colOpts = (sel: number | null, allowNone = false) =>
       `${allowNone ? `<option value="">—</option>` : ''}${Array.from({ length: width }, (_, i) => `<option value="${i}" ${sel === i ? 'selected' : ''}>${colLetter(i)} · ${esc((head[i] ?? '').slice(0, 24))}</option>`).join('')}`;
     const mapForm = `<form class="inline" method="get" action="/kol/quotes"><input type="hidden" name="s" value="${si}"><input type="hidden" name="tab" value="${esc(tab.sheet_id)}">
 <label>${k(L, 'q_header_row')}<input name="hrow" value="${headerRow}" size="3" inputmode="numeric"></label>
 <label>${k(L, 'q_handle_col')}<select name="hc">${colOpts(m.handleCol)}</select></label><label>${k(L, 'q_quote_col')}<select name="qc">${colOpts(m.quoteCol)}</select></label>
-<label>${k(L, 'q_note_col')}<select name="nc">${colOpts(m.noteCol, true)}</select></label><button class="ghost">${k(L, 'q_preview')}</button></form>`;
+<label>${k(L, 'q_note_col')}<select name="nc">${colOpts(m.noteCol, true)}</select></label>
+<label>${k(L, 'q_bd_col')}<select name="bc">${colOpts(m.bdCol, true)}</select></label><label>${k(L, 'q_link_col')}<select name="lc">${colOpts(m.linkCol, true)}</select></label><button class="ghost">${k(L, 'q_preview')}</button></form>`;
     const pv = await previewImport(c.env, u, rows, m);
     const counts = new Map<string, number>();
     for (const p of pv) counts.set(p.status, (counts.get(p.status) ?? 0) + 1);
-    const canImport = pv.some((p) => p.status === 'ok' || p.status === 'change');
+    const IMPORTABLE = ['ok', 'change', 'new', 'new_collab'];
+    const canImport = pv.some((p) => IMPORTABLE.includes(p.status));
     const pvTable = pv.length
       ? `<form method="post" action="/kol/quotes/import"><input type="hidden" name="s" value="${si}"><input type="hidden" name="tab" value="${esc(tab.sheet_id)}">
 <input type="hidden" name="hrow" value="${m.headerRow}"><input type="hidden" name="hc" value="${m.handleCol}"><input type="hidden" name="qc" value="${m.quoteCol}"><input type="hidden" name="nc" value="${m.noteCol ?? ''}">
-<p>${[...counts].map(([st, n]) => `<span class="pill"${st === 'ok' || st === 'change' ? ' style="background:#e8f5ec"' : ''}>${k(L, ('qs_' + st) as any)} ${n}</span>`).join(' ')}</p>
+<input type="hidden" name="bc" value="${m.bdCol ?? ''}"><input type="hidden" name="lc" value="${m.linkCol ?? ''}">
+<p>${[...counts].map(([st, n]) => `<span class="pill"${['ok', 'change', 'new', 'new_collab'].includes(st) ? ' style="background:#e8f5ec"' : ''}>${k(L, ('qs_' + st) as any)} ${n}</span>`).join(' ')}</p>
 <div style="overflow:auto;max-height:60vh"><table><tr><th></th><th>#</th><th>${k(L, 'handle')}</th><th>${k(L, 'quote')}</th><th>${k(L, 'q_current')}</th><th>${k(L, 'status')}</th></tr>
 ${pv
   .filter((p) => p.status !== 'empty' && p.status !== 'no_handle')
   .map((p) => {
-    const can = p.status === 'ok' || p.status === 'change';
-    return `<tr><td>${can ? `<input type="checkbox" name="row" value="${p.row}" ${p.status === 'ok' ? 'checked' : ''}>` : ''}</td><td class="muted">${p.row}</td>
+    const can = IMPORTABLE.includes(p.status);
+    return `<tr><td>${can ? `<input type="checkbox" name="row" value="${p.row}" ${p.status !== 'change' ? 'checked' : ''}>` : ''}</td><td class="muted">${p.row}</td>
 <td>${p.handle ? (p.collabId ? `<a href="/kol/c/${p.collabId}">@${esc(p.handle)}</a>` : `@${esc(p.handle)}`) : '<span class="muted">—</span>'}${p.shopName ? `<div class="muted" style="font-size:12px">${esc(p.shopName)} · ${esc(stageName(L, p.stage as any))}</div>` : ''}</td>
-<td>${p.quote != null ? money(p.quote, 'IDR') : `<span class="bad">${esc(p.rawQuote) || '—'}</span>`}${p.note ? `<div class="muted" style="font-size:12px">${esc(p.note.slice(0, 80))}</div>` : ''}</td>
+<td>${p.quote != null ? money(p.quote, 'IDR') : `<span class="bad">${esc(p.rawQuote) || '—'}</span>`}${p.bdName ? `<div class="muted" style="font-size:12px">BD：${esc(p.bdName)}</div>` : ''}${p.note ? `<div class="muted" style="font-size:12px">${esc(p.note.slice(0, 80))}</div>` : ''}</td>
 <td>${p.current != null ? money(p.current, 'IDR') : '<span class="muted">—</span>'}</td><td${p.status === 'change' ? ' class="bad"' : can ? ' class="ok"' : ' class="muted"'}>${k(L, ('qs_' + p.status) as any)}</td></tr>`;
   })
   .join('')}</table></div>
-<p class="muted">${k(L, 'q_hidden')}。${k(L, 'q_import_hint')}</p>${canImport && u.role !== 'brand_manager' ? `<button>${k(L, 'q_import')}</button>` : ''}</form>`
+<p class="muted">${k(L, 'q_hidden')}。${k(L, 'q_import_hint')}</p>${
+        canImport && u.role !== 'brand_manager'
+          ? `<div class="inline" style="display:flex;gap:8px;align-items:end;flex-wrap:wrap"><label>${k(L, 'q_new_shop')}<select name="shop">${shops.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label><button>${k(L, 'q_import')}</button></div>`
+          : ''
+      }</form>`
       : `<p class="muted">${k(L, 'none')}</p>`;
     return wrap(`<div class="card"><p>${sheetSel}</p><p>${esc(k(L, 'quotes_tab'))}：${tabLinks}</p><p class="muted">${esc(tab.title)} · ${Math.max(0, rows.length - headerRow)} ${esc(k(L, 'quotes_rows'))}</p>${mapForm}</div>
 <div class="card"><h2>${k(L, 'q_preview')}</h2>${pvTable}</div>`);
@@ -1642,7 +1657,7 @@ kol.post('/quotes/import', async (c) => {
   const u = c.get('user')!;
   const f = await c.req.parseBody({ all: true });
   const one = (k2: string) => String(Array.isArray(f[k2]) ? (f[k2] as any[])[0] : f[k2] ?? '');
-  const qs = new URLSearchParams({ s: one('s'), tab: one('tab'), hrow: one('hrow'), hc: one('hc'), qc: one('qc'), nc: one('nc') });
+  const qs = new URLSearchParams({ s: one('s'), tab: one('tab'), hrow: one('hrow'), hc: one('hc'), qc: one('qc'), nc: one('nc'), bc: one('bc'), lc: one('lc') });
   const path = `/kol/quotes?${qs}`;
   try {
     if (!seesAllCollabs(u) || u.role === 'brand_manager') throw new KolError('没有权限导入报价');
@@ -1653,11 +1668,14 @@ kol.post('/quotes/import', async (c) => {
     const tab = (await listTabs(c.env, token)).find((t) => t.sheet_id === one('tab'));
     if (!tab) throw new KolError('工作表不存在');
     const rows = await readTab(c.env, token, tab);
-    const m: Mapping = { headerRow: Math.max(1, Number(one('hrow')) || 1), handleCol: Number(one('hc')) || 0, quoteCol: Number(one('qc')) || 0, noteCol: one('nc') === '' ? null : Number(one('nc')) };
+    const opt = (k2: string) => (one(k2) === '' ? null : Number(one(k2)));
+    const m: Mapping = { headerRow: Math.max(1, Number(one('hrow')) || 1), handleCol: Number(one('hc')) || 0, quoteCol: Number(one('qc')) || 0, noteCol: opt('nc'), bdCol: opt('bc'), linkCol: opt('lc') };
+    const shopId = Number(one('shop'));
+    if (!(await visibleShops(c.env, u)).some((x) => x.id === shopId)) throw new KolError('请选择店铺');
     const pv = await previewImport(c.env, u, rows, m);
     const sel = new Set((Array.isArray(f.row) ? f.row : f.row != null ? [f.row] : []).map((x) => Number(x)));
-    const n = await applyImport(c.env, u, pv, sel, `${sheet.name}/${tab.title}`);
-    return back(c, path, `已导入 ${n} 条报价`);
+    const r = await applyImport(c.env, u, pv, sel, `${sheet.name}/${tab.title}`, shopId);
+    return back(c, path, `已导入：新建合作 ${r.created} 个，更新报价 ${r.updated} 个`);
   } catch (e) {
     return back(c, path, e instanceof LarkError || e instanceof KolError ? e.message : `导入出错：${(e as Error).message}`, true);
   }

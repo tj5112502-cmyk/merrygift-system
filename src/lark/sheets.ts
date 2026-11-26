@@ -3,7 +3,9 @@
 import type { Env } from '../env';
 import { getSetting } from '../lib/db';
 
-const BASE = 'https://open.larksuite.com/open-apis';
+const DEFAULT_BASE = 'https://open.larksuite.com/open-apis';
+// 本地测试可以用 LARK_API_BASE 指到假 Lark
+const base = (env: Env) => ((env as any).LARK_API_BASE as string | undefined) || DEFAULT_BASE;
 
 export class LarkError extends Error {}
 
@@ -14,7 +16,7 @@ async function tenantToken(env: Env): Promise<string> {
   const secret = await getSetting(env, 'lark_app_secret');
   if (!appId || !secret) throw new LarkError('还没填 Lark App ID / App Secret（系统设置 → Lark 表格接入）');
   if (cached && cached.appId === appId && cached.exp > Date.now() + 60_000) return cached.token;
-  const r = await fetch(`${BASE}/auth/v3/tenant_access_token/internal`, {
+  const r = await fetch(`${base(env)}/auth/v3/tenant_access_token/internal`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json; charset=utf-8' },
     body: JSON.stringify({ app_id: appId, app_secret: secret }),
@@ -26,7 +28,7 @@ async function tenantToken(env: Env): Promise<string> {
 }
 
 async function larkGet(env: Env, path: string): Promise<any> {
-  const r = await fetch(`${BASE}${path}`, { headers: { Authorization: `Bearer ${await tenantToken(env)}` } });
+  const r = await fetch(`${base(env)}${path}`, { headers: { Authorization: `Bearer ${await tenantToken(env)}` } });
   const j = (await r.json().catch(() => ({}))) as any;
   if (j.code !== 0) {
     const hint =

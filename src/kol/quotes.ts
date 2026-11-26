@@ -4,11 +4,21 @@ import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit } from '../lib/db';
 import { canOperate } from './rules';
-import { createCollab, event, importAsNegotiating, KolError, normHandle, upsertCreator } from './service';
+import { createCollab, event, importAsNegotiating, importKocApproved, KolError, normHandle, upsertCreator } from './service';
 
 export const IMPORT_STAGES = ['draft', 'list_review', 'negotiating'];
 
-export type Mapping = { headerRow: number; handleCol: number; quoteCol: number; noteCol: number | null; bdCol: number | null; linkCol: number | null };
+export type Mapping = {
+  mode: 'quote' | 'koc'; // quote：达人报价表；koc：KOC 表（没有价格，看 APPROVAL）
+  headerRow: number;
+  handleCol: number;
+  quoteCol: number;
+  noteCol: number | null;
+  bdCol: number | null;
+  linkCol: number | null;
+  approvalCol: number | null;
+  sampleCol: number | null;
+};
 
 export type PreviewRow = {
   row: number; // 表格里的行号（从 1 开始）
@@ -17,7 +27,8 @@ export type PreviewRow = {
   rawQuote: string;
   note: string | null;
   // new：达人不在库，会建达人 + 合作；new_collab：达人在库但没有进行中的合作，会建合作；done_in_lark：Lark 里已有发布链接，是历史合作，不导入
-  status: 'ok' | 'same' | 'change' | 'new' | 'new_collab' | 'done_in_lark' | 'locked' | 'bad_quote' | 'empty' | 'no_handle' | 'no_permission';
+  status: 'ok' | 'same' | 'change' | 'new' | 'new_collab' | 'done_in_lark' | 'locked' | 'bad_quote' | 'empty' | 'no_handle' | 'no_permission' | 'new_koc' | 'not_approved' | 'exists';
+  sample?: string | null;
   bdName?: string | null;
   collabId?: number;
   stage?: string;
@@ -46,21 +57,25 @@ export function parseQuote(v: string): number | null {
 
 /** 按表头猜列：账号列、报价列、备注列 */
 export function guessMapping(header: string[]): Mapping {
-  const find = (re: RegExp) => header.findIndex((h) => re.test(h));
-  const handleCol = find(/达人id|creator ?id|username|handle|账号|akun|达人|id/i);
+  const find = (re: RegExp) => header.findIndex((h) => re.test(h.trim()));
+  const opt = (i: number) => (i >= 0 ? i : null);
+  const approvalCol = find(/^approval$|^确认合作$|^approve/i);
+  const mode: Mapping['mode'] = approvalCol >= 0 && find(/最终|成交|final|deal|rate ?card|harga|价格|报价/i) < 0 ? 'koc' : 'quote';
+  let handleCol = find(/达人id|creator ?id|^id$|username|handle|账号|akun/i);
+  if (handleCol < 0) handleCol = find(/达人|tiktok/i);
   // 先找「最终成交价」，没有再找一般的报价 / 价格列
   let quoteCol = find(/最终|成交|final|deal/i);
   if (quoteCol < 0) quoteCol = find(/rate ?card|harga|fee|报价|价格|price|biaya|tarif|税前/i);
-  const noteCol = find(/备注|note|catatan|keterangan/i);
-  const bdCol = find(/负责 ?bd|^bd$|pic/i);
-  const linkCol = find(/上传链接|发布链接|upload|link video|link posting/i);
   return {
+    mode,
     headerRow: 1,
     handleCol: Math.max(0, handleCol),
     quoteCol: quoteCol >= 0 ? quoteCol : Math.min(1, header.length - 1),
-    noteCol: noteCol >= 0 ? noteCol : null,
-    bdCol: bdCol >= 0 ? bdCol : null,
-    linkCol: linkCol >= 0 ? linkCol : null,
+    noteCol: opt(find(mode === 'koc' ? /feedback|反馈|备注|note|catatan/i : /备注|note|catatan|keterangan/i)),
+    bdCol: opt(find(/负责 ?bd|^bd$|^pic$|pic/i)),
+    linkCol: opt(find(/上传链接|发布链接|post link|upload|link video|link posting/i)),
+    approvalCol: opt(approvalCol),
+    sampleCol: opt(find(/^sample|样品|寄样/i)),
   };
 }
 
@@ -72,6 +87,39 @@ export async function previewImport(env: Env, u: SessionUser, rows: string[][], 
     const rawHandle = (r[m.handleCol] ?? '').trim();
     const rawQuote = (r[m.quoteCol] ?? '').trim();
     if (!rawHandle && !rawQuote) continue;
+    if (m.mode === 'koc') {
+      const h1 = rawHandle ? normHandle(rawHandle) : '';
+      const kh = /^[a-z0-9._]{2,30}$/.test(h1) ? h1 : null;
+      const approval = m.approvalCol != null ? (r[m.approvalCol] ?? '').trim() : '';
+      const kbase = {
+        row: i + 1,
+        handle: kh,
+        rawQuote: approval,
+        quote: null,
+        note: m.noteCol != null ? (r[m.noteCol] ?? '').trim() || null : null,
+        bdName: m.bdCol != null ? (r[m.bdCol] ?? '').trim() || null : null,
+        sample: m.sampleCol != null ? (r[m.sampleCol] ?? '').trim() || null : null,
+      };
+      if (!kh) {
+        if (rawHandle) out.push({ ...kbase, status: 'no_handle' });
+        continue;
+      }
+      if (!/^(yes|y|ok|approved?|是|通过)$/i.test(approval)) {
+        out.push({ ...kbase, status: 'not_approved' });
+        continue;
+      }
+      if (m.linkCol != null && /tiktok\.com/i.test(r[m.linkCol] ?? '')) {
+        out.push({ ...kbase, status: 'done_in_lark' });
+        continue;
+      }
+      const kcr = await env.DB.prepare('SELECT id FROM creators WHERE handle = ?').bind(kh).first<{ id: number }>();
+      const kcol = kcr
+        ? await env.DB.prepare(`SELECT id, stage FROM kol_collabs WHERE creator_id = ? AND stage NOT IN ('rejected','cancelled','closed') ORDER BY id DESC LIMIT 1`).bind(kcr.id).first<{ id: number; stage: string }>()
+        : null;
+      if (kcol) out.push({ ...kbase, status: 'exists', collabId: kcol.id, stage: kcol.stage });
+      else out.push({ ...kbase, status: 'new_koc' });
+      continue;
+    }
     const h0 = rawHandle ? normHandle(rawHandle) : '';
     const handle = /^[a-z0-9._]{2,30}$/.test(h0) ? h0 : null; // 不像 TikTok 账号的（第二行英文表头等）当作没有账号
     const note = m.noteCol != null ? (r[m.noteCol] ?? '').trim() || null : null;
@@ -121,7 +169,7 @@ export async function previewImport(env: Env, u: SessionUser, rows: string[][], 
 /** 写入勾选的行（服务端重新预览一遍，只认 ok / change / new / new_collab） */
 export async function applyImport(env: Env, u: SessionUser, preview: PreviewRow[], selected: Set<number>, source: string, shopId: number) {
   if (u.role !== 'admin' && u.role !== 'supervisor') {
-    if (preview.some((p) => selected.has(p.row) && (p.status === 'new' || p.status === 'new_collab'))) throw new KolError('只有电商主管和管理员能从报价表新建合作');
+    if (preview.some((p) => selected.has(p.row) && (p.status === 'new' || p.status === 'new_collab' || p.status === 'new_koc'))) throw new KolError('只有电商主管和管理员能从报价表新建合作');
   }
   const users = (await env.DB.prepare(`SELECT id, display_name, username FROM users WHERE role = 'bd' AND active = 1`).all<{ id: number; display_name: string; username: string }>()).results;
   const bdOf = (name: string | null | undefined) => {
@@ -132,7 +180,15 @@ export async function applyImport(env: Env, u: SessionUser, preview: PreviewRow[
   let updated = 0;
   let created = 0;
   for (const p of preview) {
-    if (!selected.has(p.row) || p.quote == null || !p.handle) continue;
+    if (!selected.has(p.row) || !p.handle) continue;
+    if (p.status === 'new_koc') {
+      const cr = await upsertCreator(env, u, { handle: p.handle, source: 'bd', notes: `来自 Lark KOC 表（${source}）${p.bdName ? `，负责 BD：${p.bdName}` : ''}` });
+      const id = await createCollab(env, u, cr.id, shopId, 'video', true);
+      await importKocApproved(env, u, id, bdOf(p.bdName), `${source} 第 ${p.row} 行`, [p.sample ? `样品：${p.sample}` : '', p.note ? `反馈：${p.note}` : ''].filter(Boolean).join('；'));
+      created++;
+      continue;
+    }
+    if (p.quote == null) continue;
     if (p.status === 'new' || p.status === 'new_collab') {
       const cr = await upsertCreator(env, u, { handle: p.handle, source: 'bd', notes: `来自 Lark 报价表（${source}）${p.bdName ? `，负责 BD：${p.bdName}` : ''}` });
       const id = await createCollab(env, u, cr.id, shopId, 'video');

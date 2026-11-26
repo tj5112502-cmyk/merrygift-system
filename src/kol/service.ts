@@ -119,6 +119,14 @@ export async function importAsNegotiating(env: Env, user: SessionUser, collabId:
   await setStage(env, c, 'negotiating', user, `从 Lark 报价表导入（${source}），价格已在 Lark 确认，跳过名单审核`);
 }
 
+/** 从 Lark KOC 表导入：Lark 里已经 APPROVAL = YES，直接进内容阶段（寄样 → 发布 → 核对） */
+export async function importKocApproved(env: Env, user: SessionUser, collabId: number, bdUserId: number | null, source: string, info: string) {
+  const c = await getCollab(env, collabId);
+  if (bdUserId) await env.DB.prepare('UPDATE kol_collabs SET bd_user_id = ?, updated_at = ? WHERE id = ?').bind(bdUserId, now(), c.id).run();
+  await syncDeliverables(env, c, 1);
+  await setStage(env, c, 'content', user, `从 Lark KOC 表导入（${source}），Lark 里已确认合作${info ? `；${info}` : ''}`);
+}
+
 async function openApprovals(env: Env, c: Collab, step: Step, refId: number | null, roles: string[]) {
   const t = now();
   // 同一步骤之前没处理完的作废，避免重复

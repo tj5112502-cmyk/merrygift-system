@@ -264,22 +264,29 @@ web.get('/admin/users', requireAdmin, async (c) => {
 <label>${t(L, 'role')}<select name="role">${roleOpts('bd')}</select></label><label>${t(L, 'shop_scope')}<input name="shop_scope" value="*" size="6"></label>
 <label>${t(L, 'password')}<input name="password" type="password" required minlength="10"></label><button>${t(L, 'create')}</button></form>
 <p class="muted">可见店铺填 * 表示全部，或填店铺编号（见「店铺授权」），多个用逗号分隔。员工离职时把状态改为「已停用」，记录会保留。</p></div>
-<div class="card"><table><tr><th>${t(L, 'username')}</th><th>${t(L, 'display_name')}</th><th>${t(L, 'role')} / ${t(L, 'shop_scope')} / ${t(L, 'status')}</th></tr>${rows}</table></div>`),
+<div class="card"><table><tr><th>${t(L, 'username')}</th><th>${t(L, 'display_name')}</th><th>${t(L, 'role')} / ${t(L, 'shop_scope')} / ${t(L, 'status')}</th></tr>${rows}</table></div>`,
+      c.req.query('m') ? { msg: String(c.req.query('m')), err: c.req.query('err') === '1' } : undefined,
+    ),
   );
 });
 
 web.post('/admin/users', requireAdmin, async (c) => {
   const f = await c.req.parseBody();
   const role = String(f.role) as Role;
-  if (!ROLES.includes(role) || String(f.password ?? '').length < 10) return c.redirect('/admin/users');
+  const fail = (m: string) => c.redirect(`/admin/users?err=1&m=${encodeURIComponent(m)}`);
+  const username = String(f.username ?? '').trim();
+  if (!ROLES.includes(role)) return fail('请选择角色');
+  if (username.length < 3) return fail('账号至少 3 个字符');
+  if (String(f.password ?? '').length < 10) return fail(`没有创建 ${username}：密码至少 10 位`);
+  if (await c.env.DB.prepare('SELECT 1 FROM users WHERE LOWER(username) = LOWER(?)').bind(username).first()) return fail(`没有创建：账号 ${username} 已经存在`);
   const t0 = now();
   await c.env.DB.prepare(
     `INSERT INTO users (username, display_name, pw_hash, role, shop_scope, lang, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'zh', 1, ?, ?)`,
   )
-    .bind(String(f.username).trim(), String(f.display_name).trim(), await hashPassword(String(f.password)), role, String(f.shop_scope || '*').trim(), t0, t0)
+    .bind(username, String(f.display_name).trim(), await hashPassword(String(f.password)), role, String(f.shop_scope || '*').trim(), t0, t0)
     .run();
   await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'user.create', target: String(f.username), after: { role, shop_scope: f.shop_scope }, ip: ip(c) });
-  return c.redirect('/admin/users');
+  return c.redirect(`/admin/users?m=${encodeURIComponent(`已创建 ${username}`)}`);
 });
 
 web.post('/admin/users/:id', requireAdmin, async (c) => {

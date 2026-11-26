@@ -15,7 +15,7 @@ import { syncAfterSales } from '../hub/aftersales';
 import { roleNames, t, type Lang } from './i18n';
 import { kol } from './kol';
 import { fulfillmentSection } from './fulfillment';
-import { bizPage, bizSubnav, bt, canSeeBiz, costsPage, homeDigest, saveCosts } from './biz';
+import { bizPage, bizSubnav, bt, canSeeBiz, costsPage, financeCheckPage, homeDigest, saveCosts } from './biz';
 import { esc, money, page, ts } from './layout';
 
 type Vars = { user: SessionUser | null; lang: Lang };
@@ -203,6 +203,11 @@ web.post('/orders/costs', requireUser, async (c) => {
   const u = c.get('user')!;
   const r = await saveCosts(c.env, u, c.get('lang'), await c.req.parseBody());
   return c.redirect(`/orders/costs?m=${encodeURIComponent(r.msg)}${r.err ? '&err=1' : ''}`);
+});
+web.get('/orders/finance-check', requireAdmin, async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  return c.html(page(u, L, '/orders', '结算核对', `<h1>结算核对</h1>${bizSubnav(L, u, 'biz')}${await financeCheckPage(c.env, u, L, c.req.query())}`));
 });
 web.get('/orders/list', requireUser, async (c) => {
   const u = c.get('user')!;

@@ -740,3 +740,75 @@ export async function homeDigest(env: Env, u: SessionUser, L: Lang, shops: Array
 ${alerts.length ? alerts.map((x) => `<div class="bad">⚠ ${x}</div>`).join('') : `<div class="ok">${esc(bt(L, 'all_ok'))}</div>`}
 ${canSeeBiz(u) ? `<p><a href="/orders?p=7">${esc(bt(L, 'to_biz'))} →</a></p>` : ''}</div>`;
 }
+
+// ---------- 结算核对（管理员）：找平台的扣款到底记在哪 ----------
+// 1) 每张结算单：结算单自己的金额 vs 明细合计，差额 = 没挂在明细上的扣款
+// 2) 明细按类型汇总
+// 3) 抽几张已结算的拒收订单，实时调 TikTok「按订单查结算明细」接口（只读），原样展示字段
+const PII_KEYS = /user|buyer|name|phone|address|email/i;
+function scrub(v: any): any {
+  if (Array.isArray(v)) return v.map(scrub);
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).filter(([k]) => !PII_KEYS.test(k)).map(([k, x]) => [k, scrub(x)]));
+  return v;
+}
+
+export async function financeCheckPage(env: Env, u: SessionUser, L: Lang, q: Record<string, string | undefined>) {
+  const { loadShopCtx, ttsCall } = await import('../lib/tts');
+  const shops = (await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
+  const shopId = Number(q.shop ?? shops[0]?.id ?? 0);
+  const shop = shops.find((s) => s.id === shopId);
+  if (!shop) return '<div class="card">—</div>';
+  const DB = env.DB;
+  const [stm, types, rej] = await DB.batch([
+    DB.prepare(
+      `SELECT s.statement_id, s.day, s.payment_status, s.settlement_minor, s.revenue_minor, s.fee_minor, s.shipping_minor, s.adjustment_minor, s.tx_synced,
+              COUNT(t.tx_id) AS n, IFNULL(SUM(t.settlement_minor), 0) AS tx_sum
+         FROM fin_statements s LEFT JOIN fin_transactions t ON t.shop_id = s.shop_id AND t.statement_id = s.statement_id
+        WHERE s.shop_id = ? GROUP BY s.statement_id ORDER BY s.statement_time DESC LIMIT 45`,
+    ).bind(shopId),
+    DB.prepare(
+      `SELECT IFNULL(type, '—') AS type, (order_id IS NOT NULL) AS has_order, COUNT(*) AS n, SUM(settlement_minor) AS s, SUM(revenue_minor) AS rev, SUM(fee_minor) AS fee,
+              SUM(shipping_minor) AS ship, SUM(adjustment_minor) AS adj
+         FROM fin_transactions WHERE shop_id = ? GROUP BY 1, 2 ORDER BY n DESC`,
+    ).bind(shopId),
+    DB.prepare(
+      `SELECT o.order_id, o.day, o.cancel_reason, SUM(t.settlement_minor) AS s, SUM(t.shipping_minor) AS ship, SUM(t.fee_minor) AS fee, COUNT(t.tx_id) AS n
+         FROM orders o JOIN fin_transactions t ON t.shop_id = o.shop_id AND t.order_id = o.order_id
+        WHERE o.shop_id = ? AND ${FATE_SQL.rejected} GROUP BY o.order_id ORDER BY o.create_time DESC LIMIT 3`,
+    ).bind(shopId),
+  ]);
+  const m = (v: any) => money(Number(v ?? 0), 'IDR');
+  const stmRows = (stm.results as any[])
+    .map((r) => {
+      const diff = Number(r.settlement_minor ?? 0) - Number(r.tx_sum ?? 0);
+      return `<tr><td>${esc(r.day)}</td><td class="muted" style="font-size:12px">${esc(r.statement_id)}</td><td>${esc(r.payment_status ?? '')}</td><td>${m(r.settlement_minor)}</td><td>${m(r.revenue_minor)}</td><td>${m(r.fee_minor)}</td><td>${m(r.shipping_minor)}</td><td>${m(r.adjustment_minor)}</td><td>${r.n}${r.tx_synced ? '' : ' …'}</td><td>${m(r.tx_sum)}</td><td class="${Math.abs(diff) > 100 ? 'bad' : 'muted'}">${m(diff)}</td></tr>`;
+    })
+    .join('');
+  const typeRows = (types.results as any[])
+    .map((r) => `<tr><td>${esc(r.type)}</td><td>${r.has_order ? '✓' : '—'}</td><td>${r.n}</td><td>${m(r.s)}</td><td>${m(r.rev)}</td><td>${m(r.fee)}</td><td>${m(r.ship)}</td><td>${m(r.adj)}</td></tr>`)
+    .join('');
+  // 实时查几张拒收订单的结算明细（两个版本的接口都试）
+  let live = '';
+  try {
+    const ctx = await loadShopCtx(env, shopId);
+    for (const r of rej.results as any[]) {
+      const parts: string[] = [];
+      for (const ver of ['202309', '202501']) {
+        try {
+          const d = await ttsCall<any>(env, ctx, `/finance/${ver}/orders/${encodeURIComponent(r.order_id)}/statement_transactions`);
+          parts.push(`<b>${ver}</b><pre style="white-space:pre-wrap;font-size:12px;max-height:360px;overflow:auto">${esc(JSON.stringify(scrub(d), null, 2))}</pre>`);
+        } catch (e) {
+          parts.push(`<b>${ver}</b> <span class="bad">${esc(String(e).slice(0, 200))}</span>`);
+        }
+      }
+      live += `<h3>${esc(r.order_id)} · ${esc(r.day)} · ${esc(r.cancel_reason ?? '')}</h3><p class="muted">系统里：明细 ${r.n} 笔，到账合计 ${m(r.s)}，运费 ${m(r.ship)}，费用 ${m(r.fee)}</p>${parts.join('')}`;
+    }
+  } catch (e) {
+    live = `<p class="bad">${esc(String(e).slice(0, 200))}</p>`;
+  }
+  return `<div class="card"><form class="inline"><label>店铺<select name="shop">${shops.map((s) => `<option value="${s.id}" ${s.id === shopId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label><button class="ghost">OK</button></form>
+<p class="muted">核对平台扣款记在哪：结算单金额和它的明细合计对不上，说明有没挂在订单上的扣款；下面还实时查了几张已结算的拒收订单（只读接口，原样显示，已去掉买家相关字段）。</p></div>
+<div class="card"><h2>结算单 vs 明细合计（近 45 张）</h2><div style="overflow-x:auto"><table><tr><th>日期</th><th>结算单</th><th>状态</th><th>到账</th><th>收入</th><th>费用</th><th>运费</th><th>调整</th><th>明细数</th><th>明细合计</th><th>差额</th></tr>${stmRows}</table></div><p class="muted">明细数后面的「…」表示这张结算单的明细还没拉完。</p></div>
+<div class="card"><h2>明细按类型</h2><div style="overflow-x:auto"><table><tr><th>类型</th><th>挂订单</th><th>笔数</th><th>到账</th><th>收入</th><th>费用</th><th>运费</th><th>调整</th></tr>${typeRows}</table></div></div>
+<div class="card"><h2>拒收订单的结算明细（实时）</h2>${live || '<p class="muted">没有已结算的拒收订单</p>'}</div>`;
+}

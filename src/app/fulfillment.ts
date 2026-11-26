@@ -93,6 +93,13 @@ interface Row {
 }
 
 const SHIPPED_STATUS = new Set(['IN_TRANSIT', 'DELIVERED', 'COMPLETED']);
+// 同一套口径的 SQL 写法（经营看板按天/按 SKU 聚合用），改口径时两处一起改。表别名 o = orders
+export const FATE_SQL = {
+  shipped: `(o.collection_time IS NOT NULL OR IFNULL(o.status, '') IN ('IN_TRANSIT','DELIVERED','COMPLETED'))`,
+  delivered: `(IFNULL(o.status, '') IN ('DELIVERED','COMPLETED'))`,
+  preCancel: `(IFNULL(o.status, '') = 'CANCELLED' AND o.collection_time IS NULL)`,
+  rejected: `((o.collection_time IS NOT NULL OR IFNULL(o.status, '') IN ('IN_TRANSIT','DELIVERED','COMPLETED')) AND IFNULL(o.status, '') NOT IN ('DELIVERED','COMPLETED') AND (IFNULL(o.status, '') = 'CANCELLED' OR o.delivery_failed_at IS NOT NULL))`,
+};
 function fate(r: Row) {
   const shipped = r.collection_time != null || SHIPPED_STATUS.has(r.status ?? '');
   const cancelled = r.status === 'CANCELLED';
@@ -207,7 +214,7 @@ function table(L: Lang, title: string, aggs: Agg[], opts: { sortByKey?: boolean;
 }
 
 // 表头点击排序（数字按值，文字按字母）
-const sortScript = `<script>document.querySelectorAll('table.sortable th').forEach(th=>th.addEventListener('click',()=>{const t=th.closest('table'),b=t.tBodies[0],i=+th.dataset.i,asc=th.dataset.asc!=='1';th.dataset.asc=asc?'1':'0';const rows=[...b.rows];rows.sort((x,y)=>{const a=x.cells[i].dataset.v,c=y.cells[i].dataset.v,na=parseFloat(a),nc=parseFloat(c);const r=(!isNaN(na)&&!isNaN(nc))?na-nc:String(a).localeCompare(String(c));return asc?r:-r});rows.forEach(r=>b.appendChild(r))}))</script>`;
+export const sortScript = `<script>document.querySelectorAll('table.sortable th').forEach(th=>th.addEventListener('click',()=>{const t=th.closest('table'),b=t.tBodies[0],i=+th.dataset.i,asc=th.dataset.asc!=='1';th.dataset.asc=asc?'1':'0';const rows=[...b.rows];rows.sort((x,y)=>{const a=x.cells[i].dataset.v,c=y.cells[i].dataset.v,na=parseFloat(a),nc=parseFloat(c);const r=(!isNaN(na)&&!isNaN(nc))?na-nc:String(a).localeCompare(String(c));return asc?r:-r});rows.forEach(r=>b.appendChild(r))}))</script>`;
 
 export async function fulfillmentSection(env: Env, u: SessionUser, L: Lang, q: Record<string, string | undefined>) {
   const today = new Date((now() + 7 * 3600) * 1000).toISOString().slice(0, 10);

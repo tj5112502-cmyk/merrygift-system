@@ -1,0 +1,632 @@
+// 订单与经营：经营看板（趋势、来源、商品、达人、地区、利润）+ SKU 成本录入
+// 口径：GMV = 买家实付、不含平台补贴、含取消单（与 Seller Center 一致）；样品（0 元单）不算。
+// 取消 / 拒收 / 签收用 fulfillment.ts 的 FATE_SQL，和履约看板同一套。
+import type { Env, SessionUser } from '../env';
+import { now } from '../env';
+import { audit, inShopScope } from '../lib/db';
+import { parseQuote } from '../kol/quotes';
+import { FATE_SQL, normProv, sortScript } from './fulfillment';
+import type { Lang } from './i18n';
+import { esc, money, ts } from './layout';
+
+const T = {
+  biz: ['经营', 'Business', 'Bisnis'],
+  list: ['订单明细', 'Order list', 'Daftar pesanan'],
+  costs: ['SKU 成本', 'SKU costs', 'Biaya SKU'],
+  period: ['时间段', 'Period', 'Periode'],
+  d7: ['近 7 天', 'Last 7 days', '7 hari'],
+  d30: ['近 30 天', 'Last 30 days', '30 hari'],
+  vs_prev: ['对比上一周期', 'vs previous period', 'vs periode sebelumnya'],
+  gmv: ['GMV', 'GMV', 'GMV'],
+  orders: ['订单', 'Orders', 'Pesanan'],
+  aov: ['客单价', 'Avg. order value', 'Rata-rata pesanan'],
+  cancel_rate: ['取消率（发货前）', 'Cancel rate (pre-ship)', 'Tingkat batal (sebelum kirim)'],
+  reject_rate: ['拒收率', 'Rejection rate', 'Tingkat tolak'],
+  creator_share: ['达人带货占比', 'Creator share', 'Porsi kreator'],
+  trend: ['每日走势', 'Daily trend', 'Tren harian'],
+  trend_note: ['实线：本期 GMV；虚线：上一周期同位置的 GMV', 'Solid: this period GMV; dashed: previous period', 'Garis penuh: GMV periode ini; putus-putus: periode sebelumnya'],
+  day: ['日期', 'Day', 'Tanggal'],
+  cancel: ['取消', 'Cancelled', 'Batal'],
+  reject: ['拒收', 'Rejected', 'Ditolak'],
+  sources: ['销售来源', 'Sales sources', 'Sumber penjualan'],
+  source: ['来源', 'Source', 'Sumber'],
+  share: ['占比', 'Share', 'Porsi'],
+  prev: ['上期', 'Previous', 'Sebelumnya'],
+  change: ['变化', 'Change', 'Perubahan'],
+  src_VIDEO: ['达人短视频', 'Creator video', 'Video kreator'],
+  src_LIVE: ['达人直播', 'Creator live', 'Live kreator'],
+  src_SHOWCASE: ['达人橱窗', 'Creator showcase', 'Etalase kreator'],
+  src_creator: ['达人（其他）', 'Creator (other)', 'Kreator (lainnya)'],
+  src_own: ['自营（非联盟）', 'Own (non-affiliate)', 'Sendiri (non-afiliasi)'],
+  products: ['商品排行（前 30）', 'Top products (30)', 'Produk teratas (30)'],
+  sku: ['SKU', 'SKU', 'SKU'],
+  units: ['件数', 'Units', 'Unit'],
+  sales: ['商品销售额', 'Item sales', 'Penjualan item'],
+  units_prev: ['上期件数', 'Prev. units', 'Unit sebelumnya'],
+  no_cost: ['未填成本', 'No cost', 'Tanpa biaya'],
+  creators: ['达人带货排行（前 30）', 'Top creators (30)', 'Kreator teratas (30)'],
+  creator: ['达人', 'Creator', 'Kreator'],
+  commission: ['佣金', 'Commission', 'Komisi'],
+  in_system: ['系统内合作', 'Collab in system', 'Kolaborasi di sistem'],
+  regions: ['地区（前 15）', 'Regions (top 15)', 'Wilayah (15 teratas)'],
+  province: ['省份', 'Province', 'Provinsi'],
+  cod_share: ['货到付款占比', 'COD share', 'Porsi COD'],
+  ful_link: ['拒收按省份、SKU、支付方式细看 → 履约看板', 'Rejection by province / SKU / payment → fulfillment', 'Penolakan per provinsi / SKU / pembayaran → fulfillment'],
+  profit: ['利润', 'Profit', 'Laba'],
+  shop: ['店铺', 'Shop', 'Toko'],
+  all: ['合计', 'Total', 'Total'],
+  p_settled: ['已结算到账', 'Settled payout', 'Pembayaran terselesaikan'],
+  p_est: ['未结算（预估到账）', 'Unsettled (estimated)', 'Belum diselesaikan (estimasi)'],
+  p_adj: ['结算调整', 'Settlement adjustments', 'Penyesuaian'],
+  p_cogs: ['商品成本', 'Cost of goods', 'HPP'],
+  p_kol: ['达人合作费（本期付款）', 'Creator fees (paid this period)', 'Biaya kreator (dibayar periode ini)'],
+  p_profit: ['毛利', 'Gross profit', 'Laba kotor'],
+  p_margin: ['毛利率（占 GMV）', 'Margin (of GMV)', 'Margin (dari GMV)'],
+  p_cover: ['已结算订单', 'Settled orders', 'Pesanan terselesaikan'],
+  p_missing: ['件没填成本，未计入商品成本', 'units without cost, not counted in COGS', 'unit tanpa biaya, tidak dihitung'],
+  p_ratio: ['预估比例（近 60 天已结算订单的到账 / GMV）', 'Estimate ratio (payout / GMV, settled orders, last 60 days)', 'Rasio estimasi (pembayaran / GMV, 60 hari)'],
+  p_no_fin: ['还没有结算数据', 'No settlement data yet', 'Belum ada data penyelesaian'],
+  p_fin_err: ['结算同步失败（多半是应用没开通 Finance 权限，需要在 Partner Center 开通后重新授权店铺）：', 'Settlement sync failed (likely the app lacks Finance scope — enable it in Partner Center and re-authorize):', 'Sinkronisasi gagal (kemungkinan aplikasi belum punya izin Finance):'],
+  p_note: [
+    '到账已扣除平台佣金、交易费、联盟佣金、运费。未结算订单按预估比例估算；拒收和发货前取消的订单不计到账、不计商品成本。广告费暂未计入。',
+    'Payout is net of platform commission, transaction fees, affiliate commission and shipping. Unsettled orders use the estimate ratio; rejected and pre-ship cancelled orders count no payout and no COGS. Ad spend not included yet.',
+    'Pembayaran sudah dipotong komisi platform, biaya transaksi, komisi afiliasi, dan ongkir. Pesanan belum diselesaikan memakai rasio estimasi; pesanan ditolak dan batal sebelum kirim tidak dihitung. Biaya iklan belum termasuk.',
+  ],
+  no_access: ['经营数据只有管理员、电商主管、品牌经理能看', 'Business data is visible to admin, supervisor and brand manager only', 'Data bisnis hanya untuk admin, supervisor, dan brand manager'],
+  costs_note: [
+    '单件成本（进货或生产成本），用于计算利润。列出近 90 天卖过的 SKU。改动会记审计日志。',
+    'Unit cost (purchase or production), used for profit. Lists SKUs sold in the last 90 days. Changes are audited.',
+    'Biaya per unit (beli atau produksi), untuk menghitung laba. Menampilkan SKU yang terjual 90 hari terakhir. Perubahan dicatat.',
+  ],
+  cost: ['单件成本', 'Unit cost', 'Biaya per unit'],
+  units90: ['近 90 天件数', 'Units (90 days)', 'Unit (90 hari)'],
+  bulk: ['批量粘贴（每行：SKU ID 或商家 SKU，成本）', 'Bulk paste (one per line: SKU ID or seller SKU, cost)', 'Tempel massal (per baris: SKU ID atau SKU penjual, biaya)'],
+  save: ['保存', 'Save', 'Simpan'],
+  saved: ['已保存成本', 'Costs saved', 'Biaya disimpan'],
+  not_found: ['找不到的 SKU', 'SKUs not found', 'SKU tidak ditemukan'],
+  bad_cost: ['成本格式不对', 'Invalid cost', 'Biaya tidak valid'],
+  readonly: ['只有管理员和电商主管能改成本', 'Only admin and supervisor can edit costs', 'Hanya admin dan supervisor yang bisa mengubah biaya'],
+  none: ['—', '—', '—'],
+  digest: ['昨日小结', 'Yesterday', 'Kemarin'],
+  avg7: ['前 7 天日均', '7-day daily avg', 'Rata-rata 7 hari'],
+  all_ok: ['没有异常', 'No anomalies', 'Tidak ada anomali'],
+  a_gmv: ['GMV 比前 7 天日均低', 'GMV below 7-day average by', 'GMV di bawah rata-rata 7 hari sebesar'],
+  a_cancel: ['取消率比前 7 天高', 'Cancel rate above 7-day average by', 'Tingkat batal di atas rata-rata sebesar'],
+  a_reject: ['拒收率比前 7 天高', 'Rejection rate above 7-day average by', 'Tingkat tolak di atas rata-rata sebesar'],
+  a_sync: ['同步失败', 'Sync failed', 'Sinkronisasi gagal'],
+  to_biz: ['看经营看板', 'Open business dashboard', 'Buka dasbor bisnis'],
+} as const;
+type K = keyof typeof T;
+export const bt = (L: Lang, key: K) => T[key][L === 'en' ? 1 : L === 'id' ? 2 : 0];
+
+export const canSeeBiz = (u: SessionUser) => ['admin', 'supervisor', 'brand_manager'].includes(u.role);
+export const canEditCosts = (u: SessionUser) => ['admin', 'supervisor'].includes(u.role);
+
+export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'costs') {
+  const items: Array<[string, string, string]> = [];
+  if (canSeeBiz(u)) items.push(['biz', '/orders', bt(L, 'biz')]);
+  items.push(['list', '/orders/list', bt(L, 'list')]);
+  if (canSeeBiz(u)) items.push(['costs', '/orders/costs', bt(L, 'costs')]);
+  return `<div class="card">${items.map(([k, href, label]) => (k === active ? `<b>${esc(label)}</b>` : `<a href="${href}">${esc(label)}</a>`)).join(' · ')}</div>`;
+}
+
+// ---------- 日期 ----------
+const isDay = (v?: string) => /^\d{4}-\d{2}-\d{2}$/.test(v ?? '');
+const jakToday = () => new Date((now() + 7 * 3600) * 1000).toISOString().slice(0, 10);
+export const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
+const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400_000);
+
+export function periodOf(q: Record<string, string | undefined>) {
+  const today = jakToday();
+  let from: string, to: string;
+  if (isDay(q.from) && isDay(q.to) && q.from! <= q.to!) {
+    from = q.from!;
+    to = q.to! > today ? today : q.to!;
+  } else {
+    to = today;
+    from = addDays(today, q.p === '30' ? -29 : -6);
+  }
+  const len = daysBetween(from, to) + 1;
+  return { from, to, len, prevFrom: addDays(from, -len), prevTo: addDays(from, -1) };
+}
+
+// ---------- 通用 ----------
+const pct = (n: number, d: number) => (d ? `${((n / d) * 100).toFixed(1)}%` : '—');
+function delta(cur: number, prev: number, invert = false) {
+  if (!prev) return ''; // 上期没有数据，不显示涨跌
+  const r = (cur - prev) / Math.abs(prev);
+  const good = invert ? r < 0 : r > 0;
+  return `<span class="${Math.abs(r) < 0.005 ? 'muted' : good ? 'ok' : 'bad'}">${r > 0 ? '▲' : '▼'} ${Math.abs(r * 100).toFixed(1)}%</span>`;
+}
+function rateDelta(cur: number, prev: number, invert = true) {
+  const d = (cur - prev) * 100;
+  if (Math.abs(d) < 0.05) return '<span class="muted">±0</span>';
+  const good = invert ? d < 0 : d > 0;
+  return `<span class="${good ? 'ok' : 'bad'}">${d > 0 ? '+' : ''}${d.toFixed(1)} pt</span>`;
+}
+const td = (html: string, v: string | number) => `<td data-v="${esc(v)}">${html}</td>`;
+function sortTable(head: string[], rows: string[], empty: string) {
+  return `<div style="overflow-x:auto"><table class="sortable"><thead><tr>${head
+    .map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(h)} ↕</th>`)
+    .join('')}</tr></thead><tbody>${rows.join('') || `<tr><td colspan="${head.length}" class="muted">${esc(empty)}</td></tr>`}</tbody></table></div>`;
+}
+
+/** 本期 / 上期折线（GMV），SVG 只用已有颜色变量 */
+function trendSvg(cur: number[], prev: number[], labels: string[]) {
+  const w = 720, h = 180, pl = 8, pr = 8, pt = 10, pb = 22;
+  const max = Math.max(1, ...cur, ...prev);
+  const n = Math.max(cur.length, 2);
+  const x = (i: number) => pl + (i * (w - pl - pr)) / (n - 1);
+  const y = (v: number) => pt + (h - pt - pb) * (1 - v / max);
+  const line = (vals: number[]) => vals.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
+  const step = Math.ceil(labels.length / 8);
+  const ticks = labels.map((l, i) => (i % step === 0 || i === labels.length - 1 ? `<text x="${x(i).toFixed(1)}" y="${h - 6}" font-size="11" fill="var(--quiet)" text-anchor="middle">${esc(l.slice(5))}</text>` : '')).join('');
+  return `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto" role="img" aria-label="GMV">
+<line x1="${pl}" y1="${h - pb}" x2="${w - pr}" y2="${h - pb}" stroke="var(--line)"/>
+<polyline points="${line(prev)}" fill="none" stroke="var(--quiet)" stroke-width="1.5" stroke-dasharray="4 4"/>
+<polyline points="${line(cur)}" fill="none" stroke="var(--accent)" stroke-width="2"/>${ticks}</svg>`;
+}
+
+// ---------- 取数 ----------
+const SALE = `o.order_type = 'sale'`;
+
+async function dailyAgg(env: Env, shopIds: number[], from: string, to: string) {
+  const ph = shopIds.map(() => '?').join(',');
+  return (
+    await env.DB.prepare(
+      `SELECT o.day, COUNT(*) AS n, SUM(IFNULL(o.total_minor, 0)) AS gmv, MAX(o.currency) AS cur,
+              SUM(${FATE_SQL.preCancel}) AS cancel, SUM(${FATE_SQL.rejected}) AS rejected,
+              SUM(CASE WHEN o.creator_username IS NOT NULL THEN IFNULL(o.total_minor, 0) ELSE 0 END) AS creator_gmv,
+              SUM(o.is_cod = 1) AS cod
+         FROM orders o WHERE o.shop_id IN (${ph}) AND ${SALE} AND o.day BETWEEN ? AND ? GROUP BY o.day ORDER BY o.day`,
+    )
+      .bind(...shopIds, from, to)
+      .all<{ day: string; n: number; gmv: number; cur: string | null; cancel: number; rejected: number; creator_gmv: number; cod: number }>()
+  ).results;
+}
+
+function sumDays(rows: Awaited<ReturnType<typeof dailyAgg>>) {
+  const s = { n: 0, gmv: 0, cancel: 0, rejected: 0, creator_gmv: 0, cod: 0, cur: null as string | null };
+  for (const r of rows) {
+    s.n += r.n;
+    s.gmv += r.gmv;
+    s.cancel += r.cancel;
+    s.rejected += r.rejected;
+    s.creator_gmv += r.creator_gmv;
+    s.cod += r.cod;
+    s.cur = s.cur ?? r.cur;
+  }
+  return s;
+}
+
+async function sourceAgg(env: Env, shopIds: number[], from: string, to: string) {
+  const ph = shopIds.map(() => '?').join(',');
+  return (
+    await env.DB.prepare(
+      `SELECT CASE WHEN a.ct IS NOT NULL THEN UPPER(a.ct) WHEN o.creator_username IS NOT NULL THEN 'creator' ELSE 'own' END AS src,
+              COUNT(*) AS n, SUM(IFNULL(o.total_minor, 0)) AS gmv
+         FROM orders o LEFT JOIN (SELECT shop_id, order_id, MAX(content_type) AS ct FROM affiliate_orders GROUP BY shop_id, order_id) a
+           ON a.shop_id = o.shop_id AND a.order_id = o.order_id
+        WHERE o.shop_id IN (${ph}) AND ${SALE} AND o.day BETWEEN ? AND ? GROUP BY src`,
+    )
+      .bind(...shopIds, from, to)
+      .all<{ src: string; n: number; gmv: number }>()
+  ).results;
+}
+
+async function skuAgg(env: Env, shopIds: number[], from: string, to: string) {
+  const ph = shopIds.map(() => '?').join(',');
+  return (
+    await env.DB.prepare(
+      `SELECT i.shop_id, i.sku_id, MAX(IFNULL(i.sku_name, i.product_name)) AS name, MAX(i.product_name) AS product, MAX(i.seller_sku) AS seller_sku,
+              COUNT(*) AS units, SUM(IFNULL(i.sale_price_minor, 0)) AS sales, MAX(i.currency) AS cur,
+              SUM(${FATE_SQL.preCancel}) AS cancel, SUM(${FATE_SQL.rejected}) AS rejected,
+              (SELECT cost_minor FROM sku_costs c WHERE c.shop_id = i.shop_id AND c.sku_id = i.sku_id) AS cost
+         FROM order_items i JOIN orders o ON o.shop_id = i.shop_id AND o.order_id = i.order_id
+        WHERE o.shop_id IN (${ph}) AND ${SALE} AND o.day BETWEEN ? AND ? GROUP BY i.shop_id, i.sku_id`,
+    )
+      .bind(...shopIds, from, to)
+      .all<{ shop_id: number; sku_id: string; name: string; product: string; seller_sku: string | null; units: number; sales: number; cur: string | null; cancel: number; rejected: number; cost: number | null }>()
+  ).results;
+}
+
+async function creatorAgg(env: Env, shopIds: number[], from: string, to: string) {
+  const ph = shopIds.map(() => '?').join(',');
+  return (
+    await env.DB.prepare(
+      `SELECT LOWER(o.creator_username) AS handle, COUNT(*) AS n, SUM(IFNULL(o.total_minor, 0)) AS gmv, MAX(o.currency) AS cur,
+              SUM(${FATE_SQL.rejected}) AS rejected,
+              (SELECT SUM(COALESCE(a.act_paid_commission_minor, a.est_paid_commission_minor, 0)) FROM affiliate_orders a
+                WHERE a.shop_id IN (${ph}) AND LOWER(a.creator_username) = LOWER(o.creator_username) AND a.day BETWEEN ? AND ?) AS commission
+         FROM orders o WHERE o.shop_id IN (${ph}) AND ${SALE} AND o.day BETWEEN ? AND ? AND o.creator_username IS NOT NULL
+        GROUP BY LOWER(o.creator_username) ORDER BY gmv DESC LIMIT 30`,
+    )
+      .bind(...shopIds, from, to, ...shopIds, from, to)
+      .all<{ handle: string; n: number; gmv: number; cur: string | null; rejected: number; commission: number | null }>()
+  ).results;
+}
+
+async function regionAgg(env: Env, shopIds: number[], from: string, to: string) {
+  const ph = shopIds.map(() => '?').join(',');
+  const rows = (
+    await env.DB.prepare(
+      `SELECT o.region_l1 AS prov, COUNT(*) AS n, SUM(IFNULL(o.total_minor, 0)) AS gmv, SUM(${FATE_SQL.rejected}) AS rejected, SUM(o.is_cod = 1) AS cod
+         FROM orders o WHERE o.shop_id IN (${ph}) AND ${SALE} AND o.day BETWEEN ? AND ? GROUP BY o.region_l1`,
+    )
+      .bind(...shopIds, from, to)
+      .all<{ prov: string | null; n: number; gmv: number; rejected: number; cod: number }>()
+  ).results;
+  // 省份别名合并（和履约看板一样）
+  const m = new Map<string, { prov: string; n: number; gmv: number; rejected: number; cod: number }>();
+  for (const r of rows) {
+    const p = normProv(r.prov) ?? '—';
+    const a = m.get(p) ?? { prov: p, n: 0, gmv: 0, rejected: 0, cod: 0 };
+    a.n += r.n;
+    a.gmv += r.gmv;
+    a.rejected += r.rejected;
+    a.cod += r.cod;
+    m.set(p, a);
+  }
+  return [...m.values()].sort((a, b) => b.gmv - a.gmv);
+}
+
+export interface ShopProfit {
+  shopId: number;
+  gmv: number;
+  orders: number;
+  settledOrders: number;
+  settled: number;
+  estimated: number;
+  ratio: number | null;
+  adjustments: number;
+  cogs: number;
+  missingUnits: number;
+  kol: number;
+  profit: number;
+  currency: string | null;
+}
+
+/** 一家店一个时间段的利润（按下单日期归属） */
+export async function profitOf(env: Env, shopId: number, from: string, to: string): Promise<ShopProfit> {
+  const DB = env.DB;
+  const ratioFrom = addDays(jakToday(), -60);
+  const [base, ratio, adj, cogs, kol] = await DB.batch([
+    // 本期订单：已结算的取实际到账；未结算、非拒收的按比例估
+    DB.prepare(
+      `WITH po AS (SELECT o.order_id, IFNULL(o.total_minor, 0) AS gmv, o.currency, ${FATE_SQL.preCancel} AS pre, ${FATE_SQL.rejected} AS rej
+                     FROM orders o WHERE o.shop_id = ?1 AND ${SALE} AND o.day BETWEEN ?2 AND ?3),
+            st AS (SELECT t.order_id, SUM(t.settlement_minor) AS s FROM fin_transactions t JOIN po ON po.order_id = t.order_id WHERE t.shop_id = ?1 GROUP BY t.order_id)
+       SELECT COUNT(*) AS orders, SUM(po.gmv) AS gmv, MAX(po.currency) AS cur,
+              COUNT(st.order_id) AS settled_n, IFNULL(SUM(st.s), 0) AS settled,
+              IFNULL(SUM(CASE WHEN st.order_id IS NULL AND po.pre = 0 AND po.rej = 0 THEN po.gmv END), 0) AS unsettled_gmv
+         FROM po LEFT JOIN st ON st.order_id = po.order_id`,
+    ).bind(shopId, from, to),
+    // 预估比例：近 60 天已签收且已结算订单的 到账 / GMV
+    DB.prepare(
+      `WITH so AS (SELECT o.order_id, IFNULL(o.total_minor, 0) AS gmv FROM orders o
+                    WHERE o.shop_id = ?1 AND ${SALE} AND o.day >= ?2 AND ${FATE_SQL.delivered})
+       SELECT SUM(so.gmv) AS gmv, SUM(x.s) AS s FROM so JOIN (SELECT order_id, SUM(settlement_minor) AS s FROM fin_transactions WHERE shop_id = ?1 GROUP BY order_id) x ON x.order_id = so.order_id`,
+    ).bind(shopId, ratioFrom),
+    // 不挂订单的结算调整（按结算单日期）
+    DB.prepare(
+      `SELECT IFNULL(SUM(t.settlement_minor), 0) AS adj FROM fin_transactions t JOIN fin_statements s ON s.shop_id = t.shop_id AND s.statement_id = t.statement_id
+        WHERE t.shop_id = ? AND t.order_id IS NULL AND s.day BETWEEN ? AND ?`,
+    ).bind(shopId, from, to),
+    // 商品成本：发货前取消和拒收的不算（货没出去或退回来了）；每条明细 = 1 件
+    DB.prepare(
+      `SELECT IFNULL(SUM(c.cost_minor), 0) AS cogs, SUM(c.cost_minor IS NULL) AS missing
+         FROM order_items i JOIN orders o ON o.shop_id = i.shop_id AND o.order_id = i.order_id
+         LEFT JOIN sku_costs c ON c.shop_id = i.shop_id AND c.sku_id = i.sku_id
+        WHERE o.shop_id = ? AND ${SALE} AND o.day BETWEEN ? AND ? AND NOT ${FATE_SQL.preCancel} AND NOT ${FATE_SQL.rejected}`,
+    ).bind(shopId, from, to),
+    // 达人合作费：本期确认付款的（按打款日期）
+    DB.prepare(
+      `SELECT IFNULL(SUM(p.amount_minor), 0) AS kol FROM kol_payments p JOIN kol_collabs k ON k.id = p.collab_id
+        WHERE k.shop_id = ? AND p.status = 'paid' AND p.paid_date BETWEEN ? AND ?`,
+    ).bind(shopId, from, to),
+  ]);
+  const b = (base.results[0] ?? {}) as any;
+  const r = (ratio.results[0] ?? {}) as any;
+  const rt = r.gmv ? Number(r.s) / Number(r.gmv) : null;
+  const estimated = rt === null ? 0 : Math.round(Number(b.unsettled_gmv ?? 0) * rt);
+  const adjustments = Number((adj.results[0] as any)?.adj ?? 0);
+  const cg = (cogs.results[0] ?? {}) as any;
+  const kolFee = Number((kol.results[0] as any)?.kol ?? 0);
+  const settled = Number(b.settled ?? 0);
+  return {
+    shopId,
+    gmv: Number(b.gmv ?? 0),
+    orders: Number(b.orders ?? 0),
+    settledOrders: Number(b.settled_n ?? 0),
+    settled,
+    estimated,
+    ratio: rt,
+    adjustments,
+    cogs: Number(cg.cogs ?? 0),
+    missingUnits: Number(cg.missing ?? 0),
+    kol: kolFee,
+    profit: settled + estimated + adjustments - Number(cg.cogs ?? 0) - kolFee,
+    currency: b.cur ?? 'IDR',
+  };
+}
+
+// ---------- 经营页 ----------
+export async function bizPage(env: Env, u: SessionUser, L: Lang, q: Record<string, string | undefined>) {
+  const shops = (await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) =>
+    inShopScope(u.shop_scope, s.id),
+  );
+  const shopId = Number(q.shop ?? 0);
+  const shopIds = shopId && shops.some((s) => s.id === shopId) ? [shopId] : shops.map((s) => s.id);
+  const P = periodOf(q);
+  const filter = `<div class="card"><form class="inline">
+<label>${esc(bt(L, 'shop'))}<select name="shop"><option value="0">${esc(bt(L, 'all'))}</option>${shops
+    .map((s) => `<option value="${s.id}" ${s.id === shopId ? 'selected' : ''}>${esc(s.name)}</option>`)
+    .join('')}</select></label>
+<label>${esc(bt(L, 'period'))}<input type="date" name="from" value="${P.from}"></label><label>&nbsp;<input type="date" name="to" value="${P.to}"></label>
+<button class="ghost">OK</button>
+<a href="/orders?shop=${shopId}&p=7">${esc(bt(L, 'd7'))}</a> · <a href="/orders?shop=${shopId}&p=30">${esc(bt(L, 'd30'))}</a>
+<span class="muted">${esc(bt(L, 'vs_prev'))}：${P.prevFrom} ~ ${P.prevTo}</span></form></div>`;
+  if (!shopIds.length) return filter;
+
+  const [cur, prev, srcCur, srcPrev, skus, skusPrev, creators, regions] = await Promise.all([
+    dailyAgg(env, shopIds, P.from, P.to),
+    dailyAgg(env, shopIds, P.prevFrom, P.prevTo),
+    sourceAgg(env, shopIds, P.from, P.to),
+    sourceAgg(env, shopIds, P.prevFrom, P.prevTo),
+    skuAgg(env, shopIds, P.from, P.to),
+    skuAgg(env, shopIds, P.prevFrom, P.prevTo),
+    creatorAgg(env, shopIds, P.from, P.to),
+    regionAgg(env, shopIds, P.from, P.to),
+  ]);
+  const a = sumDays(cur);
+  const b = sumDays(prev);
+  const curCy = a.cur ?? b.cur ?? 'IDR';
+
+  // KPI
+  const kpi = (label: string, v: string, d: string) => `<div><div class="v">${v}</div><div class="l">${esc(label)} ${d}</div></div>`;
+  const kpis = `<div class="card kpi"><div class="grid">
+${kpi(bt(L, 'gmv'), money(a.gmv, curCy), delta(a.gmv, b.gmv))}
+${kpi(bt(L, 'orders'), String(a.n), delta(a.n, b.n))}
+${kpi(bt(L, 'aov'), money(a.n ? Math.round(a.gmv / a.n) : 0, curCy), delta(a.n ? a.gmv / a.n : 0, b.n ? b.gmv / b.n : 0))}
+${kpi(bt(L, 'cancel_rate'), pct(a.cancel, a.n), rateDelta(a.n ? a.cancel / a.n : 0, b.n ? b.cancel / b.n : 0))}
+${kpi(bt(L, 'reject_rate'), pct(a.rejected, a.n), rateDelta(a.n ? a.rejected / a.n : 0, b.n ? b.rejected / b.n : 0))}
+${kpi(bt(L, 'creator_share'), pct(a.creator_gmv, a.gmv), rateDelta(a.gmv ? a.creator_gmv / a.gmv : 0, b.gmv ? b.creator_gmv / b.gmv : 0, false))}
+</div></div>`;
+
+  // 走势：补齐没有订单的日子
+  const days = Array.from({ length: P.len }, (_, i) => addDays(P.from, i));
+  const byDay = new Map(cur.map((r) => [r.day, r]));
+  const byPrevDay = new Map(prev.map((r) => [r.day, r]));
+  const curSeries = days.map((d) => byDay.get(d)?.gmv ?? 0);
+  const prevSeries = days.map((_, i) => byPrevDay.get(addDays(P.prevFrom, i))?.gmv ?? 0);
+  const dayRows = [...days].reverse().map((d) => {
+    const r = byDay.get(d);
+    const n = r?.n ?? 0;
+    return `<tr>${td(d, d)}${td(String(n), n)}${td(money(r?.gmv ?? 0, curCy), r?.gmv ?? 0)}${td(pct(r?.cancel ?? 0, n), n ? (r!.cancel / n) : 0)}${td(pct(r?.rejected ?? 0, n), n ? r!.rejected / n : 0)}</tr>`;
+  });
+  const trend = `<div class="card"><h2>${esc(bt(L, 'trend'))}</h2>${trendSvg(curSeries, prevSeries, days)}<p class="muted" style="font-size:12px">${esc(bt(L, 'trend_note'))}</p>
+<details><summary class="muted">${esc(bt(L, 'day'))}</summary>${sortTable([bt(L, 'day'), bt(L, 'orders'), bt(L, 'gmv'), bt(L, 'cancel_rate'), bt(L, 'reject_rate')], dayRows, '—')}</details></div>`;
+
+  // 来源
+  const srcLabel = (s: string) => (['VIDEO', 'LIVE', 'SHOWCASE'].includes(s) ? bt(L, `src_${s}` as K) : s === 'creator' ? bt(L, 'src_creator') : s === 'own' ? bt(L, 'src_own') : s);
+  const prevSrc = new Map(srcPrev.map((r) => [r.src, r]));
+  const srcRows = [...srcCur].sort((x, y) => y.gmv - x.gmv).map((r) => {
+    const p = prevSrc.get(r.src);
+    return `<tr>${td(esc(srcLabel(r.src)), r.src)}${td(String(r.n), r.n)}${td(money(r.gmv, curCy), r.gmv)}${td(pct(r.gmv, a.gmv), a.gmv ? r.gmv / a.gmv : 0)}${td(money(p?.gmv ?? 0, curCy), p?.gmv ?? 0)}${td(delta(r.gmv, p?.gmv ?? 0), p?.gmv ? (r.gmv - p.gmv) / p.gmv : 0)}</tr>`;
+  });
+  const sources = `<div class="card"><h2>${esc(bt(L, 'sources'))}</h2>${sortTable([bt(L, 'source'), bt(L, 'orders'), bt(L, 'gmv'), bt(L, 'share'), bt(L, 'prev'), bt(L, 'change')], srcRows, '—')}</div>`;
+
+  // 商品
+  const prevUnits = new Map(skusPrev.map((r) => [`${r.shop_id}|${r.sku_id}`, r.units]));
+  const skuRows = [...skus].sort((x, y) => y.sales - x.sales).slice(0, 30).map((r) => {
+    const pu = prevUnits.get(`${r.shop_id}|${r.sku_id}`) ?? 0;
+    const name = `${esc(r.name ?? r.sku_id)}${r.seller_sku ? ` <span class="muted" style="font-size:12px">${esc(r.seller_sku)}</span>` : ''}${r.cost == null ? ` <span class="pill">${esc(bt(L, 'no_cost'))}</span>` : ''}`;
+    return `<tr>${td(name, r.name ?? '')}${td(String(r.units), r.units)}${td(money(r.sales, r.cur ?? curCy), r.sales)}${td(pct(r.cancel, r.units), r.units ? r.cancel / r.units : 0)}${td(pct(r.rejected, r.units), r.units ? r.rejected / r.units : 0)}${td(String(pu), pu)}${td(delta(r.units, pu), pu ? (r.units - pu) / pu : 0)}</tr>`;
+  });
+  const products = `<div class="card"><h2>${esc(bt(L, 'products'))}</h2>${sortTable(
+    [bt(L, 'sku'), bt(L, 'units'), bt(L, 'sales'), bt(L, 'cancel_rate'), bt(L, 'reject_rate'), bt(L, 'units_prev'), bt(L, 'change')],
+    skuRows,
+    '—',
+  )}</div>`;
+
+  // 达人：标出系统里的合作
+  const handles = creators.map((c) => c.handle);
+  const collabByHandle = new Map<string, { id: number; stage: string }>();
+  if (handles.length) {
+    const rs = (
+      await env.DB.prepare(
+        `SELECT cr.handle, k.id, k.stage FROM creators cr JOIN kol_collabs k ON k.creator_id = cr.id
+          WHERE cr.handle IN (${handles.map(() => '?').join(',')}) AND k.stage != 'cancelled' ORDER BY k.id`,
+      )
+        .bind(...handles)
+        .all<{ handle: string; id: number; stage: string }>()
+    ).results;
+    for (const r of rs) collabByHandle.set(r.handle, { id: r.id, stage: r.stage });
+  }
+  const crRows = creators.map((c) => {
+    const k = collabByHandle.get(c.handle);
+    return `<tr>${td(`@${esc(c.handle)}`, c.handle)}${td(String(c.n), c.n)}${td(money(c.gmv, c.cur ?? curCy), c.gmv)}${td(pct(c.gmv, a.gmv), a.gmv ? c.gmv / a.gmv : 0)}${td(money(c.commission ?? 0, curCy), c.commission ?? 0)}${td(pct(c.rejected, c.n), c.n ? c.rejected / c.n : 0)}${td(k ? `<a href="/kol/c/${k.id}">#${k.id}</a> <span class="pill">${esc(k.stage)}</span>` : '', k ? 1 : 0)}</tr>`;
+  });
+  const creatorsCard = `<div class="card"><h2>${esc(bt(L, 'creators'))}</h2>${sortTable(
+    [bt(L, 'creator'), bt(L, 'orders'), bt(L, 'gmv'), bt(L, 'share'), bt(L, 'commission'), bt(L, 'reject_rate'), bt(L, 'in_system')],
+    crRows,
+    '—',
+  )}</div>`;
+
+  // 地区
+  const regRows = regions.slice(0, 15).map(
+    (r) => `<tr>${td(esc(r.prov), r.prov)}${td(String(r.n), r.n)}${td(money(r.gmv, curCy), r.gmv)}${td(pct(r.gmv, a.gmv), a.gmv ? r.gmv / a.gmv : 0)}${td(pct(r.cod, r.n), r.n ? r.cod / r.n : 0)}${td(pct(r.rejected, r.n), r.n ? r.rejected / r.n : 0)}</tr>`,
+  );
+  const regionsCard = `<div class="card"><h2>${esc(bt(L, 'regions'))} <span class="muted" style="font-size:13px;font-weight:400">${esc(bt(L, 'cod_share'))} ${pct(a.cod, a.n)}</span></h2>${sortTable(
+    [bt(L, 'province'), bt(L, 'orders'), bt(L, 'gmv'), bt(L, 'share'), bt(L, 'cod_share'), bt(L, 'reject_rate')],
+    regRows,
+    '—',
+  )}<p><a href="/?from=${P.from}&to=${P.to}${shopId ? `&shop=${shopId}` : ''}">${esc(bt(L, 'ful_link'))}</a></p></div>`;
+
+  // 利润（按店铺）
+  const profits = await Promise.all(shopIds.map((id) => profitOf(env, id, P.from, P.to)));
+  const finRuns = await env.DB.batch(
+    shopIds.map((id) => env.DB.prepare(`SELECT status, error, finished_at FROM sync_runs WHERE shop_id = ? AND resource = 'finance' ORDER BY id DESC LIMIT 1`).bind(id)),
+  );
+  const total = profits.reduce(
+    (s, p) => ({ ...s, gmv: s.gmv + p.gmv, orders: s.orders + p.orders, settledOrders: s.settledOrders + p.settledOrders, settled: s.settled + p.settled, estimated: s.estimated + p.estimated, adjustments: s.adjustments + p.adjustments, cogs: s.cogs + p.cogs, missingUnits: s.missingUnits + p.missingUnits, kol: s.kol + p.kol, profit: s.profit + p.profit }),
+    { shopId: 0, gmv: 0, orders: 0, settledOrders: 0, settled: 0, estimated: 0, ratio: null, adjustments: 0, cogs: 0, missingUnits: 0, kol: 0, profit: 0, currency: curCy } as ShopProfit,
+  );
+  const cols = shopIds.length > 1 ? [...profits, total] : profits;
+  const colName = (p: ShopProfit) => (p.shopId ? shops.find((s) => s.id === p.shopId)?.name ?? String(p.shopId) : bt(L, 'all'));
+  const prow = (label: string, f: (p: ShopProfit) => string, strong = false) =>
+    `<tr><td>${strong ? `<b>${esc(label)}</b>` : esc(label)}</td>${cols.map((p) => `<td>${strong ? `<b>${f(p)}</b>` : f(p)}</td>`).join('')}</tr>`;
+  const neg = (v: number, cy: string | null) => (v ? `−${money(v, cy)}` : money(0, cy));
+  const notes: string[] = [];
+  shopIds.forEach((id, i) => {
+    const run = finRuns[i].results[0] as any;
+    const name = shops.find((s) => s.id === id)?.name ?? String(id);
+    if (run?.status === 'error') notes.push(`<div class="bad">${esc(name)}：${esc(bt(L, 'p_fin_err'))} ${esc(String(run.error).slice(0, 160))}</div>`);
+    else if (!run) notes.push(`<div class="muted">${esc(name)}：${esc(bt(L, 'p_no_fin'))}</div>`);
+  });
+  for (const p of profits) if (p.missingUnits) notes.push(`<div class="bad">${esc(colName(p))}：${p.missingUnits} ${esc(bt(L, 'p_missing'))} · <a href="/orders/costs">${esc(bt(L, 'costs'))}</a></div>`);
+  const profitCard = `<div class="card"><h2>${esc(bt(L, 'profit'))}</h2><div style="overflow-x:auto"><table>
+<tr><th></th>${cols.map((p) => `<th>${esc(colName(p))}</th>`).join('')}</tr>
+${prow(bt(L, 'gmv'), (p) => money(p.gmv, p.currency))}
+${prow(bt(L, 'p_settled'), (p) => money(p.settled, p.currency))}
+${prow(bt(L, 'p_est'), (p) => money(p.estimated, p.currency))}
+${prow(bt(L, 'p_adj'), (p) => money(p.adjustments, p.currency))}
+${prow(bt(L, 'p_cogs'), (p) => neg(p.cogs, p.currency))}
+${prow(bt(L, 'p_kol'), (p) => neg(p.kol, p.currency))}
+${prow(bt(L, 'p_profit'), (p) => `<span class="${p.profit < 0 ? 'bad' : ''}">${money(p.profit, p.currency)}</span>`, true)}
+${prow(bt(L, 'p_margin'), (p) => pct(p.profit, p.gmv))}
+${prow(bt(L, 'p_cover'), (p) => `${p.settledOrders} / ${p.orders}`)}
+${prow(bt(L, 'p_ratio'), (p) => (p.shopId ? (p.ratio === null ? '—' : `${(p.ratio * 100).toFixed(1)}%`) : ''))}
+</table></div>${notes.join('')}<p class="muted" style="font-size:12px">${esc(bt(L, 'p_note'))}</p></div>`;
+
+  return `${filter}${kpis}${trend}${profitCard}${sources}${products}${creatorsCard}${regionsCard}${sortScript}`;
+}
+
+// ---------- SKU 成本 ----------
+export async function costsPage(env: Env, u: SessionUser, L: Lang) {
+  const shops = (await env.DB.prepare(`SELECT id, name FROM shops ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
+  if (!shops.length) return '';
+  const since = addDays(jakToday(), -90);
+  const rows = (
+    await env.DB.prepare(
+      `SELECT i.shop_id, i.sku_id, MAX(IFNULL(i.sku_name, i.product_name)) AS name, MAX(i.product_name) AS product, MAX(i.seller_sku) AS seller_sku, COUNT(*) AS units,
+              MAX(i.sale_price_minor) AS price, MAX(i.currency) AS cur, c.cost_minor, c.updated_at
+         FROM order_items i JOIN orders o ON o.shop_id = i.shop_id AND o.order_id = i.order_id
+         LEFT JOIN sku_costs c ON c.shop_id = i.shop_id AND c.sku_id = i.sku_id
+        WHERE i.shop_id IN (${shops.map(() => '?').join(',')}) AND o.order_type = 'sale' AND o.day >= ? AND i.sku_id IS NOT NULL
+        GROUP BY i.shop_id, i.sku_id ORDER BY i.shop_id, units DESC`,
+    )
+      .bind(...shops.map((s) => s.id), since)
+      .all<any>()
+  ).results;
+  const edit = canEditCosts(u);
+  const trs = rows
+    .map(
+      (r) => `<tr><td>${esc(shops.find((s) => s.id === r.shop_id)?.name ?? '')}</td><td>${esc(r.name ?? '')}<div class="muted" style="font-size:12px">${esc(r.product ?? '')}</div></td>
+<td class="muted" style="font-size:12px">${esc(r.seller_sku ?? '')}<br>${esc(r.sku_id)}</td><td>${r.units}</td><td>${money(r.price, r.cur)}</td>
+<td>${edit ? `<input name="c_${r.shop_id}_${esc(r.sku_id)}" value="${r.cost_minor != null ? r.cost_minor / 100 : ''}" style="width:110px" inputmode="decimal">` : r.cost_minor != null ? money(r.cost_minor, r.cur) : '—'}${r.updated_at ? `<div class="muted" style="font-size:11px">${ts(r.updated_at)}</div>` : ''}</td></tr>`,
+    )
+    .join('');
+  const table = `<div style="overflow-x:auto"><table><tr><th>${esc(bt(L, 'shop'))}</th><th>${esc(bt(L, 'sku'))}</th><th>ID</th><th>${esc(bt(L, 'units90'))}</th><th>${esc(bt(L, 'sales'))}</th><th>${esc(bt(L, 'cost'))}</th></tr>${trs || `<tr><td colspan="6" class="muted">—</td></tr>`}</table></div>`;
+  return `<div class="card"><h2>${esc(bt(L, 'costs'))}</h2><p class="muted">${esc(bt(L, 'costs_note'))}</p>${
+    edit
+      ? `<form method="post" action="/orders/costs">${table}<label style="display:block;margin-top:12px">${esc(bt(L, 'bulk'))}<textarea name="bulk" rows="4" style="width:100%" placeholder="1729384756001, 35000&#10;MG-21-10ML, 35k"></textarea></label><button>${esc(bt(L, 'save'))}</button></form>`
+      : `${table}<p class="muted">${esc(bt(L, 'readonly'))}</p>`
+  }</div>`;
+}
+
+/** 保存成本：表格里的输入框 + 批量粘贴（按 SKU ID 或商家 SKU 匹配）。返回提示文字 */
+export async function saveCosts(env: Env, u: SessionUser, L: Lang, f: Record<string, unknown>): Promise<{ msg: string; err: boolean }> {
+  if (!canEditCosts(u)) return { msg: bt(L, 'readonly'), err: true };
+  const want = new Map<string, number>(); // "shop|sku" -> cost
+  const bad: string[] = [];
+  for (const [k, v] of Object.entries(f)) {
+    const m = k.match(/^c_(\d+)_(.+)$/);
+    if (!m || typeof v !== 'string' || !v.trim()) continue;
+    if (!inShopScope(u.shop_scope, Number(m[1]))) continue;
+    const c = parseQuote(v);
+    if (c === null) bad.push(m[2]);
+    else want.set(`${m[1]}|${m[2]}`, c);
+  }
+  const notFound: string[] = [];
+  const lines = String(f.bulk ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  for (const line of lines) {
+    const m = line.match(/^(\S+?)[\s,;\t]+(.+)$/);
+    const c = m ? parseQuote(m[2]) : null;
+    if (!m || c === null) {
+      bad.push(line.slice(0, 30));
+      continue;
+    }
+    const hits = (
+      await env.DB.prepare('SELECT DISTINCT shop_id, sku_id FROM order_items WHERE sku_id = ?1 OR seller_sku = ?1').bind(m[1]).all<{ shop_id: number; sku_id: string }>()
+    ).results.filter((h) => inShopScope(u.shop_scope, h.shop_id));
+    if (!hits.length) notFound.push(m[1]);
+    for (const h of hits) want.set(`${h.shop_id}|${h.sku_id}`, c);
+  }
+  // 只写有变化的
+  const existing = new Map(
+    (await env.DB.prepare('SELECT shop_id, sku_id, cost_minor FROM sku_costs').all<{ shop_id: number; sku_id: string; cost_minor: number }>()).results.map((r) => [
+      `${r.shop_id}|${r.sku_id}`,
+      r.cost_minor,
+    ]),
+  );
+  const changes = [...want].filter(([k, c]) => existing.get(k) !== c);
+  if (changes.length) {
+    await env.DB.batch(
+      changes.map(([k, c]) => {
+        const [shop, sku] = [Number(k.split('|')[0]), k.slice(k.indexOf('|') + 1)];
+        return env.DB.prepare(
+          `INSERT INTO sku_costs (shop_id, sku_id, cost_minor, updated_by, updated_at) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(shop_id, sku_id) DO UPDATE SET cost_minor = excluded.cost_minor, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+        ).bind(shop, sku, c, u.id, now());
+      }),
+    );
+    await audit(env, {
+      actor_type: 'user',
+      actor_id: u.id,
+      action: 'sku_costs.update',
+      target: `${changes.length} skus`,
+      after: Object.fromEntries(changes.map(([k, c]) => [k, { from: existing.get(k) ?? null, to: c }])),
+    });
+  }
+  const parts = [`${bt(L, 'saved')}：${changes.length}`];
+  if (notFound.length) parts.push(`${bt(L, 'not_found')}：${notFound.slice(0, 5).join('、')}`);
+  if (bad.length) parts.push(`${bt(L, 'bad_cost')}：${bad.slice(0, 5).join('、')}`);
+  return { msg: parts.join('；'), err: !!(bad.length || notFound.length) && !changes.length };
+}
+
+// ---------- 首页：昨日小结 + 异常预警 ----------
+/** 每家店：昨天 vs 前 7 天日均；GMV 跌超 30%、取消率或拒收率高出 5 个点、最近同步失败 → 标红 */
+export async function homeDigest(env: Env, u: SessionUser, L: Lang, shops: Array<{ id: number; name: string }>) {
+  if (!shops.length) return '';
+  const y = addDays(jakToday(), -1);
+  const wFrom = addDays(y, -7), wTo = addDays(y, -1);
+  const rows: string[] = [];
+  const alerts: string[] = [];
+  for (const s of shops) {
+    const [yd, wk] = await Promise.all([dailyAgg(env, [s.id], y, y), dailyAgg(env, [s.id], wFrom, wTo)]);
+    const a = sumDays(yd);
+    const w = sumDays(wk);
+    const avgGmv = w.gmv / 7, avgN = w.n / 7;
+    const cr = a.n ? a.cancel / a.n : 0, wcr = w.n ? w.cancel / w.n : 0;
+    const rr = a.n ? a.rejected / a.n : 0, wrr = w.n ? w.rejected / w.n : 0;
+    const cy = a.cur ?? w.cur ?? 'IDR';
+    rows.push(`<tr><td>${esc(s.name)}</td><td>${money(a.gmv, cy)} ${delta(a.gmv, avgGmv)}</td><td>${a.n} ${delta(a.n, avgN)}</td><td>${pct(a.cancel, a.n)} ${rateDelta(cr, wcr)}</td><td>${pct(a.rejected, a.n)} ${rateDelta(rr, wrr)}</td></tr>`);
+    if (avgGmv > 0 && a.gmv < avgGmv * 0.7) alerts.push(`${esc(s.name)}：${esc(bt(L, 'a_gmv'))} ${(((avgGmv - a.gmv) / avgGmv) * 100).toFixed(0)}%`);
+    if (a.n >= 10 && cr - wcr >= 0.05) alerts.push(`${esc(s.name)}：${esc(bt(L, 'a_cancel'))} ${((cr - wcr) * 100).toFixed(1)} pt`);
+    if (a.n >= 10 && rr - wrr >= 0.05) alerts.push(`${esc(s.name)}：${esc(bt(L, 'a_reject'))} ${((rr - wrr) * 100).toFixed(1)} pt`);
+    const runs = (
+      await env.DB.prepare(
+        `SELECT r.resource, r.error, r.finished_at FROM sync_runs r
+          WHERE r.shop_id = ? AND r.id IN (SELECT MAX(id) FROM sync_runs WHERE shop_id = ? GROUP BY resource) AND r.status = 'error'`,
+      )
+        .bind(s.id, s.id)
+        .all<{ resource: string; error: string | null; finished_at: number | null }>()
+    ).results;
+    for (const r of runs) alerts.push(`${esc(s.name)}：${esc(bt(L, 'a_sync'))}（${esc(r.resource)}，${ts(r.finished_at)}）${esc(String(r.error ?? '').slice(0, 120))}`);
+  }
+  return `<div class="card"><h2>${esc(bt(L, 'digest'))} · ${y} <span class="muted" style="font-size:13px;font-weight:400">${esc(bt(L, 'vs_prev'))}：${esc(bt(L, 'avg7'))}（${wFrom} ~ ${wTo}）</span></h2>
+<div style="overflow-x:auto"><table><tr><th>${esc(bt(L, 'shop'))}</th><th>${esc(bt(L, 'gmv'))}</th><th>${esc(bt(L, 'orders'))}</th><th>${esc(bt(L, 'cancel_rate'))}</th><th>${esc(bt(L, 'reject_rate'))}</th></tr>${rows.join('')}</table></div>
+${alerts.length ? alerts.map((x) => `<div class="bad">⚠ ${x}</div>`).join('') : `<div class="ok">${esc(bt(L, 'all_ok'))}</div>`}
+${canSeeBiz(u) ? `<p><a href="/orders?p=7">${esc(bt(L, 'to_biz'))} →</a></p>` : ''}</div>`;
+}

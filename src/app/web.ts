@@ -13,6 +13,7 @@ import { syncAffiliateOrders, syncOrders, syncTracking } from '../hub/sync';
 import { roleNames, t, type Lang } from './i18n';
 import { kol } from './kol';
 import { fulfillmentSection } from './fulfillment';
+import { bizPage, bizSubnav, bt, canSeeBiz, costsPage, homeDigest, saveCosts } from './biz';
 import { esc, money, page, ts } from './layout';
 
 type Vars = { user: SessionUser | null; lang: Lang };
@@ -164,7 +165,8 @@ web.get('/', requireUser, async (c) => {
   if (!shops.length) cards = `<div class="card">${t(L, 'no_data')}${u.role === 'admin' ? ` · <a href="/admin/shops">${t(L, 'shops')}</a>` : ''}</div>`;
   const ful = shops.length ? await fulfillmentSection(c.env, u, L, c.req.query()) : '';
   return c.html(page(u, L, '/', t(L, 'today'), `<h1>${t(L, 'today')} · ${today}</h1>${cards}
-<p class="muted">经营日报与异常预警：${t(L, 'coming_soon')}。今日数据来自订单实时同步（雅加达时间）；GMV 与 Seller Center 同口径：买家实付，不含平台补贴，含取消单。</p>${ful}`));
+${await homeDigest(c.env, u, L, shops)}
+<p class="muted">今日数据来自订单实时同步（雅加达时间）；GMV 与 Seller Center 同口径：买家实付，不含平台补贴，含取消单。</p>${ful}`));
 });
 
 // ---------- 待开发板块 ----------
@@ -181,8 +183,26 @@ for (const [path, key] of [
   });
 }
 
-// ---------- 订单 ----------
+// ---------- 订单与经营 ----------
+const flashQ = (c: any) => (c.req.query('m') ? { msg: String(c.req.query('m')), err: c.req.query('err') === '1' } : undefined);
 web.get('/orders', requireUser, async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  if (!canSeeBiz(u)) return c.redirect('/orders/list');
+  return c.html(page(u, L, '/orders', t(L, 'orders'), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'biz')}${await bizPage(c.env, u, L, c.req.query())}`, flashQ(c)));
+});
+web.get('/orders/costs', requireUser, async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  if (!canSeeBiz(u)) return c.html(page(u, L, '/orders', t(L, 'orders'), `<div class="card">${esc(bt(L, 'no_access'))}</div>`), 403);
+  return c.html(page(u, L, '/orders', bt(L, 'costs'), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'costs')}${await costsPage(c.env, u, L)}`, flashQ(c)));
+});
+web.post('/orders/costs', requireUser, async (c) => {
+  const u = c.get('user')!;
+  const r = await saveCosts(c.env, u, c.get('lang'), await c.req.parseBody());
+  return c.redirect(`/orders/costs?m=${encodeURIComponent(r.msg)}${r.err ? '&err=1' : ''}`);
+});
+web.get('/orders/list', requireUser, async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
   const shops = (await c.env.DB.prepare('SELECT id, name FROM shops').all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
@@ -202,10 +222,10 @@ web.get('/orders', requireUser, async (c) => {
     )
     .join('');
   return c.html(
-    page(u, L, '/orders', t(L, 'orders'), `<h1>${t(L, 'orders')}</h1><div class="card"><form class="inline"><label>${t(L, 'shop')}<select name="shop">${opts}</select></label>
+    page(u, L, '/orders', t(L, 'orders'), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'list')}<div class="card"><form class="inline"><label>${t(L, 'shop')}<select name="shop">${opts}</select></label>
 <label>${t(L, 'day')}<input type="date" name="day" value="${esc(day)}"></label><button class="ghost">OK</button></form></div>
 <div class="card"><table><tr><th>${t(L, 'shop')}</th><th>ID</th><th>${t(L, 'day')}</th><th>${t(L, 'status')}</th><th>${t(L, 'amount')}</th><th>${t(L, 'creator')}</th><th>Prov.</th></tr>${trs || `<tr><td colspan="7" class="muted">${t(L, 'no_data')}</td></tr>`}</table>
-<p class="muted">最多显示 200 条；不存买家姓名、电话、地址。利润与来源归因：第 2 期。</p></div>`),
+<p class="muted">最多显示 200 条；不存买家姓名、电话、地址。</p></div>`),
   );
 });
 

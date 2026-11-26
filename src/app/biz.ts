@@ -385,7 +385,7 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
   const b = (base.results[0] ?? {}) as any;
   const r = (ratio.results[0] ?? {}) as any;
   const rt = r.gmv ? Number(r.s) / Number(r.gmv) : null;
-  const estimated = rt === null ? 0 : Math.round(Number(b.unsettled_gmv ?? 0) * rt);
+  const estimated = rt === null ? 0 : Math.round((Number(b.unsettled_gmv ?? 0) * rt) / 100) * 100; // 估算值取整到元，不显示小数
   const adjustments = Number((adj.results[0] as any)?.adj ?? 0);
   const cg = (cogs.results[0] ?? {}) as any;
   const kolFee = Number((kol.results[0] as any)?.kol ?? 0);
@@ -447,7 +447,7 @@ export async function bizPage(env: Env, u: SessionUser, L: Lang, q: Record<strin
   const kpis = `<div class="card kpi"><div class="grid">
 ${kpi(bt(L, 'gmv'), money(a.gmv, curCy), delta(a.gmv, b.gmv))}
 ${kpi(bt(L, 'orders'), String(a.n), delta(a.n, b.n))}
-${kpi(bt(L, 'aov'), money(a.n ? Math.round(a.gmv / a.n) : 0, curCy), delta(a.n ? a.gmv / a.n : 0, b.n ? b.gmv / b.n : 0))}
+${kpi(bt(L, 'aov'), money(a.n ? Math.round(a.gmv / a.n / 100) * 100 : 0, curCy), delta(a.n ? a.gmv / a.n : 0, b.n ? b.gmv / b.n : 0))}
 ${kpi(bt(L, 'cancel_rate'), pct(a.cancel, a.n), rateDelta(a.n ? a.cancel / a.n : 0, b.n ? b.cancel / b.n : 0))}
 ${kpi(bt(L, 'reject_rate'), pct(a.rejected, a.n), rateDelta(a.n ? a.rejected / a.n : 0, b.n ? b.rejected / b.n : 0))}
 ${kpi(bt(L, 'creator_share'), pct(a.creator_gmv, a.gmv), rateDelta(a.gmv ? a.creator_gmv / a.gmv : 0, b.gmv ? b.creator_gmv / b.gmv : 0, false))}

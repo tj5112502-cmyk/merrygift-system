@@ -14,6 +14,7 @@ import { syncFinance } from '../hub/finance';
 import { syncAfterSales } from '../hub/aftersales';
 import { syncProducts } from '../hub/products';
 import { jakDay, syncOwn } from '../hub/own';
+import { kb } from './kb';
 import { addSlot, claimVideo, deleteSlot, livesPage, ownSubnav, schedulePage, teamPage, videosPage } from './own';
 import { loadShopCtx, stripBuyerPii, ttsCall } from '../lib/tts';
 import { lowStock, productsPage, pt } from './products';
@@ -187,6 +188,7 @@ ${await homeDigest(c.env, u, L, shops)}${await (async () => {
 
 // ---------- 待开发板块 ----------
 web.route('/kol', kol);
+web.route('/kb', kb);
 
 for (const [path, key] of [
   ['/ads', 'ads'],

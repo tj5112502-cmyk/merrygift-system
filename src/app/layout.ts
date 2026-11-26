@@ -32,6 +32,7 @@ const menu: Array<{ href: string; key: Parameters<typeof t>[1]; soon?: boolean; 
   { href: '/products', key: 'products' },
   { href: '/orders', key: 'orders' },
   { href: '/ads', key: 'ads', soon: true },
+  { href: '/kb', key: 'kb' },
   { href: '/brain', key: 'brain' },
   { href: '/admin', key: 'settings', adminOnly: true },
 ];

@@ -16,6 +16,7 @@ const dict = {
   orders: { zh: '订单与经营', en: 'Orders & business', id: 'Pesanan & bisnis' },
   kol: { zh: '达人联盟', en: 'Creator affiliate', id: 'Afiliasi kreator' },
   own: { zh: '自营', en: 'Own content', id: 'Konten sendiri' },
+  kb: { zh: '知识库', en: 'Knowledge base', id: 'Basis pengetahuan' },
   products: { zh: '商品管理', en: 'Products', id: 'Produk' },
   ads: { zh: '投放', en: 'Ads', id: 'Iklan' },
   brain: { zh: 'AI 大脑', en: 'AI brain', id: 'Otak AI' },

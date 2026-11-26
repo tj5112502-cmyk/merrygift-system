@@ -812,3 +812,34 @@ export async function financeCheckPage(env: Env, u: SessionUser, L: Lang, q: Rec
 <div class="card"><h2>明细按类型</h2><div style="overflow-x:auto"><table><tr><th>类型</th><th>挂订单</th><th>笔数</th><th>到账</th><th>收入</th><th>费用</th><th>运费</th><th>调整</th></tr>${typeRows}</table></div></div>
 <div class="card"><h2>拒收订单的结算明细（实时）</h2>${live || '<p class="muted">没有已结算的拒收订单</p>'}</div>`;
 }
+
+// ---------- 数据分析接口探测（管理员，只读）：确认店铺 / 视频 / 直播表现接口的版本、参数和字段，用来做日报 ----------
+export async function analyticsProbePage(env: Env, u: SessionUser, q: Record<string, string | undefined>) {
+  const { loadShopCtx, ttsCall } = await import('../lib/tts');
+  const shopId = Number(q.shop ?? 1);
+  if (!inShopScope(u.shop_scope, shopId)) return '<div class="card">—</div>';
+  const day = isDay(q.day) ? q.day! : addDays(jakToday(), -2);
+  const next = addDays(day, 1);
+  const base = { start_date_ge: day, end_date_lt: next, currency: 'LOCAL' };
+  const tries: Array<[string, Record<string, unknown>]> = [];
+  for (const v of ['202405', '202509']) tries.push([`/analytics/${v}/shop/performance`, { ...base, granularity: 'ALL' }]);
+  for (const v of ['202409', '202509']) {
+    tries.push([`/analytics/${v}/shop_videos/overview_performance`, { ...base, granularity: 'ALL' }]);
+    tries.push([`/analytics/${v}/shop_videos/performance`, { ...base, page_size: 5, sort_field: 'gmv', sort_order: 'DESC' }]);
+  }
+  for (const v of ['202409', '202508', '202509']) {
+    tries.push([`/analytics/${v}/shop_lives/overview_performance`, { ...base, granularity: 'ALL' }]);
+    tries.push([`/analytics/${v}/shop_lives/performance`, { ...base, page_size: 5, sort_field: 'gmv', sort_order: 'DESC' }]);
+  }
+  const ctx = await loadShopCtx(env, shopId);
+  const out: string[] = [];
+  for (const [path, query] of tries) {
+    try {
+      const d = await ttsCall<any>(env, ctx, path, { query: query as any });
+      out.push(`<h3 class="ok">${esc(path)}</h3><pre style="white-space:pre-wrap;font-size:12px;max-height:420px;overflow:auto">${esc(JSON.stringify(scrub(d), null, 2))}</pre>`);
+    } catch (e) {
+      out.push(`<h3 class="bad">${esc(path)}</h3><p class="muted">${esc(String(e).slice(0, 300))}</p>`);
+    }
+  }
+  return `<div class="card"><p>店铺 ${shopId} · ${day}（只读探测）</p>${out.join('')}</div>`;
+}

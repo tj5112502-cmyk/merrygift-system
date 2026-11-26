@@ -68,13 +68,15 @@ const T = {
   p_margin: ['毛利率（占 GMV）', 'Margin (of GMV)', 'Margin (dari GMV)'],
   p_cover: ['已结算订单', 'Settled orders', 'Pesanan terselesaikan'],
   p_missing: ['件没填成本，未计入商品成本', 'units without cost, not counted in COGS', 'unit tanpa biaya, tidak dihitung'],
+  p_rej_est: ['拒收 / 发货后取消的运费扣款（未结算，预估）', 'Failed-delivery shipping charges (unsettled, est.)', 'Biaya ongkir gagal kirim (belum diselesaikan, estimasi)'],
+  p_rej_avg: ['已结算的拒收单平均每单扣款（近 60 天）', 'Avg. charge per settled failed-delivery order (60 days)', 'Rata-rata potongan per pesanan gagal (60 hari)'],
   p_ratio: ['预估比例（近 60 天已结算订单的到账 / GMV）', 'Estimate ratio (payout / GMV, settled orders, last 60 days)', 'Rasio estimasi (pembayaran / GMV, 60 hari)'],
   p_no_fin: ['还没有结算数据', 'No settlement data yet', 'Belum ada data penyelesaian'],
   p_fin_err: ['结算同步失败（多半是应用没开通 Finance 权限，需要在 Partner Center 开通后重新授权店铺）：', 'Settlement sync failed (likely the app lacks Finance scope — enable it in Partner Center and re-authorize):', 'Sinkronisasi gagal (kemungkinan aplikasi belum punya izin Finance):'],
   p_note: [
-    '到账已扣除平台佣金、交易费、联盟佣金、运费和退款。未结算订单先扣掉已完成的退款，再按预估比例估算；拒收、发货前取消、发货后取消的订单不计到账、不计商品成本。广告费暂未计入。',
-    'Payout is net of platform commission, transaction fees, affiliate commission, shipping and refunds. Unsettled orders: completed refunds are deducted, then the estimate ratio applies; rejected, pre-ship and post-ship cancelled orders count no payout and no COGS. Ad spend not included yet.',
-    'Pembayaran sudah dipotong komisi platform, biaya transaksi, komisi afiliasi, ongkir, dan refund. Pesanan belum diselesaikan dikurangi refund selesai lalu memakai rasio estimasi; pesanan ditolak, batal sebelum dan sesudah kirim tidak dihitung. Biaya iklan belum termasuk.',
+    '到账已扣除平台佣金、交易费、联盟佣金、运费和退款。未结算订单先扣掉已完成的退款，再按预估比例估算；未结算的拒收和发货后取消订单，按近 60 天这类订单实际平均扣款估算；这两类和发货前取消都不计商品成本。广告费暂未计入。',
+    'Payout is net of platform commission, transaction fees, affiliate commission, shipping and refunds. Unsettled orders: completed refunds are deducted, then the estimate ratio applies; unsettled failed-delivery / post-ship cancelled orders use the actual average charge of such orders in the last 60 days; these and pre-ship cancels count no COGS. Ad spend not included yet.',
+    'Pembayaran sudah dipotong komisi platform, biaya transaksi, komisi afiliasi, ongkir, dan refund. Pesanan belum diselesaikan dikurangi refund selesai lalu memakai rasio estimasi; pesanan gagal kirim / batal setelah kirim yang belum diselesaikan memakai rata-rata potongan aktual 60 hari; pesanan tersebut dan batal sebelum kirim tidak dihitung HPP. Biaya iklan belum termasuk.',
   ],
   no_access: ['经营数据只有管理员、电商主管、品牌经理能看', 'Business data is visible to admin, supervisor and brand manager only', 'Data bisnis hanya untuk admin, supervisor, dan brand manager'],
   costs_note: [
@@ -339,6 +341,9 @@ export interface ShopProfit {
   settled: number;
   estimated: number;
   ratio: number | null;
+  rejectEst: number;
+  rejectAvg: number | null;
+  rejectSample: number;
   adjustments: number;
   cogs: number;
   missingUnits: number;
@@ -351,7 +356,7 @@ export interface ShopProfit {
 export async function profitOf(env: Env, shopId: number, from: string, to: string): Promise<ShopProfit> {
   const DB = env.DB;
   const ratioFrom = addDays(jakToday(), -60);
-  const [base, ratio, adj, cogs, kol] = await DB.batch([
+  const [base, ratio, adj, cogs, kol, rejAvg] = await DB.batch([
     // 本期订单：已结算的取实际到账；未结算、非拒收、非发货后取消的按比例估
     DB.prepare(
       `WITH po AS (SELECT o.order_id, IFNULL(o.total_minor, 0) AS gmv, o.currency, ${FATE_SQL.preCancel} AS pre, (${FATE_SQL.rejected} OR ${FATE_SQL.postCancel}) AS rej
@@ -360,7 +365,8 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
             rf AS (SELECT a.order_id, SUM(IFNULL(a.refund_minor, 0)) AS r FROM after_sales a JOIN po ON po.order_id = a.order_id WHERE a.shop_id = ?1 AND ${REFUND_DONE} GROUP BY a.order_id)
        SELECT COUNT(*) AS orders, SUM(po.gmv) AS gmv, MAX(po.currency) AS cur,
               COUNT(st.order_id) AS settled_n, IFNULL(SUM(st.s), 0) AS settled,
-              IFNULL(SUM(CASE WHEN st.order_id IS NULL AND po.pre = 0 AND po.rej = 0 THEN MAX(po.gmv - IFNULL(rf.r, 0), 0) END), 0) AS unsettled_gmv
+              IFNULL(SUM(CASE WHEN st.order_id IS NULL AND po.pre = 0 AND po.rej = 0 THEN MAX(po.gmv - IFNULL(rf.r, 0), 0) END), 0) AS unsettled_gmv,
+              COUNT(CASE WHEN st.order_id IS NULL AND po.rej = 1 THEN 1 END) AS unsettled_rej
          FROM po LEFT JOIN st ON st.order_id = po.order_id LEFT JOIN rf ON rf.order_id = po.order_id`,
     ).bind(shopId, from, to),
     // 预估比例：近 60 天已签收且已结算订单的 到账 / GMV
@@ -386,11 +392,19 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
       `SELECT IFNULL(SUM(p.amount_minor), 0) AS kol FROM kol_payments p JOIN kol_collabs k ON k.id = p.collab_id
         WHERE k.shop_id = ? AND p.status = 'paid' AND p.paid_date BETWEEN ? AND ?`,
     ).bind(shopId, from, to),
+    // 拒收 / 发货后取消的订单平台实际扣多少（近 60 天已结算的这类订单，每单平均到账，通常是负数 = 运费扣款）
+    DB.prepare(
+      `WITH ro AS (SELECT o.order_id FROM orders o WHERE o.shop_id = ?1 AND ${SALE} AND o.day >= ?2 AND (${FATE_SQL.rejected} OR ${FATE_SQL.postCancel}))
+       SELECT COUNT(*) AS n, AVG(x.s) AS avg FROM ro JOIN (SELECT order_id, SUM(settlement_minor) AS s FROM fin_transactions WHERE shop_id = ?1 GROUP BY order_id) x ON x.order_id = ro.order_id`,
+    ).bind(shopId, ratioFrom),
   ]);
   const b = (base.results[0] ?? {}) as any;
   const r = (ratio.results[0] ?? {}) as any;
   const rt = r.gmv ? Number(r.s) / Number(r.gmv) : null;
   const estimated = rt === null ? 0 : Math.round((Number(b.unsettled_gmv ?? 0) * rt) / 100) * 100; // 估算值取整到元，不显示小数
+  const ra = (rejAvg.results[0] ?? {}) as any;
+  const rejectAvg = Number(ra.n) >= 5 && ra.avg != null ? Number(ra.avg) : null; // 样本太少不估
+  const rejectEst = rejectAvg === null ? 0 : Math.round((Number(b.unsettled_rej ?? 0) * rejectAvg) / 100) * 100;
   const adjustments = Number((adj.results[0] as any)?.adj ?? 0);
   const cg = (cogs.results[0] ?? {}) as any;
   const kolFee = Number((kol.results[0] as any)?.kol ?? 0);
@@ -403,11 +417,14 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
     settled,
     estimated,
     ratio: rt,
+    rejectEst,
+    rejectAvg,
+    rejectSample: Number(ra.n ?? 0),
     adjustments,
     cogs: Number(cg.cogs ?? 0),
     missingUnits: Number(cg.missing ?? 0),
     kol: kolFee,
-    profit: settled + estimated + adjustments - Number(cg.cogs ?? 0) - kolFee,
+    profit: settled + estimated + rejectEst + adjustments - Number(cg.cogs ?? 0) - kolFee,
     currency: b.cur ?? 'IDR',
   };
 }
@@ -558,8 +575,8 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
     shopIds.map((id) => env.DB.prepare(`SELECT status, error, finished_at FROM sync_runs WHERE shop_id = ? AND resource = 'finance' ORDER BY id DESC LIMIT 1`).bind(id)),
   );
   const total = profits.reduce(
-    (s, p) => ({ ...s, gmv: s.gmv + p.gmv, orders: s.orders + p.orders, settledOrders: s.settledOrders + p.settledOrders, settled: s.settled + p.settled, estimated: s.estimated + p.estimated, adjustments: s.adjustments + p.adjustments, cogs: s.cogs + p.cogs, missingUnits: s.missingUnits + p.missingUnits, kol: s.kol + p.kol, profit: s.profit + p.profit }),
-    { shopId: 0, gmv: 0, orders: 0, settledOrders: 0, settled: 0, estimated: 0, ratio: null, adjustments: 0, cogs: 0, missingUnits: 0, kol: 0, profit: 0, currency: curCy } as ShopProfit,
+    (s, p) => ({ ...s, gmv: s.gmv + p.gmv, orders: s.orders + p.orders, settledOrders: s.settledOrders + p.settledOrders, settled: s.settled + p.settled, estimated: s.estimated + p.estimated, rejectEst: s.rejectEst + p.rejectEst, adjustments: s.adjustments + p.adjustments, cogs: s.cogs + p.cogs, missingUnits: s.missingUnits + p.missingUnits, kol: s.kol + p.kol, profit: s.profit + p.profit }),
+    { shopId: 0, gmv: 0, orders: 0, settledOrders: 0, settled: 0, estimated: 0, ratio: null, rejectEst: 0, rejectAvg: null, rejectSample: 0, adjustments: 0, cogs: 0, missingUnits: 0, kol: 0, profit: 0, currency: curCy } as ShopProfit,
   );
   const cols = shopIds.length > 1 ? [...profits, total] : profits;
   const colName = (p: ShopProfit) => (p.shopId ? shops.find((s) => s.id === p.shopId)?.name ?? String(p.shopId) : bt(L, 'all'));
@@ -579,6 +596,7 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
 ${prow(bt(L, 'gmv'), (p) => money(p.gmv, p.currency))}
 ${prow(bt(L, 'p_settled'), (p) => money(p.settled, p.currency))}
 ${prow(bt(L, 'p_est'), (p) => money(p.estimated, p.currency))}
+${prow(bt(L, 'p_rej_est'), (p) => money(p.rejectEst, p.currency))}
 ${prow(bt(L, 'p_adj'), (p) => money(p.adjustments, p.currency))}
 ${prow(bt(L, 'p_cogs'), (p) => neg(p.cogs, p.currency))}
 ${prow(bt(L, 'p_kol'), (p) => neg(p.kol, p.currency))}
@@ -586,6 +604,7 @@ ${prow(bt(L, 'p_profit'), (p) => `<span class="${p.profit < 0 ? 'bad' : ''}">${m
 ${prow(bt(L, 'p_margin'), (p) => pct(p.profit, p.gmv))}
 ${prow(bt(L, 'p_cover'), (p) => `${p.settledOrders} / ${p.orders}`)}
 ${prow(bt(L, 'p_ratio'), (p) => (p.shopId ? (p.ratio === null ? '—' : `${(p.ratio * 100).toFixed(1)}%`) : ''))}
+${prow(bt(L, 'p_rej_avg'), (p) => (p.shopId ? (p.rejectAvg === null ? '—' : `${money(Math.round(p.rejectAvg / 100) * 100, p.currency)}（${p.rejectSample}）`) : ''))}
 </table></div>${notes.join('')}<p class="muted" style="font-size:12px">${esc(bt(L, 'p_note'))}</p></div>`;
 
   return `${filter}${kpis}${trend}${profitCard}${afterSalesCard}${sources}${products}${creatorsCard}${regionsCard}${sortScript}`;

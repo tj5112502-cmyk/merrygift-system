@@ -20,8 +20,8 @@ CF_ACCOUNT_ID = "303293b7be7db60d6f48e7ba778eb723"
 
 [[d1_databases]]
 binding = "DB"
-database_name = "merrygift-hub"
-database_id = "65dc7796-2be5-467e-8fb7-b6856a9eb458"
+database_name = "merrygift-hub-apac"
+database_id = "bd5934af-bbd1-488f-9e76-19014dd742da"
 migrations_dir = "migrations"
 
 [[r2_buckets]]

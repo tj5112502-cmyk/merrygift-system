@@ -41,7 +41,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 ```bash
 npx tsc --noEmit -p .                       # 类型检查（每次改完必跑）
 npx wrangler dev --port 8787                # 本地，配合 node scripts/mock-tts.mjs
-npx wrangler d1 migrations apply merrygift-hub --local   # / --remote
+npx wrangler d1 migrations apply merrygift-hub-apac --local   # / --remote
 npx wrangler deploy                         # 需要 CLOUDFLARE_API_TOKEN
 ```
 本地账号：boss / sup / bm / bd1 / bd2 / ed，密码 pass123456。

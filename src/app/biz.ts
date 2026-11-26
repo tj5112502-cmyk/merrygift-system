@@ -897,12 +897,12 @@ function dr(){
   const s=parseFloat(val('adSpend')),r=parseFloat(val('adRev'));
   const roas=(s>0&&r>=0)?(r/s).toFixed(2):'___';
   document.getElementById('drText').value=
-D.tag+D.day+'的订单和店铺曝光数据\n'+
-'GMV Rp'+D.gmv+'，订单量 '+D.orders+'单，店铺访客 '+val('visitors')+'，产品曝光'+D.impressions+'\n'+
-'广告投放 '+val('adSpend')+' 美金，收入'+val('adRev')+'，ROAS '+roas+'\n'+
-'短视频GMV '+D.vGmv+'，订单数 '+D.vOrders+'，视频曝光 '+D.vImp+'，点击率 '+D.vCtr+'，转化率'+D.vCvr+'\n\n'+
-D.tag+D.liveDay+'直播情况，\n时长：'+D.hours+'小时\nGMV：'+D.lGmv+'\nROAS；'+val('liveRoas')+'\n订单数'+D.lOrders+'\n\n'+
-'koc今天'+D.koc+'样品\n\n店铺分数今天'+val('score')+'分';
+D.tag+D.day+'的订单和店铺曝光数据\\n'+
+'GMV Rp'+D.gmv+'，订单量 '+D.orders+'单，店铺访客 '+val('visitors')+'，产品曝光'+D.impressions+'\\n'+
+'广告投放 '+val('adSpend')+' 美金，收入'+val('adRev')+'，ROAS '+roas+'\\n'+
+'短视频GMV '+D.vGmv+'，订单数 '+D.vOrders+'，视频曝光 '+D.vImp+'，点击率 '+D.vCtr+'，转化率'+D.vCvr+'\\n\\n'+
+D.tag+D.liveDay+'直播情况，\\n时长：'+D.hours+'小时\\nGMV：'+D.lGmv+'\\nROAS；'+val('liveRoas')+'\\n订单数'+D.lOrders+'\\n\\n'+
+'koc今天'+D.koc+'样品\\n\\n店铺分数今天'+val('score')+'分';
 }
 dr();
 </script>`;

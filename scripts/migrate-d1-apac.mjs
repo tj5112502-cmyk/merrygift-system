@@ -96,8 +96,12 @@ try {
   // 6. 用新库正常部署（不带 MAINTENANCE = 退出维护）
   writeFileSync('CLAUDE.md', readFileSync('CLAUDE.md', 'utf8').replaceAll(`migrations apply ${OLD} `, `migrations apply ${NEW} `));
   sh('npx wrangler deploy');
-  const health = sh('curl -s https://api.tobiahwork.com/health');
-  console.log('\n健康检查：', health);
+  // 健康检查只提示不退回：数据已逐表核对过；部署会话的网络可能访问不了我们的域名
+  try {
+    console.log('\n健康检查：', sh('curl -s -m 15 https://api.tobiahwork.com/health'));
+  } catch {
+    console.log('\n⚠️ 这里访问不了 api.tobiahwork.com，跳过健康检查（不影响迁移）。请在浏览器打开 https://api.tobiahwork.com/health 确认 ok:true。');
+  }
   console.log(`\n✅ 完成，用时 ${Math.round((Date.now() - t0) / 1000)} 秒。新库 ${NEW}（${newId}）。`);
   console.log(`旧库 ${OLD} 保留作备份，导出文件 ${file}（不要提交到 git）。`);
   if (R) { writeFileSync(TOML, origToml); writeFileSync('CLAUDE.md', claudeMd); console.log('[彩排] 已还原 wrangler.toml 和 CLAUDE.md'); process.exit(0); }

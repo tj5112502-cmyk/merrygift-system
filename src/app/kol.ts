@@ -1025,14 +1025,20 @@ function normHandleSafe(h: unknown) {
 
 // 待回复整理：只读拉最近消息（不调 markRead），关键词分类 + 等待时长排序，不用 AI
 const TRIAGE_TAGS: Array<[string, RegExp]> = [
-  ['complaint', /kecewa|komplain|complain|rusak|bocor|pecah|palsu|refund|retur|tidak sesuai|ga sesuai|gak sesuai|kurang|salah kirim|tolong dong|kok belum/i],
+  ['complaint', /di ?tolak|ditolak|nolak|kocak|kecewa|komplain|complain|rusak|bocor|pecah|palsu|refund|retur|tidak sesuai|ga sesuai|gak sesuai|kurang|salah kirim|tolong dong|kok belum/i],
   ['shipping', /resi|paket|pengiriman|ongkir|kurir|belum (sampai|datang|nyampe|diterima|terima)|sudah (sampai|diterima|terima)|alamat/i],
-  ['sample', /sampel|sample|kirimin|kirim(kan)? produk|free produk|produk gratis|boleh minta|mau coba/i],
+  ['sample', /sampel|sample|sempel|kirimin|kirim(kan)? produk|free produk|produk gratis|boleh minta|mau coba/i],
   ['deal', /rate ?card|ratecard|harga|fee|biaya|tarif|kerja ?sama|kolab|collab|endorse|paid|berbayar|budget|price|slot/i],
   ['commission', /komisi|commission|persen|%/i],
   ['content', /video|posting|upload|konten|content|draft|link|live|spill/i],
 ];
 const TAG_ORDER = ['complaint', 'shipping', 'sample', 'deal', 'commission', 'content', 'other'];
+
+// 平台自动提示（如 im_threshold_seller_five_before_respond_taco），不是达人说的话
+function isSystemMsg(type: string, raw: string | null) {
+  if (type === 'SYSTEM' || type === 'NOTIFICATION') return true;
+  return /^im_[a-z0-9_]+$/i.test(msgPlain(type, raw).trim());
+}
 
 function msgPlain(type: string, raw: string | null): string {
   let c: any = {};
@@ -1056,19 +1062,16 @@ kol.get('/inbox/triage', async (c) => {
   const nav = subnav(L, 'inbox', await myPending(c.env, u));
   if (!shops.some((s) => s.id === shopId)) return c.html(page(u, L, '/kol', k(L, 'triage'), `${nav}<div class="card">${k(L, 'none')}</div>`));
   let err = '';
+  let nextPage: string | undefined;
   const convs: any[] = [];
   try {
-    let token: string | undefined;
-    for (let i = 0; i < 2; i++) {
-      const r = await listConversations(c.env, shopId, 'UNREPLIED', token);
-      convs.push(...r.list);
-      if (!r.next) break;
-      token = r.next;
-    }
-    // 并发 6 个拉消息（GET，不标已读）；最多 100 个会话
-    const ids = convs.map((x) => String(x.id ?? x.conversation_id)).slice(0, 100);
-    for (let i = 0; i < ids.length; i += 6) {
-      await Promise.all(ids.slice(i, i + 6).map((id) => fetchMessages(c.env, shopId, id).catch(() => null)));
+    // 一次处理一页（最多 50 个会话），避免请求超时；并发 8 个拉消息（GET，不标已读）
+    const r = await listConversations(c.env, shopId, 'UNREPLIED', c.req.query('page') || undefined);
+    convs.push(...r.list);
+    nextPage = r.next;
+    const ids = convs.map((x) => String(x.id ?? x.conversation_id));
+    for (let i = 0; i < ids.length; i += 8) {
+      await Promise.all(ids.slice(i, i + 8).map((id) => fetchMessages(c.env, shopId, id).catch(() => null)));
     }
   } catch (e) {
     err = (e as Error).message;
@@ -1089,7 +1092,7 @@ kol.get('/inbox/triage', async (c) => {
     if (!seesAllCollabs(u) && cr && cr.owner_user_id != null && cr.owner_user_id !== u.id) continue;
     const msgs = (
       await c.env.DB.prepare('SELECT type, content, from_creator, create_time FROM kol_messages WHERE shop_id = ? AND conversation_id = ? ORDER BY IFNULL(create_time, 0) DESC LIMIT 20').bind(shopId, id).all<any>()
-    ).results;
+    ).results.filter((m) => !isSystemMsg(m.type, m.content));
     // 我方最后一条之后、达人发来的消息
     const waiting = [];
     for (const m of msgs) {
@@ -1125,7 +1128,7 @@ kol.get('/inbox/triage', async (c) => {
       '/kol',
       k(L, 'triage'),
       `${nav}<div class="card"><h2>${k(L, 'triage')}</h2><p>${shopSel}</p><p class="muted">${k(L, 'triage_hint')}</p>
-${err ? `<div class="flash err">${esc(err)}</div>` : ''}<p>${counts.map(([t, n]) => `<span class="pill">${k(L, ('tag_' + t) as any)} ${n}</span>`).join(' ')}</p>${table}</div>`,
+${err ? `<div class="flash err">${esc(err)}</div>` : ''}<p>${counts.map(([t, n]) => `<span class="pill">${k(L, ('tag_' + t) as any)} ${n}</span>`).join(' ')}</p>${table}${nextPage ? `<p><a href="/kol/inbox/triage?shop=${shopId}&page=${encodeURIComponent(nextPage)}">${k(L, 'more')} →</a></p>` : ''}</div>`,
     ),
   );
 });

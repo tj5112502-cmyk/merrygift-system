@@ -383,7 +383,7 @@ web.get('/admin/system', requireAdmin, async (c) => {
   const rules = (await getSetting(c.env, 'kol_review_rules')) || DEFAULT_RULES;
   const L = c.get('lang');
   const set = new Set(
-    (await c.env.DB.prepare(`SELECT key FROM settings WHERE key LIKE 'ai_key.%' OR key IN ('lark_webhook','ai_gateway_id','ai_gateway_token','kol_contact','lark_app_id','lark_app_secret','lark_quote_sheet')`).all<{ key: string }>()).results.map((r) => r.key),
+    (await c.env.DB.prepare(`SELECT key FROM settings WHERE key LIKE 'ai_key.%' OR key IN ('lark_webhook','ai_gateway_id','ai_gateway_token','kol_contact','lark_app_id','lark_app_secret','lark_quote_sheet','lark_quote_sheets')`).all<{ key: string }>()).results.map((r) => r.key),
   );
   const routes = (await c.env.DB.prepare('SELECT * FROM ai_routes ORDER BY task').all<any>()).results;
   const cost = (
@@ -415,7 +415,7 @@ web.get('/admin/system', requireAdmin, async (c) => {
 <p class="muted">Lark 开发者后台的应用「MerryGift 工作台」→ 凭证与基础信息里复制。Secret 加密保存，保存后不再显示。报价表需要在表格右上角「…」→「添加文档应用」里加上这个应用。</p>
 <form method="post" action="/admin/system/setting" class="inline" style="margin-bottom:8px"><input type="hidden" name="key" value="lark_app_id"><label>App ID ${set.has('lark_app_id') ? `<span class="pill ok">${esc((await getSetting(c.env, 'lark_app_id')) ?? '')}</span>` : '<span class="pill">未设置</span>'}<input name="value" placeholder="cli_..."></label><button class="ghost">${t(L, 'save')}</button></form>
 <form method="post" action="/admin/system/setting" class="inline" style="margin-bottom:8px"><input type="hidden" name="key" value="lark_app_secret"><label>App Secret ${set.has('lark_app_secret') ? '<span class="pill ok">已设置</span>' : '<span class="pill">未设置</span>'}<input name="value" type="password" size="40"></label><button class="ghost">${t(L, 'save')}</button></form>
-<form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="lark_quote_sheet"><label>报价表链接 ${set.has('lark_quote_sheet') ? '<span class="pill ok">已设置</span>' : '<span class="pill">未设置</span>'}<input name="value" size="50" placeholder="https://xxx.larksuite.com/sheets/..."></label><button class="ghost">${t(L, 'save')}</button></form>
+<form method="post" action="/admin/system/setting"><input type="hidden" name="key" value="lark_quote_sheets"><label>报价表清单（每行一张：名称|链接，支持 /sheets/ 和知识库 /wiki/ 链接；每月新表加一行）<textarea name="value" style="min-height:90px" placeholder="2026-11 报价|https://xxx.larksuite.com/wiki/XXXX">${esc((await getSetting(c.env, 'lark_quote_sheets')) ?? ((await getSetting(c.env, 'lark_quote_sheet')) ? `报价表|${await getSetting(c.env, 'lark_quote_sheet')}` : ''))}</textarea></label><button class="ghost">${t(L, 'save')}</button></form>
 <p><a href="/kol/quotes">打开报价表预览 →</a></p></div>
 <div class="card"><h2>AI 模型密钥</h2>${AI_PROVIDERS.map(
       (p) => `<form method="post" action="/admin/system/setting" class="inline" style="margin-bottom:8px"><input type="hidden" name="key" value="ai_key.${p}">
@@ -438,9 +438,9 @@ web.post('/admin/system/setting', requireAdmin, async (c) => {
   const f = await c.req.parseBody();
   const key = String(f.key);
   const value = String(f.value ?? '').trim();
-  const allowed = key === 'lark_app_id' || key === 'lark_app_secret' || key === 'lark_quote_sheet' || key === 'lark_webhook' || key === 'ai_gateway_id' || key === 'ai_gateway_token' || key === 'kol_contact' || AI_PROVIDERS.some((p) => key === `ai_key.${p}`);
+  const allowed = key === 'lark_app_id' || key === 'lark_app_secret' || key === 'lark_quote_sheet' || key === 'lark_quote_sheets' || key === 'lark_webhook' || key === 'ai_gateway_id' || key === 'ai_gateway_token' || key === 'kol_contact' || AI_PROVIDERS.some((p) => key === `ai_key.${p}`);
   if (!allowed || !value) return c.redirect('/admin/system');
-  await setSetting(c.env, key, value, !['ai_gateway_id', 'kol_contact', 'lark_app_id', 'lark_quote_sheet'].includes(key));
+  await setSetting(c.env, key, value, !['ai_gateway_id', 'kol_contact', 'lark_app_id', 'lark_quote_sheet', 'lark_quote_sheets'].includes(key));
   await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'setting.update', target: key, ip: ip(c) });
   return c.redirect('/admin/system?m=' + encodeURIComponent('已保存'));
 });

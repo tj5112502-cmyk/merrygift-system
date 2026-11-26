@@ -1,0 +1,112 @@
+// KOL-05：从 Lark 报价表导入税前报价
+// 只写报价，不动合同字段；只写到还在谈判前后阶段的合作（合同送审后报价决定审批层级，不能再被表格覆盖）
+import type { Env, SessionUser } from '../env';
+import { now } from '../env';
+import { audit } from '../lib/db';
+import { canOperate } from './rules';
+import { event, KolError, normHandle } from './service';
+
+export const IMPORT_STAGES = ['draft', 'list_review', 'negotiating'];
+
+export type Mapping = { headerRow: number; handleCol: number; quoteCol: number; noteCol: number | null };
+
+export type PreviewRow = {
+  row: number; // 表格里的行号（从 1 开始）
+  handle: string | null;
+  quote: number | null; // 最小单位
+  rawQuote: string;
+  note: string | null;
+  status: 'ok' | 'same' | 'change' | 'no_creator' | 'no_collab' | 'locked' | 'bad_quote' | 'no_handle' | 'no_permission';
+  collabId?: number;
+  stage?: string;
+  current?: number | null;
+  shopName?: string;
+};
+
+// "5000000"、"Rp 5.000.000"、"5jt"、"1,5jt"、"800k"、"5 juta" → 最小单位（×100）
+export function parseQuote(v: string): number | null {
+  let s = v.toLowerCase().replace(/rp\.?|idr|\s/g, '');
+  if (!s) return null;
+  let mul = 1;
+  if (/(jt|juta)$/.test(s)) {
+    mul = 1_000_000;
+    s = s.replace(/(jt|juta)$/, '');
+  } else if (/(k|rb|ribu)$/.test(s)) {
+    mul = 1_000;
+    s = s.replace(/(k|rb|ribu)$/, '');
+  }
+  if (mul > 1) s = s.replace(',', '.');
+  else s = s.replace(/[.,](?=\d{3}(\D|$))/g, '').replace(',', '.');
+  const n = Number(s);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.round(n * mul * 100);
+}
+
+/** 按表头猜列：账号列、报价列、备注列 */
+export function guessMapping(header: string[]): Mapping {
+  const find = (re: RegExp) => header.findIndex((h) => re.test(h));
+  const handleCol = find(/tiktok|akun|username|handle|账号|达人|id/i);
+  const quoteCol = find(/rate ?card|harga|fee|报价|price|biaya|tarif|税前/i);
+  const noteCol = find(/备注|note|catatan|keterangan/i);
+  return { headerRow: 1, handleCol: Math.max(0, handleCol), quoteCol: quoteCol >= 0 ? quoteCol : Math.min(1, header.length - 1), noteCol: noteCol >= 0 ? noteCol : null };
+}
+
+/** 逐行匹配达人和合作，算出会发生什么（不写库） */
+export async function previewImport(env: Env, u: SessionUser, rows: string[][], m: Mapping): Promise<PreviewRow[]> {
+  const out: PreviewRow[] = [];
+  for (let i = m.headerRow; i < rows.length; i++) {
+    const r = rows[i] ?? [];
+    const rawHandle = (r[m.handleCol] ?? '').trim();
+    const rawQuote = (r[m.quoteCol] ?? '').trim();
+    if (!rawHandle && !rawQuote) continue;
+    const handle = rawHandle ? normHandle(rawHandle) : null;
+    const note = m.noteCol != null ? (r[m.noteCol] ?? '').trim() || null : null;
+    const base = { row: i + 1, handle, rawQuote, note, quote: parseQuote(rawQuote) };
+    if (!handle) {
+      out.push({ ...base, status: 'no_handle' });
+      continue;
+    }
+    if (base.quote == null) {
+      out.push({ ...base, status: 'bad_quote' });
+      continue;
+    }
+    const cr = await env.DB.prepare('SELECT id FROM creators WHERE handle = ?').bind(handle).first<{ id: number }>();
+    if (!cr) {
+      out.push({ ...base, status: 'no_creator' });
+      continue;
+    }
+    const col = await env.DB.prepare(
+      `SELECT c.id, c.stage, c.quote_minor, c.bd_user_id, c.shop_id, s.name AS shop_name FROM kol_collabs c JOIN shops s ON s.id = c.shop_id
+       WHERE c.creator_id = ? AND c.stage NOT IN ('rejected','cancelled','closed') ORDER BY c.id DESC LIMIT 1`,
+    )
+      .bind(cr.id)
+      .first<{ id: number; stage: string; quote_minor: number | null; bd_user_id: number | null; shop_id: number; shop_name: string }>();
+    if (!col) {
+      out.push({ ...base, status: 'no_collab' });
+      continue;
+    }
+    const info = { collabId: col.id, stage: col.stage, current: col.quote_minor, shopName: col.shop_name };
+    if (!IMPORT_STAGES.includes(col.stage)) out.push({ ...base, ...info, status: 'locked' });
+    else if (!canOperate(u, col.bd_user_id)) out.push({ ...base, ...info, status: 'no_permission' });
+    else if (col.quote_minor === base.quote) out.push({ ...base, ...info, status: 'same' });
+    else out.push({ ...base, ...info, status: col.quote_minor ? 'change' : 'ok' });
+  }
+  return out;
+}
+
+/** 写入勾选的行（服务端重新预览一遍，只认 ok / change） */
+export async function applyImport(env: Env, u: SessionUser, preview: PreviewRow[], selected: Set<number>, source: string) {
+  let n = 0;
+  for (const p of preview) {
+    if (!selected.has(p.row) || (p.status !== 'ok' && p.status !== 'change') || !p.collabId || p.quote == null) continue;
+    const r = await env.DB.prepare(`UPDATE kol_collabs SET quote_minor = ?, quote_note = COALESCE(?, quote_note), updated_at = ? WHERE id = ? AND stage IN (${IMPORT_STAGES.map(() => '?').join(',')})`)
+      .bind(p.quote, p.note, now(), p.collabId, ...IMPORT_STAGES)
+      .run();
+    if (!r.meta.changes) continue;
+    await event(env, p.collabId, u.id, 'quote', `从 Lark 报价表导入报价 ${p.quote / 100}（${source} 第 ${p.row} 行）${p.current ? `，原报价 ${p.current / 100}` : ''}`);
+    await audit(env, { actor_type: 'user', actor_id: u.id, action: 'kol.quote.import', target: String(p.collabId), before: { quote_minor: p.current ?? null }, after: { quote_minor: p.quote, source, row: p.row } });
+    n++;
+  }
+  if (!n) throw new KolError('没有可导入的行');
+  return n;
+}

@@ -27,7 +27,8 @@ import { recordManualSample, REJECT_REASONS, reviewSample, setManualStatus, sync
 import { latestReview, runContractReview, type ReviewResult } from '../kol/review';
 import { enrichCreator, getMarketCreator, getQuota, inviteEndTime, searchMarketplace, sendTargetInvite } from '../kol/tiktok';
 import { getSetting } from '../lib/db';
-import { LarkError, listTabs, readTab, sheetTokenFromUrl } from '../lark/sheets';
+import { LarkError, listTabs, quoteSheets, readTab, resolveSheet } from '../lark/sheets';
+import { applyImport, guessMapping, previewImport, type Mapping } from '../kol/quotes';
 import { collabRoi, type Roi } from '../kol/roi';
 import { curveSvg, getTrack, lastHourGain, markPotential, samplesOf, setPaused, trackForCollab, type Track } from '../kol/tracking';
 import { roleNames, type Lang } from './i18n';
@@ -1577,11 +1578,16 @@ kol.get('/quotes', async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
   const nav = subnav(L, 'quotes', await myPending(c.env, u));
-  if (!seesAllCollabs(u)) return c.html(page(u, L, '/kol', k(L, 'quotes'), `${nav}<div class="card">${esc(k(L, 'no_kol_access'))}</div>`), 403);
-  const url = await getSetting(c.env, 'lark_quote_sheet');
-  if (!url) return c.html(page(u, L, '/kol', k(L, 'quotes'), `${nav}<div class="card">${esc(k(L, 'quotes_none'))}</div>`));
+  const wrap = (html: string) => c.html(page(u, L, '/kol', k(L, 'quotes'), `${nav}${html}`, flashOf(c)));
+  if (!seesAllCollabs(u)) return wrap(`<div class="card">${esc(k(L, 'no_kol_access'))}</div>`);
+  const sheets = await quoteSheets(c.env);
+  if (!sheets.length) return wrap(`<div class="card">${esc(k(L, 'quotes_none'))}</div>`);
+  const si = Math.min(Math.max(0, Number(c.req.query('s') ?? 0) || 0), sheets.length - 1);
+  const sheetSel = sheets
+    .map((s, i) => `<a class="pill" href="/kol/quotes?s=${i}" style="${i === si ? 'background:#e8effc;color:var(--accent)' : ''}">${esc(s.name)}</a>`)
+    .join(' ');
   try {
-    const { token, sheetId } = sheetTokenFromUrl(url);
+    const { token, sheetId } = await resolveSheet(c.env, sheets[si].url);
     const tabs = await listTabs(c.env, token);
     if (!tabs.length) throw new LarkError('表格里没有工作表');
     const want = c.req.query('tab') ?? sheetId;
@@ -1589,22 +1595,78 @@ kol.get('/quotes', async (c) => {
     const rows = await readTab(c.env, token, tab);
     const width = Math.max(0, ...rows.map((r) => r.length));
     const tabLinks = tabs
-      .map((t) => `<a href="/kol/quotes?tab=${encodeURIComponent(t.sheet_id)}" ${t.sheet_id === tab.sheet_id ? 'style="font-weight:600"' : ''}>${esc(t.title)}</a>`)
+      .map((t) => `<a href="/kol/quotes?s=${si}&tab=${encodeURIComponent(t.sheet_id)}" ${t.sheet_id === tab.sheet_id ? 'style="font-weight:600"' : ''}>${esc(t.title)}</a>`)
       .join(' · ');
-    const head = rows[0] ?? [];
-    const table = `<div style="overflow:auto;max-height:70vh"><table><tr><th>#</th>${Array.from({ length: width }, (_, i) => `<th>${esc(head[i] ?? '')}</th>`).join('')}</tr>
-${rows
-  .slice(1)
-  .map((r, i) => `<tr><td class="muted">${i + 2}</td>${Array.from({ length: width }, (_, j) => `<td>${esc(r[j] ?? '')}</td>`).join('')}</tr>`)
-  .join('')}</table></div>`;
-    return c.html(
-      page(u, L, '/kol', k(L, 'quotes'), `${nav}<div class="card"><p>${esc(k(L, 'quotes_tab'))}：${tabLinks}</p><p class="muted">${esc(tab.title)} · ${Math.max(0, rows.length - 1)} ${esc(k(L, 'quotes_rows'))} · ${esc(k(L, 'quotes_readonly'))}</p>${table}</div>`),
-    );
+    // 列对应：表头行默认第 1 行，按表头猜账号 / 报价 / 备注列，可手动改
+    const headerRow = Math.max(1, Number(c.req.query('hrow') ?? 1) || 1);
+    const guess = guessMapping(rows[headerRow - 1] ?? []);
+    const num = (q: string, d: number | null) => (c.req.query(q) == null || c.req.query(q) === '' ? d : Number(c.req.query(q)));
+    const m: Mapping = { headerRow, handleCol: num('hc', guess.handleCol) ?? 0, quoteCol: num('qc', guess.quoteCol) ?? 1, noteCol: num('nc', guess.noteCol) };
+    const head = rows[headerRow - 1] ?? [];
+    const colOpts = (sel: number | null, allowNone = false) =>
+      `${allowNone ? `<option value="">—</option>` : ''}${Array.from({ length: width }, (_, i) => `<option value="${i}" ${sel === i ? 'selected' : ''}>${colLetter(i)} · ${esc((head[i] ?? '').slice(0, 24))}</option>`).join('')}`;
+    const mapForm = `<form class="inline" method="get" action="/kol/quotes"><input type="hidden" name="s" value="${si}"><input type="hidden" name="tab" value="${esc(tab.sheet_id)}">
+<label>${k(L, 'q_header_row')}<input name="hrow" value="${headerRow}" size="3" inputmode="numeric"></label>
+<label>${k(L, 'q_handle_col')}<select name="hc">${colOpts(m.handleCol)}</select></label><label>${k(L, 'q_quote_col')}<select name="qc">${colOpts(m.quoteCol)}</select></label>
+<label>${k(L, 'q_note_col')}<select name="nc">${colOpts(m.noteCol, true)}</select></label><button class="ghost">${k(L, 'q_preview')}</button></form>`;
+    const pv = await previewImport(c.env, u, rows, m);
+    const counts = new Map<string, number>();
+    for (const p of pv) counts.set(p.status, (counts.get(p.status) ?? 0) + 1);
+    const canImport = pv.some((p) => p.status === 'ok' || p.status === 'change');
+    const pvTable = pv.length
+      ? `<form method="post" action="/kol/quotes/import"><input type="hidden" name="s" value="${si}"><input type="hidden" name="tab" value="${esc(tab.sheet_id)}">
+<input type="hidden" name="hrow" value="${m.headerRow}"><input type="hidden" name="hc" value="${m.handleCol}"><input type="hidden" name="qc" value="${m.quoteCol}"><input type="hidden" name="nc" value="${m.noteCol ?? ''}">
+<p>${[...counts].map(([st, n]) => `<span class="pill"${st === 'ok' || st === 'change' ? ' style="background:#e8f5ec"' : ''}>${k(L, ('qs_' + st) as any)} ${n}</span>`).join(' ')}</p>
+<div style="overflow:auto;max-height:60vh"><table><tr><th></th><th>#</th><th>${k(L, 'handle')}</th><th>${k(L, 'quote')}</th><th>${k(L, 'q_current')}</th><th>${k(L, 'status')}</th></tr>
+${pv
+  .map((p) => {
+    const can = p.status === 'ok' || p.status === 'change';
+    return `<tr><td>${can ? `<input type="checkbox" name="row" value="${p.row}" ${p.status === 'ok' ? 'checked' : ''}>` : ''}</td><td class="muted">${p.row}</td>
+<td>${p.handle ? (p.collabId ? `<a href="/kol/c/${p.collabId}">@${esc(p.handle)}</a>` : `@${esc(p.handle)}`) : '<span class="muted">—</span>'}${p.shopName ? `<div class="muted" style="font-size:12px">${esc(p.shopName)} · ${esc(stageName(L, p.stage as any))}</div>` : ''}</td>
+<td>${p.quote != null ? money(p.quote, 'IDR') : `<span class="bad">${esc(p.rawQuote) || '—'}</span>`}${p.note ? `<div class="muted" style="font-size:12px">${esc(p.note.slice(0, 80))}</div>` : ''}</td>
+<td>${p.current != null ? money(p.current, 'IDR') : '<span class="muted">—</span>'}</td><td${p.status === 'change' ? ' class="bad"' : can ? ' class="ok"' : ' class="muted"'}>${k(L, ('qs_' + p.status) as any)}</td></tr>`;
+  })
+  .join('')}</table></div>
+<p class="muted">${k(L, 'q_import_hint')}</p>${canImport && u.role !== 'brand_manager' ? `<button>${k(L, 'q_import')}</button>` : ''}</form>`
+      : `<p class="muted">${k(L, 'none')}</p>`;
+    return wrap(`<div class="card"><p>${sheetSel}</p><p>${esc(k(L, 'quotes_tab'))}：${tabLinks}</p><p class="muted">${esc(tab.title)} · ${Math.max(0, rows.length - headerRow)} ${esc(k(L, 'quotes_rows'))}</p>${mapForm}</div>
+<div class="card"><h2>${k(L, 'q_preview')}</h2>${pvTable}</div>`);
   } catch (e) {
     const msg = e instanceof LarkError ? e.message : `Lark 读取出错：${(e as Error).message}`;
-    return c.html(page(u, L, '/kol', k(L, 'quotes'), `${nav}<div class="card"><p class="bad">${esc(msg)}</p></div>`));
+    return wrap(`<div class="card"><p>${sheetSel}</p><p class="bad">${esc(msg)}</p></div>`);
   }
 });
+
+kol.post('/quotes/import', async (c) => {
+  const u = c.get('user')!;
+  const f = await c.req.parseBody({ all: true });
+  const one = (k2: string) => String(Array.isArray(f[k2]) ? (f[k2] as any[])[0] : f[k2] ?? '');
+  const qs = new URLSearchParams({ s: one('s'), tab: one('tab'), hrow: one('hrow'), hc: one('hc'), qc: one('qc'), nc: one('nc') });
+  const path = `/kol/quotes?${qs}`;
+  try {
+    if (!seesAllCollabs(u) || u.role === 'brand_manager') throw new KolError('没有权限导入报价');
+    const sheets = await quoteSheets(c.env);
+    const sheet = sheets[Number(one('s')) || 0];
+    if (!sheet) throw new KolError('报价表不存在');
+    const { token } = await resolveSheet(c.env, sheet.url);
+    const tab = (await listTabs(c.env, token)).find((t) => t.sheet_id === one('tab'));
+    if (!tab) throw new KolError('工作表不存在');
+    const rows = await readTab(c.env, token, tab);
+    const m: Mapping = { headerRow: Math.max(1, Number(one('hrow')) || 1), handleCol: Number(one('hc')) || 0, quoteCol: Number(one('qc')) || 0, noteCol: one('nc') === '' ? null : Number(one('nc')) };
+    const pv = await previewImport(c.env, u, rows, m);
+    const sel = new Set((Array.isArray(f.row) ? f.row : f.row != null ? [f.row] : []).map((x) => Number(x)));
+    const n = await applyImport(c.env, u, pv, sel, `${sheet.name}/${tab.title}`);
+    return back(c, path, `已导入 ${n} 条报价`);
+  } catch (e) {
+    return back(c, path, e instanceof LarkError || e instanceof KolError ? e.message : `导入出错：${(e as Error).message}`, true);
+  }
+});
+
+function colLetter(i: number) {
+  let s = '';
+  for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
+  return s;
+}
 
 // ---------- KOL-14 视频曲线 ----------
 const fmtN = (v: number | null | undefined) => (v == null ? '-' : Number(v).toLocaleString('en-US'));

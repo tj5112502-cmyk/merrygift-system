@@ -30,7 +30,7 @@ async function larkGet(env: Env, path: string): Promise<any> {
   const j = (await r.json().catch(() => ({}))) as any;
   if (j.code !== 0) {
     const hint =
-      j.code === 1310214 || j.code === 91403 || r.status === 403
+      j.code === 1310214 || j.code === 91403 || j.code === 131006 || r.status === 403
         ? '（应用没有这张表的权限：在表格右上角「…」→「添加文档应用」里加上 MerryGift 工作台）'
         : j.code === 99991672 || j.code === 99991663
           ? '（权限未生效：等管理员审核通过应用版本）'
@@ -40,17 +40,41 @@ async function larkGet(env: Env, path: string): Promise<any> {
   return j.data;
 }
 
-/** 从表格链接里取 spreadsheet token。支持 /sheets/<token>；/wiki/ 链接需要另开知识库权限，先提示换链接。 */
-export function sheetTokenFromUrl(url: string): { token: string; sheetId?: string } {
+/** 从表格链接里取 spreadsheet token。支持 /sheets/<token> 和知识库 /wiki/<node>（需要 wiki:wiki:readonly） */
+export async function resolveSheet(env: Env, url: string): Promise<{ token: string; sheetId?: string }> {
   const s = url.trim();
+  const sid = s.match(/[?&]sheet=([A-Za-z0-9]+)/)?.[1];
   const m = s.match(/\/sheets\/([A-Za-z0-9]+)/);
-  if (!m) {
-    if (/\/wiki\//.test(s)) throw new LarkError('这是知识库（wiki）里的表格链接，请在表格里点「…」→「在新窗口打开」后复制 /sheets/ 开头的链接');
-    if (/^[A-Za-z0-9]{10,}$/.test(s)) return { token: s };
-    throw new LarkError('没认出表格链接，应形如 https://xxx.larksuite.com/sheets/XXXX');
+  if (m) return { token: m[1], sheetId: sid };
+  const w = s.match(/\/wiki\/([A-Za-z0-9]+)/);
+  if (w) {
+    const d = await larkGet(env, `/wiki/v2/spaces/get_node?token=${w[1]}&obj_type=wiki`);
+    const node = d?.node;
+    if (!node?.obj_token) throw new LarkError('知识库节点读不到（检查应用是否已加到这个文档）');
+    if (node.obj_type !== 'sheet') throw new LarkError(`这个知识库页面是 ${node.obj_type}，不是电子表格`);
+    return { token: node.obj_token, sheetId: sid };
   }
-  const sid = s.match(/[?&]sheet=([A-Za-z0-9]+)/);
-  return { token: m[1], sheetId: sid?.[1] };
+  if (/^[A-Za-z0-9]{10,}$/.test(s)) return { token: s, sheetId: sid };
+  throw new LarkError('没认出表格链接，应形如 https://xxx.larksuite.com/sheets/XXXX 或 /wiki/XXXX');
+}
+
+export type QuoteSheet = { name: string; url: string };
+
+/** 设置里的报价表清单：每行「名称|链接」；兼容旧的单个链接 */
+export async function quoteSheets(env: Env): Promise<QuoteSheet[]> {
+  const raw = (await getSetting(env, 'lark_quote_sheets')) ?? '';
+  const list = raw
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => {
+      const i = l.lastIndexOf('|');
+      return i > 0 ? { name: l.slice(0, i).trim(), url: l.slice(i + 1).trim() } : { name: l, url: l };
+    })
+    .filter((x) => /^https?:\/\//.test(x.url));
+  if (list.length) return list;
+  const one = await getSetting(env, 'lark_quote_sheet');
+  return one ? [{ name: '报价表', url: one }] : [];
 }
 
 export type SheetTab = { sheet_id: string; title: string; rows: number; cols: number };

@@ -89,6 +89,27 @@ http
       return send({ code: 0, message: 'success', data: { orders: Array.from({ length: 15 }, (_, i) => order('Q' + i, t + 30 + i)), next_page_token: '' } });
     }
     if (url.pathname === '/order/202507/orders') return send({ code: 0, message: 'success', data: { orders: q.ids.split(',').map((id) => ({ ...order(id, now()), status: 'IN_TRANSIT' })) } });
+    // 结算：两张结算单（昨天、前天）；ST1 有 3 笔订单交易（分两页）+ 1 笔调整，ST2 有 1 笔
+    if (url.pathname === '/finance/202309/statements') {
+      const d0 = now() - 86400;
+      return send({ code: 0, message: 'success', data: { next_page_token: '', statements: [
+        { id: 'ST2', statement_time: d0 - 86400, currency: 'IDR', settlement_amount: '80000', revenue_amount: '100000', fee_amount: '-15000', shipping_cost_amount: '-5000', adjustment_amount: '0', payment_status: 'PAID' },
+        { id: 'ST1', statement_time: d0, currency: 'IDR', settlement_amount: '235000', revenue_amount: '300000', fee_amount: '-45000', shipping_cost_amount: '-15000', adjustment_amount: '-5000', payment_status: 'PROCESSING' },
+      ] } });
+    }
+    if (url.pathname === '/finance/202309/statements/ST1/statement_transactions') {
+      const tx = (id, order, rev, fee, ship, pc, ac) => ({ id, type: 'ORDER', order_id: order, currency: 'IDR', order_create_time: now() - 3 * 86400,
+        settlement_amount: String(rev + fee + ship), revenue_amount: String(rev), fee_amount: String(fee), shipping_cost_amount: String(ship), adjustment_amount: '0',
+        platform_commission_amount: String(pc), affiliate_commission_amount: String(ac), transaction_fee_amount: String(fee - pc - ac) });
+      if (!q.page_token) return send({ code: 0, message: 'success', data: { next_page_token: 'tx2', statement_transactions: [tx('T1', 'O0', 100000, -15000, -5000, -8000, -5000), tx('T2', 'O1', 100000, -15000, -5000, -8000, -5000)] } });
+      return send({ code: 0, message: 'success', data: { next_page_token: '', statement_transactions: [tx('T3', 'O2', 100000, -15000, -5000, -8000, 0),
+        { id: 'T4', type: 'ADJUSTMENT', order_id: null, currency: 'IDR', settlement_amount: '-5000', revenue_amount: '0', fee_amount: '0', shipping_cost_amount: '0', adjustment_amount: '-5000' }] } });
+    }
+    if (url.pathname === '/finance/202309/statements/ST2/statement_transactions')
+      // 202501 风格的嵌套字段，测试按名字查找
+      return send({ code: 0, message: 'success', data: { next_page_token: '', statement_transactions: [{ id: 'T5', type: 'ORDER', order_id: 'O3', currency: 'IDR',
+        settlement_amount: '80000', revenue_amount: '100000', fee_tax_amount: '-15000', shipping_cost_amount: '-5000', adjustment_amount: '0',
+        fee_tax_breakdown: { fee: { platform_commission_amount: '-8000', affiliate_commission_amount: '-5000', transaction_fee_amount: '-2000' } } }] } });
     if (url.pathname === '/affiliate_seller/202410/orders/search')
       return send({
         code: 0,

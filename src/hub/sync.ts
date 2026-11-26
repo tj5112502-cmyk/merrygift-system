@@ -39,7 +39,7 @@ export async function refreshExpiringTokens(env: Env) {
 }
 
 // ---------- 租约：同一店铺同一资源同时只跑一个任务 ----------
-async function takeLease(env: Env, shopId: number, resource: string, seconds = 600): Promise<number | null> {
+export async function takeLease(env: Env, shopId: number, resource: string, seconds = 600): Promise<number | null> {
   const t = now();
   await env.DB.prepare(
     `INSERT INTO sync_cursors (shop_id, resource, watermark, lease_until, updated_at) VALUES (?, ?, 0, 0, ?)
@@ -57,7 +57,7 @@ async function takeLease(env: Env, shopId: number, resource: string, seconds = 6
   return row?.watermark ?? 0;
 }
 
-async function releaseLease(env: Env, shopId: number, resource: string, watermark: number | null) {
+export async function releaseLease(env: Env, shopId: number, resource: string, watermark: number | null) {
   if (watermark === null) {
     await env.DB.prepare('UPDATE sync_cursors SET lease_until = 0, updated_at = ? WHERE shop_id = ? AND resource = ?').bind(now(), shopId, resource).run();
   } else {
@@ -67,7 +67,7 @@ async function releaseLease(env: Env, shopId: number, resource: string, watermar
   }
 }
 
-async function startRun(env: Env, shopId: number, resource: string, from: number, to: number) {
+export async function startRun(env: Env, shopId: number, resource: string, from: number, to: number) {
   // 被平台中途终止的任务会一直停在 running，超过 30 分钟的标记为中断
   await env.DB.prepare("UPDATE sync_runs SET status = 'error', error = 'interrupted', finished_at = ? WHERE status = 'running' AND started_at < ?")
     .bind(now(), now() - 1800)
@@ -78,13 +78,13 @@ async function startRun(env: Env, shopId: number, resource: string, from: number
   return r.meta.last_row_id as number;
 }
 
-async function finishRun(env: Env, runId: number, pages: number, rows: number, error?: string) {
+export async function finishRun(env: Env, runId: number, pages: number, rows: number, error?: string) {
   await env.DB.prepare('UPDATE sync_runs SET finished_at = ?, pages = ?, rows_written = ?, status = ?, error = ? WHERE id = ?')
     .bind(now(), pages, rows, error ? 'error' : 'ok', error ?? null, runId)
     .run();
 }
 
-async function activeShops(env: Env) {
+export async function activeShops(env: Env) {
   const r = await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active'`).all<{ id: number; name: string }>();
   return r.results;
 }

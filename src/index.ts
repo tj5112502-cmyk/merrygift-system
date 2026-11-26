@@ -9,6 +9,7 @@ import { hubApi } from './hub/api';
 import { handleCallback } from './hub/oauth';
 import { refreshExpiringTokens, syncAllAffiliate, syncAllOrders, syncAllTracking } from './hub/sync';
 import { receiveWebhook, retryPendingEvents } from './hub/webhooks';
+import { syncAllFinance } from './hub/finance';
 import { kolDailyReminders } from './kol/reminders';
 import { syncAllSamples } from './kol/samples';
 import { refreshUnread } from './kol/messages';
@@ -65,12 +66,13 @@ export default {
           })(),
         );
         break;
-      case '7 * * * *': // 每小时：联盟订单回看 3 天（佣金结算状态会变）；在途订单查物流轨迹识别派送失败
+      case '7 * * * *': // 每小时：联盟订单回看 3 天（佣金结算状态会变）；在途订单查物流轨迹识别派送失败；结算单
         ctx.waitUntil(
           (async () => {
             await syncAllAffiliate(env, 3);
             await syncAllSamples(env, false);
             await syncAllTracking(env);
+            await syncAllFinance(env, 7); // 结算单（印尼按天出）
           })(),
         );
         break;
@@ -79,6 +81,7 @@ export default {
           (async () => {
             await syncAllAffiliate(env, 45);
             await syncAllSamples(env, true);
+            await syncAllFinance(env, 45); // 结算单到账状态可能晚几天才变
             await dailyBackup(env);
             await retention(env);
           })(),

@@ -110,6 +110,8 @@ const SHIPPED_STATUS = new Set(['IN_TRANSIT', 'DELIVERED', 'COMPLETED']);
 export const FAILED_REASON_PATTERNS = [
   'delivery failed', 'failed delivery', 'failed to deliver', 'undeliver', 'not delivered', 'refuse', 'rejected by', 'buyer rejected',
   'return to sender', 'ditolak', 'gagal kirim', 'gagal dikirim', 'pengiriman gagal', 'gagal diantar',
+  // TikTok 实际给的写法（线上数据核对过）：印尼文「Pengiriman paket gagal」、马来文「Penghantaran bungkusan gagal」，发起方 SYSTEM
+  'paket gagal', 'bungkusan gagal',
 ];
 export const isFailedReason = (reason: string | null | undefined) => {
   const r = String(reason ?? '').toLowerCase();

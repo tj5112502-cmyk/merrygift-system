@@ -3,7 +3,6 @@
 // 有视频 ID 时只算这条视频带来的订单；否则算这个达人从合作开始到现在的订单。
 import type { Env } from '../env';
 import type { Collab } from './service';
-import { trackForCollab } from './tracking';
 
 export type Roi = {
   fee: number | null; // 达人费用（税前报价）
@@ -24,18 +23,21 @@ export type Roi = {
 export async function collabRoi(env: Env, c: Collab & { ad_spend_minor?: number | null; views_manual?: number | null; created_at?: number }): Promise<Roi> {
   const cr = await env.DB.prepare('SELECT handle FROM creators WHERE id = ?').bind(c.creator_id).first<{ handle: string }>();
   const handle = cr?.handle ?? '';
-  const tr = await trackForCollab(env, c.id);
-  const videoId = tr?.video_id ?? null;
+  // 一个合作可能有多条视频：GMV 按所有视频 ID 算，播放量加总
+  const trs = (await env.DB.prepare('SELECT id, video_id FROM video_tracks WHERE collab_id = ?').bind(c.id).all<{ id: number; video_id: string | null }>()).results;
+  const vids = trs.map((t) => t.video_id).filter(Boolean) as string[];
+  const videoId = vids.length ? vids : null;
   const since = c.published_at ?? c.invited_at ?? c.created_at ?? 0;
 
+  const inList = videoId ? videoId.map(() => '?').join(',') : '';
   const ord = videoId
-    ? await env.DB.prepare('SELECT COUNT(*) AS n, IFNULL(SUM(total_minor), 0) AS g FROM orders WHERE shop_id = ? AND content_id = ?').bind(c.shop_id, videoId).first<{ n: number; g: number }>()
+    ? await env.DB.prepare(`SELECT COUNT(*) AS n, IFNULL(SUM(total_minor), 0) AS g FROM orders WHERE shop_id = ? AND content_id IN (${inList})`).bind(c.shop_id, ...videoId).first<{ n: number; g: number }>()
     : await env.DB.prepare('SELECT COUNT(*) AS n, IFNULL(SUM(total_minor), 0) AS g FROM orders WHERE shop_id = ? AND LOWER(creator_username) = ? AND create_time >= ?')
         .bind(c.shop_id, handle, since)
         .first<{ n: number; g: number }>();
   const com = videoId
-    ? await env.DB.prepare('SELECT IFNULL(SUM(COALESCE(act_paid_commission_minor, est_paid_commission_minor)), 0) AS x FROM affiliate_orders WHERE shop_id = ? AND content_id = ?')
-        .bind(c.shop_id, videoId)
+    ? await env.DB.prepare(`SELECT IFNULL(SUM(COALESCE(act_paid_commission_minor, est_paid_commission_minor)), 0) AS x FROM affiliate_orders WHERE shop_id = ? AND content_id IN (${inList})`)
+        .bind(c.shop_id, ...videoId)
         .first<{ x: number }>()
     : await env.DB.prepare('SELECT IFNULL(SUM(COALESCE(act_paid_commission_minor, est_paid_commission_minor)), 0) AS x FROM affiliate_orders WHERE shop_id = ? AND LOWER(creator_username) = ? AND create_time >= ?')
         .bind(c.shop_id, handle, since)
@@ -44,10 +46,10 @@ export async function collabRoi(env: Env, c: Collab & { ad_spend_minor?: number 
 
   let views: number | null = null;
   let viewsSource: Roi['viewsSource'] = null;
-  if (tr) {
+  for (const tr of trs) {
     const s = await env.DB.prepare('SELECT views FROM video_samples WHERE track_id = ? AND views IS NOT NULL ORDER BY at DESC LIMIT 1').bind(tr.id).first<{ views: number }>();
     if (s) {
-      views = s.views;
+      views = (views ?? 0) + s.views;
       viewsSource = 'track';
     }
   }

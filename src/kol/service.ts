@@ -35,6 +35,8 @@ export interface Collab {
   ad_code: string | null;
   accepted_at: number | null;
   ad_spend_minor?: number | null;
+  is_koc?: number;
+  closed_at?: number | null;
   views_manual?: number | null;
   created_at: number;
   updated_at: number;
@@ -63,6 +65,9 @@ async function setStage(env: Env, c: Collab, to: Stage, user: SessionUser | null
   c.stage = to;
 }
 
+export const openApprovalsExported = (env: Env, c: Collab, step: Step, refId: number | null, roles: string[]) => openApprovals(env, c, step, refId, roles);
+export const setStageExported = (env: Env, c: Collab, to: Stage, user: SessionUser | null, text?: string) => setStage(env, c, to, user, text);
+
 // ---------- 达人 ----------
 export async function upsertCreator(
   env: Env,
@@ -85,7 +90,7 @@ export async function upsertCreator(
 }
 
 // ---------- 合作 ----------
-export async function createCollab(env: Env, user: SessionUser, creatorId: number, shopId: number, kind: 'video' | 'live') {
+export async function createCollab(env: Env, user: SessionUser, creatorId: number, shopId: number, kind: 'video' | 'live', koc = false) {
   const open = await env.DB.prepare(
     `SELECT id FROM kol_collabs WHERE creator_id = ? AND shop_id = ? AND kind = ? AND stage NOT IN ('accepted','closed','rejected','cancelled')`,
   )
@@ -95,12 +100,12 @@ export async function createCollab(env: Env, user: SessionUser, creatorId: numbe
   const t = now();
   const bd = user.role === 'bd' ? user.id : (await env.DB.prepare('SELECT owner_user_id FROM creators WHERE id = ?').bind(creatorId).first<{ owner_user_id: number | null }>())?.owner_user_id ?? null;
   const r = await env.DB.prepare(
-    `INSERT INTO kol_collabs (shop_id, creator_id, kind, stage, bd_user_id, created_at, updated_at) VALUES (?, ?, ?, 'draft', ?, ?, ?)`,
+    `INSERT INTO kol_collabs (shop_id, creator_id, kind, stage, bd_user_id, is_koc, script_rounds, draft_rounds, created_at, updated_at) VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?)`,
   )
-    .bind(shopId, creatorId, kind, bd, t, t)
+    .bind(shopId, creatorId, kind, bd, koc ? 1 : 0, koc ? 0 : null, koc ? 0 : null, t, t)
     .run();
   const id = r.meta.last_row_id as number;
-  await event(env, id, user.id, 'create', '加入名单');
+  await event(env, id, user.id, 'create', koc ? '加入名单（KOC：只换样品，不签合同不付款）' : '加入名单');
   await audit(env, { actor_type: 'user', actor_id: user.id, action: 'kol.collab.create', target: String(id), shop_id: shopId });
   return id;
 }
@@ -150,6 +155,7 @@ export interface ContractFields {
   live_sessions?: number | null;
   live_minutes?: number | null;
   live_requirement?: string | null;
+  video_count?: number | null; // 短视频合作要交几条视频（直播用 live_sessions 当场数）
   products?: Array<{ product_id: string; commission_bp: number }>;
   payments: Array<{ label: string; percent_bp: number; trigger: Trigger }>;
 }
@@ -191,6 +197,7 @@ export async function saveContractFields(env: Env, user: SessionUser, c: Collab,
       .bind(c.id, seq++, p.label, p.percent_bp, paymentAmount(f.quote_minor, p.percent_bp), p.trigger, t, t)
       .run();
   }
+  await syncDeliverables(env, c, c.kind === 'live' ? f.live_sessions || 1 : f.video_count || 1);
   await event(env, c.id, user.id, 'contract_fields', `报价 ${f.quote_minor / 100}，付款节点 ${f.payments.length} 个`);
   await audit(env, { actor_type: 'user', actor_id: user.id, action: 'kol.contract.fields', target: String(c.id), shop_id: c.shop_id, before, after: { quote_minor: f.quote_minor } });
 }
@@ -251,7 +258,8 @@ export async function decide(env: Env, user: SessionUser, approvalId: number, ap
     else if (a.step === 'contract') await setStage(env, c, 'negotiating', user, comment);
     else if (a.step === 'payment') await env.DB.prepare(`UPDATE kol_payments SET status = 'waiting', updated_at = ? WHERE id = ?`).bind(now(), a.ref_id).run();
     else if (a.step === 'change') await env.DB.prepare(`UPDATE kol_changes SET status = 'rejected', decided_at = ? WHERE id = ?`).bind(now(), a.ref_id).run();
-    else if (a.step === 'publish') await setStage(env, c, 'content', user, `发布核对退回：${comment}`);
+    else if (a.step === 'sample') await env.DB.prepare(`UPDATE kol_sample_plans SET status = 'rejected', updated_at = ? WHERE id = ?`).bind(now(), a.ref_id).run();
+    else if (a.step === 'publish') await decidePublish(env, user, c, a.ref_id ?? null, false, comment);
     else if (a.ref_id) await env.DB.prepare(`UPDATE kol_versions SET status = 'rejected' WHERE id = ?`).bind(a.ref_id).run();
     return c.stage;
   }
@@ -259,7 +267,11 @@ export async function decide(env: Env, user: SessionUser, approvalId: number, ap
 
   switch (a.step as Step) {
     case 'list':
-      await setStage(env, c, 'negotiating', user);
+      if (c.is_koc) {
+        // KOC：不谈价、不签合同、不发邀约，直接进内容阶段（先寄样，再发布、核对）
+        await syncDeliverables(env, c, 1);
+        await setStage(env, c, 'content', user, 'KOC 流程：寄样 → 发布 → 核对');
+      } else await setStage(env, c, 'negotiating', user);
       break;
     case 'contract':
       await setStage(env, c, 'contracted', user);
@@ -274,13 +286,13 @@ export async function decide(env: Env, user: SessionUser, approvalId: number, ap
       await triggerPayments(env, c, a.step === 'script' ? 'script_approved' : 'draft_approved');
       break;
     case 'publish':
-      // 发布核对通过 = 验收；尾款这时才进入审批
-      await env.DB.prepare('UPDATE kol_collabs SET accepted_at = ?, updated_at = ? WHERE id = ?').bind(now(), now(), c.id).run();
-      await setStage(env, c, 'accepted', user, '发布核对通过');
-      await triggerPayments(env, c, 'published');
+      await decidePublish(env, user, c, a.ref_id ?? null, true, comment);
       break;
     case 'change':
       await applyChange(env, user, c, a.ref_id);
+      break;
+    case 'sample':
+      await env.DB.prepare(`UPDATE kol_sample_plans SET status = 'approved', updated_at = ? WHERE id = ?`).bind(now(), a.ref_id).run();
       break;
   }
   return c.stage;
@@ -331,7 +343,7 @@ export async function cancelCollab(env: Env, user: SessionUser, c: Collab, reaso
 }
 
 export function stepName(step: string) {
-  return ({ list: '名单审核', contract: '合同审批', script: '脚本审批', draft: '初稿审批', payment: '付款审批', change: '合作变更', publish: '发布核对' } as Record<string, string>)[step] ?? step;
+  return ({ list: '名单审核', contract: '合同审批', script: '脚本审批', draft: '初稿审批', payment: '付款审批', change: '合作变更', publish: '发布核对', sample: '寄样计划' } as Record<string, string>)[step] ?? step;
 }
 
 // ---------- 内容环节（KOL-13 至 KOL-15） ----------
@@ -390,44 +402,123 @@ export async function submitVersion(
   return { id: vid, version };
 }
 
-export async function publish(env: Env, user: SessionUser, c: Collab, f: { url: string; ad_code?: string | null; matches_draft: boolean; product_ok: boolean }) {
+// ---------- 交付内容（一个合作多条视频 / 多场直播） ----------
+export type Deliverable = { id: number; collab_id: number; seq: number; kind: 'video' | 'live'; status: 'pending' | 'published' | 'accepted'; publish_url: string | null; published_at: number | null; ad_code: string | null; accepted_at: number | null };
+
+/** 按合同的条数 / 场数生成交付项；已经有发布的就不动 */
+export async function syncDeliverables(env: Env, c: Collab, count: number) {
+  const n = Math.max(1, Math.min(20, Math.round(count)));
+  const rows = (await env.DB.prepare('SELECT id, seq, status FROM kol_deliverables WHERE collab_id = ? ORDER BY seq').bind(c.id).all<any>()).results;
+  if (rows.some((r) => r.status !== 'pending')) return;
+  if (rows.length === n) return;
+  await env.DB.prepare('DELETE FROM kol_deliverables WHERE collab_id = ?').bind(c.id).run();
+  const t = now();
+  for (let i = 1; i <= n; i++) {
+    await env.DB.prepare('INSERT INTO kol_deliverables (collab_id, seq, kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').bind(c.id, i, c.kind, t, t).run();
+  }
+}
+
+export async function deliverablesOf(env: Env, c: Collab): Promise<Deliverable[]> {
+  let rows = (await env.DB.prepare('SELECT * FROM kol_deliverables WHERE collab_id = ? ORDER BY seq').bind(c.id).all<Deliverable>()).results;
+  if (!rows.length) {
+    // 旧数据或还没填合同要点：默认 1 条；已经贴过链接的旧合作把链接搬过来
+    await syncDeliverables(env, c, c.kind === 'live' ? c.live_sessions || 1 : 1);
+    if (c.publish_url) {
+      const st = c.accepted_at ? 'accepted' : 'published';
+      await env.DB.prepare('UPDATE kol_deliverables SET status = ?, publish_url = ?, published_at = ?, ad_code = ?, accepted_at = ? WHERE collab_id = ? AND seq = 1')
+        .bind(st, c.publish_url, c.published_at, c.ad_code, c.accepted_at, c.id)
+        .run();
+    }
+    rows = (await env.DB.prepare('SELECT * FROM kol_deliverables WHERE collab_id = ? ORDER BY seq').bind(c.id).all<Deliverable>()).results;
+  }
+  return rows;
+}
+
+/** 贴一条交付的链接 → 这一条进发布核对；全部贴完合作进「已发布」 */
+export async function publish(env: Env, user: SessionUser, c: Collab, f: { deliverable_id?: number | null; url: string; ad_code?: string | null; matches_draft: boolean; product_ok: boolean }) {
   if (c.stage !== 'content') throw new KolError('当前阶段不能登记发布');
+  const ds = await deliverablesOf(env, c);
+  const d = f.deliverable_id ? ds.find((x) => x.id === f.deliverable_id) : ds.find((x) => x.status === 'pending');
+  if (!d || d.status !== 'pending') throw new KolError('这条交付已经登记过');
   const url = f.url.trim();
   if (!/^https:\/\/(www\.|vt\.|vm\.|m\.)?tiktok\.com\//i.test(url)) throw new KolError('请贴 TikTok 视频或直播链接');
-  if (c.kind === 'video') {
-    const draft = await latestVersion(env, c, 'draft');
-    if (draft?.status !== 'approved' && c.draft_rounds !== 0) throw new KolError('初稿审批通过后才能发布');
+  if (d.kind === 'video' && !(c as any).is_koc && c.draft_rounds !== 0) {
+    // 每条视频都要有一版审过的初稿：审过的初稿数 ≥ 已发布的视频数 + 1
+    const ok = await env.DB.prepare(`SELECT COUNT(*) AS n FROM kol_versions WHERE collab_id = ? AND kind = 'draft' AND status = 'approved'`).bind(c.id).first<{ n: number }>();
+    const used = ds.filter((x) => x.kind === 'video' && x.status !== 'pending').length;
+    if ((ok?.n ?? 0) < used + 1) throw new KolError(used ? `第 ${d.seq} 条视频还没有审过的初稿` : '初稿审批通过后才能发布');
   }
   if (!f.matches_draft || !f.product_ok) throw new KolError('请确认：按审过的初稿发布、挂车商品正确');
   const code = (f.ad_code ?? '').trim() || null;
-  await env.DB.prepare('UPDATE kol_collabs SET publish_url = ?, published_at = ?, ad_code = COALESCE(?, ad_code), updated_at = ? WHERE id = ?').bind(url, now(), code, now(), c.id).run();
-  c.publish_url = url;
-  c.published_at = now();
-  await setStage(env, c, 'published', user, url);
-  // 发布核对：当档审核人确认链接、挂车商品、广告码后才算验收（BD 不能自己验收）
-  await openApprovals(env, c, 'publish', null, approverRoles('publish', c.quote_minor));
-  // KOL-14：贴了链接就开始 15 分钟曲线追踪（视频才追；直播链接不追）
-  if (c.kind === 'video') {
+  const t = now();
+  await env.DB.prepare(`UPDATE kol_deliverables SET status = 'published', publish_url = ?, published_at = ?, ad_code = COALESCE(?, ad_code), updated_at = ? WHERE id = ?`).bind(url, t, code, t, d.id).run();
+  // 合作上留第一条链接（投入产出、旧页面用）
+  await env.DB.prepare('UPDATE kol_collabs SET publish_url = COALESCE(publish_url, ?), published_at = COALESCE(published_at, ?), ad_code = COALESCE(ad_code, ?), updated_at = ? WHERE id = ?')
+    .bind(url, t, code, t, c.id)
+    .run();
+  c.publish_url = c.publish_url ?? url;
+  c.published_at = c.published_at ?? t;
+  await event(env, c.id, user.id, 'publish', `第 ${d.seq} 条${d.kind === 'live' ? '直播' : '视频'}已发布：${url}`);
+  // 发布核对：当档审核人确认链接、挂车商品、广告码（BD 不能自己验收）
+  await openApprovals(env, c, 'publish', d.id, approverRoles('publish', c.quote_minor || null));
+  if (!ds.some((x) => x.id !== d.id && x.status === 'pending')) await setStage(env, c, 'published', user, '全部交付已贴链接');
+  // KOL-14：视频贴了链接就开始 15 分钟曲线追踪（直播不追）
+  if (d.kind === 'video') {
     const cr = await env.DB.prepare('SELECT handle FROM creators WHERE id = ?').bind(c.creator_id).first<{ handle: string }>();
     await startTrack(env, { url, shopId: c.shop_id, collabId: c.id, handle: cr?.handle ?? null, userId: user.id });
+    await env.DB.prepare('UPDATE video_tracks SET deliverable_id = ? WHERE url = ?').bind(d.id, url).run();
   }
+}
+
+/** 发布核对结果：通过 → 这条验收，全部验收后合作验收、尾款进审批；退回 → 这条回到待发布 */
+async function decidePublish(env: Env, user: SessionUser, c: Collab, deliverableId: number | null, ok: boolean, comment: string) {
+  const ds = await deliverablesOf(env, c);
+  const targets = deliverableId ? ds.filter((x) => x.id === deliverableId) : ds.filter((x) => x.status === 'published');
+  const t = now();
+  for (const d of targets) {
+    if (ok) await env.DB.prepare(`UPDATE kol_deliverables SET status = 'accepted', accepted_at = ?, updated_at = ? WHERE id = ?`).bind(t, t, d.id).run();
+    else await env.DB.prepare(`UPDATE kol_deliverables SET status = 'pending', updated_at = ? WHERE id = ?`).bind(t, d.id).run();
+  }
+  if (!ok) {
+    if (c.stage === 'published') await setStage(env, c, 'content', user, `发布核对退回：${comment}`);
+    else await event(env, c.id, user.id, 'publish', `发布核对退回：${comment}`);
+    return;
+  }
+  const left = (await deliverablesOf(env, c)).filter((x) => x.status !== 'accepted');
+  if (left.length) {
+    await event(env, c.id, user.id, 'publish', `第 ${targets.map((d) => d.seq).join('、')} 条核对通过，还剩 ${left.length} 条`);
+    return;
+  }
+  await env.DB.prepare('UPDATE kol_collabs SET accepted_at = ?, updated_at = ? WHERE id = ?').bind(t, t, c.id).run();
+  await setStage(env, c, 'accepted', user, '全部交付核对通过');
+  await triggerPayments(env, c, 'published');
 }
 
 /** 已发布但没有核对单的（旧数据或核对被作废）重新提交发布核对 */
 export async function requestPublishCheck(env: Env, user: SessionUser, c: Collab) {
-  if (c.stage !== 'published') throw new KolError('只有已发布的合作能提交核对');
-  const p = await env.DB.prepare(`SELECT id FROM kol_approvals WHERE collab_id = ? AND step = 'publish' AND status = 'pending'`).bind(c.id).first();
-  if (p) throw new KolError('已经在等核对');
-  await openApprovals(env, c, 'publish', null, approverRoles('publish', c.quote_minor));
+  if (!['content', 'published'].includes(c.stage)) throw new KolError('当前阶段不能提交核对');
+  const ds = (await deliverablesOf(env, c)).filter((x) => x.status === 'published');
+  let n = 0;
+  for (const d of ds) {
+    const p = await env.DB.prepare(`SELECT id FROM kol_approvals WHERE collab_id = ? AND step = 'publish' AND IFNULL(ref_id, 0) = ? AND status = 'pending'`).bind(c.id, d.id).first();
+    if (p) continue;
+    await openApprovals(env, c, 'publish', d.id, approverRoles('publish', c.quote_minor || null));
+    n++;
+  }
+  if (!n) throw new KolError('没有需要核对的交付');
   await event(env, c.id, user.id, 'publish', '提交发布核对');
 }
 
-export async function setAdCode(env: Env, user: SessionUser, c: Collab, code: string) {
-  if (!['published', 'accepted', 'closed'].includes(c.stage)) throw new KolError('发布后才能填广告码');
+export async function setAdCode(env: Env, user: SessionUser, c: Collab, code: string, deliverableId?: number | null) {
+  if (!['content', 'published', 'accepted', 'closed'].includes(c.stage)) throw new KolError('发布后才能填广告码');
   const v = code.trim();
   if (!v) throw new KolError('请填写广告码');
-  await env.DB.prepare('UPDATE kol_collabs SET ad_code = ?, updated_at = ? WHERE id = ?').bind(v, now(), c.id).run();
-  await event(env, c.id, user.id, 'ad_code', `广告码：${v}`);
+  const ds = await deliverablesOf(env, c);
+  const d = deliverableId ? ds.find((x) => x.id === deliverableId) : ds.find((x) => x.kind === 'video' && x.status !== 'pending');
+  if (!d || d.status === 'pending') throw new KolError('这条还没发布');
+  await env.DB.prepare('UPDATE kol_deliverables SET ad_code = ?, updated_at = ? WHERE id = ?').bind(v, now(), d.id).run();
+  await env.DB.prepare('UPDATE kol_collabs SET ad_code = COALESCE(ad_code, ?), updated_at = ? WHERE id = ?').bind(v, now(), c.id).run();
+  await event(env, c.id, user.id, 'ad_code', `第 ${d.seq} 条广告码：${v}`);
 }
 
 // ---------- 合作变更 / 取消 ----------

@@ -18,6 +18,8 @@ import {
   saveContractFields,
   submitContract,
   submitList,
+  deliverablesOf,
+  type Deliverable,
   requestPublishCheck,
   DIRECT_CANCEL_STAGES,
   setAdCode,
@@ -27,13 +29,14 @@ import {
 } from '../kol/service';
 import { DIMENSIONS, latestScores, scoreCreator, type ScoreDetail } from '../kol/scoring';
 import { fetchMessages, listConversations, markRead, openConversation, sendMessage, type MsgType } from '../kol/messages';
-import { recordManualSample, REJECT_REASONS, reviewSample, setManualStatus, syncSamples, ACTIVE_STATUSES, type RejectReason } from '../kol/samples';
+import { recordManualSample, REJECT_REASONS, reviewSample, setManualStatus, syncSamples, ACTIVE_STATUSES, type RejectReason, createSamplePlan, shipSamplePlan, receiveSamplePlan } from '../kol/samples';
 import { latestReview, runContractReview, type ReviewResult } from '../kol/review';
 import { enrichCreator, getMarketCreator, getQuota, inviteEndTime, searchMarketplace, sendTargetInvite } from '../kol/tiktok';
 import { getSetting } from '../lib/db';
 import { LarkError, listTabs, quoteSheets, readTab, resolveSheet } from '../lark/sheets';
 import { applyImport, guessMapping, previewImport, type Mapping } from '../kol/quotes';
 import { collabRoi, type Roi } from '../kol/roi';
+import { addIssue, closeBlockers, closeCollab, ISSUE_CATEGORIES, rate, rateAs, raterRoles, ratingsOf } from '../kol/wrapup';
 import { curveSvg, getTrack, lastHourGain, markPotential, samplesOf, setPaused, trackForCollab, type Track } from '../kol/tracking';
 import { roleNames, type Lang } from './i18n';
 import { k, stageName, stepLabel } from './kol_i18n';
@@ -282,6 +285,7 @@ function nextStep(L: Lang, col: Collab, approvals: any[], payments: any[], versi
       return bd('ns_invite');
     case 'invited':
     case 'content':
+      if ((col as any).is_koc) return bd((col as any)._plans ? 'ns_publish' : 'ns_sample_plan');
       if (!latest('brief')) return bd('ns_brief');
       if (col.kind === 'video' && !paidHead) return { text: k(L, 'head_unpaid'), who: 'approver' };
       if (col.kind === 'video' && col.script_rounds !== 0 && latest('script')?.status !== 'approved') return bd('ns_script');
@@ -290,7 +294,7 @@ function nextStep(L: Lang, col: Collab, approvals: any[], payments: any[], versi
     case 'published':
       return bd('request_publish_check');
     case 'accepted':
-      return (col as any).need_ad_code && !(col as any).ad_code ? bd('ns_recover') : null;
+      return bd('ns_recover');
     default:
       return null;
   }
@@ -341,7 +345,7 @@ async function proposeCard(env: Env, L: Lang, u: SessionUser) {
   return `<div class="card"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><h2 style="margin:0">${k(L, 'propose')}</h2>${lark}</div>
 <form method="post" action="/kol/propose" class="inline" style="margin-top:10px"><label>${k(L, 'handle')}<textarea name="handles" required placeholder="@username" style="min-height:60px;width:280px"></textarea><span class="muted">${k(L, 'handle_hint')}</span></label>
 <label>${k(L, 'shop')}<select name="shop_id">${shops.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>
-<label>${k(L, 'kind')}<select name="kind"><option value="video">${k(L, 'kind_video')}</option><option value="live">${k(L, 'kind_live')}</option></select></label>
+<label>${k(L, 'kind')}<select name="kind"><option value="video">${k(L, 'kind_video')}</option><option value="live">${k(L, 'kind_live')}</option><option value="koc">${k(L, 'kind_koc')}</option></select></label>
 <label>${k(L, 'notes')}<input name="notes"></label><button>${k(L, 'propose_submit')}</button></form></div>`;
 }
 
@@ -353,6 +357,7 @@ kol.post('/propose', async (c) => {
     const shopId = Number(f.shop_id);
     if (!(await visibleShops(c.env, u)).some((x) => x.id === shopId)) throw new KolError('没有这个店铺的权限');
     const kind = f.kind === 'live' ? 'live' : 'video';
+    const koc = f.kind === 'koc';
     const handles = String(f.handles ?? '').split(/[\n,，\s]+/).map((h) => h.trim()).filter(Boolean);
     if (!handles.length) throw new KolError('请填达人账号');
     const ids: number[] = [];
@@ -361,7 +366,7 @@ kol.post('/propose', async (c) => {
     for (const h of handles.slice(0, 100)) {
       try {
         const cr = await upsertCreator(c.env, u, { handle: h, notes: String(f.notes ?? '').trim() || undefined });
-        ids.push(await createCollab(c.env, u, cr.id, shopId, kind));
+        ids.push(await createCollab(c.env, u, cr.id, shopId, kind, koc));
         creatorIds.push(cr.id);
       } catch (e) {
         skipped.push(`${h}（${(e as Error).message}）`);
@@ -560,7 +565,8 @@ ${otherRows
     const ids = cols.map((x) => x.id);
     const q = async (table: string, order: string) =>
       ids.length ? (await c.env.DB.prepare(`SELECT * FROM ${table} WHERE collab_id IN (${ids.map(() => '?').join(',')}) ORDER BY ${order}`).bind(...ids).all<any>()).results : [];
-    const [aps, pays, vers] = await Promise.all([q('kol_approvals', 'id DESC'), q('kol_payments', 'seq'), q('kol_versions', 'kind, version DESC')]);
+    const [aps, pays, vers, sps] = await Promise.all([q('kol_approvals', 'id DESC'), q('kol_payments', 'seq'), q('kol_versions', 'kind, version DESC'), q('kol_sample_plans', 'id')]);
+    for (const col of cols) col._plans = sps.filter((x) => x.collab_id === col.id).length;
     const today = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
     const recent = Math.floor(Date.now() / 1000) - 14 * 86400;
     const items = cols
@@ -644,16 +650,22 @@ kol.get('/c/:id', async (c) => {
   const op = canOperate(u, col.bd_user_id);
 
   // 我能处理的待审批
+  const delivs = (await c.env.DB.prepare('SELECT * FROM kol_deliverables WHERE collab_id = ?').bind(col.id).all<any>()).results;
+  const planRows = (await c.env.DB.prepare('SELECT * FROM kol_sample_plans WHERE collab_id = ?').bind(col.id).all<any>()).results;
   const mine = approvals.filter((a) => a.status === 'pending' && canActAs(u, a.role));
   const approveBox = mine.length
     ? `<div class="card" id="approve" style="border-color:var(--accent)"><h2>${k(L, 'pending')}</h2>${mine
         .map((a) => {
           const pay = a.step === 'payment' ? payments.find((p) => p.id === a.ref_id) : null;
           const ver = a.step === 'script' || a.step === 'draft' ? versions.find((v) => v.id === a.ref_id) : null;
+          const dv = a.step === 'publish' && a.ref_id ? delivs.find((d) => d.id === a.ref_id) : null;
+          const pl = a.step === 'sample' ? planRows.find((p) => p.id === a.ref_id) : null;
           const detail =
             a.step === 'publish'
-              ? `<div class="card" style="background:#fafbfc"><a href="${esc(col.publish_url ?? '')}" target="_blank" rel="noopener">${esc(col.publish_url ?? '')}</a><br>${k(L, 'ad_code')}：${col.ad_code ? esc(col.ad_code) : `<span class="${col.need_ad_code ? 'bad' : 'muted'}">${k(L, 'none')}${col.need_ad_code ? ` · ${k(L, 'need_ad_code')}` : ''}</span>`}<br><span class="muted">${k(L, 'publish_check_items')}</span></div>`
-              : a.step === 'change'
+              ? `<div class="card" style="background:#fafbfc">${dv ? `${k(L, 'deliverable')} #${dv.seq} · ` : ''}<a href="${esc(dv?.publish_url ?? col.publish_url ?? '')}" target="_blank" rel="noopener">${esc(dv?.publish_url ?? col.publish_url ?? '')}</a><br>${k(L, 'ad_code')}：${(dv?.ad_code ?? col.ad_code) ? esc(dv?.ad_code ?? col.ad_code) : `<span class="${col.need_ad_code ? 'bad' : 'muted'}">${k(L, 'none')}${col.need_ad_code ? ` · ${k(L, 'need_ad_code')}` : ''}</span>`}<br><span class="muted">${k(L, 'publish_check_items')}</span></div>`
+              : pl
+                ? `<div class="card" style="background:#fafbfc;white-space:pre-wrap">${esc(pl.items)}${pl.note ? `<div class="muted">${esc(pl.note)}</div>` : ''}</div>`
+                : a.step === 'change'
                 ? `<div class="card" style="background:#fafbfc">${k(L, 'see_change_below')}</div>`
                 : '';
           return `${ver ? `<div class="card" style="background:#fafbfc">${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" class="inline" style="margin-bottom:8px"><b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
@@ -680,7 +692,7 @@ kol.get('/c/:id', async (c) => {
     : '';
 
   const contractCard =
-    ['draft', 'list_review'].includes(col.stage)
+    ['draft', 'list_review'].includes(col.stage) || (col as any).is_koc
       ? ''
       : `<div class="card"><h2>${k(L, 'contract_fields')}</h2>
 <div class="grid"><div><div class="muted">${k(L, 'contract')}</div>${fileLink('contract', col.contract_key)}</div>
@@ -694,6 +706,7 @@ ${prefill ? `<p class="flash" style="grid-column:1/-1">${k(L, 'ai_prefilled')}</
 <label>${k(L, 'delivery_date')}<br><input type="date" name="delivery_date" value="${esc(pv(col.delivery_date, rf?.delivery_date) ?? '')}"></label>
 <label>${k(L, 'script_rounds')}<br><input type="number" min="0" name="script_rounds" value="${pv(col.script_rounds, rf?.script_rounds) ?? ''}"></label>
 <label>${k(L, 'draft_rounds')}<br><input type="number" min="0" name="draft_rounds" value="${pv(col.draft_rounds, rf?.draft_rounds) ?? ''}"></label>
+${col.kind === 'video' ? `<label>${k(L, 'video_count')}<br><input type="number" min="1" max="20" name="video_count" value="${delivs.length || 1}"></label>` : ''}
 <label><input type="checkbox" name="need_ad_code" value="1" ${col.need_ad_code || (prefill && rf?.need_ad_code) ? 'checked' : ''}> ${k(L, 'need_ad_code')}</label>
 ${
   col.kind === 'live'
@@ -785,7 +798,11 @@ ${
 
   let contentCard = '';
   let recoverCard = '';
-  if (['invited', 'content', 'published', 'accepted'].includes(col.stage)) {
+  const isKoc = !!(col as any).is_koc;
+  const plans = (await c.env.DB.prepare('SELECT * FROM kol_sample_plans WHERE collab_id = ? ORDER BY id DESC').bind(col.id).all<any>()).results;
+  (col as any)._plans = plans.length;
+  const samplePlanCard = await samplePlansCard(c.env, L, col, plans, op);
+  if (['invited', 'content', 'published', 'accepted', 'closed'].includes(col.stage)) {
     const headUnpaid = payments.some((p) => p.trigger === 'signing' && p.status !== 'paid');
     const canSubmit = op && ['invited', 'content'].includes(col.stage);
     const section = (kind: 'brief' | 'script' | 'draft') => {
@@ -802,31 +819,12 @@ ${
 ${list.length ? `<table>${list.map((v) => `<tr><td style="width:60px">v${v.version}</td><td>${vShow(v)}</td><td style="width:90px">${esc(k(L, v.status))}</td><td class="muted" style="width:150px">${ts(v.created_at)}</td></tr>`).join('')}</table>` : `<span class="muted">${k(L, 'none')}</span>`}
 ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}</div>`;
     };
-    contentCard = `<div class="card"><h2>${k(L, 'content')}</h2>${section('brief')}${section('script')}${section('draft')}</div>`;
-    if (col.stage === 'content' && op) {
-      contentCard += `<div class="card" style="border-color:var(--accent)"><h2>${k(L, 'publish')}</h2><form method="post" action="/kol/c/${col.id}/publish">
-<div class="inline" style="display:flex;gap:8px;flex-wrap:wrap"><label>${k(L, 'publish_url')}<input name="url" required placeholder="https://www.tiktok.com/@.../video/..." style="min-width:360px"></label>
-<label>${k(L, 'ad_code')}${col.need_ad_code ? ` <span class="muted">（${k(L, 'need_ad_code')}）</span>` : ''}<input name="ad_code"></label></div>
-<label><input type="checkbox" name="matches_draft" value="1" required> ${k(L, 'matches_draft')}</label><br><label><input type="checkbox" name="product_ok" value="1" required> ${k(L, 'product_ok')}</label>
-<p class="muted">${k(L, 'publish_check_hint')}</p><button>${k(L, 'publish')}</button></form></div>`;
-    }
-    if (col.publish_url) {
-      // 回收：发布链接和广告码、曲线、投入产出、素材合在一张卡里
-      const tr = await trackForCollab(c.env, col.id);
-      const parts = [
-        `<p><b>${k(L, 'publish_url')}</b>：<a href="${esc(col.publish_url)}" target="_blank" rel="noopener">${esc(col.publish_url)}</a> · ${ts(col.published_at)}<br><b>${k(L, 'ad_code')}</b>：${col.ad_code ? esc(col.ad_code) : `<span class="${col.need_ad_code ? 'bad' : 'muted'}">${k(L, 'none')}</span>`}</p>
-${op ? `<form method="post" action="/kol/c/${col.id}/adcode" class="inline"><label>${k(L, 'ad_code')}<input name="ad_code" value="${esc(col.ad_code ?? '')}" required></label><button class="ghost">${k(L, 'save')}</button></form>` : ''}`,
-        tr ? asSection(await trackCard(c.env, L, tr, op)) : '',
-        asSection(await roiCard(c.env, L, col, op)),
-        asSection(await assetsCard(c.env, L, u, col)),
-      ];
-      recoverCard = `<div class="card" id="recover"><h2>${k(L, 'recover')}</h2>${parts.join('')}</div>`;
-    }
-    if (col.stage === 'published' && op && !approvals.some((x) => x.step === 'publish' && x.status === 'pending')) {
-      contentCard += `<div class="card"><form method="post" action="/kol/c/${col.id}/request-check"><button>${k(L, 'request_publish_check')}</button></form></div>`;
-    }
+    // KOC 不走 brief / 脚本 / 初稿审批
+    if (!isKoc) contentCard = `<div class="card"><h2>${k(L, 'content')}</h2>${section('brief')}${col.script_rounds === 0 ? '' : section('script')}${col.draft_rounds === 0 ? '' : section('draft')}</div>`;
+    const ds = await deliverablesOf(c.env, col);
+    contentCard += deliverablesCard(L, col, ds, approvals, op);
+    if (ds.some((d) => d.status !== 'pending')) recoverCard = await buildRecoverCard(c.env, L, u, col, ds, op);
   }
-
   let inviteCard = '';
   if (col.stage === 'contracted' && op) {
     let quotaText: string = k(L, 'quota_unknown');
@@ -898,7 +896,7 @@ ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" s
 
   const sc = (await latestScores(c.env, [col.creator_id])).get(col.creator_id);
   const scoreBox = ['draft', 'list_review', 'negotiating', 'contract_review'].includes(col.stage) || sc ? scoreCard(L, sc, `/kol/c/${col.id}/score`) : '';
-  return c.html(page(u, L, '/kol', `@${cr.handle}`, `${subnav(L, '', await myPending(c.env, u))}${head}${nextStepBanner(L, col, approvals, payments, versions)}${approveBox}${scoreBox}${contractCard}${reviewCard}${payCard}${inviteCard}${contentCard}${recoverCard}${approvalHistory}${timeline}${cancelBox}`, flashOf(c)));
+  return c.html(page(u, L, '/kol', `@${cr.handle}`, `${subnav(L, '', await myPending(c.env, u))}${head}${nextStepBanner(L, col, approvals, payments, versions)}${approveBox}${scoreBox}${contractCard}${reviewCard}${payCard}${inviteCard}${samplePlanCard}${contentCard}${recoverCard}${approvalHistory}${timeline}${cancelBox}`, flashOf(c)));
 });
 
 async function loadForOp(c: any) {
@@ -1654,7 +1652,7 @@ kol.post('/c/:id/publish', async (c) => {
   try {
     const { u, col } = await loadForOp(c);
     const f = await c.req.parseBody();
-    await publish(c.env, u, col, { url: String(f.url ?? ''), ad_code: String(f.ad_code ?? ''), matches_draft: f.matches_draft === '1', product_ok: f.product_ok === '1' });
+    await publish(c.env, u, col, { deliverable_id: Number(f.deliverable_id) || null, url: String(f.url ?? ''), ad_code: String(f.ad_code ?? ''), matches_draft: f.matches_draft === '1', product_ok: f.product_ok === '1' });
     return back(c, path, '已登记发布，等审核人核对；曲线追踪已开始');
   } catch (e) {
     return back(c, path, (e as Error).message, true);
@@ -1677,7 +1675,7 @@ kol.post('/c/:id/adcode', async (c) => {
   try {
     const { u, col } = await loadForOp(c);
     const f = await c.req.parseBody();
-    await setAdCode(c.env, u, col, String(f.ad_code ?? ''));
+    await setAdCode(c.env, u, col, String(f.ad_code ?? ''), Number(f.deliverable_id) || null);
     return back(c, path, '已保存广告码');
   } catch (e) {
     return back(c, path, (e as Error).message, true);
@@ -1768,6 +1766,7 @@ kol.post('/c/:id/fields', async (c) => {
       live_sessions: int(f.live_sessions),
       live_minutes: int(f.live_minutes),
       live_requirement: String(f.live_requirement ?? '').trim() || null,
+      video_count: int(f.video_count),
       products: parseProducts(String(f.products ?? '')),
       payments: parsePayments(String(f.payments ?? '')),
     });
@@ -2373,4 +2372,162 @@ ${list.length ? `<table>${assetRows(L, u, list, names, true)}</table><p class="m
       flashOf(c),
     ),
   );
+});
+
+// ---------- 寄样计划卡 ----------
+async function samplePlansCard(env: Env, L: Lang, col: any, plans: any[], op: boolean) {
+  const can = ['negotiating', 'contract_review', 'contracted', 'invited', 'content'].includes(col.stage);
+  const tt = (await env.DB.prepare(`SELECT id, status, product_title, tracking_number FROM kol_samples WHERE collab_id = ? AND source = 'tiktok' ORDER BY first_seen_at DESC`).bind(col.id).all<any>()).results;
+  if (!can && !plans.length && !tt.length) return '';
+  const rows = plans
+    .map((p) => {
+      let act = '';
+      if (op && p.status === 'approved')
+        act = `<form method="post" action="/kol/c/${col.id}/sample-plan/${p.id}/ship" class="inline"><input name="courier" placeholder="${esc(k(L, 'courier'))}" size="10" required><input name="tracking" placeholder="${esc(k(L, 'tracking_no'))}" required><button class="ghost">${k(L, 'record_ship')}</button></form>`;
+      else if (op && p.status === 'shipped') act = `<form method="post" action="/kol/c/${col.id}/sample-plan/${p.id}/receive"><button class="ghost">${k(L, 'mark_received')}</button></form>`;
+      return `<tr><td style="white-space:pre-wrap">${esc(p.items)}${p.note ? `<div class="muted">${esc(p.note)}</div>` : ''}</td><td>${esc(k(L, ('sp_' + p.status) as any))}</td><td class="muted">${ts(p.created_at)}</td><td>${act}</td></tr>`;
+    })
+    .join('');
+  const ttRows = tt.length ? `<p class="muted" style="margin-top:10px">${k(L, 'tiktok_sample_apps')}</p><table>${tt.map((x) => `<tr><td>${esc(x.product_title ?? '')}</td><td>${esc(x.status)}</td><td class="muted">${esc(x.tracking_number ?? '')}</td></tr>`).join('')}</table>` : '';
+  const form =
+    op && can
+      ? `<form method="post" action="/kol/c/${col.id}/sample-plan" class="inline" style="margin-top:10px"><label>${k(L, 'sample_items')}<textarea name="items" required style="min-height:50px;width:320px" placeholder="21 Neon Sweetheart 10mL × 2"></textarea></label><label>${k(L, 'notes')}<input name="note"></label><button class="ghost">${k(L, 'submit_sample_plan')}</button></form>`
+      : '';
+  return `<div class="card"><h2>${k(L, 'sample_plan')}</h2>${plans.length ? `<table>${rows}</table>` : `<p class="muted">${k(L, 'none')}</p>`}${ttRows}${form}</div>`;
+}
+
+// ---------- 交付卡：每条视频 / 直播单独贴链接、单独核对 ----------
+function deliverablesCard(L: Lang, col: any, ds: Deliverable[], approvals: any[], op: boolean) {
+  const pendingCheck = (d: Deliverable) => approvals.some((a) => a.step === 'publish' && a.status === 'pending' && a.ref_id === d.id);
+  const rows = ds
+    .map(
+      (d) => `<tr><td>#${d.seq} ${k(L, d.kind === 'live' ? 'kind_live' : 'kind_video')}</td><td>${d.publish_url ? `<a href="${esc(d.publish_url)}" target="_blank" rel="noopener">${esc(d.publish_url)}</a>` : '<span class="muted">—</span>'}</td>
+<td>${d.ad_code ? esc(d.ad_code) : d.kind === 'video' && d.status !== 'pending' && col.need_ad_code ? `<span class="bad">${k(L, 'none')}</span>` : '<span class="muted">—</span>'}</td>
+<td>${esc(k(L, ('dv_' + d.status) as any))}${d.status === 'published' && !pendingCheck(d) ? ` <span class="bad">${k(L, 'no_check_yet')}</span>` : ''}</td></tr>`,
+    )
+    .join('');
+  const next = ds.find((d) => d.status === 'pending');
+  const form =
+    op && col.stage === 'content' && next
+      ? `<form method="post" action="/kol/c/${col.id}/publish" style="margin-top:12px"><input type="hidden" name="deliverable_id" value="${next.id}"><b>${k(L, 'publish')} #${next.seq}</b>
+<div class="inline" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px"><label>${k(L, 'publish_url')}<input name="url" required placeholder="https://www.tiktok.com/@.../video/..." style="min-width:340px"></label>
+${next.kind === 'video' ? `<label>${k(L, 'ad_code')}${col.need_ad_code ? ` <span class="muted">（${k(L, 'need_ad_code')}）</span>` : ''}<input name="ad_code"></label>` : ''}</div>
+<label><input type="checkbox" name="matches_draft" value="1" required> ${k(L, col.is_koc ? 'matches_brief_koc' : 'matches_draft')}</label><br><label><input type="checkbox" name="product_ok" value="1" required> ${k(L, 'product_ok')}</label>
+<p class="muted">${k(L, 'publish_check_hint')}</p><button>${k(L, 'publish')}</button></form>`
+      : '';
+  const recheck = op && ds.some((d) => d.status === 'published' && !pendingCheck(d)) ? `<form method="post" action="/kol/c/${col.id}/request-check" style="margin-top:8px"><button class="ghost">${k(L, 'request_publish_check')}</button></form>` : '';
+  return `<div class="card"${form ? ' style="border-color:var(--accent)"' : ''}><h2>${k(L, 'deliverables')} <span class="muted" style="font-weight:400;font-size:13px">${ds.filter((d) => d.status === 'accepted').length}/${ds.length}</span></h2>
+<table><tr><th>#</th><th>${k(L, 'publish_url')}</th><th>${k(L, 'ad_code')}</th><th>${k(L, 'status')}</th></tr>${rows}</table>${form}${recheck}</div>`;
+}
+
+// ---------- 回收卡：链接和广告码、曲线、投入产出、素材、问题记录、配合度评价、完成合作 ----------
+async function buildRecoverCard(env: Env, L: Lang, u: SessionUser, col: any, ds: Deliverable[], op: boolean) {
+  const parts: string[] = [];
+  // 广告码（每条视频一个）
+  const vids = ds.filter((d) => d.kind === 'video' && d.status !== 'pending');
+  if (vids.length)
+    parts.push(
+      `<div><h3 style="margin:0 0 8px">${k(L, 'ad_code')}</h3><table>${vids
+        .map(
+          (d) => `<tr><td>#${d.seq}</td><td>${d.ad_code ? esc(d.ad_code) : `<span class="${col.need_ad_code ? 'bad' : 'muted'}">${k(L, 'none')}</span>`}</td>
+<td>${op ? `<form method="post" action="/kol/c/${col.id}/adcode" class="inline"><input type="hidden" name="deliverable_id" value="${d.id}"><input name="ad_code" value="${esc(d.ad_code ?? '')}" required size="16"><button class="ghost">${k(L, 'save')}</button></form>` : ''}</td></tr>`,
+        )
+        .join('')}</table></div>`,
+    );
+  // 每条视频的曲线
+  const tracks = (await env.DB.prepare('SELECT * FROM video_tracks WHERE collab_id = ? ORDER BY id').bind(col.id).all<Track>()).results;
+  for (const tr of tracks) parts.push(asSection((await trackCard(env, L, tr, op)).replace(`<h2>${k(L, 'videos')}`, `<h2>${k(L, 'videos')} · #${ds.find((d) => d.id === (tr as any).deliverable_id)?.seq ?? ''}`)));
+  parts.push(asSection(await roiCard(env, L, col, op)));
+  parts.push(asSection(await assetsCard(env, L, u, col)));
+  // 问题记录
+  const issues = (await env.DB.prepare('SELECT * FROM kol_issues WHERE collab_id = ? ORDER BY id DESC').bind(col.id).all<any>()).results;
+  const names = await userNames(env);
+  const canNote = op || seesAllCollabs(u);
+  parts.push(`<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)"><h3 style="margin:0 0 8px">${k(L, 'issues')}</h3>
+${issues.length ? `<table>${issues.map((i) => `<tr><td style="width:110px"><span class="pill">${esc(k(L, ('iss_' + i.category) as any))}</span></td><td>${esc(i.text)}</td><td class="muted" style="width:170px">${esc(names.get(i.created_by) ?? '')} · ${ts(i.created_at)}</td></tr>`).join('')}</table>` : `<p class="muted">${k(L, 'none')}</p>`}
+${canNote ? `<form method="post" action="/kol/c/${col.id}/issue" class="inline"><select name="category">${ISSUE_CATEGORIES.map((x) => `<option value="${x}">${k(L, ('iss_' + x) as any)}</option>`).join('')}</select><input name="text" required placeholder="${esc(k(L, 'issue_ph'))}" style="min-width:300px"><button class="ghost">${k(L, 'add_issue')}</button></form>` : ''}</div>`);
+  // 配合度评价
+  const rs = await ratingsOf(env, col.id);
+  const done = new Set(rs.map((r) => r.role));
+  const asRole = ['published', 'accepted'].includes(col.stage) ? rateAs(u, col, done) : null;
+  const need = raterRoles(col);
+  const sel = (n: string) => `<select name="${n}" required><option value="">—</option>${[5, 4, 3, 2, 1].map((v) => `<option>${v}</option>`).join('')}</select>`;
+  parts.push(`<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)"><h3 style="margin:0 0 8px">${k(L, 'ratings')} <span class="muted" style="font-weight:400;font-size:13px">${need.map((r) => `${r === 'bd' ? 'BD' : roleNames[r]?.[L] ?? r}${done.has(r) ? ' ✓' : ' ○'}`).join(' · ')}</span></h3>
+${rs.length ? `<table><tr><th></th><th>${k(L, 'r_coop')}</th><th>${k(L, 'r_quality')}</th><th>${k(L, 'r_punct')}</th><th>${k(L, 'r_rehire')}</th><th></th></tr>${rs.map((r) => `<tr><td>${esc(names.get(r.user_id) ?? '')}</td><td>${r.cooperation}</td><td>${r.quality}</td><td>${r.punctuality}</td><td>${esc(k(L, ('rh_' + r.rehire) as any))}</td><td>${esc(r.comment ?? '')}</td></tr>`).join('')}</table>` : ''}
+${asRole ? `<form method="post" action="/kol/c/${col.id}/rate" class="inline"><label>${k(L, 'r_coop')}${sel('cooperation')}</label><label>${k(L, 'r_quality')}${sel('quality')}</label><label>${k(L, 'r_punct')}${sel('punctuality')}</label>
+<label>${k(L, 'r_rehire')}<select name="rehire" required><option value="">—</option><option value="yes">${k(L, 'rh_yes')}</option><option value="maybe">${k(L, 'rh_maybe')}</option><option value="no">${k(L, 'rh_no')}</option></select></label>
+<label>${k(L, 'comment')}<input name="comment" style="min-width:220px"></label><button class="ghost">${k(L, 'submit_rating')}</button></form>` : ''}</div>`);
+  // 完成合作
+  if (col.stage === 'accepted') {
+    const b = await closeBlockers(env, col);
+    parts.push(`<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">${
+      b.length ? `<p class="muted">${k(L, 'close_blocked')}：${esc(b.join('；'))}</p>` : op ? `<form method="post" action="/kol/c/${col.id}/close"><button>${k(L, 'close_collab')}</button></form>` : ''
+    }</div>`);
+  }
+  return `<div class="card" id="recover"><h2>${k(L, 'recover')}</h2>${parts.join('')}</div>`;
+}
+
+kol.post('/c/:id/sample-plan', async (c) => {
+  const path = `/kol/c/${c.req.param('id')}`;
+  try {
+    const { u, col } = await loadForOp(c);
+    const f = await c.req.parseBody();
+    await createSamplePlan(c.env, u, col, String(f.items ?? ''), String(f.note ?? ''));
+    return back(c, path, '寄样计划已提交审批');
+  } catch (e) {
+    return back(c, path, (e as Error).message, true);
+  }
+});
+for (const act of ['ship', 'receive'] as const) {
+  kol.post(`/c/:id/sample-plan/:pid/${act}`, async (c) => {
+    const path = `/kol/c/${c.req.param('id')}`;
+    try {
+      const { u, col } = await loadForOp(c);
+      const f = await c.req.parseBody();
+      if (act === 'ship') await shipSamplePlan(c.env, u, col, Number(c.req.param('pid')), String(f.courier ?? ''), String(f.tracking ?? ''));
+      else await receiveSamplePlan(c.env, u, col, Number(c.req.param('pid')));
+      return back(c, path, act === 'ship' ? '已登记快递' : '已确认签收');
+    } catch (e) {
+      return back(c, path, (e as Error).message, true);
+    }
+  });
+}
+
+kol.post('/c/:id/issue', async (c) => {
+  const path = `/kol/c/${c.req.param('id')}#recover`;
+  const u = c.get('user')!;
+  try {
+    const col = await getCollab(c.env, Number(c.req.param('id')));
+    if (!canView(u, col) || !(canOperate(u, col.bd_user_id) || seesAllCollabs(u))) throw new KolError('没有权限');
+    const f = await c.req.parseBody();
+    await addIssue(c.env, u, col, String(f.category ?? ''), String(f.text ?? ''));
+    return back(c, path, '已记录');
+  } catch (e) {
+    return back(c, path, (e as Error).message, true);
+  }
+});
+
+kol.post('/c/:id/rate', async (c) => {
+  const path = `/kol/c/${c.req.param('id')}#recover`;
+  const u = c.get('user')!;
+  try {
+    const col = await getCollab(c.env, Number(c.req.param('id')));
+    if (!canView(u, col)) throw new KolError('没有权限');
+    const f = await c.req.parseBody();
+    await rate(c.env, u, col, { cooperation: Number(f.cooperation), quality: Number(f.quality), punctuality: Number(f.punctuality), rehire: String(f.rehire ?? ''), comment: String(f.comment ?? '') });
+    return back(c, path, '已评价');
+  } catch (e) {
+    return back(c, path, (e as Error).message, true);
+  }
+});
+
+kol.post('/c/:id/close', async (c) => {
+  const path = `/kol/c/${c.req.param('id')}`;
+  try {
+    const { u, col } = await loadForOp(c);
+    await closeCollab(c.env, u, col);
+    return back(c, path, '合作已完成');
+  } catch (e) {
+    return back(c, path, (e as Error).message, true);
+  }
 });

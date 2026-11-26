@@ -23,7 +23,7 @@ const SYSTEM = `你是 MerryGift（印尼 TikTok Shop 香水品牌）的达人�
 - sales 带货能力：近 30 天 GMV、短视频 / 直播 GMV、销量、带货视频播放、GPM、等级
 - fit 品类和粉丝匹配：达人主要品类、粉丝性别年龄与我们目标人群的匹配
 - price 报价性价比：报价相对其带货能力是否划算（没有报价时给 null）
-- history 历史合作表现：和我们合作过的成交、寄样履约；没合作过给 null
+- history 历史合作表现：和我们合作过的成交、寄样履约、我们给的配合度评价（our_ratings）和记录的问题（recorded_issues）；没合作过给 null
 只依据给到的数据，数据缺失要在理由里说明，不要编造数字。
 严格输出 JSON：
 {"scores":{"sales":{"score":0-100,"reason_zh":"","reason_id":""},"fit":{...},"price":{"score":0-100 或 null,...},"history":{"score":0-100 或 null,...}},
@@ -69,6 +69,18 @@ async function buildFacts(env: Env, creatorId: number, collabId: number | null) 
   )
     .bind(creatorId, cr.handle)
     .first<any>();
+  // 我们自己的评价：配合度 / 内容 / 准时（1–5），以及记录在案的问题
+  const rt = await env.DB.prepare(
+    `SELECT COUNT(*) AS n, AVG(cooperation) AS coop, AVG(quality) AS q, AVG(punctuality) AS p, SUM(rehire = 'no') AS no_rehire
+       FROM kol_ratings r JOIN kol_collabs k ON k.id = r.collab_id WHERE k.creator_id = ?`,
+  )
+    .bind(creatorId)
+    .first<any>();
+  const issues = (
+    await env.DB.prepare(`SELECT i.category, i.text FROM kol_issues i JOIN kol_collabs k ON k.id = i.collab_id WHERE k.creator_id = ? ORDER BY i.id DESC LIMIT 10`)
+      .bind(creatorId)
+      .all<{ category: string; text: string }>()
+  ).results;
   const col = collabId ? await getCollab(env, collabId) : null;
   const idr = (m: number | null | undefined) => (m == null ? null : Math.round(m / 100));
   return {
@@ -100,6 +112,10 @@ async function buildFacts(env: Env, creatorId: number, collabId: number | null) 
       samples: samples?.n ?? 0,
       samples_completed: samples?.done ?? 0,
       samples_unfulfilled: samples?.failed ?? 0,
+      our_ratings: rt?.n
+        ? { count: rt.n, cooperation_avg: Number(rt.coop).toFixed(1), quality_avg: Number(rt.q).toFixed(1), punctuality_avg: Number(rt.p).toFixed(1), would_not_rehire: rt.no_rehire ?? 0 }
+        : null,
+      recorded_issues: issues.length ? issues : null,
     },
     this_deal: col ? { kind: col.kind === 'live' ? '直播' : '短视频', pre_tax_quote_idr: idr(col.quote_minor) } : null,
   };

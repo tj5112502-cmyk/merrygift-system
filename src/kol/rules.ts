@@ -30,7 +30,7 @@ export const STAGES: Stage[] = [
   'cancelled',
 ];
 
-export type Step = 'list' | 'contract' | 'script' | 'draft' | 'payment' | 'change' | 'publish';
+export type Step = 'list' | 'contract' | 'script' | 'draft' | 'payment' | 'change' | 'publish' | 'sample';
 export type Trigger = 'signing' | 'script_approved' | 'draft_approved' | 'published';
 
 // 1jt = 1,000,000 IDR；金额按 ×100 存

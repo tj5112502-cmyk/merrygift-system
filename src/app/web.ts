@@ -343,6 +343,20 @@ web.get('/admin/shops', requireAdmin, async (c) => {
          FROM apps a LEFT JOIN shops s ON s.app_id = a.id LEFT JOIN shop_credentials c ON c.shop_id = s.id ORDER BY a.id`,
     ).all<any>()
   ).results;
+  // 每家店、每种同步最近一次运行：处理了多少页/单、写了多少、有没有报错（tracking 的两个数字是「查了几单 / 其中派送失败几单」）
+  const runs = (
+    await c.env.DB.prepare(
+      `SELECT r.shop_id, s.name AS shop_name, r.resource, r.status, r.pages, r.rows_written, r.error, r.started_at, r.finished_at
+         FROM sync_runs r JOIN shops s ON s.id = r.shop_id
+        WHERE r.id IN (SELECT MAX(id) FROM sync_runs GROUP BY shop_id, resource) ORDER BY r.shop_id, r.resource`,
+    ).all<any>()
+  ).results;
+  const syncCard = `<div class="card"><h2>同步记录 · Sync runs</h2><div style="overflow-x:auto"><table><tr><th>店铺</th><th>同步</th><th>状态</th><th>页数 / 查询数</th><th>写入 / 命中</th><th>完成时间</th><th>错误</th></tr>${runs
+    .map(
+      (r: any) =>
+        `<tr><td>${esc(r.shop_name)}</td><td>${esc(r.resource)}</td><td class="${r.status === 'error' ? 'bad' : r.status === 'ok' ? 'ok' : 'muted'}">${esc(r.status)}</td><td>${r.pages ?? ''}</td><td>${r.rows_written ?? ''}</td><td>${r.finished_at ? ts(r.finished_at) : '…'}</td><td class="muted" style="font-size:12px">${esc(String(r.error ?? '').slice(0, 160))}</td></tr>`,
+    )
+    .join('')}</table></div><p class="muted">tracking：查询数 = 本次查了几单轨迹，命中 = 其中有派送失败的单数。</p></div>`;
   const trs = rows
     .map((r) => {
       const scopes: string[] = r.granted_scopes ? JSON.parse(r.granted_scopes) : [];
@@ -361,7 +375,7 @@ ${r.shop_id && r.status === 'active' ? `<form method="post" action="/admin/shops
 <label>App Secret<input name="app_secret" type="password" required></label><label>Service ID<input name="service_id" required></label><button>${t(L, 'save')}</button></form>
 <p class="muted">在 Partner Center 的 App 详情页能看到这三项。App Secret 加密保存，保存后任何页面都不再显示。
 每个自用 App 只能绑定一个店：MerryGift 和 Made Anna 各添加一个。<br>
-Partner Center 里该 App 的 Redirect URL 要填 <code>https://${esc(c.env.API_HOST)}/oauth/callback</code>，Webhook URL 填 <code>https://${esc(c.env.API_HOST)}/webhooks/tiktok</code>。</p></div>`, flash),
+Partner Center 里该 App 的 Redirect URL 要填 <code>https://${esc(c.env.API_HOST)}/oauth/callback</code>，Webhook URL 填 <code>https://${esc(c.env.API_HOST)}/webhooks/tiktok</code>。</p></div>${syncCard}`, flash),
   );
 });
 

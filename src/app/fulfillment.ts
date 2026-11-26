@@ -38,6 +38,12 @@ const T = {
   samples_excluded: { zh: '样品 {n} 笔自动排除', en: '{n} sample orders excluded', id: '{n} pesanan sampel dikecualikan' },
   dup_found: { zh: '疑似重复 {n} 笔', en: '{n} suspected duplicates', id: '{n} dugaan pesanan ganda' },
   tab_overview: { zh: '履约概览', en: 'Overview', id: 'Ringkasan' },
+  tab_reason: { zh: '取消原因', en: 'Cancel reasons', id: 'Alasan batal' },
+  by_reason: { zh: '按取消原因（只含取消或派送失败的订单）', en: 'By cancel reason (cancelled or failed-delivery orders only)', id: 'Per alasan batal (hanya pesanan batal / gagal kirim)' },
+  by_basis: { zh: '拒收的判定依据', en: 'How rejections were identified', id: 'Dasar penentuan ditolak' },
+  basis_track: { zh: '物流轨迹有派送失败', en: 'Tracking shows failed delivery', id: 'Pelacakan: gagal kirim' },
+  basis_reason: { zh: '取消原因是派送失败 / 拒收', en: 'Cancel reason says failed / refused', id: 'Alasan batal: gagal / ditolak' },
+  no_reason: { zh: '（TikTok 没给原因）', en: '(no reason from TikTok)', id: '(tanpa alasan)' },
   tab_sku: { zh: '容量 / 款式', en: 'Size / variant', id: 'Ukuran / varian' },
   tab_batch: { zh: '发货批次', en: 'Shipping batches', id: 'Batch pengiriman' },
   tab_cod: { zh: 'COD 地区', en: 'COD regions', id: 'Wilayah COD' },
@@ -91,6 +97,7 @@ interface Row {
   buyer_hash: string | null;
   delivery_failed_at: number | null;
   cancel_reason: string | null;
+  cancel_initiator: string | null;
   create_time: number | null;
   day: string | null;
   ship_day: string | null;
@@ -259,7 +266,7 @@ export async function fulfillmentSection(env: Env, u: SessionUser, L: Lang, q: R
   const all = (
     await env.DB.prepare(
       `SELECT o.order_id, o.shop_id, o.status, o.total_minor, o.currency, o.order_type, o.is_cod, o.region_l1, o.creator_username, o.content_id,
-              o.collection_time, o.buyer_hash, o.delivery_failed_at, o.cancel_reason, o.create_time, o.day, o.ship_day,
+              o.collection_time, o.buyer_hash, o.delivery_failed_at, o.cancel_reason, o.cancel_initiator, o.create_time, o.day, o.ship_day,
               (SELECT GROUP_CONCAT(IFNULL(i.sku_name, ''), char(31)) FROM order_items i WHERE i.shop_id = o.shop_id AND i.order_id = o.order_id) AS skus
          FROM orders o WHERE o.shop_id IN (${shopIds.map(() => '?').join(',')}) AND o.day BETWEEN ? AND ?`,
     )
@@ -323,7 +330,7 @@ ${card('open', open, tr(L, 'open_def'))}</div>`;
 
   const opt = (v: string, cur: string | undefined, label: string) => `<option value="${esc(v)}" ${v === (cur ?? '') ? 'selected' : ''}>${esc(label)}</option>`;
   const sorted = (s: Set<string>) => [...s].sort((a, b) => a.localeCompare(b));
-  const tab = ['overview', 'sku', 'batch', 'cod', 'channel'].includes(q.tab ?? '') ? q.tab! : 'overview';
+  const tab = ['overview', 'sku', 'batch', 'cod', 'channel', 'reason'].includes(q.tab ?? '') ? q.tab! : 'overview';
   const base = new URLSearchParams(Object.entries({ from, to, shop: q.shop ?? '', cap: q.cap ?? '', style: q.style ?? '', pay: q.pay ?? '', prov: q.prov ?? '', dup: q.dup ?? '' }).filter(([, v]) => v));
   const tabLink = (t: string, label: K) => {
     const p = new URLSearchParams(base);
@@ -354,6 +361,11 @@ ${shops.length > 1 ? `<label>${tr(L, 'shop')}<select name="shop">${opt('', q.sho
       table(L, tr(L, 'by_sku'), groupBy(rows, (r) => String(r.skus ?? '').split('\x1f').filter(Boolean).map((x) => x || tr(L, 'unknown'))));
   } else if (tab === 'batch') {
     body = table(L, tr(L, 'by_batch'), groupBy(rows, (r) => r.ship_day ?? tr(L, 'not_shipped')), { sortByKey: true });
+  } else if (tab === 'reason') {
+    const hit = rows.filter((r) => r.status === 'CANCELLED' || r.delivery_failed_at != null);
+    body =
+      table(L, tr(L, 'by_reason'), groupBy(hit, (r) => `${r.cancel_reason || tr(L, 'no_reason')}${r.cancel_initiator ? ` · ${r.cancel_initiator}` : ''}`)) +
+      table(L, tr(L, 'by_basis'), groupBy(rows.filter((r) => fate(r).rejected), (r) => tr(L, r.delivery_failed_at != null ? 'basis_track' : 'basis_reason')));
   } else if (tab === 'cod') {
     body = table(L, tr(L, 'by_prov'), groupBy(rows.filter((r) => r.is_cod === 1), (r) => r.region_l1 ?? tr(L, 'unknown')));
   } else {
@@ -363,6 +375,6 @@ ${shops.length > 1 ? `<label>${tr(L, 'shop')}<select name="shop">${opt('', q.sho
   }
 
   return `<div class="card" id="ful"><h2>${tr(L, 'title')}</h2>${filters}${cards}
-<div style="border-bottom:1px solid var(--line);margin-bottom:8px;display:flex;flex-wrap:wrap">${tabLink('overview', 'tab_overview')}${tabLink('sku', 'tab_sku')}${tabLink('batch', 'tab_batch')}${tabLink('cod', 'tab_cod')}${tabLink('channel', 'tab_channel')}</div>
+<div style="border-bottom:1px solid var(--line);margin-bottom:8px;display:flex;flex-wrap:wrap">${tabLink('overview', 'tab_overview')}${tabLink('sku', 'tab_sku')}${tabLink('batch', 'tab_batch')}${tabLink('cod', 'tab_cod')}${tabLink('channel', 'tab_channel')}${tabLink('reason', 'tab_reason')}</div>
 <p class="muted">${tr(L, 'note')} ${tr(L, 'rows_note')}</p>${body}</div>${sortScript}`;
 }

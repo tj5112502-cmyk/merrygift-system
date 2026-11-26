@@ -2063,7 +2063,7 @@ kol.post('/quotes/import', async (c) => {
     const pv = await previewImport(c.env, u, rows, m);
     const sel = new Set((Array.isArray(f.row) ? f.row : f.row != null ? [f.row] : []).map((x) => Number(x)));
     const r = await applyImport(c.env, u, pv, sel, `${sheet.name}/${tab.title}`, shopId);
-    return back(c, path, `已导入：新建合作 ${r.created} 个，更新报价 ${r.updated} 个`);
+    return back(c, path, `已导入：新建合作 ${r.created} 个，更新报价 ${r.updated} 个${r.remaining ? `；还剩 ${r.remaining} 个，请再点一次「导入」继续` : ''}`);
   } catch (e) {
     return back(c, path, e instanceof LarkError || e instanceof KolError ? e.message : `导入出错：${(e as Error).message}`, true);
   }

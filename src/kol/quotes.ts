@@ -179,8 +179,15 @@ export async function applyImport(env: Env, u: SessionUser, preview: PreviewRow[
   };
   let updated = 0;
   let created = 0;
+  let remaining = 0;
+  // 一次最多处理 20 秒，剩下的再点一次导入（预览会重新算，已导入的不会重复）
+  const deadline = Date.now() + 20_000;
   for (const p of preview) {
     if (!selected.has(p.row) || !p.handle) continue;
+    if (Date.now() > deadline) {
+      if (['ok', 'change', 'new', 'new_collab', 'new_koc'].includes(p.status)) remaining++;
+      continue;
+    }
     if (p.status === 'new_koc') {
       const cr = await upsertCreator(env, u, { handle: p.handle, source: 'bd', notes: `来自 Lark KOC 表（${source}）${p.bdName ? `，负责 BD：${p.bdName}` : ''}` });
       const id = await createCollab(env, u, cr.id, shopId, 'video', true);
@@ -197,6 +204,12 @@ export async function applyImport(env: Env, u: SessionUser, preview: PreviewRow[
       continue;
     }
     if ((p.status !== 'ok' && p.status !== 'change') || !p.collabId) continue;
+    // 上次导入中断、合作还停在「名单准备」的：补完（写报价、分 BD、进谈判中）
+    if (p.stage === 'draft') {
+      await importAsNegotiating(env, u, p.collabId, p.quote, p.note, bdOf(p.bdName), `${source} 第 ${p.row} 行（补完上次中断的导入）`);
+      created++;
+      continue;
+    }
     const r = await env.DB.prepare(`UPDATE kol_collabs SET quote_minor = ?, quote_note = COALESCE(?, quote_note), updated_at = ? WHERE id = ? AND stage IN (${IMPORT_STAGES.map(() => '?').join(',')})`)
       .bind(p.quote, p.note, now(), p.collabId, ...IMPORT_STAGES)
       .run();
@@ -206,5 +219,5 @@ export async function applyImport(env: Env, u: SessionUser, preview: PreviewRow[
     updated++;
   }
   if (!updated && !created) throw new KolError('没有可导入的行');
-  return { updated, created };
+  return { updated, created, remaining };
 }

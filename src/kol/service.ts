@@ -34,6 +34,8 @@ export interface Collab {
   published_at: number | null;
   ad_code: string | null;
   accepted_at: number | null;
+  ad_spend_minor?: number | null;
+  views_manual?: number | null;
   created_at: number;
   updated_at: number;
 }

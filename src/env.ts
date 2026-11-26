@@ -1,6 +1,7 @@
 export interface Env {
   DB: D1Database;
   RAW: R2Bucket;
+  MAINTENANCE?: string; // "1" = 维护模式（只读），迁移数据库时临时打开
   // 加密密钥（wrangler secret）：base64 的 32 字节 AES 密钥，用来加密 token、App Secret、AI Key
   MASTER_KEY: string;
   // 普通变量（wrangler.toml [vars]）

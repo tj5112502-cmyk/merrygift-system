@@ -38,6 +38,14 @@ hub.route('/v1', hubApi);
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(req.url);
+    // 维护模式（迁移数据库时用）：只读。写操作和 TikTok 推送一律 503，推送 TikTok 会自动重发，不会丢
+    if (env.MAINTENANCE === '1' && req.method !== 'GET' && req.method !== 'HEAD') {
+      const msg = '系统维护中（约 15 分钟），请稍后再提交 · Sistem sedang maintenance, coba lagi nanti';
+      return new Response(url.pathname.startsWith('/webhooks/') ? 'maintenance' : `<!doctype html><meta charset="utf-8"><p style="font:16px sans-serif;padding:40px">${msg}</p>`, {
+        status: 503,
+        headers: { 'content-type': 'text/html; charset=utf-8', 'retry-after': '900' },
+      });
+    }
     // 中台的路径和工作台不重叠：按域名或路径前缀分流（本地开发时域名会被改写，所以也认路径）
     const hubPath = /^\/(health|oauth\/|webhooks\/|v1\/)/.test(url.pathname);
     if (url.host === env.API_HOST || hubPath) return hub.fetch(req, env, ctx);
@@ -45,6 +53,7 @@ export default {
   },
 
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
+    if (env.MAINTENANCE === '1') return; // 维护中不跑定时任务（尤其令牌续期：新令牌写进旧库就丢了）
     switch (event.cron) {
       case '*/10 * * * *': // 每 10 分钟：token 续期、订单增量、补处理推送
         ctx.waitUntil(

@@ -94,6 +94,30 @@ const T = {
   readonly: ['只有管理员和电商主管能改成本', 'Only admin and supervisor can edit costs', 'Hanya admin dan supervisor yang bisa mengubah biaya'],
   none: ['—', '—', '—'],
   digest: ['昨日小结', 'Yesterday', 'Kemarin'],
+  daily: ['日报', 'Daily report', 'Laporan harian'],
+  dr_day: ['订单 / 曝光 / 短视频日期', 'Orders / traffic / video date', 'Tanggal pesanan / trafik / video'],
+  dr_live: ['直播日期', 'LIVE date', 'Tanggal LIVE'],
+  dr_koc: ['KOC 样品日期', 'KOC sample date', 'Tanggal sampel KOC'],
+  dr_manual: ['手填（接口拿不到）', 'Fill in manually (not in the API)', 'Isi manual (tidak ada di API)'],
+  dr_visitors: ['店铺访客', 'Shop visitors', 'Pengunjung toko'],
+  dr_ad_spend: ['广告投放（美金）', 'Ad spend (USD)', 'Biaya iklan (USD)'],
+  dr_ad_rev: ['广告收入（美金）', 'Ad revenue (USD)', 'Pendapatan iklan (USD)'],
+  dr_live_roas: ['直播 ROAS', 'LIVE ROAS', 'ROAS LIVE'],
+  dr_score: ['店铺分数', 'Shop score', 'Skor toko'],
+  dr_manual_note: [
+    '店铺访客是 Seller Center 的口径，接口只给商品页访客；广告数据要等投放模块接入。广告 ROAS 按 收入 ÷ 投放 自动算。',
+    'Shop visitors follow Seller Center; the API only has product-page visitors. Ads data comes with the ads module. Ad ROAS = revenue ÷ spend, calculated automatically.',
+    'Pengunjung toko mengikuti Seller Center; API hanya memberi pengunjung halaman produk. Data iklan menunggu modul iklan. ROAS iklan = pendapatan ÷ biaya, otomatis.',
+  ],
+  dr_title: ['日报（可直接改，改完复制）', 'Report (editable, then copy)', 'Laporan (bisa diedit, lalu salin)'],
+  dr_copy: ['复制', 'Copy', 'Salin'],
+  dr_copied: ['已复制', 'Copied', 'Tersalin'],
+  dr_note: [
+    '数据来自 TikTok 数据分析接口：GMV、订单与 Seller Center 一致；短视频含达人分享链接；视频曝光为视频带来的商品曝光；转化率 = 短视频订单 ÷ 商品点击。KOC 样品 = 当天创建的样品单。',
+    'From the TikTok analytics API: GMV and orders match Seller Center; short video includes creator shared links; video exposure = product impressions from video; conversion = video orders ÷ product clicks. KOC samples = sample orders created that day.',
+    'Dari API analitik TikTok: GMV dan pesanan sama dengan Seller Center; video pendek termasuk tautan bagikan kreator; eksposur video = impresi produk dari video; konversi = pesanan video ÷ klik produk. Sampel KOC = pesanan sampel hari itu.',
+  ],
+  dr_lag: ['数据分析接口最晚只到 ', 'Analytics data is only available up to ', 'Data analitik baru tersedia sampai '],
   refunds: ['退款额（已完成）', 'Refunded (completed)', 'Refund (selesai)'],
   refund_rate: ['退款率', 'Refund rate', 'Tingkat refund'],
   aftersales: ['退货退款', 'Returns & refunds', 'Retur & refund'],
@@ -130,9 +154,10 @@ export const bt = (L: Lang, key: K) => T[key][L === 'en' ? 1 : L === 'id' ? 2 : 
 export const canSeeBiz = (u: SessionUser) => ['admin', 'supervisor', 'brand_manager'].includes(u.role);
 export const canEditCosts = (u: SessionUser) => ['admin', 'supervisor'].includes(u.role);
 
-export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'costs') {
+export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'costs' | 'daily') {
   const items: Array<[string, string, string]> = [];
   if (canSeeBiz(u)) items.push(['biz', '/orders', bt(L, 'biz')]);
+  if (canSeeBiz(u)) items.push(['daily', '/orders/daily', bt(L, 'daily')]);
   items.push(['list', '/orders/list', bt(L, 'list')]);
   if (canSeeBiz(u)) items.push(['costs', '/orders/costs', bt(L, 'costs')]);
   return `<div class="card">${items.map(([k, href, label]) => (k === active ? `<b>${esc(label)}</b>` : `<a href="${href}">${esc(label)}</a>`)).join(' · ')}</div>`;
@@ -813,33 +838,72 @@ export async function financeCheckPage(env: Env, u: SessionUser, L: Lang, q: Rec
 <div class="card"><h2>拒收订单的结算明细（实时）</h2>${live || '<p class="muted">没有已结算的拒收订单</p>'}</div>`;
 }
 
-// ---------- 数据分析接口探测（管理员，只读）：确认店铺 / 视频 / 直播表现接口的版本、参数和字段，用来做日报 ----------
-export async function analyticsProbePage(env: Env, u: SessionUser, q: Record<string, string | undefined>) {
-  const { loadShopCtx, ttsCall } = await import('../lib/tts');
-  const shopId = Number(q.shop ?? 1);
-  if (!inShopScope(u.shop_scope, shopId)) return '<div class="card">—</div>';
-  const day = isDay(q.day) ? q.day! : addDays(jakToday(), -2);
-  const next = addDays(day, 1);
-  const base = { start_date_ge: day, end_date_lt: next, currency: 'LOCAL' };
-  const tries: Array<[string, Record<string, unknown>]> = [];
-  for (const v of ['202405', '202509']) tries.push([`/analytics/${v}/shop/performance`, { ...base, granularity: 'ALL' }]);
-  for (const v of ['202409', '202509']) {
-    tries.push([`/analytics/${v}/shop_videos/overview_performance`, { ...base, granularity: 'ALL' }]);
-    tries.push([`/analytics/${v}/shop_videos/performance`, { ...base, page_size: 5, sort_field: 'gmv', sort_order: 'DESC' }]);
-  }
-  for (const v of ['202409', '202508', '202509']) {
-    tries.push([`/analytics/${v}/shop_lives/overview_performance`, { ...base, granularity: 'ALL' }]);
-    tries.push([`/analytics/${v}/shop_lives/performance`, { ...base, page_size: 5, sort_field: 'gmv', sort_order: 'DESC' }]);
-  }
-  const ctx = await loadShopCtx(env, shopId);
-  const out: string[] = [];
-  for (const [path, query] of tries) {
-    try {
-      const d = await ttsCall<any>(env, ctx, path, { query: query as any });
-      out.push(`<h3 class="ok">${esc(path)}</h3><pre style="white-space:pre-wrap;font-size:12px;max-height:420px;overflow:auto">${esc(JSON.stringify(scrub(d), null, 2))}</pre>`);
-    } catch (e) {
-      out.push(`<h3 class="bad">${esc(path)}</h3><p class="muted">${esc(String(e).slice(0, 300))}</p>`);
-    }
-  }
-  return `<div class="card"><p>店铺 ${shopId} · ${day}（只读探测）</p>${out.join('')}</div>`;
+// ---------- 电商日报（按用户自己的日报格式）----------
+// 订单 / 曝光 / 短视频按「数据日」（默认昨天），直播按「直播日」，KOC 样品按「样品日」。数据来自 TikTok 数据分析接口（只读），
+// 接口拿不到的（店铺访客、广告、直播 ROAS、店铺分）留空，页面上手填，文字实时更新、一键复制。
+const SHOP_TAG: Record<number, string> = { 1: 'MG', 2: 'MA' };
+const idr = (minor: number) => Math.round(minor / 100).toLocaleString('id-ID'); // 3080246 → 3.080.246
+const md = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
+
+export async function dailyReportPage(env: Env, u: SessionUser, L: Lang, q: Record<string, string | undefined>) {
+  const { dayAnalytics } = await import('../hub/analytics');
+  const shops = (await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
+  const shopId = shops.some((s) => s.id === Number(q.shop)) ? Number(q.shop) : shops[0]?.id;
+  if (!shopId) return '<div class="card">—</div>';
+  const today = jakToday();
+  const day = isDay(q.day) ? q.day! : addDays(today, -1);
+  const liveDay = isDay(q.live) ? q.live! : addDays(today, -1);
+  const kocDay = isDay(q.koc) ? q.koc! : today;
+  const [a, koc] = await Promise.all([
+    dayAnalytics(env, shopId, day, liveDay),
+    env.DB.prepare(`SELECT COUNT(*) AS n FROM orders o WHERE o.shop_id = ? AND o.order_type != 'sale' AND o.day = ?`).bind(shopId, kocDay).first<{ n: number }>(),
+  ]);
+  // 接口没出数时用系统订单兜底（GMV / 订单数口径一致）
+  const own = sumDays(await dailyAgg(env, [shopId], day, day));
+  const gmv = a.shop?.gmv ?? own.gmv;
+  const orders = a.shop?.orders ?? own.n;
+  const tag = SHOP_TAG[shopId] ?? shops.find((s) => s.id === shopId)!.name;
+  const v = a.video;
+  const cvr = v && v.clicks ? v.orders / v.clicks : null;
+  const hours = a.live ? Math.round((a.live.seconds / 3600) * 10) / 10 : null;
+  const p = (x: number | null) => (x === null ? '___' : `${(x * 100).toFixed(2)}%`);
+  const data = {
+    tag, day: md(day), liveDay: md(liveDay),
+    gmv: idr(gmv), orders, impressions: a.shop?.impressions ?? '___',
+    vGmv: v ? idr(v.gmv) : '___', vOrders: v?.orders ?? '___', vImp: v?.impressions ?? '___', vCtr: p(v?.ctr ?? null), vCvr: p(cvr),
+    hours: hours === null ? '___' : String(hours), lGmv: a.live ? String(Math.round(a.live.gmv / 100)) : '___', lOrders: a.live?.orders ?? '___',
+    koc: koc?.n ?? 0,
+  };
+  const opt = (id: number, name: string) => `<option value="${id}" ${id === shopId ? 'selected' : ''}>${esc(name)}</option>`;
+  const lag = a.latest && liveDay > a.latest ? `<p class="bad">${esc(bt(L, 'dr_lag'))}${esc(a.latest)}</p>` : '';
+  const errs = a.errors.length ? `<p class="bad" style="font-size:12px">${a.errors.map(esc).join('<br>')}</p>` : '';
+  const inp = (id: string, label: string, ph = '') => `<label>${esc(label)}<input id="${id}" inputmode="decimal" placeholder="${esc(ph)}" style="width:120px" oninput="dr()"></label>`;
+  return `<div class="card"><form class="inline">
+<label>${esc(bt(L, 'shop'))}<select name="shop">${shops.map((s) => opt(s.id, s.name)).join('')}</select></label>
+<label>${esc(bt(L, 'dr_day'))}<input type="date" name="day" value="${day}"></label>
+<label>${esc(bt(L, 'dr_live'))}<input type="date" name="live" value="${liveDay}"></label>
+<label>${esc(bt(L, 'dr_koc'))}<input type="date" name="koc" value="${kocDay}"></label>
+<button class="ghost">OK</button></form>${lag}${errs}</div>
+<div class="card"><h2>${esc(bt(L, 'dr_manual'))}</h2><div class="inline" style="display:flex;flex-wrap:wrap;gap:10px">
+${inp('visitors', bt(L, 'dr_visitors'))}${inp('adSpend', bt(L, 'dr_ad_spend'), 'USD')}${inp('adRev', bt(L, 'dr_ad_rev'), 'USD')}${inp('liveRoas', bt(L, 'dr_live_roas'))}${inp('score', bt(L, 'dr_score'))}</div>
+<p class="muted" style="font-size:12px">${esc(bt(L, 'dr_manual_note'))}</p></div>
+<div class="card"><h2>${esc(bt(L, 'dr_title'))}</h2><textarea id="drText" rows="16" style="width:100%;font-family:inherit"></textarea>
+<button type="button" onclick="navigator.clipboard.writeText(document.getElementById('drText').value).then(()=>{this.textContent='✓ ${esc(bt(L, 'dr_copied'))}'})">${esc(bt(L, 'dr_copy'))}</button>
+<p class="muted" style="font-size:12px">${esc(bt(L, 'dr_note'))}</p></div>
+<script>
+const D=${JSON.stringify(data).replace(/</g, '\\u003c')};
+function val(id){const v=document.getElementById(id).value.trim();return v||'___'}
+function dr(){
+  const s=parseFloat(val('adSpend')),r=parseFloat(val('adRev'));
+  const roas=(s>0&&r>=0)?(r/s).toFixed(2):'___';
+  document.getElementById('drText').value=
+D.tag+D.day+'的订单和店铺曝光数据\n'+
+'GMV Rp'+D.gmv+'，订单量 '+D.orders+'单，店铺访客 '+val('visitors')+'，产品曝光'+D.impressions+'\n'+
+'广告投放 '+val('adSpend')+' 美金，收入'+val('adRev')+'，ROAS '+roas+'\n'+
+'短视频GMV '+D.vGmv+'，订单数 '+D.vOrders+'，视频曝光 '+D.vImp+'，点击率 '+D.vCtr+'，转化率'+D.vCvr+'\n\n'+
+D.tag+D.liveDay+'直播情况，\n时长：'+D.hours+'小时\nGMV：'+D.lGmv+'\nROAS；'+val('liveRoas')+'\n订单数'+D.lOrders+'\n\n'+
+'koc今天'+D.koc+'样品\n\n店铺分数今天'+val('score')+'分';
+}
+dr();
+</script>`;
 }

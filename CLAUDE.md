@@ -9,6 +9,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 页面外壳、CSS、菜单、`esc` | src/app/layout.ts |
 | 首页「今日」、订单、系统设置、店铺管理 | src/app/web.ts |
 | 履约看板（拒收口径、SKU/省份解析） | src/app/fulfillment.ts |
+| 商品管理（只读列表）、改价/改库存/上下架（发起 → 发起人确认 → TikTok） | src/app/products.ts、product_changes.ts；同步 hub/products.ts |
 | 达人联盟所有页面和路由 | src/app/kol.ts（大文件，用 grep 定位 `kol.get('/xxx'`） |
 | 三语文案 | src/app/i18n.ts（通用）、kol_i18n.ts（达人）、msg_i18n.ts（提示语翻译） |
 | 达人业务规则（审批层级、权限） | src/kol/rules.ts、service.ts |

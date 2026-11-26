@@ -58,6 +58,7 @@ const order = (id, ut) => {
 };
 
 let calls = { bad_sign: 0, ok: 0 };
+const prod = { status: 'ACTIVATE', updated: now() - 86400, price: { sku1: '150000', sku2: '60000' }, inv: { sku1: [{ warehouse_id: 'W1', quantity: 40 }, { warehouse_id: 'W2', quantity: 5 }], sku2: [{ warehouse_id: 'W1', quantity: 3 }] } };
 
 http
   .createServer(async (req, res) => {
@@ -128,15 +129,39 @@ http
         { cancel_id: 'C1', order_id: 'O6', cancel_type: 'BUYER_CANCEL', cancel_status: 'CANCELLATION_REQUEST_COMPLETE', cancel_reason_text: 'Changed my mind', role: 'BUYER',
           create_time: now() - 86400, update_time: now() - 86000, refund_amount: { currency: 'IDR', refund_total: '150000' }, cancel_line_items: [{ order_line_item_id: 'O6-1', sku_id: 'sku1' }] },
       ] } });
-    // 商品：一个商品两个 SKU（sku1 有销量，sku2 库存少）
+    // 商品：一个商品两个 SKU（sku1 有销量，sku2 库存少）；改价 / 改库存 / 上下架会改这里的状态
     if (url.pathname === '/product/202502/products/search')
       return send({ code: 0, message: 'success', data: { next_page_token: '', total_count: 1, products: [
-        { id: 'p1', title: 'Gift Box Parfum', status: 'ACTIVATE', create_time: now() - 90 * 86400, update_time: now() - 86400, audit: { status: 'APPROVED' },
+        { id: 'p1', title: 'Gift Box Parfum', status: prod.status, create_time: now() - 90 * 86400, update_time: prod.updated, audit: { status: prod.status === 'PENDING' ? 'AUDITING' : 'APPROVED' },
           skus: [
-            { id: 'sku1', seller_sku: 'GB-30', sales_attributes: [{ name: 'Size', value_name: '30 mL' }], price: { currency: 'IDR', tax_exclusive_price: '150000', sale_price: '140000' }, inventory: [{ warehouse_id: 'W1', quantity: 40 }, { warehouse_id: 'W2', quantity: 5 }] },
-            { id: 'sku2', seller_sku: 'GB-10', sales_attributes: [{ name: 'Size', value_name: '10 mL' }], price: { currency: 'IDR', tax_exclusive_price: '60000', sale_price: '60000' }, inventory: [{ warehouse_id: 'W1', quantity: 3 }] },
+            { id: 'sku1', seller_sku: 'GB-30', sales_attributes: [{ name: 'Size', value_name: '30 mL' }], price: { currency: 'IDR', tax_exclusive_price: prod.price.sku1, sale_price: String(Math.min(140000, Number(prod.price.sku1))) }, inventory: prod.inv.sku1 },
+            { id: 'sku2', seller_sku: 'GB-10', sales_attributes: [{ name: 'Size', value_name: '10 mL' }], price: { currency: 'IDR', tax_exclusive_price: prod.price.sku2, sale_price: prod.price.sku2 }, inventory: prod.inv.sku2 },
           ] },
       ] } });
+    if (url.pathname === '/product/202309/products/p1/prices/update' && req.method === 'POST') {
+      const b = JSON.parse(body);
+      calls.writes = [...(calls.writes ?? []), { path: url.pathname, ...b }];
+      // 价格 13 → 模拟 TikTok 拒绝；价格 7 → 模拟断线（非 JSON）
+      if (b.skus.some((x) => x.price.amount === '13')) return send({ code: 12052048, message: 'price out of allowed range' });
+      if (b.skus.some((x) => x.price.amount === '7')) { res.statusCode = 502; return res.end('bad gateway'); }
+      for (const x of b.skus) prod.price[x.id] = x.price.amount;
+      prod.updated = now();
+      return send({ code: 0, message: 'success', data: {} });
+    }
+    if (url.pathname === '/product/202309/products/p1/inventory/update' && req.method === 'POST') {
+      const b = JSON.parse(body);
+      calls.writes = [...(calls.writes ?? []), { path: url.pathname, ...b }];
+      for (const x of b.skus) for (const w of x.inventory) { const cur = prod.inv[x.id].find((y) => y.warehouse_id === w.warehouse_id); if (cur) cur.quantity = w.quantity; }
+      prod.updated = now();
+      return send({ code: 0, message: 'success', data: {} });
+    }
+    if ((url.pathname === '/product/202309/products/activate' || url.pathname === '/product/202309/products/deactivate') && req.method === 'POST') {
+      const b = JSON.parse(body);
+      calls.writes = [...(calls.writes ?? []), { path: url.pathname, ...b }];
+      prod.status = url.pathname.endsWith('/activate') ? 'PENDING' : 'SELLER_DEACTIVATED';
+      prod.updated = now();
+      return send({ code: 0, message: 'success', data: { errors: [] } });
+    }
     if (url.pathname === '/affiliate_seller/202410/orders/search')
       return send({
         code: 0,

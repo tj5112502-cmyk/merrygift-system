@@ -3,6 +3,7 @@ import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { inShopScope } from '../lib/db';
 import { canSeeBiz } from './biz';
+import { canEditProducts, pc } from './product_changes';
 import { FATE_SQL, sortScript } from './fulfillment';
 import type { Lang } from './i18n';
 import { esc, money, ts } from './layout';
@@ -27,9 +28,9 @@ const P = {
   synced: ['上次同步', 'Last synced', 'Terakhir sinkron'],
   none: ['还没有商品数据：等每小时的同步，或到「店铺管理」点「同步商品」', 'No products yet: wait for the hourly sync or click "Sync products" in Shops', 'Belum ada produk: tunggu sinkron per jam atau klik "Sinkron produk"'],
   note: [
-    '可售天数 = 库存 ÷ 近 14 天日均销量，不足 7 天标红；销量、销售额、拒收率按下单日统计（近 30 天，不含样品单）。价格、库存、上下架的修改功能稍后开放，需要人确认后才会改动店铺。',
+    '可售天数 = 库存 ÷ 近 14 天日均销量，不足 7 天标红；销量、销售额、拒收率按下单日统计（近 30 天，不含样品单）。改价、改库存、上下架由管理员和电商主管发起，发起人核对确认后才会改动店铺。',
     'Days of stock = stock ÷ average daily units over 14 days; under 7 days in red. Units, sales and reject rate by order date (30 days, excluding samples). Editing price, stock and listing comes later and will need human confirmation.',
-    'Hari stok = stok ÷ rata-rata unit harian 14 hari; di bawah 7 hari merah. Unit, penjualan, tingkat tolak berdasar tanggal pesanan (30 hari, tanpa sampel). Edit harga, stok, status menyusul dan perlu konfirmasi manusia.',
+    'Hari stok = stok ÷ rata-rata unit harian 14 hari; di bawah 7 hari merah. Unit, penjualan, tingkat tolak berdasar tanggal pesanan (30 hari, tanpa sampel). Ubah harga, stok, status oleh admin dan supervisor, dikonfirmasi pembuatnya sebelum toko berubah.',
   ],
   low: ['库存不足 7 天的 SKU', 'SKUs with under 7 days of stock', 'SKU dengan stok < 7 hari'],
 } as const;
@@ -102,11 +103,12 @@ export async function productsPage(env: Env, u: SessionUser, L: Lang, q: Record<
   if (st === 'active') rows = rows.filter((r) => r.status === 'ACTIVATE');
   if (st === 'inactive') rows = rows.filter((r) => r.status !== 'ACTIVATE');
   const biz = canSeeBiz(u);
+  const edit = canEditProducts(u);
   const opt = (v: string, cur: string, label: string) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
   const filter = `<div class="card"><form class="inline">
 <label>${esc(pt(L, 'shop'))}<select name="shop">${opt('0', String(shopId || 0), pt(L, 'all'))}${shops.map((s) => opt(String(s.id), String(shopId), s.name)).join('')}</select></label>
 <label>${esc(pt(L, 'status'))}<select name="status">${opt('', st, pt(L, 'all'))}${opt('active', st, pt(L, 'active'))}${opt('inactive', st, pt(L, 'inactive'))}</select></label>
-<button class="ghost">OK</button>${rows.length ? ` <span class="muted">${esc(pt(L, 'synced'))} ${ts(Math.max(...rows.map((r) => r.synced_at)))}</span>` : ''}</form></div>`;
+<button class="ghost">OK</button> <a href="/products/changes">${esc(pc(L, 'history'))}</a>${rows.length ? ` <span class="muted">${esc(pt(L, 'synced'))} ${ts(Math.max(...rows.map((r) => r.synced_at)))}</span>` : ''}</form></div>`;
   if (!rows.length) return `${filter}<div class="card muted">${esc(pt(L, 'none'))}</div>`;
   // 默认：可售天数少的在前（没销量的排后）
   rows.sort((a, b) => (daysOfStock(a) ?? 1e9) - (daysOfStock(b) ?? 1e9) || b.u30 - a.u30);
@@ -117,7 +119,7 @@ export async function productsPage(env: Env, u: SessionUser, L: Lang, q: Record<
       const dos = daysOfStock(r);
       const price = r.sale_price_minor ?? r.list_price_minor;
       const priceHtml = `${money(price, r.currency)}${r.list_price_minor && r.sale_price_minor && r.sale_price_minor < r.list_price_minor ? ` <span class="muted" style="text-decoration:line-through;font-size:12px">${money(r.list_price_minor, r.currency)}</span>` : ''}`;
-      const name = `${esc(r.title ?? r.product_id)}${r.sku_name ? ` · <b>${esc(r.sku_name)}</b>` : ''}<div class="muted" style="font-size:12px">${ids.length > 1 ? `${esc(r.shop_name)} · ` : ''}${esc(r.seller_sku ?? '')} · ${esc(r.sku_id)}</div>`;
+      const name = `${esc(r.title ?? r.product_id)}${r.sku_name ? ` · <b>${esc(r.sku_name)}</b>` : ''}<div class="muted" style="font-size:12px">${ids.length > 1 ? `${esc(r.shop_name)} · ` : ''}${esc(r.seller_sku ?? '')} · ${esc(r.sku_id)}${edit ? ` · <a href="/products/edit/${r.shop_id}/${encodeURIComponent(r.product_id)}">${esc(pc(L, 'edit'))}</a>` : ''}</div>`;
       const cells: Array<[string, string | number]> = [
         [name, r.title ?? ''],
         [`<span class="pill">${esc(r.status === 'ACTIVATE' ? pt(L, 'active') : r.status ?? '—')}</span>`, r.status ?? ''],

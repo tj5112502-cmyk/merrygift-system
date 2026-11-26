@@ -14,6 +14,7 @@ import { syncFinance } from '../hub/finance';
 import { syncAfterSales } from '../hub/aftersales';
 import { syncProducts } from '../hub/products';
 import { lowStock, productsPage, pt } from './products';
+import { cancelChange, changePage, changesPage, confirmChange, createChange, editPage, pc } from './product_changes';
 import { roleNames, t, type Lang } from './i18n';
 import { kol } from './kol';
 import { fulfillmentSection } from './fulfillment';
@@ -216,7 +217,40 @@ web.post('/orders/costs', requireUser, async (c) => {
 web.get('/products', requireUser, async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
-  return c.html(page(u, L, '/products', t(L, 'products'), `<h1>${t(L, 'products')}</h1>${await productsPage(c.env, u, L, c.req.query())}`));
+  return c.html(page(u, L, '/products', t(L, 'products'), `<h1>${t(L, 'products')}</h1>${await productsPage(c.env, u, L, c.req.query())}`, flashQ(c)));
+});
+// 商品修改：发起 → 发起人核对确认 → 调 TikTok（规则见 product_changes.ts）
+web.get('/products/changes', requireUser, async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  return c.html(page(u, L, '/products', pc(L, 'history'), `<h1>${pc(L, 'history')}</h1>${await changesPage(c.env, u, L)}`, flashQ(c)));
+});
+web.get('/products/changes/:id', requireUser, async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  return c.html(page(u, L, '/products', pc(L, 'review_h'), `<h1>${t(L, 'products')}</h1>${await changePage(c.env, u, L, Number(c.req.param('id')))}`, flashQ(c)));
+});
+web.post('/products/changes/:id/confirm', requireUser, async (c) => {
+  const id = Number(c.req.param('id'));
+  const r = await confirmChange(c.env, c.get('user')!, c.get('lang'), id, (p) => c.executionCtx.waitUntil(p));
+  return c.redirect(`/products/changes/${id}?m=${encodeURIComponent(r.msg)}${r.err ? '&err=1' : ''}`);
+});
+web.post('/products/changes/:id/cancel', requireUser, async (c) => {
+  const id = Number(c.req.param('id'));
+  const r = await cancelChange(c.env, c.get('user')!, c.get('lang'), id);
+  return c.redirect(`/products/changes/${id}?m=${encodeURIComponent(r.msg)}${r.err ? '&err=1' : ''}`);
+});
+web.get('/products/edit/:shop/:pid', requireUser, async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  return c.html(page(u, L, '/products', pc(L, 'title'), `<h1>${pc(L, 'title')}</h1>${await editPage(c.env, u, L, Number(c.req.param('shop')), c.req.param('pid'))}`, flashQ(c)));
+});
+web.post('/products/edit/:shop/:pid', requireUser, async (c) => {
+  const shop = Number(c.req.param('shop'));
+  const pid = c.req.param('pid');
+  const r = await createChange(c.env, c.get('user')!, c.get('lang'), shop, pid, await c.req.parseBody());
+  if (r.id) return c.redirect(`/products/changes/${r.id}`);
+  return c.redirect(`/products/edit/${shop}/${encodeURIComponent(pid)}?m=${encodeURIComponent(r.msg ?? '')}&err=1`);
 });
 
 web.get('/orders/daily', requireUser, async (c) => {

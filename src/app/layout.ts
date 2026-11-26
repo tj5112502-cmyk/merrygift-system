@@ -29,7 +29,7 @@ const menu: Array<{ href: string; key: Parameters<typeof t>[1]; soon?: boolean; 
   { href: '/', key: 'today' },
   { href: '/kol', key: 'kol' },
   { href: '/own', key: 'own', soon: true },
-  { href: '/products', key: 'products', soon: true },
+  { href: '/products', key: 'products' },
   { href: '/orders', key: 'orders' },
   { href: '/ads', key: 'ads', soon: true },
   { href: '/brain', key: 'brain' },

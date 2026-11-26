@@ -1,0 +1,154 @@
+// 商品管理：店铺商品 / SKU 的状态、价格、库存、销量、拒收退货、成本毛利、库存可售天数（只读）
+import type { Env, SessionUser } from '../env';
+import { now } from '../env';
+import { inShopScope } from '../lib/db';
+import { canSeeBiz } from './biz';
+import { FATE_SQL, sortScript } from './fulfillment';
+import type { Lang } from './i18n';
+import { esc, money, ts } from './layout';
+
+const P = {
+  shop: ['店铺', 'Shop', 'Toko'],
+  all: ['全部', 'All', 'Semua'],
+  status: ['状态', 'Status', 'Status'],
+  active: ['在售', 'Active', 'Aktif'],
+  inactive: ['未在售', 'Not active', 'Tidak aktif'],
+  product: ['商品 / SKU', 'Product / SKU', 'Produk / SKU'],
+  price: ['售价', 'Price', 'Harga'],
+  stock: ['库存', 'Stock', 'Stok'],
+  days: ['可售天数', 'Days of stock', 'Hari stok'],
+  u7: ['7 天销量', 'Units 7d', 'Unit 7h'],
+  u30: ['30 天销量', 'Units 30d', 'Unit 30h'],
+  s30: ['30 天销售额', 'Sales 30d', 'Penjualan 30h'],
+  rej: ['拒收率', 'Reject rate', 'Tingkat tolak'],
+  ret: ['退货件数', 'Returned', 'Retur'],
+  cost: ['成本', 'Cost', 'Biaya'],
+  margin: ['单件毛利（售价 − 成本）', 'Unit margin (price − cost)', 'Margin per unit (harga − biaya)'],
+  synced: ['上次同步', 'Last synced', 'Terakhir sinkron'],
+  none: ['还没有商品数据：等每小时的同步，或到「店铺管理」点「同步商品」', 'No products yet: wait for the hourly sync or click "Sync products" in Shops', 'Belum ada produk: tunggu sinkron per jam atau klik "Sinkron produk"'],
+  note: [
+    '可售天数 = 库存 ÷ 近 14 天日均销量，不足 7 天标红；销量、销售额、拒收率按下单日统计（近 30 天，不含样品单）。价格、库存、上下架的修改功能稍后开放，需要人确认后才会改动店铺。',
+    'Days of stock = stock ÷ average daily units over 14 days; under 7 days in red. Units, sales and reject rate by order date (30 days, excluding samples). Editing price, stock and listing comes later and will need human confirmation.',
+    'Hari stok = stok ÷ rata-rata unit harian 14 hari; di bawah 7 hari merah. Unit, penjualan, tingkat tolak berdasar tanggal pesanan (30 hari, tanpa sampel). Edit harga, stok, status menyusul dan perlu konfirmasi manusia.',
+  ],
+  low: ['库存不足 7 天的 SKU', 'SKUs with under 7 days of stock', 'SKU dengan stok < 7 hari'],
+} as const;
+export const pt = (L: Lang, k: keyof typeof P) => P[k][L === 'en' ? 1 : L === 'id' ? 2 : 0];
+
+const jakToday = () => new Date((now() + 7 * 3600) * 1000).toISOString().slice(0, 10);
+const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
+
+export interface SkuRow {
+  shop_id: number;
+  shop_name: string;
+  product_id: string;
+  title: string | null;
+  status: string | null;
+  sku_id: string;
+  seller_sku: string | null;
+  sku_name: string | null;
+  currency: string | null;
+  list_price_minor: number | null;
+  sale_price_minor: number | null;
+  stock: number | null;
+  synced_at: number;
+  u7: number;
+  u14: number;
+  u30: number;
+  s30: number;
+  rej30: number;
+  ret30: number;
+  cost: number | null;
+}
+
+export async function skuRows(env: Env, shopIds: number[]): Promise<SkuRow[]> {
+  if (!shopIds.length) return [];
+  const t = jakToday();
+  const d7 = addDays(t, -6), d14 = addDays(t, -13), d30 = addDays(t, -29);
+  const ph = shopIds.map(() => '?').join(',');
+  return (
+    await env.DB.prepare(
+      `WITH it AS (
+         SELECT i.shop_id, i.sku_id, i.line_id, i.sale_price_minor, o.day, ${FATE_SQL.rejected} AS rej
+           FROM order_items i JOIN orders o ON o.shop_id = i.shop_id AND o.order_id = i.order_id
+          WHERE i.shop_id IN (${ph}) AND o.order_type = 'sale' AND o.day >= ?),
+       agg AS (
+         SELECT it.shop_id, it.sku_id,
+                SUM(it.day >= ?) AS u7, SUM(it.day >= ?) AS u14, COUNT(*) AS u30, SUM(IFNULL(it.sale_price_minor, 0)) AS s30, SUM(it.rej) AS rej30,
+                SUM(EXISTS (SELECT 1 FROM after_sale_items x WHERE x.shop_id = it.shop_id AND x.kind = 'return' AND x.line_id = it.line_id)) AS ret30
+           FROM it GROUP BY it.shop_id, it.sku_id)
+       SELECT k.shop_id, s.name AS shop_name, k.product_id, p.title, p.status, k.sku_id, k.seller_sku, k.sku_name, k.currency, k.list_price_minor, k.sale_price_minor,
+              k.stock, k.synced_at, IFNULL(a.u7, 0) AS u7, IFNULL(a.u14, 0) AS u14, IFNULL(a.u30, 0) AS u30, IFNULL(a.s30, 0) AS s30,
+              IFNULL(a.rej30, 0) AS rej30, IFNULL(a.ret30, 0) AS ret30, c.cost_minor AS cost
+         FROM product_skus k JOIN products p ON p.shop_id = k.shop_id AND p.product_id = k.product_id JOIN shops s ON s.id = k.shop_id
+         LEFT JOIN agg a ON a.shop_id = k.shop_id AND a.sku_id = k.sku_id
+         LEFT JOIN sku_costs c ON c.shop_id = k.shop_id AND c.sku_id = k.sku_id
+        WHERE k.shop_id IN (${ph}) AND IFNULL(p.status, '') != 'DELETED'`,
+    )
+      .bind(...shopIds, d30, d7, d14, ...shopIds)
+      .all<SkuRow>()
+  ).results;
+}
+
+/** 库存可售天数：库存 ÷ 近 14 天日均销量；没销量返回 null */
+export const daysOfStock = (r: { stock: number | null; u14: number }) => (r.u14 > 0 ? (r.stock ?? 0) / (r.u14 / 14) : null);
+
+export async function productsPage(env: Env, u: SessionUser, L: Lang, q: Record<string, string | undefined>) {
+  const shops = (await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
+  const shopId = Number(q.shop ?? 0);
+  const ids = shopId && shops.some((s) => s.id === shopId) ? [shopId] : shops.map((s) => s.id);
+  const st = q.status === 'active' || q.status === 'inactive' ? q.status : '';
+  let rows = await skuRows(env, ids);
+  if (st === 'active') rows = rows.filter((r) => r.status === 'ACTIVATE');
+  if (st === 'inactive') rows = rows.filter((r) => r.status !== 'ACTIVATE');
+  const biz = canSeeBiz(u);
+  const opt = (v: string, cur: string, label: string) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
+  const filter = `<div class="card"><form class="inline">
+<label>${esc(pt(L, 'shop'))}<select name="shop">${opt('0', String(shopId || 0), pt(L, 'all'))}${shops.map((s) => opt(String(s.id), String(shopId), s.name)).join('')}</select></label>
+<label>${esc(pt(L, 'status'))}<select name="status">${opt('', st, pt(L, 'all'))}${opt('active', st, pt(L, 'active'))}${opt('inactive', st, pt(L, 'inactive'))}</select></label>
+<button class="ghost">OK</button>${rows.length ? ` <span class="muted">${esc(pt(L, 'synced'))} ${ts(Math.max(...rows.map((r) => r.synced_at)))}</span>` : ''}</form></div>`;
+  if (!rows.length) return `${filter}<div class="card muted">${esc(pt(L, 'none'))}</div>`;
+  // 默认：可售天数少的在前（没销量的排后）
+  rows.sort((a, b) => (daysOfStock(a) ?? 1e9) - (daysOfStock(b) ?? 1e9) || b.u30 - a.u30);
+  const pct = (n: number, d: number) => (d ? `${((n / d) * 100).toFixed(1)}%` : '—');
+  const head = [pt(L, 'product'), pt(L, 'status'), pt(L, 'price'), pt(L, 'stock'), pt(L, 'days'), pt(L, 'u7'), pt(L, 'u30'), pt(L, 's30'), pt(L, 'rej'), pt(L, 'ret'), ...(biz ? [pt(L, 'cost'), pt(L, 'margin')] : [])];
+  const body = rows
+    .map((r) => {
+      const dos = daysOfStock(r);
+      const price = r.sale_price_minor ?? r.list_price_minor;
+      const priceHtml = `${money(price, r.currency)}${r.list_price_minor && r.sale_price_minor && r.sale_price_minor < r.list_price_minor ? ` <span class="muted" style="text-decoration:line-through;font-size:12px">${money(r.list_price_minor, r.currency)}</span>` : ''}`;
+      const name = `${esc(r.title ?? r.product_id)}${r.sku_name ? ` · <b>${esc(r.sku_name)}</b>` : ''}<div class="muted" style="font-size:12px">${ids.length > 1 ? `${esc(r.shop_name)} · ` : ''}${esc(r.seller_sku ?? '')} · ${esc(r.sku_id)}</div>`;
+      const cells: Array<[string, string | number]> = [
+        [name, r.title ?? ''],
+        [`<span class="pill">${esc(r.status === 'ACTIVATE' ? pt(L, 'active') : r.status ?? '—')}</span>`, r.status ?? ''],
+        [priceHtml, price ?? 0],
+        [String(r.stock ?? 0), r.stock ?? 0],
+        [dos === null ? '—' : `<span class="${dos < 7 ? 'bad' : ''}">${dos.toFixed(1)}</span>`, dos ?? 1e9],
+        [String(r.u7), r.u7],
+        [String(r.u30), r.u30],
+        [money(r.s30, r.currency), r.s30],
+        [pct(r.rej30, r.u30), r.u30 ? r.rej30 / r.u30 : 0],
+        [String(r.ret30), r.ret30],
+        ...(biz
+          ? ([
+              [r.cost == null ? `<a href="/orders/costs">—</a>` : money(r.cost, r.currency), r.cost ?? -1],
+              [r.cost == null || price == null ? '—' : `<span class="${price - r.cost < 0 ? 'bad' : ''}">${money(price - r.cost, r.currency)}</span>`, r.cost == null || price == null ? -1e12 : price - r.cost],
+            ] as Array<[string, string | number]>)
+          : []),
+      ];
+      return `<tr>${cells.map(([h, v]) => `<td data-v="${esc(v)}">${h}</td>`).join('')}</tr>`;
+    })
+    .join('');
+  return `${filter}<div class="card"><div style="overflow-x:auto"><table class="sortable"><thead><tr>${head
+    .map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(h)} ↕</th>`)
+    .join('')}</tr></thead><tbody>${body}</tbody></table></div><p class="muted" style="font-size:12px">${esc(pt(L, 'note'))}</p></div>${sortScript}`;
+}
+
+/** 首页用：在售、有销量、库存不足 7 天的 SKU */
+export async function lowStock(env: Env, shopIds: number[]) {
+  return (await skuRows(env, shopIds))
+    .filter((r) => r.status === 'ACTIVATE')
+    .map((r) => ({ r, d: daysOfStock(r) }))
+    .filter((x) => x.d !== null && x.d < 7)
+    .sort((a, b) => a.d! - b.d!);
+}

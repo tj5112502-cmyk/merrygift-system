@@ -12,6 +12,8 @@ import { buildAuthorizeUrl } from '../hub/oauth';
 import { syncAffiliateOrders, syncOrders, syncTracking } from '../hub/sync';
 import { syncFinance } from '../hub/finance';
 import { syncAfterSales } from '../hub/aftersales';
+import { syncProducts } from '../hub/products';
+import { lowStock, productsPage, pt } from './products';
 import { roleNames, t, type Lang } from './i18n';
 import { kol } from './kol';
 import { fulfillmentSection } from './fulfillment';
@@ -167,7 +169,15 @@ web.get('/', requireUser, async (c) => {
   if (!shops.length) cards = `<div class="card">${t(L, 'no_data')}${u.role === 'admin' ? ` · <a href="/admin/shops">${t(L, 'shops')}</a>` : ''}</div>`;
   const ful = shops.length ? await fulfillmentSection(c.env, u, L, c.req.query()) : '';
   return c.html(page(u, L, '/', t(L, 'today'), `<h1>${t(L, 'today')} · ${today}</h1>${cards}
-${await homeDigest(c.env, u, L, shops)}
+${await homeDigest(c.env, u, L, shops)}${await (async () => {
+    const low = await lowStock(c.env, shops.map((s: any) => s.id));
+    return low.length
+      ? `<div class="card"><h2>${esc(pt(L, 'low'))}（${low.length}）</h2>${low
+          .slice(0, 8)
+          .map((x) => `<div class="bad">⚠ ${esc(x.r.shop_name)} · ${esc(x.r.title ?? '')}${x.r.sku_name ? ` · ${esc(x.r.sku_name)}` : ''}：${esc(pt(L, 'stock'))} ${x.r.stock ?? 0}，${esc(pt(L, 'days'))} ${x.d!.toFixed(1)}</div>`)
+          .join('')}<p><a href="/products?status=active">${t(L, 'products')} →</a></p></div>`
+      : '';
+  })()}
 <p class="muted">今日数据来自订单实时同步（雅加达时间）；GMV 与 Seller Center 同口径：买家实付，不含平台补贴，含取消单。</p>${ful}`));
 });
 
@@ -176,7 +186,6 @@ web.route('/kol', kol);
 
 for (const [path, key] of [
   ['/own', 'own'],
-  ['/products', 'products'],
   ['/ads', 'ads'],
 ] as const) {
   web.get(path, requireUser, (c) => {
@@ -204,6 +213,12 @@ web.post('/orders/costs', requireUser, async (c) => {
   const r = await saveCosts(c.env, u, c.get('lang'), await c.req.parseBody());
   return c.redirect(`/orders/costs?m=${encodeURIComponent(r.msg)}${r.err ? '&err=1' : ''}`);
 });
+web.get('/products', requireUser, async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  return c.html(page(u, L, '/products', t(L, 'products'), `<h1>${t(L, 'products')}</h1>${await productsPage(c.env, u, L, c.req.query())}`));
+});
+
 web.get('/orders/daily', requireUser, async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
@@ -375,7 +390,7 @@ web.get('/admin/shops', requireAdmin, async (c) => {
 <td>${r.shop_id ? `#${r.shop_id} ${esc(r.shop_name)} <span class="pill">${esc(r.status)}</span><div class="muted">${esc(r.region)} · token 到期 ${ts(r.access_expires_at)} · 授权到期 ${ts(r.refresh_expires_at)}</div>` : `<span class="muted">未授权</span>`}</td>
 <td>${scopes.length ? `<details><summary>${scopes.length} 项</summary><div class="muted">${scopes.map(esc).join('<br>')}</div></details>` : '—'}</td>
 <td><form method="post" action="/admin/shops/${r.app_id}/authorize"><button>${t(L, 'authorize')}</button></form>
-${r.shop_id && r.status === 'active' ? `<form method="post" action="/admin/shops/${r.shop_id}/sync" style="margin-top:6px"><button class="ghost">${t(L, 'sync_now')}</button></form><form method="post" action="/admin/shops/${r.shop_id}/track" style="margin-top:6px"><button class="ghost">查物流轨迹</button></form><form method="post" action="/admin/shops/${r.shop_id}/finance" style="margin-top:6px"><button class="ghost">同步结算</button></form><form method="post" action="/admin/shops/${r.shop_id}/aftersales" style="margin-top:6px"><button class="ghost">同步售后</button></form>` : ''}</td></tr>`;
+${r.shop_id && r.status === 'active' ? `<form method="post" action="/admin/shops/${r.shop_id}/sync" style="margin-top:6px"><button class="ghost">${t(L, 'sync_now')}</button></form><form method="post" action="/admin/shops/${r.shop_id}/track" style="margin-top:6px"><button class="ghost">查物流轨迹</button></form><form method="post" action="/admin/shops/${r.shop_id}/finance" style="margin-top:6px"><button class="ghost">同步结算</button></form><form method="post" action="/admin/shops/${r.shop_id}/aftersales" style="margin-top:6px"><button class="ghost">同步售后</button></form><form method="post" action="/admin/shops/${r.shop_id}/products" style="margin-top:6px"><button class="ghost">同步商品</button></form>` : ''}</td></tr>`;
     })
     .join('');
   return c.html(
@@ -434,6 +449,13 @@ web.post('/admin/shops/:shopId/aftersales', requireAdmin, async (c) => {
   );
   await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'sync.manual.aftersales', shop_id: shopId, ip: ip(c) });
   return c.redirect('/admin/shops?m=' + encodeURIComponent('已开始同步售后（退货退款、取消申请，本次 20 秒），剩下的由每小时的定时任务继续'));
+});
+
+web.post('/admin/shops/:shopId/products', requireAdmin, async (c) => {
+  const shopId = Number(c.req.param('shopId'));
+  c.executionCtx.waitUntil(syncProducts(c.env, shopId, 20_000));
+  await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'sync.manual.products', shop_id: shopId, ip: ip(c) });
+  return c.redirect('/admin/shops?m=' + encodeURIComponent('已开始同步商品，稍后到「商品管理」查看'));
 });
 
 web.post('/admin/shops/:shopId/sync', requireAdmin, async (c) => {

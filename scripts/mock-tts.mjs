@@ -128,6 +128,15 @@ http
         { cancel_id: 'C1', order_id: 'O6', cancel_type: 'BUYER_CANCEL', cancel_status: 'CANCELLATION_REQUEST_COMPLETE', cancel_reason_text: 'Changed my mind', role: 'BUYER',
           create_time: now() - 86400, update_time: now() - 86000, refund_amount: { currency: 'IDR', refund_total: '150000' }, cancel_line_items: [{ order_line_item_id: 'O6-1', sku_id: 'sku1' }] },
       ] } });
+    // 商品：一个商品两个 SKU（sku1 有销量，sku2 库存少）
+    if (url.pathname === '/product/202502/products/search')
+      return send({ code: 0, message: 'success', data: { next_page_token: '', total_count: 1, products: [
+        { id: 'p1', title: 'Gift Box Parfum', status: 'ACTIVATE', create_time: now() - 90 * 86400, update_time: now() - 86400, audit: { status: 'APPROVED' },
+          skus: [
+            { id: 'sku1', seller_sku: 'GB-30', sales_attributes: [{ name: 'Size', value_name: '30 mL' }], price: { currency: 'IDR', tax_exclusive_price: '150000', sale_price: '140000' }, inventory: [{ warehouse_id: 'W1', quantity: 40 }, { warehouse_id: 'W2', quantity: 5 }] },
+            { id: 'sku2', seller_sku: 'GB-10', sales_attributes: [{ name: 'Size', value_name: '10 mL' }], price: { currency: 'IDR', tax_exclusive_price: '60000', sale_price: '60000' }, inventory: [{ warehouse_id: 'W1', quantity: 3 }] },
+          ] },
+      ] } });
     if (url.pathname === '/affiliate_seller/202410/orders/search')
       return send({
         code: 0,

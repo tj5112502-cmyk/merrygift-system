@@ -113,7 +113,10 @@ export async function upsertOrders(env: Env, shopId: number, orders: any[]) {
             cancel_time = excluded.cancel_time, synced_at = excluded.synced_at, buyer_hash = COALESCE(excluded.buyer_hash, orders.buyer_hash),
             rts_time = excluded.rts_time, collection_time = excluded.collection_time, delivery_time = excluded.delivery_time,
             cancel_reason = excluded.cancel_reason, cancel_initiator = excluded.cancel_initiator, payment_method = excluded.payment_method,
-            delivery_option = excluded.delivery_option, ship_day = excluded.ship_day`,
+            delivery_option = excluded.delivery_option, ship_day = excluded.ship_day
+         -- TikTok 的 update_time 不变就是订单没变（回看窗口里重复拉到的不重写）
+         WHERE orders.update_time IS NOT excluded.update_time
+            OR (orders.buyer_hash IS NULL AND excluded.buyer_hash IS NOT NULL) OR (orders.region_l1 IS NULL AND excluded.region_l1 IS NOT NULL)`,
       ).bind(
         shopId,
         String(o.id),
@@ -154,7 +157,10 @@ export async function upsertOrders(env: Env, shopId: number, orders: any[]) {
               original_price_minor, seller_discount_minor, platform_discount_minor, display_status, package_status, is_gift)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(shop_id, order_id, line_id) DO UPDATE SET display_status = excluded.display_status, package_status = excluded.package_status,
-              sale_price_minor = excluded.sale_price_minor, seller_discount_minor = excluded.seller_discount_minor, platform_discount_minor = excluded.platform_discount_minor`,
+              sale_price_minor = excluded.sale_price_minor, seller_discount_minor = excluded.seller_discount_minor, platform_discount_minor = excluded.platform_discount_minor
+           WHERE order_items.display_status IS NOT excluded.display_status OR order_items.package_status IS NOT excluded.package_status
+              OR order_items.sale_price_minor IS NOT excluded.sale_price_minor OR order_items.seller_discount_minor IS NOT excluded.seller_discount_minor
+              OR order_items.platform_discount_minor IS NOT excluded.platform_discount_minor`,
         ).bind(
           shopId,
           String(o.id),
@@ -272,7 +278,14 @@ export async function syncAffiliateOrders(env: Env, shopId: number, lookbackDays
                ON CONFLICT(shop_id, order_id, sku_id) DO UPDATE SET settlement_status = excluded.settlement_status, fully_return = excluded.fully_return,
                   act_commission_base_minor = excluded.act_commission_base_minor, act_paid_commission_minor = excluded.act_paid_commission_minor,
                   est_commission_base_minor = excluded.est_commission_base_minor, est_paid_commission_minor = excluded.est_paid_commission_minor,
-                  delivery_time = excluded.delivery_time, synced_at = excluded.synced_at`,
+                  delivery_time = excluded.delivery_time, synced_at = excluded.synced_at
+               -- 每小时回看 3 天、每天回看 45 天，绝大多数没变化，没变就不写
+               WHERE affiliate_orders.settlement_status IS NOT excluded.settlement_status OR affiliate_orders.fully_return IS NOT excluded.fully_return
+                  OR affiliate_orders.act_commission_base_minor IS NOT excluded.act_commission_base_minor
+                  OR affiliate_orders.act_paid_commission_minor IS NOT excluded.act_paid_commission_minor
+                  OR affiliate_orders.est_commission_base_minor IS NOT excluded.est_commission_base_minor
+                  OR affiliate_orders.est_paid_commission_minor IS NOT excluded.est_paid_commission_minor
+                  OR affiliate_orders.delivery_time IS NOT excluded.delivery_time`,
             ).bind(
               shopId,
               String(o.id),
@@ -304,7 +317,8 @@ export async function syncAffiliateOrders(env: Env, shopId: number, lookbackDays
           // 订单表补上带货达人和内容 ID（归因用）
           stmts.push(
             env.DB.prepare(
-              `UPDATE orders SET creator_username = COALESCE(creator_username, ?), content_id = COALESCE(content_id, ?) WHERE shop_id = ? AND order_id = ?`,
+              `UPDATE orders SET creator_username = COALESCE(creator_username, ?1), content_id = COALESCE(content_id, ?2) WHERE shop_id = ?3 AND order_id = ?4
+                 AND ((creator_username IS NULL AND ?1 IS NOT NULL) OR (content_id IS NULL AND ?2 IS NOT NULL))`,
             ).bind(s.creator_username ?? null, s.content_id ?? null, shopId, String(o.id)),
           );
         }

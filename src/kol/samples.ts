@@ -33,7 +33,16 @@ async function upsertSample(env: Env, shopId: number, a: any) {
         collab_id = COALESCE(kol_samples.collab_id, excluded.collab_id),
         follower_count = excluded.follower_count, gmv_minor = excluded.gmv_minor, gmv_currency = excluded.gmv_currency, fulfillment_pct = excluded.fulfillment_pct,
         content_count = excluded.content_count, order_id = excluded.order_id, tracking_number = excluded.tracking_number, is_approvable = excluded.is_approvable,
-        disapprovable = excluded.disapprovable, approve_deadline = excluded.approve_deadline, ship_deadline = excluded.ship_deadline, updated_at = excluded.updated_at`,
+        disapprovable = excluded.disapprovable, approve_deadline = excluded.approve_deadline, ship_deadline = excluded.ship_deadline, updated_at = excluded.updated_at
+     -- 没变就不写（每小时全量拉一遍，原来每条都重写）
+     WHERE kol_samples.status IS NOT excluded.status OR kol_samples.fulfillment_status IS NOT excluded.fulfillment_status
+        OR (kol_samples.creator_id IS NULL AND excluded.creator_id IS NOT NULL) OR (kol_samples.collab_id IS NULL AND excluded.collab_id IS NOT NULL)
+        OR kol_samples.follower_count IS NOT excluded.follower_count OR kol_samples.gmv_minor IS NOT excluded.gmv_minor
+        OR kol_samples.gmv_currency IS NOT excluded.gmv_currency OR kol_samples.fulfillment_pct IS NOT excluded.fulfillment_pct
+        OR kol_samples.content_count IS NOT excluded.content_count OR kol_samples.order_id IS NOT excluded.order_id
+        OR kol_samples.tracking_number IS NOT excluded.tracking_number OR kol_samples.is_approvable IS NOT excluded.is_approvable
+        OR kol_samples.disapprovable IS NOT excluded.disapprovable OR kol_samples.approve_deadline IS NOT excluded.approve_deadline
+        OR kol_samples.ship_deadline IS NOT excluded.ship_deadline`,
   )
     .bind(
       shopId,

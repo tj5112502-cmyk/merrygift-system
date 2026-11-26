@@ -14,7 +14,12 @@ async function upsertConversation(env: Env, shopId: number, cv: any) {
     `INSERT INTO kol_conversations (shop_id, id, username, creator_id, creator_im_id, avatar, unread_count, synced_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(shop_id, id) DO UPDATE SET username = COALESCE(excluded.username, kol_conversations.username), creator_id = COALESCE(kol_conversations.creator_id, excluded.creator_id),
         creator_im_id = COALESCE(excluded.creator_im_id, kol_conversations.creator_im_id), avatar = COALESCE(excluded.avatar, kol_conversations.avatar),
-        unread_count = excluded.unread_count, synced_at = excluded.synced_at`,
+        unread_count = excluded.unread_count, synced_at = excluded.synced_at
+     WHERE kol_conversations.unread_count IS NOT excluded.unread_count
+        OR kol_conversations.username IS NOT COALESCE(excluded.username, kol_conversations.username)
+        OR (kol_conversations.creator_id IS NULL AND excluded.creator_id IS NOT NULL)
+        OR kol_conversations.creator_im_id IS NOT COALESCE(excluded.creator_im_id, kol_conversations.creator_im_id)
+        OR kol_conversations.avatar IS NOT COALESCE(excluded.avatar, kol_conversations.avatar)`,
   )
     .bind(shopId, String(cv.id ?? cv.conversation_id), handle, cr?.id ?? null, cv.creator_im_id ?? null, cv.avatar ?? null, cv.unread_count ?? 0, now())
     .run();
@@ -35,7 +40,7 @@ export async function refreshUnread(env: Env) {
   const shops = (await env.DB.prepare(`SELECT id FROM shops WHERE status = 'active'`).all<{ id: number }>()).results;
   for (const s of shops) {
     try {
-      await env.DB.prepare('UPDATE kol_conversations SET unread_count = 0 WHERE shop_id = ?').bind(s.id).run();
+      await env.DB.prepare('UPDATE kol_conversations SET unread_count = 0 WHERE shop_id = ? AND unread_count > 0').bind(s.id).run(); // 只清有未读的，原来每 10 分钟重写全部会话
       await listConversations(env, s.id, 'UNREAD');
     } catch (e) {
       console.error('unread refresh', s.id, e);

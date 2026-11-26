@@ -30,6 +30,35 @@ const tables = (db) =>
 // 一条查询数完所有表（每次 wrangler 调用要几秒；D1 不允许太长的 UNION，所以用子查询）
 const counts = (db, names) => q(db, `SELECT ${names.map((t) => `(SELECT COUNT(*) FROM "${t}") AS "${t}"`).join(', ')}`)[0];
 
+
+// 拓扑排序：父表在前。有环时剩下的按原顺序放最后（行数核对会兜底发现问题）
+function topoOrder(names, edges) {
+  const out = [], seen = new Set(), stack = new Set();
+  const visit = (t) => {
+    if (seen.has(t) || stack.has(t)) return;
+    stack.add(t);
+    for (const e of edges) if (e.child === t && names.includes(e.parent)) visit(e.parent);
+    stack.delete(t); seen.add(t); out.push(t);
+  };
+  names.forEach(visit);
+  return out;
+}
+
+// 把 d1 export 的数据文件按表重排：开头的 PRAGMA 等保留，INSERT 按 order 分组输出。返回文件里实际出现的表顺序
+function reorderDump(src, dst, order) {
+  const head = [], groups = new Map();
+  let cur = null;
+  for (const line of readFileSync(src, 'utf8').split('\n')) {
+    const m = line.match(/^INSERT INTO "([^"]+)"/);
+    if (m) { cur = m[1]; if (!groups.has(cur)) groups.set(cur, []); groups.get(cur).push(line); }
+    else if (cur) groups.get(cur).push(line); // 多行文本值的续行
+    else head.push(line);
+  }
+  const tabs = [...order.filter((t) => groups.has(t)), ...[...groups.keys()].filter((t) => !order.includes(t))];
+  writeFileSync(dst, [...head, ...tabs.flatMap((t) => groups.get(t))].join('\n'));
+  return tabs;
+}
+
 const stage = process.argv[2];
 
 if (stage === 'check') {
@@ -83,9 +112,26 @@ try {
   const newNames = tables(NEW);
   const missing = oldNames.filter((t) => !newNames.includes(t));
   if (missing.length) throw new Error(`新库缺表：${missing.join('、')}`);
-  writeFileSync('backup/wipe.sql', ['PRAGMA defer_foreign_keys=TRUE;', ...newNames.map((t) => `DELETE FROM "${t}";`)].join('\n'));
+  // 按外键依赖排表：父表在前、子表在后。D1 远程导入大文件时分批写入，PRAGMA defer_foreign_keys 跨不了批次，
+  // 所以不能靠延迟检查，必须让父表数据先进去（上次迁移就是 video_tracks 排在 kol_deliverables 前面失败的）
+  const edges = q(NEW, `SELECT m.name AS child, p."table" AS parent FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) p WHERE m.type = 'table'`)
+    .filter((e) => e.child !== e.parent);
+  if (!edges.length) throw new Error('没读到外键关系，无法排序（不导入，免得重蹈上次的失败）');
+  console.log(`外键关系 ${edges.length} 条，按依赖排序后导入`);
+  const order = topoOrder(newNames, edges);
+
+  // 清掉迁移带的初始数据：子表先删
+  writeFileSync('backup/wipe.sql', ['PRAGMA defer_foreign_keys=TRUE;', ...[...order].reverse().map((t) => `DELETE FROM "${t}";`)].join('\n'));
   sh(`npx wrangler d1 execute ${NEW} --remote --yes --file=backup/wipe.sql`);
-  sh(`npx wrangler d1 execute ${NEW} --remote --yes --file=${file}`);
+
+  // 导出文件按依赖顺序重排后再导入，并自查：每条外键的父表都排在子表前面
+  const sorted = file.replace(/\.sql$/, '-sorted.sql');
+  const fileOrder = reorderDump(file, sorted, order);
+  for (const e of edges) {
+    const pi = fileOrder.indexOf(e.parent), ci = fileOrder.indexOf(e.child);
+    if (pi >= 0 && ci >= 0 && pi > ci) throw new Error(`排序后 ${e.child} 仍在 ${e.parent} 前面`);
+  }
+  sh(`npx wrangler d1 execute ${NEW} --remote --yes --file=${sorted}`);
 
   // 5. 逐表核对行数（含迁移记录表 d1_migrations）
   const newCounts = counts(NEW, oldNames);

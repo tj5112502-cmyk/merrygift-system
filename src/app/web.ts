@@ -684,11 +684,11 @@ web.post('/admin/system/route', requireAdmin, async (c) => {
 });
 
 // ---------- 接口密钥（给其他模块用，只显示一次） ----------
-// 管理员只读探查：只允许 GET /analytics/*，用来确认接口字段（不改任何数据）
+// 管理员只读探查：只允许 GET /analytics/* 和单个商品详情，用来确认接口字段（不改任何数据）
 web.get('/admin/probe', requireAdmin, async (c) => {
   const q = c.req.query();
   const path = String(q.path ?? '');
-  if (!/^\/analytics\/\d{6}\/[a-z_\/0-9]+$/.test(path)) return c.json({ error: 'only GET /analytics/* allowed' }, 400);
+  if (!/^\/analytics\/\d{6}\/[a-z_\/0-9]+$/.test(path) && !/^\/product\/202309\/products\/\d+$/.test(path)) return c.json({ error: 'only GET /analytics/* or a product detail allowed' }, 400);
   const query: Record<string, string> = {};
   for (const [k, v] of Object.entries(q)) if (k !== 'path' && k !== 'shop') query[k] = String(v);
   try {

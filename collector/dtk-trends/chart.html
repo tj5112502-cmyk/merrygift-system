@@ -1,0 +1,13 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="300"><title>TikTok 视频趋势</title>
+<style>body{font:16px system-ui;color:#172f37;max-width:1050px;margin:36px auto;padding:0 18px}select{padding:8px}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:16px}article{padding:16px;background:#f5f9f9;border-radius:8px}svg{width:100%}small,p{color:#435f67}h3{margin:0}a{color:#006967}</style>
+<h1>TikTok 视频趋势</h1><label>视频 <select id="sel"></select></label> <a href="history.csv">下载全部历史 CSV</a><p id="status"></p><section id="plots"></section><p>图中展示近 7 天的观测，时间为雅加达时间。缺失的计数留空，完整历史保存在 CSV 中。</p>
+<script>
+const data=/*DATA*/{};const urls=Object.keys(data);for(const u of urls){sel.add(new Option(u.split('/')[3]+' · '+u.split('/').pop(),u))}
+if(urls.includes(decodeURIComponent(location.hash.slice(1))))sel.value=decodeURIComponent(location.hash.slice(1));
+function draw(){const rows=data[sel.value];plots.replaceChildren();document.getElementById('status').textContent=rows.length?'最近观测 '+rows.at(-1)[0].replace('T',' ').slice(0,19)+' · '+rows.at(-1)[5]:'等待首次采样';if(!rows.length)return;
+['播放','点赞','评论','分享'].forEach((name,j)=>{let pts=rows.map(r=>[Date.parse(r[0]),r[j+1]]),known=pts.filter(p=>p[1]!==null),card=document.createElement('article');plots.append(card);card.innerHTML='<h3>'+name+'　'+(pts.at(-1)[1]?.toLocaleString()??'缺失')+'</h3>';if(!known.length)return;
+let xs=pts.map(p=>p[0]),ys=known.map(p=>p[1]),lo=Math.min(...ys),hi=Math.max(...ys),x=t=>xs.at(-1)==xs[0]?224:65+345*(t-xs[0])/(xs.at(-1)-xs[0]),y=v=>hi==lo?72:118-92*(v-lo)/(hi-lo),line='',dots='',prev=0;
+for(let [t,v] of pts){if(v===null){prev=0;continue}line+=(prev&&t-prev<1500000?'L':'M')+x(t)+' '+y(v)+' ';dots+='<circle cx="'+x(t)+'" cy="'+y(v)+'" r="2" fill="#007b75"><title>'+new Date(t+7*3600000).toISOString().slice(0,19)+' · '+v+'</title></circle>';prev=t}
+let fmt=t=>new Date(t+7*3600000).toISOString().slice(5,16).replace('T',' ');card.innerHTML+='<svg viewBox="0 0 430 156"><path d="M65 18V129H410" stroke="#bdcccc" fill="none"/><g font-size="11" fill="#41565a"><text x="0" y="'+y(hi)+'">'+hi.toLocaleString()+'</text>'+(hi===lo?'':'<text x="0" y="'+y(lo)+'">'+lo.toLocaleString()+'</text>')+'<text x="65" y="149">'+fmt(xs[0])+'</text><text x="410" y="149" text-anchor="end">'+fmt(xs.at(-1))+'</text></g><path d="'+line+'" fill="none" stroke="#007b75" stroke-width="2"/>'+dots+'</svg>'})}
+sel.onchange=()=>{history.replaceState(null,'','#'+encodeURIComponent(sel.value));draw()};draw()
+</script></html>

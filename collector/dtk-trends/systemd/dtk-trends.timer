@@ -1,0 +1,8 @@
+[Unit]
+Description=Collect tracked TikTok counters every quarter hour
+[Timer]
+OnCalendar=*-*-* *:00,15,30,45:00
+AccuracySec=1s
+Persistent=true
+[Install]
+WantedBy=timers.target

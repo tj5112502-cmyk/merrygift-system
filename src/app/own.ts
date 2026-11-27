@@ -13,6 +13,8 @@ const O = {
   lives: ['直播场次', 'LIVE sessions', 'Sesi LIVE'],
   team: ['组员产出', 'Team output', 'Output tim'],
   schedule: ['直播排班', 'LIVE schedule', 'Jadwal LIVE'],
+  assets: ['素材库', 'Footage', 'Materi'],
+  cuts: ['成片审核', 'Final cuts', 'Video final'],
   shop: ['店铺', 'Shop', 'Toko'],
   all: ['全部', 'All', 'Semua'],
   range: ['时间', 'Period', 'Periode'],
@@ -104,9 +106,9 @@ const opt = (v: string, cur: string, label: string) => `<option value="${esc(v)}
 const pct = (v: number | null) => (v == null ? '—' : `${(v * 100).toFixed(2)}%`);
 const int = (n: number) => n.toLocaleString('en-US');
 
-export function ownSubnav(L: Lang, active: 'videos' | 'lives' | 'team' | 'schedule', qs = '') {
-  return `<p>${(['videos', 'lives', 'team', 'schedule'] as const)
-    .map((k) => (k === active ? `<b>${esc(ot(L, k))}</b>` : `<a href="/own/${k}${qs}">${esc(ot(L, k))}</a>`))
+export function ownSubnav(L: Lang, active: 'videos' | 'lives' | 'team' | 'schedule' | 'assets' | 'cuts', qs = '') {
+  return `<p>${(['videos', 'lives', 'team', 'schedule', 'assets', 'cuts'] as const)
+    .map((k) => (k === active ? `<b>${esc(ot(L, k))}</b>` : `<a href="/own/${k}${k === 'assets' || k === 'cuts' ? '' : qs}">${esc(ot(L, k))}</a>`))
     .join(' · ')}</p>`;
 }
 

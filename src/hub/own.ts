@@ -143,6 +143,13 @@ export async function syncOwn(env: Env, shopId: number, days: string[], budgetMs
       }
       for (let i = 0; i < stmts.length; i += 80) await env.DB.batch(stmts.slice(i, i + 80));
     }
+    // 成片里贴过链接、同步前还没有这条视频的：现在补认领给剪辑
+    await env.DB.prepare(
+      `UPDATE own_videos SET claimed_by = (SELECT editor_id FROM cuts c WHERE c.shop_id = own_videos.shop_id AND c.video_id = own_videos.video_id LIMIT 1), claimed_at = ?
+        WHERE shop_id = ? AND claimed_by IS NULL AND EXISTS (SELECT 1 FROM cuts c WHERE c.shop_id = own_videos.shop_id AND c.video_id = own_videos.video_id)`,
+    )
+      .bind(now(), shopId)
+      .run();
     await finishRun(env, runId, calls, rows);
   } catch (e) {
     await finishRun(env, runId, calls, rows, String(e));

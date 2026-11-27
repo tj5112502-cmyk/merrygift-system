@@ -15,6 +15,7 @@ import { syncAfterSales } from '../hub/aftersales';
 import { syncProducts } from '../hub/products';
 import { jakDay, syncOwn } from '../hub/own';
 import { kb } from './kb';
+import { media } from './media';
 import { translatePending } from '../brain/translate';
 import { usdIdr } from '../lib/fx';
 import { addSlot, claimVideo, deleteSlot, livesPage, ownSubnav, schedulePage, teamPage, videosPage } from './own';
@@ -191,6 +192,7 @@ ${await homeDigest(c.env, u, L, shops)}${await (async () => {
 // ---------- 待开发板块 ----------
 web.route('/kol', kol);
 web.route('/kb', kb);
+web.route('/own', media);
 
 for (const [path, key] of [
   ['/ads', 'ads'],

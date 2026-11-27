@@ -146,6 +146,9 @@ http
           sales_performance: { gmv: { amount: '280000', currency: 'IDR' }, sku_orders: 2, items_sold: 2, customers: 2, click_to_order_rate: '2.22%' } },
       ] } });
     }
+    if (url.pathname === '/product/202309/products/p1' && req.method === 'GET')
+      return send({ code: 0, message: 'success', data: { id: 'p1', title: 'Gift Box Parfum', description: '<p>Wangi tahan lama</p><img src="https://example.com/d1.jpg">', main_images: [{ urls: ['https://example.com/m1.jpg'] }],
+        category_chains: [{ local_name: 'Pewangi' }], product_attributes: [], skus: [{ sales_attributes: [{ name: 'Size', value_name: '30 mL' }], price: { tax_exclusive_price: '150000' } }] } });
     if (url.pathname === '/product/202502/products/search')
       return send({ code: 0, message: 'success', data: { next_page_token: '', total_count: 1, products: [
         { id: 'p1', title: 'Gift Box Parfum', status: prod.status, create_time: now() - 90 * 86400, update_time: prod.updated, audit: { status: prod.status === 'PENDING' ? 'AUDITING' : 'APPROVED' },

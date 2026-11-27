@@ -6,6 +6,7 @@ import { now } from '../env';
 import { jakDay } from '../hub/own';
 import { audit, inShopScope } from '../lib/db';
 import { zhLines } from '../brain/translate';
+import { draftProductCard, draftScript, saveDraft, takeDraft } from '../brain/kb_draft';
 import type { Lang } from './i18n';
 import { esc, money, page, ts } from './layout';
 
@@ -70,6 +71,16 @@ const K = {
   results: ['搜索结果', 'Results', 'Hasil'],
   by: ['由', 'by', 'oleh'],
   version: ['版本', 'Version', 'Versi'],
+  ai_draft: ['AI 起草', 'AI draft', 'Draf AI'],
+  ai_draft_p_note: ['AI 会看商品标题、类目、属性和详情图写一份草稿，填进下面的编辑框；核对修改后点保存才会进知识库。', 'AI reads the title, category, attributes and detail images and fills the form below; nothing is saved until you click Save.', 'AI membaca judul, kategori, atribut dan gambar detail lalu mengisi formulir; tidak tersimpan sampai Anda klik Simpan.'],
+  ai_draft_s_note: ['先选类型、商品和语言，在正文里写要求（比如「双 11 直播开场，主推 21 号」），再点 AI 起草；草稿会填回正文，核对后保存。', 'Pick type, product and language, write your requirement in the content box, then click AI draft; the draft replaces the content for you to check and save.', 'Pilih jenis, produk dan bahasa, tulis kebutuhan di isi, lalu klik Draf AI; hasilnya mengisi isi untuk diperiksa dan disimpan.'],
+  draft_ready: ['这是 AI 草稿（{m}），还没保存。请逐条核对，删掉不对的内容，再点保存。', 'This is an AI draft ({m}), not saved yet. Check every line, remove anything wrong, then Save.', 'Ini draf AI ({m}), belum disimpan. Periksa setiap baris, hapus yang salah, lalu Simpan.'],
+  draft_done: ['AI 草稿已填好，核对后保存', 'AI draft is ready; check and save', 'Draf AI siap; periksa lalu simpan'],
+  draft_fail: ['AI 起草失败：', 'AI draft failed: ', 'Draf AI gagal: '],
+  lang_out: ['输出语言', 'Output language', 'Bahasa'],
+  lang_id: ['印尼语', 'Indonesian', 'Indonesia'],
+  lang_zh: ['中文', 'Chinese', 'Mandarin'],
+  lang_both: ['印尼语 + 中文翻译', 'Indonesian + Chinese', 'Indonesia + Mandarin'],
   multilang: ['可以中文、英文、印尼语混写，方便印尼同事直接看。', 'Mix Chinese, English and Indonesian freely so Indonesian staff can read it.', 'Boleh campur Mandarin, Inggris, Indonesia agar staf Indonesia bisa langsung baca.'],
 } as const;
 export const kt = (L: Lang, k: keyof typeof K) => K[k][L === 'en' ? 1 : L === 'id' ? 2 : 0] as string;
@@ -263,6 +274,8 @@ kb.get('/product/:shop/:pid', async (c) => {
   } catch {
     data = {};
   }
+  const draft = canEditKb(u) ? await takeDraft(c.env, u.id, `product:${shopId}:${pid}`) : null;
+  const formData: Record<string, string> = draft ? { ...data, ...draft.fields } : data;
   const skus = (await c.env.DB.prepare('SELECT sku_name, seller_sku, list_price_minor, currency FROM product_skus WHERE shop_id = ? AND product_id = ? ORDER BY seller_sku').bind(shopId, pid).all<any>()).results;
   const zhp = await zhLines(c.env, L, [p.title]);
   const head = `<div class="card"><h2>${esc(p.title ?? pid)}</h2>${zhp(p.title, esc)}<p class="muted">${esc(p.shop_name)} · ${esc(pid)}</p><p>${skus
@@ -272,8 +285,10 @@ kb.get('/product/:shop/:pid', async (c) => {
     .map((k) => `<div class="card"><h3>${esc(kt(L, `f_${k}` as keyof typeof K))}</h3><div>${text(data[k])}</div></div>`)
     .join('');
   const form = canEditKb(u)
-    ? `<div class="card"><h3>${esc(kt(L, 'edit'))}</h3><form method="post" action="/kb/product/${shopId}/${encodeURIComponent(pid)}">${FIELDS.map(
-        (k) => `<label style="display:block;margin:8px 0">${esc(kt(L, `f_${k}` as keyof typeof K))}<textarea name="${k}" rows="4" style="width:100%">${esc(data[k] ?? '')}</textarea></label>`,
+    ? `<div class="card" id="edit"><h3>${esc(kt(L, 'edit'))}</h3>${
+        draft ? `<p class="bad">${esc(kt(L, 'draft_ready').replace('{m}', draft.model))}</p>` : ''
+      }<form method="post" action="/kb/product/${shopId}/${encodeURIComponent(pid)}/draft" class="inline"><button class="ghost">${esc(kt(L, 'ai_draft'))}</button></form><p class="muted" style="font-size:12px">${esc(kt(L, 'ai_draft_p_note'))}</p><form method="post" action="/kb/product/${shopId}/${encodeURIComponent(pid)}">${FIELDS.map(
+        (k) => `<label style="display:block;margin:8px 0">${esc(kt(L, `f_${k}` as keyof typeof K))}<textarea name="${k}" rows="${draft ? 7 : 4}" style="width:100%">${esc(formData[k] ?? '')}</textarea></label>`,
       ).join('')}<label style="display:block;margin:8px 0">${esc(kt(L, 'tags'))}<input name="tags" value="${esc(it?.tags ?? '')}" style="width:100%"></label>
 <p class="muted" style="font-size:12px">${esc(kt(L, 'multilang'))}</p><button>${esc(kt(L, 'save'))}</button></form></div>`
     : '';
@@ -301,6 +316,23 @@ kb.post('/product/:shop/:pid', async (c) => {
   return back(c, path, kt(L, 'saved'));
 });
 
+kb.post('/product/:shop/:pid/draft', async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  const shopId = Number(c.req.param('shop'));
+  const pid = c.req.param('pid');
+  const path = `/kb/product/${shopId}/${encodeURIComponent(pid)}`;
+  if (!canEditKb(u) || !inShopScope(u.shop_scope, shopId)) return back(c, path, kt(L, 'readonly'), true);
+  try {
+    const r = await draftProductCard(c.env, u.id, shopId, pid);
+    await saveDraft(c.env, u.id, `product:${shopId}:${pid}`, { fields: r.draft, model: `${r.model} · ${r.images} 张图` });
+    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'kb.ai_draft.product', target: pid, shop_id: shopId });
+    return c.redirect(`${path}?m=${encodeURIComponent(kt(L, 'draft_done'))}#edit`);
+  } catch (e) {
+    return back(c, path, kt(L, 'draft_fail') + String((e as Error).message ?? e).slice(0, 200), true);
+  }
+});
+
 // ---------- 话术与脚本 ----------
 async function productOptions(env: Env, u: SessionUser, cur: string) {
   const shops = await scopeShops(env, u);
@@ -312,15 +344,54 @@ async function productOptions(env: Env, u: SessionUser, cur: string) {
 const stLabel = (L: Lang, s: string | null) => (`st_${s ?? 'other'}` in K ? kt(L, `st_${s ?? 'other'}` as keyof typeof K) : s ?? '');
 
 async function scriptForm(env: Env, u: SessionUser, L: Lang, it: Item | null) {
-  const cur = it?.product_id ? `${it.shop_id}|${it.product_id}` : '';
-  return `<div class="card"><h3>${esc(it ? kt(L, 'edit') : kt(L, 'new_script'))}</h3><form method="post" action="${it ? `/kb/item/${it.id}` : '/kb/scripts'}">
-<label style="display:block;margin:8px 0">${esc(kt(L, 'title'))}<input name="title" value="${esc(it?.title ?? '')}" required style="width:100%"></label>
-<label>${esc(kt(L, 'subtype'))} <select name="subtype">${SCRIPT_TYPES.map((s) => opt(s, it?.subtype ?? 'live', stLabel(L, s))).join('')}</select></label>
-<label> ${esc(kt(L, 'product'))} <select name="product"><option value="">${esc(kt(L, 'none_p'))}</option>${await productOptions(env, u, cur)}</select></label>
-<label style="display:block;margin:8px 0">${esc(kt(L, 'body'))}<textarea name="body" rows="14" style="width:100%">${esc(it?.body ?? '')}</textarea></label>
-<label style="display:block;margin:8px 0">${esc(kt(L, 'tags'))}<input name="tags" value="${esc(it?.tags ?? '')}" style="width:100%"></label>
-<p class="muted" style="font-size:12px">${esc(kt(L, 'multilang'))}</p><button>${esc(kt(L, 'save'))}</button></form></div>`;
+  const key = it ? `script:${it.id}` : 'script:new';
+  const d = await takeDraft(env, u.id, key);
+  const v = d ?? { title: it?.title ?? '', subtype: it?.subtype ?? 'live', product: it?.product_id ? `${it.shop_id}|${it.product_id}` : '', body: it?.body ?? '', tags: it?.tags ?? '', lang: 'id' };
+  const draftQ = it ? `?item=${it.id}` : '';
+  return `<div class="card" id="edit"><h3>${esc(it ? kt(L, 'edit') : kt(L, 'new_script'))}</h3>${d && d.model !== '—' ? `<p class="bad">${esc(kt(L, 'draft_ready').replace('{m}', d.model))}</p>` : ''}<form method="post" action="${it ? `/kb/item/${it.id}` : '/kb/scripts'}">
+<label style="display:block;margin:8px 0">${esc(kt(L, 'title'))}<input name="title" value="${esc(v.title)}" style="width:100%"></label>
+<label>${esc(kt(L, 'subtype'))} <select name="subtype">${SCRIPT_TYPES.map((s) => opt(s, v.subtype, stLabel(L, s))).join('')}</select></label>
+<label> ${esc(kt(L, 'product'))} <select name="product"><option value="">${esc(kt(L, 'none_p'))}</option>${await productOptions(env, u, v.product)}</select></label>
+<label> ${esc(kt(L, 'lang_out'))} <select name="lang">${(['id', 'zh', 'both'] as const).map((x) => opt(x, v.lang, kt(L, `lang_${x}`))).join('')}</select></label>
+<label style="display:block;margin:8px 0">${esc(kt(L, 'body'))}<textarea name="body" rows="${d ? 20 : 14}" style="width:100%">${esc(v.body)}</textarea></label>
+<label style="display:block;margin:8px 0">${esc(kt(L, 'tags'))}<input name="tags" value="${esc(v.tags ?? '')}" style="width:100%"></label>
+<p class="muted" style="font-size:12px">${esc(kt(L, 'multilang'))}</p><p class="muted" style="font-size:12px">${esc(kt(L, 'ai_draft_s_note'))}</p>
+<button>${esc(kt(L, 'save'))}</button> <button class="ghost" formaction="/kb/scripts/draft${draftQ}">${esc(kt(L, 'ai_draft'))}</button></form></div>`;
 }
+
+kb.post('/scripts/draft', async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  const itemId = Number(c.req.query('item') ?? 0) || null;
+  const path = itemId ? `/kb/item/${itemId}` : '/kb/scripts';
+  if (!canEditKb(u)) return back(c, path, kt(L, 'readonly'), true);
+  const f = await c.req.parseBody();
+  const s = scriptFields(f);
+  const lang = f.lang === 'zh' || f.lang === 'both' ? f.lang : 'id';
+  let product: { title: string | null; card: Record<string, string> | null } | undefined;
+  if (s.product_id && s.shop_id != null) {
+    if (!inShopScope(u.shop_scope, s.shop_id)) return back(c, path, kt(L, 'readonly'), true);
+    const p = await c.env.DB.prepare('SELECT title FROM products WHERE shop_id = ? AND product_id = ?').bind(s.shop_id, s.product_id).first<{ title: string | null }>();
+    const card = await c.env.DB.prepare(`SELECT body FROM kb_items WHERE kind = 'product' AND shop_id = ? AND product_id = ?`).bind(s.shop_id, s.product_id).first<{ body: string }>();
+    let parsed: Record<string, string> | null = null;
+    try {
+      parsed = card ? JSON.parse(card.body) : null;
+    } catch {
+      parsed = null;
+    }
+    product = { title: p?.title ?? null, card: parsed };
+  }
+  const prefill = { title: s.title, subtype: s.subtype, product: s.product_id ? `${s.shop_id}|${s.product_id}` : '', tags: s.tags ?? '', lang };
+  try {
+    const r = await draftScript(c.env, u.id, { subtype: s.subtype, lang, ask: s.body, product });
+    await saveDraft(c.env, u.id, itemId ? `script:${itemId}` : 'script:new', { ...prefill, body: r.body, model: r.model });
+    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'kb.ai_draft.script', target: itemId ? String(itemId) : 'new' });
+    return c.redirect(`${path}?m=${encodeURIComponent(kt(L, 'draft_done'))}#edit`);
+  } catch (e) {
+    await saveDraft(c.env, u.id, itemId ? `script:${itemId}` : 'script:new', { ...prefill, body: s.body, model: '—' });
+    return back(c, path, kt(L, 'draft_fail') + String((e as Error).message ?? e).slice(0, 200), true);
+  }
+});
 
 kb.get('/scripts', async (c) => {
   const u = c.get('user')!;

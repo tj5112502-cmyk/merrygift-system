@@ -35,7 +35,7 @@ export interface BrainResult {
 
 export async function runTask(
   env: Env,
-  opts: { userId: number | null; task: string; dataClass: DataClass; system?: string; prompt: string; json?: boolean; maxTokens?: number },
+  opts: { userId: number | null; task: string; dataClass: DataClass; system?: string; prompt: string; json?: boolean; maxTokens?: number; images?: string[] },
 ): Promise<BrainResult> {
   const route = await env.DB.prepare('SELECT * FROM ai_routes WHERE task = ?').bind(opts.task).first<Route>();
   if (!route) return { ok: false, error: `未知任务：${opts.task}` };
@@ -63,7 +63,12 @@ export async function runTask(
     }
     const started = Date.now();
     try {
-      const r = await callModel({ provider, model, key, gatewayId, gatewayToken, accountId: env.CF_ACCOUNT_ID, system: opts.system, prompt: opts.prompt, json: opts.json, maxTokens: opts.maxTokens });
+      if (opts.images?.length && provider === 'deepseek') {
+        lastErr = 'DeepSeek 不能看图片';
+        errs.push(`${provider}：${lastErr}`);
+        continue;
+      }
+      const r = await callModel({ provider, model, key, gatewayId, gatewayToken, accountId: env.CF_ACCOUNT_ID, system: opts.system, prompt: opts.prompt, json: opts.json, maxTokens: opts.maxTokens, images: opts.images });
       const text = r.text;
       await logCall(env, opts, provider, model, 'ok', r.inTok, r.outTok, Date.now() - started);
       return { ok: true, text, provider, model };
@@ -114,7 +119,9 @@ async function callModel(o: {
   prompt: string;
   json?: boolean;
   maxTokens?: number;
+  images?: string[]; // 公开图片网址（商品图、详情图）
 }): Promise<{ text: string; inTok: number | null; outTok: number | null }> {
+  const imgs = o.images ?? [];
   const viaGateway = !!(o.gatewayId && o.gatewayToken);
   const gw = (path: string) => `https://gateway.ai.cloudflare.com/v1/${o.accountId}/${o.gatewayId}/${path}`;
   const gwHeaders: Record<string, string> = viaGateway ? { 'cf-aig-authorization': `Bearer ${o.gatewayToken}` } : {};
@@ -123,7 +130,7 @@ async function callModel(o: {
     const res = await fetch(viaGateway ? gw('anthropic/v1/messages') : 'https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-api-key': o.key, 'anthropic-version': '2023-06-01', ...gwHeaders },
-      body: JSON.stringify({ model: o.model, max_tokens: o.maxTokens ?? 4096, system: o.system, messages: [{ role: 'user', content: o.prompt }] }),
+      body: JSON.stringify({ model: o.model, max_tokens: o.maxTokens ?? 4096, system: o.system, messages: [{ role: 'user', content: imgs.length ? [...imgs.map((url) => ({ type: 'image', source: { type: 'url', url } })), { type: 'text', text: o.prompt }] : o.prompt }] }),
     });
     const j: any = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(errText(j, res.status));
@@ -134,7 +141,10 @@ async function callModel(o: {
   if (!url) throw new Error(`不支持的模型提供方：${o.provider}`);
   const body: Record<string, unknown> = {
     model: viaGateway ? `${o.provider}/${o.model}` : o.model,
-    messages: [...(o.system ? [{ role: 'system', content: o.system }] : []), { role: 'user', content: o.prompt }],
+    messages: [
+      ...(o.system ? [{ role: 'system', content: o.system }] : []),
+      { role: 'user', content: imgs.length ? [{ type: 'text', text: o.prompt }, ...imgs.map((url) => ({ type: 'image_url', image_url: { url, detail: 'high' } }))] : o.prompt },
+    ],
   };
   if (o.json) body.response_format = { type: 'json_object' };
   if (o.maxTokens) body.max_tokens = o.maxTokens;

@@ -4,7 +4,7 @@ import type { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit, getSetting, setSetting } from '../lib/db';
-import { ingest, pullSource, TARGETS_KEY, targets, videoIdOf, type VerifyItem } from '../hub/video_monitor';
+import { addTargets, ingest, MAX_TARGETS, pullSource, removeTarget, targets, type VerifyItem } from '../hub/video_monitor';
 import { seesAllCollabs } from '../kol/rules';
 import type { Lang } from './i18n';
 import { esc, page, ts } from './layout';
@@ -35,7 +35,15 @@ const W = {
   access_secret: ['Access 服务令牌 Client Secret（加密保存，不回显）', 'Client Secret (encrypted, never shown)', 'Client Secret'],
   set: ['已设置', 'Set', 'Diatur'],
   save: ['保存', 'Save', 'Simpan'],
-  targets: ['正式清单（每行一个视频链接，22 条）', 'Official list (one video URL per line, 22)', 'Daftar resmi (22)'],
+  list: ['监测清单', 'Monitored videos', 'Daftar pantauan'],
+  list_hint: ['加入后采集器下一轮（15 分钟内）开始采集；移出后停止采集，已采到的历史保留。支持 www.tiktok.com/@账号/video/… 和 vt.tiktok.com 短链，可一次贴多条（空格或换行分隔）。', 'Added videos are collected from the next 15-min round; removed ones stop, history is kept. Full links or vt.tiktok.com short links, several at once.', 'Video baru dikumpulkan mulai putaran berikutnya; yang dihapus berhenti, riwayat tetap.'],
+  add: ['加入监测', 'Add', 'Tambah'],
+  remove: ['移出', 'Remove', 'Hapus'],
+  remove_confirm: ['移出后不再采集这条视频（历史保留），确定？', 'Stop monitoring this video? History is kept.', 'Hentikan pemantauan video ini?'],
+  added: ['已加入 {a} 条；已在清单 {e} 条；无法识别 {b} 条{x}。现在共 {n} 条', 'Added {a}; already listed {e}; unrecognized {b}{x}. Total {n}', 'Ditambah {a}; sudah ada {e}; tidak dikenali {b}{x}. Total {n}'],
+  removed: ['已移出', 'Removed', 'Dihapus'],
+  stopped: ['已停止', 'stopped', 'berhenti'],
+  no_data_yet: ['等待首次采集', 'waiting for first sample', 'menunggu'],
   sync_now: ['立即同步', 'Sync now', 'Sinkron sekarang'],
   upload: ['上传 history.csv 导入（首次导入 / 合并旧文件）', 'Upload history.csv (first import / merge old file)', 'Unggah history.csv'],
   runs: ['同步记录', 'Sync runs', 'Riwayat sinkron'],
@@ -116,9 +124,9 @@ export function registerVideoMonitor(kol: Hono<{ Bindings: Env; Variables: any }
     if (!seesAllCollabs(u)) return c.html(page(u, L, '/kol', wt(L, 'title'), `<div class="card">${esc(wt(L, 'no_perm'))}</div>`), 403);
     const tracks = (
       await c.env.DB.prepare(
-        `SELECT t.id, t.video_id, t.creator_handle, t.url, (SELECT MAX(at) FROM video_samples s WHERE s.track_id = t.id) AS last_at, (SELECT COUNT(*) FROM video_samples s WHERE s.track_id = t.id) AS cnt
-           FROM video_tracks t WHERE t.source = 'monitor' ORDER BY t.creator_handle, t.video_id`,
-      ).all<{ id: number; video_id: string; creator_handle: string | null; url: string; last_at: number | null; cnt: number }>()
+        `SELECT t.id, t.video_id, t.creator_handle, t.url, t.paused, (SELECT MAX(at) FROM video_samples s WHERE s.track_id = t.id) AS last_at, (SELECT COUNT(*) FROM video_samples s WHERE s.track_id = t.id) AS cnt
+           FROM video_tracks t WHERE t.source = 'monitor' ORDER BY t.paused, t.creator_handle, t.video_id`,
+      ).all<{ id: number; video_id: string; creator_handle: string | null; url: string; paused: number; last_at: number | null; cnt: number }>()
     ).results;
     const q = c.req.query();
     const sel = tracks.find((t) => t.video_id === q.video) ?? tracks[0];
@@ -158,14 +166,15 @@ export function registerVideoMonitor(kol: Hono<{ Bindings: Env; Variables: any }
     const live = `<div id="vm-live">${head}${charts}<p class="muted" style="font-size:12px">${esc(wt(L, 'gap_note'))}</p></div>`;
     if (q.frag === '1') return c.html(live);
     const form = `<div class="card"><form class="inline" id="vmf"><label>${esc(wt(L, 'video'))}<select name="video">${tracks
-      .map((t) => opt(t.video_id, sel?.video_id ?? '', `@${t.creator_handle ?? '?'} · ${t.video_id} (${t.cnt})`))
+      .map((t) => opt(t.video_id, sel?.video_id ?? '', `@${t.creator_handle ?? '?'} · ${t.video_id} (${t.cnt})${t.paused ? ` · ${wt(L, 'stopped')}` : ''}`))
       .join('')}</select></label>
 <label>${esc(wt(L, 'range'))}<select name="range">${opt('24h', range, wt(L, 'r24'))}${opt('3d', range, wt(L, 'r3'))}${opt('7d', range, wt(L, 'r7'))}${opt('all', range, wt(L, 'rall'))}${opt('custom', range, `${wt(L, 'from')}…`)}</select></label>
 <label>${esc(wt(L, 'from'))}<input type="date" name="from" value="${esc(q.from ?? '')}"></label><label>${esc(wt(L, 'to'))}<input type="date" name="to" value="${esc(q.to ?? '')}"></label><button class="ghost">OK</button>
 ${sel ? ` <a href="${esc(sel.url.replace('#monitor', ''))}" target="_blank" rel="noopener">TikTok ↗</a>` : ''}</form></div>`;
     const refresh = `<script>setInterval(function(){var u=new URL(location.href);u.searchParams.set('frag','1');fetch(u).then(function(r){return r.ok?r.text():null}).then(function(h){if(h)document.getElementById('vm-live').outerHTML=h})},60000)</script>`;
+    const listBox = await listPanel(c.env, L, tracks);
     const adminBox = u.role === 'admin' ? await adminPanel(c.env, L) : '';
-    return c.html(page(u, L, '/kol', wt(L, 'title'), `${await header(c)}<h2>${esc(wt(L, 'title'))}</h2>${form}${live}${adminBox}${refresh}`, q.m ? { msg: q.m, err: q.err === '1' } : undefined));
+    return c.html(page(u, L, '/kol', wt(L, 'title'), `${await header(c)}<h2>${esc(wt(L, 'title'))}</h2>${form}${live}${listBox}${adminBox}${refresh}`, q.m ? { msg: q.m, err: q.err === '1' } : undefined));
   });
 
   kol.post('/videos/monitor/settings', async (c) => {
@@ -180,16 +189,33 @@ ${sel ? ` <a href="${esc(sel.url.replace('#monitor', ''))}" target="_blank" rel=
     }
     if (String(f.access_id ?? '').trim()) await setSetting(c.env, 'monitor_access_id', String(f.access_id).trim(), true);
     if (String(f.access_secret ?? '').trim()) await setSetting(c.env, 'monitor_access_secret', String(f.access_secret).trim(), true);
-    if (typeof f.targets === 'string' && f.targets.trim()) {
-      const list = [...new Set(f.targets.split(/\s+/).map((x) => x.trim()).filter(Boolean))];
-      const bad = list.filter((x) => !/^https:\/\/www\.tiktok\.com\/@[\w.]+\/video\/\d+$/.test(x));
-      if (bad.length) return back(c, `链接格式不对：${bad.slice(0, 3).join(' ')}`, true);
-      const ids = list.map((x) => videoIdOf(x));
-      if (new Set(ids).size !== ids.length) return back(c, '清单里有重复的视频 ID', true);
-      await setSetting(c.env, TARGETS_KEY, list.join('\n'), false);
-    }
-    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'monitor.settings', target: 'video_monitor', after: { url: url || undefined, targets: typeof f.targets === 'string' ? 'updated' : undefined } });
+    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'monitor.settings', target: 'video_monitor', after: { url: url || undefined } });
     return back(c, wt(L, 'saved'));
+  });
+
+  kol.post('/videos/monitor/targets/add', async (c) => {
+    const u = c.get('user') as SessionUser;
+    const L = c.get('lang') as Lang;
+    if (!seesAllCollabs(u)) return back(c, wt(L, 'no_perm'), true);
+    const f = await c.req.parseBody();
+    try {
+      const r = await addTargets(c.env, String(f.links ?? ''));
+      await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'monitor.targets.add', target: 'video_monitor', after: r });
+      return back(c, wt(L, 'added', { a: r.added.length, e: r.existed.length, b: r.bad.length, x: r.bad.length ? `（${r.bad.slice(0, 3).join(' ')}）` : '', n: r.total }), r.bad.length > 0 && !r.added.length);
+    } catch (e) {
+      return back(c, String((e as Error).message ?? e), true);
+    }
+  });
+
+  kol.post('/videos/monitor/targets/:vid/remove', async (c) => {
+    const u = c.get('user') as SessionUser;
+    const L = c.get('lang') as Lang;
+    if (!seesAllCollabs(u)) return back(c, wt(L, 'no_perm'), true);
+    const vid = c.req.param('vid');
+    if (!/^\d{6,25}$/.test(vid)) return back(c, 'bad id', true);
+    const ok = await removeTarget(c.env, vid);
+    if (ok) await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'monitor.targets.remove', target: vid });
+    return back(c, wt(L, 'removed'));
   });
 
   kol.post('/videos/monitor/sync', async (c) => {
@@ -228,7 +254,6 @@ async function adminPanel(env: Env, L: Lang) {
   const url = (await getSetting(env, 'monitor_source_url')) ?? '';
   const hasId = !!(await getSetting(env, 'monitor_access_id'));
   const hasSecret = !!(await getSetting(env, 'monitor_access_secret'));
-  const list = await targets(env);
   const runs = (await env.DB.prepare(`SELECT * FROM video_monitor_runs ORDER BY id DESC LIMIT 20`).all<any>()).results;
   const lastVerify = await env.DB.prepare(`SELECT id, finished_at, verify_json FROM video_monitor_runs WHERE status = 'ok' AND verify_json IS NOT NULL ORDER BY id DESC LIMIT 1`).first<{ id: number; finished_at: number; verify_json: string }>();
   const conflicts = (
@@ -241,7 +266,6 @@ async function adminPanel(env: Env, L: Lang) {
 <label>${esc(wt(L, 'src_url'))}<input name="url" value="${esc(url)}" placeholder="https://dtk-feed.tobiahwork.com/history.csv" style="width:100%"></label>
 <label>${esc(wt(L, 'access_id'))} ${hasId ? `<span class="pill ok">${esc(wt(L, 'set'))}</span>` : ''}<input name="access_id" autocomplete="off" style="width:100%"></label>
 <label>${esc(wt(L, 'access_secret'))} ${hasSecret ? `<span class="pill ok">${esc(wt(L, 'set'))}</span>` : ''}<input name="access_secret" type="password" autocomplete="new-password" style="width:100%"></label>
-<label>${esc(wt(L, 'targets'))} <span class="pill">${list.length}</span><textarea name="targets" rows="6" style="width:100%;font-size:12px">${esc(list.join('\n'))}</textarea></label>
 <div><button>${esc(wt(L, 'save'))}</button></div></form>
 <form method="post" action="/kol/videos/monitor/sync" style="margin-top:10px" class="inline"><button class="ghost">${esc(wt(L, 'sync_now'))}</button></form>
 <form method="post" action="/kol/videos/monitor/upload" enctype="multipart/form-data" class="inline" style="margin-top:10px"><label>${esc(wt(L, 'upload'))}<input type="file" name="file" accept=".csv,text/csv" required></label><button class="ghost">${esc(wt(L, 'upload').split('（')[0])}</button></form></div>
@@ -270,4 +294,22 @@ ${
           .join('')}</table>`
       : `<p class="muted">${esc(wt(L, 'no_conflicts'))}</p>`
   }</div>`;
+}
+
+async function listPanel(env: Env, L: Lang, tracks: { video_id: string; creator_handle: string | null; url: string; paused: number; last_at: number | null; cnt: number }[]) {
+  const list = await targets(env);
+  const byId = new Map(tracks.map((t) => [t.video_id, t]));
+  const rows = list
+    .map((url) => {
+      const vid = url.match(/\/video\/(\d+)/)![1];
+      const t = byId.get(vid);
+      return `<tr><td><a href="/kol/videos/monitor?video=${esc(vid)}&range=all">${esc(url.replace('https://www.tiktok.com/', ''))}</a> <a href="${esc(url)}" target="_blank" rel="noopener">↗</a></td>
+<td>${t?.last_at ? ts(t.last_at) : `<span class="muted">${esc(wt(L, 'no_data_yet'))}</span>`}</td><td>${n(t?.cnt ?? 0)}</td>
+<td><form method="post" action="/kol/videos/monitor/targets/${esc(vid)}/remove" onsubmit="return confirm(${esc(JSON.stringify(wt(L, 'remove_confirm')))})"><button class="ghost">${esc(wt(L, 'remove'))}</button></form></td></tr>`;
+    })
+    .join('');
+  return `<div class="card"><h3>${esc(wt(L, 'list'))} <span class="pill">${list.length} / ${MAX_TARGETS}</span></h3>
+<form method="post" action="/kol/videos/monitor/targets/add" style="display:flex;gap:8px;align-items:flex-start;margin:6px 0 4px"><textarea name="links" rows="2" required placeholder="https://www.tiktok.com/@xxx/video/123…  或  https://vt.tiktok.com/…" style="flex:1;font-size:13px"></textarea><button>${esc(wt(L, 'add'))}</button></form>
+<p class="muted" style="font-size:12px">${esc(wt(L, 'list_hint'))}</p>
+<div style="overflow-x:auto"><table><tr><th>${esc(wt(L, 'video'))}</th><th>${esc(wt(L, 'last_obs'))}</th><th>${esc(wt(L, 'points'))}</th><th></th></tr>${rows}</table></div></div>`;
 }

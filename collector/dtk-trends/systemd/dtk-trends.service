@@ -1,8 +1,9 @@
 [Unit]
-Description=Collect four public video counters for the November 26 list
+Description=Collect four public video counters for the monitored list (list managed in the workbench)
 After=docker.service network-online.target
 [Service]
 Type=oneshot
+EnvironmentFile=-/etc/dtk-trends.env
 ExecStart=/usr/bin/python3 /opt/dtk-trends/collect.py
 TimeoutStartSec=14min
 UMask=0022

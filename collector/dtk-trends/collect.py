@@ -4,8 +4,32 @@ import csv, datetime as dt, json, re, sqlite3, subprocess, sys, time
 app = Path('/opt/dtk-trends')
 state = Path('/var/lib/dtk-trends')
 public = state/'public'
-urls = (app/'targets.txt').read_text().splitlines()
-assert len(set(urls)) == 22 and all(re.fullmatch(r'https://www\.tiktok\.com/@[\w.]+/video/\d+', u) for u in urls)
+# 监测清单在工作台里随时加减：每轮先从中台取最新清单（/etc/dtk-trends.env 里的 DTK_TARGETS_URL + DTK_API_KEY），
+# 成功就存一份到 targets.txt；取不到（网络、中台故障）就用上次存的 targets.txt 继续采，不中断。
+import os, urllib.request
+URL_RE = r'https://www\.tiktok\.com/@[\w.]+/video/\d+'
+MAX_TARGETS = 100
+def clean(lines):
+    out = []
+    for u in (x.strip() for x in lines):
+        if re.fullmatch(URL_RE, u) and u not in out: out.append(u)
+    return out[:MAX_TARGETS]
+def load_targets():
+    cache = app/'targets.txt'
+    src, key = os.environ.get('DTK_TARGETS_URL'), os.environ.get('DTK_API_KEY')
+    if src and key:
+        try:
+            req = urllib.request.Request(src, headers={'Authorization': 'Bearer ' + key, 'User-Agent': 'dtk-trends'})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                body = r.read().decode('utf-8')
+            fresh = clean(body.splitlines())
+            if fresh or body.strip() == '':
+                tmp = app/'targets.txt.tmp'; tmp.write_text(''.join(u + '\n' for u in fresh)); tmp.replace(cache)
+                return fresh
+        except Exception as e:
+            print('targets: use cached list,', type(e).__name__, flush=True)
+    return clean(cache.read_text().splitlines()) if cache.exists() else []
+urls = load_targets()
 db = sqlite3.connect(state/'history.sqlite')
 db.execute("create table if not exists samples (video text, slot integer, observed text, plays integer, likes integer, comments integer, shares integer, status text, primary key(video,slot))")
 tz = dt.timezone(dt.timedelta(hours=7))
@@ -23,11 +47,12 @@ def publish():
     (public/'index.tmp').replace(public/'index.html')
 
 seed=app/'seed.csv'
+SEED_VIDEO='https://www.tiktok.com/@kokoparfum/video/7706872754733157684'  # seed.csv 是这条视频的早期记录（原来写的 urls[0]）
 if seed.exists():
     with seed.open(encoding='utf-8-sig') as f:
         for row in csv.DictReader(f):
             stamp=dt.datetime.fromisoformat(row['timestamp'])
-            db.execute('insert or ignore into samples values(?,?,?,?,?,?,?,?)',(urls[0],int(stamp.timestamp()),stamp.isoformat(),*[int(row[k]) for k in ('plays','likes','comments','shares')],'ok'))
+            db.execute('insert or ignore into samples values(?,?,?,?,?,?,?,?)',(SEED_VIDEO,int(stamp.timestamp()),stamp.isoformat(),*[int(row[k]) for k in ('plays','likes','comments','shares')],'ok'))
     db.commit()
 
 slot=int(time.time())//900*900

@@ -1,14 +1,14 @@
 // TikTok 视频监测接入（用户需求 2026-11-27）：同步 Vultr 采集器的结果（/var/lib/dtk-trends/public/history.csv），不重新抓 TikTok、不用 Cookie。
 // 源字段：url, slot_unix, observed_jakarta, plays, likes, comments, shares, status（采集器 collect.py 写出，UTF-8 BOM）。
 // 规则：
-// - 视频 ID 从 URL 的 /video/ 路径取，按字符串存；只收正式清单（monitor_targets，22 条）里的视频。
+// - 视频 ID 从 URL 的 /video/ 路径取，按字符串存；只收监测清单（monitor_targets，工作台随时加减；采集器每轮从 /v1/monitor/targets 取）里的视频。
 // - 唯一键 = 视频 + 实际采集时间（observed 换算成 UTC 秒；源端精度就是秒）。slot_unix 只是计划时段，不当采集时间。
 // - 同一键再次读到：完全一致算重复；计数或状态不一致记冲突（video_monitor_conflicts），不覆盖。
 // - 保留真实的 0、空值和失败状态；相同计数但采集时间不同的都保留。
 // - 每 15 分钟一轮，防重叠（同一时间只允许一轮在跑）；源不可用时记错误，下轮自动重试，已入库数据不动。
 import type { Env } from '../env';
 import { now } from '../env';
-import { getSetting } from '../lib/db';
+import { getSetting, setSetting } from '../lib/db';
 
 export const TARGETS_KEY = 'monitor_targets';
 const LOCK_SECONDS = 600;
@@ -127,12 +127,15 @@ export async function targets(env: Env): Promise<string[]> {
 }
 
 /** 正式清单里的每个视频确保有一条 source='monitor' 的追踪（不派给插件） */
-async function ensureTracks(env: Env, urls: string[]) {
+export async function ensureTracks(env: Env, urls: string[]) {
   const t = now();
   for (const url of urls) {
     const vid = videoIdOf(url)!;
     const ex = await env.DB.prepare(`SELECT id FROM video_tracks WHERE source = 'monitor' AND video_id = ?`).bind(vid).first<{ id: number }>();
-    if (ex) continue;
+    if (ex) {
+      await env.DB.prepare(`UPDATE video_tracks SET paused = 0 WHERE id = ? AND paused = 1`).bind(ex.id).run();
+      continue;
+    }
     // 同一个链接如果已经在合作曲线里追踪，监测另建一条（url 唯一，加 #monitor 区分）
     const taken = await env.DB.prepare('SELECT id FROM video_tracks WHERE url = ?').bind(url).first();
     await env.DB.prepare(
@@ -141,6 +144,9 @@ async function ensureTracks(env: Env, urls: string[]) {
       .bind(taken ? `${url}#monitor` : url, vid, handleOf(url), t, t)
       .run();
   }
+  // 移出清单的视频：历史保留，标记停止（paused = 1）
+  const ids = urls.map((u) => videoIdOf(u)!);
+  await env.DB.prepare(`UPDATE video_tracks SET paused = 1 WHERE source = 'monitor' AND paused = 0 AND video_id NOT IN (${ids.map(() => '?').join(',')})`).bind(...ids).run();
   const rows = (await env.DB.prepare(`SELECT id, video_id FROM video_tracks WHERE source = 'monitor'`).all<{ id: number; video_id: string }>()).results;
   return new Map(rows.map((r) => [r.video_id, r.id]));
 }
@@ -180,7 +186,7 @@ export async function ingest(env: Env, text: string, trigger: string, source: st
   const res: IngestResult = { runId, rowsRead: 0, rowsTarget: 0, inserted: 0, duplicates: 0, conflicts: 0, invalid: 0 };
   try {
     const list = await targets(env);
-    if (list.length === 0) throw new Error('还没有设置正式清单（22 条视频）');
+    if (list.length === 0) throw new Error('监测清单是空的');
     const parsed = parseHistory(text);
     res.rowsRead = parsed.total;
     res.invalid = parsed.invalid;
@@ -337,4 +343,57 @@ export async function pullSource(env: Env, trigger: 'cron' | 'manual') {
 async function sha256(t: string) {
   const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t));
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export const MAX_TARGETS = 100;
+export const TARGET_RE = /^https:\/\/www\.tiktok\.com\/@[\w.]+\/video\/\d+$/;
+
+/** 把用户贴的链接整理成标准形式：去掉 ? 参数；vt.tiktok.com / vm.tiktok.com 短链跟一次跳转取真实地址 */
+export async function normalizeTarget(raw: string): Promise<string | null> {
+  let u = raw.trim();
+  if (!u) return null;
+  if (/^https?:\/\/(vt|vm)\.tiktok\.com\/\w+\/?$/i.test(u)) {
+    try {
+      const r = await fetch(u, { redirect: 'manual', signal: AbortSignal.timeout(10_000), headers: { 'user-agent': 'Mozilla/5.0' } });
+      u = r.headers.get('location') ?? '';
+    } catch {
+      return null;
+    }
+  }
+  u = u.replace(/^http:/, 'https:').replace(/^https:\/\/(m\.)?tiktok\.com/, 'https://www.tiktok.com').split(/[?#]/)[0].replace(/\/$/, '');
+  return TARGET_RE.test(u) ? u : null;
+}
+
+/** 加入清单：返回新加、已在清单、无法识别的链接 */
+export async function addTargets(env: Env, input: string) {
+  const list = await targets(env);
+  const ids = new Set(list.map((u) => videoIdOf(u)!));
+  const added: string[] = [];
+  const existed: string[] = [];
+  const bad: string[] = [];
+  for (const raw of [...new Set(input.split(/\s+/).filter(Boolean))]) {
+    const u = await normalizeTarget(raw);
+    if (!u) bad.push(raw);
+    else if (ids.has(videoIdOf(u)!)) existed.push(u);
+    else {
+      ids.add(videoIdOf(u)!);
+      added.push(u);
+    }
+  }
+  if (list.length + added.length > MAX_TARGETS) throw new Error(`清单最多 ${MAX_TARGETS} 条（现在 ${list.length} 条）`);
+  if (added.length) {
+    await setSetting(env, TARGETS_KEY, [...list, ...added].join('\n'), false);
+    await ensureTracks(env, [...list, ...added]);
+  }
+  return { added, existed, bad, total: list.length + added.length };
+}
+
+/** 移出清单（历史数据保留，曲线页里显示为已停止） */
+export async function removeTarget(env: Env, videoId: string) {
+  const list = await targets(env);
+  const next = list.filter((u) => videoIdOf(u) !== videoId);
+  if (next.length === list.length) return false;
+  await setSetting(env, TARGETS_KEY, next.join('\n'), false);
+  await env.DB.prepare(`UPDATE video_tracks SET paused = 1 WHERE source = 'monitor' AND video_id = ?`).bind(videoId).run();
+  return true;
 }

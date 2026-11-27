@@ -4,6 +4,7 @@ import type { Env } from '../env';
 import { sha256Hex } from '../lib/crypto';
 import { inShopScope } from '../lib/db';
 import { dueTracks, getTrack, recordSample } from '../kol/tracking';
+import { targets as monitorTargets } from './video_monitor';
 
 type Client = { id: number; name: string; scopes: string; shop_scope: string };
 export const hubApi = new Hono<{ Bindings: Env; Variables: { client: Client } }>();
@@ -16,6 +17,11 @@ hubApi.use('*', async (c, next) => {
     .bind(await sha256Hex(key))
     .first<Client>();
   if (!client) return c.json({ error: 'invalid api key' }, 401);
+  // 专用密钥只能调自己的接口：没有 read 权限的密钥（track / monitor）不能读订单等数据
+  const scopes = client.scopes.split(',').map((s) => s.trim());
+  const path = new URL(c.req.url).pathname.replace(/^\/v1/, '');
+  if (!scopes.includes('read') && !((scopes.includes('track') && path.startsWith('/tracks/')) || (scopes.includes('monitor') && path.startsWith('/monitor/'))))
+    return c.json({ error: 'scope not allowed for this path' }, 403);
   c.set('client', client);
   await next();
 });
@@ -115,4 +121,11 @@ hubApi.post('/tracks/:id/samples', async (c) => {
     return c.json({ error: (e as Error).message }, 400);
   }
   return c.json({ ok: true });
+});
+
+// ---------- 视频监测采集器（Vultr）每轮开始前取最新清单：纯文本，一行一个视频链接（需要密钥带 monitor 权限） ----------
+hubApi.get('/monitor/targets', async (c) => {
+  if (!c.get('client').scopes.split(',').map((s) => s.trim()).includes('monitor')) return c.json({ error: 'scope monitor required' }, 403);
+  const list = await monitorTargets(c.env);
+  return c.text(list.join('\n') + (list.length ? '\n' : ''), 200, { 'cache-control': 'no-store' });
 });

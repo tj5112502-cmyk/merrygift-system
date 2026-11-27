@@ -734,7 +734,7 @@ web.get('/admin/api-clients', requireAdmin, async (c) => {
     page(c.get('user'), L, '/admin', t(L, 'api_clients'), `<h1>${t(L, 'api_clients')}</h1>
 ${newKey ? `<div class="flash">新密钥（只显示这一次，请复制保存）：<code>${esc(newKey)}</code></div>` : ''}
 <div class="card"><form method="post" class="inline"><label>名称<input name="name" required placeholder="例如 11 视频监测插件"></label>
-<label>${t(L, 'shop_scope')}<input name="shop_scope" value="*" size="6"></label><label>权限<select name="scopes"><option value="read">只读数据</option><option value="track">视频监测插件（领任务、回写采样）</option></select></label><button>${t(L, 'create')}</button></form></div>
+<label>${t(L, 'shop_scope')}<input name="shop_scope" value="*" size="6"></label><label>权限<select name="scopes"><option value="read">只读数据</option><option value="track">视频监测插件（领任务、回写采样）</option><option value="monitor">视频监测采集器（读取监测清单）</option></select></label><button>${t(L, 'create')}</button></form></div>
 <div class="card"><table><tr><th>ID</th><th>名称</th><th>权限</th><th>${t(L, 'shop_scope')}</th><th>${t(L, 'status')}</th><th></th></tr>
 ${rows.map((r) => `<tr><td>${r.id}</td><td>${esc(r.name)}</td><td>${esc(r.scopes)}</td><td>${esc(r.shop_scope)}</td><td>${r.active ? t(L, 'active') : t(L, 'disabled')}</td><td>${r.active ? `<form method="post" action="/admin/api-clients/${r.id}/disable"><button class="ghost">停用</button></form>` : ''}</td></tr>`).join('')}</table>
 <p class="muted">调用方式：请求头 <code>Authorization: Bearer 密钥</code>，地址 <code>https://${esc(c.env.API_HOST)}/v1/...</code></p></div>`),
@@ -745,7 +745,7 @@ web.post('/admin/api-clients', requireAdmin, async (c) => {
   const f = await c.req.parseBody();
   const key = `mgk_${randomToken(24)}`;
   await c.env.DB.prepare(`INSERT INTO api_clients (name, key_hash, scopes, shop_scope, active, created_at) VALUES (?, ?, ?, ?, 1, ?)`)
-    .bind(String(f.name).trim(), await sha256Hex(key), f.scopes === 'track' ? 'track' : 'read', String(f.shop_scope || '*').trim(), now())
+    .bind(String(f.name).trim(), await sha256Hex(key), f.scopes === 'track' ? 'track' : f.scopes === 'monitor' ? 'monitor' : 'read', String(f.shop_scope || '*').trim(), now())
     .run();
   await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'api_client.create', target: String(f.name), ip: ip(c) });
   return c.redirect('/admin/api-clients?k=' + encodeURIComponent(key));

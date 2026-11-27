@@ -42,6 +42,7 @@ import { roleNames, type Lang } from './i18n';
 import { registerOutreach } from './outreach';
 import { liveCard, registerLives } from './kol_lives';
 import { watchCard } from './video_monitor';
+import { issueCount, latestCheck, runScriptPrecheck, type CheckResult } from '../kol/precheck';
 import type { WatchTrack } from '../hub/video_watch';
 import { amountIdr, toIdrMinor, usdIdr } from '../lib/fx';
 import { k, stageName, stepLabel } from './kol_i18n';
@@ -506,6 +507,38 @@ kol.post('/collabs', async (c) => {
   }
 });
 
+// ---------- KOL-13 脚本 AI 初审：只给审批人看（管理员、电商主管、品牌经理），BD 看不到 ----------
+const seesPrecheck = (u: SessionUser) => ['admin', 'supervisor', 'brand_manager'].includes(u.role);
+function precheckHtml(L: Lang, colId: number, v: { id: number }, chk: any) {
+  const T = (zh: string, en: string, id: string) => (L === 'en' ? en : L === 'id' ? id : zh);
+  const rerun = `<form method="post" action="/kol/c/${colId}/precheck/${v.id}" style="display:inline"><button class="ghost" style="font-size:12px;padding:2px 8px">${T('重新检查', 'Re-check', 'Cek ulang')}</button></form>`;
+  const head = `<b>${T('AI 初审（仅供审批参考）', 'AI pre-check (for approvers)', 'Pra-cek AI (untuk penyetuju)')}</b>`;
+  if (!chk) return `<div class="muted" style="font-size:13px">${head} · ${T('还没有结果', 'No result yet', 'Belum ada hasil')} ${rerun}</div>`;
+  if (chk.status === 'running') return `<div class="muted" style="font-size:13px">${head} · ${T('检查中，稍后刷新', 'Running, refresh shortly', 'Sedang dicek')}</div>`;
+  if (chk.status !== 'done') return `<div style="font-size:13px">${head} · <span class="bad">${esc(chk.error ?? chk.status)}</span> ${rerun}</div>`;
+  const r = JSON.parse(chk.result_json) as CheckResult;
+  const lang = L === 'id' ? 'id' : 'zh';
+  const note = (x: any) => esc((lang === 'id' ? x.note_id ?? x.reason_id : x.note_zh ?? x.reason_zh) ?? '');
+  const cov = { yes: ['ok', T('讲到', 'Covered', 'Ada')], partial: ['', T('部分', 'Partial', 'Sebagian')], no: ['bad', T('漏了', 'Missing', 'Tidak ada')] } as const;
+  const pst = { ok: ['ok', T('正确', 'OK', 'Benar')], missing: ['bad', T('没提到', 'Missing', 'Tidak disebut')], wrong: ['bad', T('不在挂车清单', 'Not in cart list', 'Bukan produk keranjang')] } as const;
+  const lvl = { high: ['bad', T('高', 'High', 'Tinggi')], medium: ['', T('中', 'Medium', 'Sedang')], low: ['', T('低', 'Low', 'Rendah')] } as const;
+  const q = (s?: string) => (s ? `<div class="muted" style="font-size:12px">“${esc(s.slice(0, 200))}”</div>` : '');
+  const sp = r.selling_points.length
+    ? `<table>${r.selling_points.map((x) => `<tr><td style="width:90px"><span class="pill ${cov[x.covered]?.[0] ?? ''}">${esc(cov[x.covered]?.[1] ?? x.covered)}</span></td><td>${esc(x.point)}${q(x.evidence)}${note(x) ? `<div style="font-size:12px">${note(x)}</div>` : ''}</td></tr>`).join('')}</table>`
+    : `<p class="muted">${r.brief_missing ? T('这个合作还没有 brief，卖点没法对照', 'No brief yet', 'Belum ada brief') : '—'}</p>`;
+  const pr = r.products.length ? `<table>${r.products.map((x) => `<tr><td style="width:90px"><span class="pill ${pst[x.status]?.[0] ?? ''}">${esc(pst[x.status]?.[1] ?? x.status)}</span></td><td>${esc(x.name)}${q(x.evidence)}${note(x) ? `<div style="font-size:12px">${note(x)}</div>` : ''}</td></tr>`).join('')}</table>` : '<p class="muted">—</p>';
+  const vi = r.violations.length
+    ? `<table>${r.violations.map((x) => `<tr><td style="width:90px"><span class="pill ${lvl[x.level]?.[0] ?? ''}">${esc(lvl[x.level]?.[1] ?? x.level)}</span></td><td>${q(x.quote)}<div style="font-size:12px">${note(x)}${x.rule ? ` <span class="muted">（${esc(x.rule)}）</span>` : ''}</div></td></tr>`).join('')}</table>`
+    : `<p class="muted">${T('没有发现', 'None found', 'Tidak ada')}</p>`;
+  const n = issueCount(r);
+  return `<details ${n ? 'open' : ''} style="font-size:13px;margin:4px 0 8px"><summary>${head} · <span class="pill ${n ? 'bad' : 'ok'}">${n ? T(`${n} 项要看`, `${n} to check`, `${n} perlu dicek`) : T('没发现问题', 'No issues', 'Tidak ada masalah')}</span> <span class="muted" style="font-size:12px">${esc(chk.provider ?? '')} · ${ts(chk.updated_at)}</span> ${rerun}</summary>
+<p>${esc(lang === 'id' ? r.summary_id : r.summary_zh)}</p>
+<h4 style="margin:8px 0 4px">${T('brief 必提卖点', 'Brief key points', 'Poin wajib brief')}</h4>${sp}
+<h4 style="margin:8px 0 4px">${T('挂车商品', 'Cart products', 'Produk keranjang')}</h4>${pr}
+<h4 style="margin:8px 0 4px">${T('违规和夸大说法', 'Violations / exaggeration', 'Pelanggaran / klaim berlebihan')}</h4>${vi}
+<p class="muted" style="font-size:12px">${T('AI 只列证据和问题，通过还是退回由你决定。', 'AI lists evidence only; you decide.', 'AI hanya menunjukkan bukti; keputusan di Anda.')}</p></details>`;
+}
+
 // ---------- 待我审批 ----------
 kol.get('/approvals', async (c) => {
   const u = c.get('user')!;
@@ -546,11 +579,23 @@ ${r.profile_synced_at ? '' : `<div class="bad" style="font-size:12px">${k(L, 'no
   )
   .join('')}</table><p><button>${k(L, 'approve_selected')}</button></p></form></div>`
     : '';
+  // 脚本审批旁边显示 AI 初审结论
+  const aiPill = new Map<number, string>();
+  for (const r of otherRows.filter((x) => x.step === 'script' && x.ref_id)) {
+    const chk = await latestCheck(c.env, r.ref_id);
+    if (!chk) continue;
+    if (chk.status !== 'done') {
+      aiPill.set(r.ref_id, ` <span class="pill">${chk.status === 'running' ? 'AI…' : 'AI ✗'}</span>`);
+      continue;
+    }
+    const n = issueCount(JSON.parse(chk.result_json));
+    aiPill.set(r.ref_id, ` <span class="pill ${n ? 'bad' : 'ok'}">AI ${n ? `${n} ⚠` : '✓'}</span>`);
+  }
   const otherTable = otherRows.length
     ? `<div class="card"><h2>${esc(k(L, 'pending'))}（${otherRows.length}）</h2><table><tr><th>${k(L, 'step')}</th><th>${k(L, 'handle')}</th><th>${k(L, 'shop')}</th><th>${k(L, 'amount')}</th><th></th></tr>
 ${otherRows
   .map(
-    (r) => `<tr><td>${esc(stepLabel(L, r.step))}${r.pay_label ? ` · ${esc(r.pay_label)}` : ''}</td><td>@${esc(r.handle)}</td><td>${esc(r.shop_name)}</td>
+    (r) => `<tr><td>${esc(stepLabel(L, r.step))}${r.pay_label ? ` · ${esc(r.pay_label)}` : ''}${r.step === 'script' ? aiPill.get(r.ref_id) ?? '' : ''}</td><td>@${esc(r.handle)}</td><td>${esc(r.shop_name)}</td>
 <td>${r.step === 'payment' ? money(r.pay_amount, r.currency) : money(r.quote_minor, r.currency)}</td><td><a href="/kol/c/${r.collab_id}#approve">${k(L, 'open')}</a></td></tr>`,
   )
   .join('')}</table></div>`
@@ -838,6 +883,8 @@ ${
   if (['invited', 'content', 'published', 'accepted', 'closed'].includes(col.stage)) {
     const headUnpaid = payments.some((p) => p.trigger === 'signing' && p.status !== 'paid');
     const canSubmit = op && ['invited', 'content'].includes(col.stage);
+    const checks = new Map<number, any>();
+    if (seesPrecheck(u)) for (const v of versions.filter((x) => x.kind === 'script')) checks.set(v.id, await latestCheck(c.env, v.id));
     const section = (kind: 'brief' | 'script' | 'draft') => {
       const list = versions.filter((v) => v.kind === kind);
       const rounds = kind === 'script' ? col.script_rounds : kind === 'draft' ? col.draft_rounds : null;
@@ -849,7 +896,7 @@ ${
 <div class="inline" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px"><input name="link" placeholder="${esc(k(L, 'link'))}" style="min-width:280px"><input type="file" name="file"><button class="ghost">${k(L, 'submit_version')} ${k(L, kind)}</button></div></form>`
           : '';
       return `<div style="margin-bottom:14px"><h3 style="margin:6px 0">${k(L, kind)}${rounds != null ? ` <span class="muted" style="font-weight:400;font-size:13px">${k(L, 'rounds_left')} ${rounds}</span>` : ''}</h3>
-${list.length ? `<table>${list.map((v) => `<tr><td style="width:60px">v${v.version}</td><td>${vShow(v)}</td><td style="width:90px">${esc(k(L, v.status))}</td><td class="muted" style="width:150px">${ts(v.created_at)}</td></tr>`).join('')}</table>` : `<span class="muted">${k(L, 'none')}</span>`}
+${list.length ? `<table>${list.map((v) => `<tr><td style="width:60px">v${v.version}</td><td>${vShow(v)}</td><td style="width:90px">${esc(k(L, v.status))}</td><td class="muted" style="width:150px">${ts(v.created_at)}</td></tr>${kind === 'script' && seesPrecheck(u) ? `<tr><td></td><td colspan="3">${precheckHtml(L, col.id, v, checks.get(v.id))}</td></tr>` : ''}`).join('')}</table>` : `<span class="muted">${k(L, 'none')}</span>`}
 ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}</div>`;
     };
     // KOC 不走 brief / 脚本 / 初稿审批
@@ -1647,6 +1694,17 @@ kol.post('/c/:id/invite', async (c) => {
   }
 });
 
+kol.post('/c/:id/precheck/:vid', async (c) => {
+  const u = c.get('user')!;
+  const path = `/kol/c/${c.req.param('id')}#content`;
+  const col = await getCollab(c.env, Number(c.req.param('id')));
+  if (!col || !canView(u, col) || !seesPrecheck(u)) return back(c, path, '没有权限', true);
+  const v = await c.env.DB.prepare(`SELECT id FROM kol_versions WHERE id = ? AND collab_id = ? AND kind = 'script'`).bind(Number(c.req.param('vid')), col.id).first<{ id: number }>();
+  if (!v) return back(c, path, '找不到这一版脚本', true);
+  await runScriptPrecheck(c.env, v.id, u.id);
+  return back(c, path, 'AI 初审已更新');
+});
+
 kol.post('/c/:id/version', async (c) => {
   const path = `/kol/c/${c.req.param('id')}`;
   try {
@@ -1665,6 +1723,8 @@ kol.post('/c/:id/version', async (c) => {
       await c.env.RAW.put(fileKey, file.stream(), { httpMetadata: { contentType: file.type || 'application/octet-stream' } });
     }
     const r = await submitVersion(c.env, u, col, kind, { body: String(f.body ?? '').trim() || null, link: link || null, file_key: fileKey });
+    // 脚本提交后后台跑 AI 初审（KOL-13），结果给审批人参考
+    if (kind === 'script') c.executionCtx.waitUntil(runScriptPrecheck(c.env, r.id, u.id).catch(() => null));
     await audit(c.env, { actor_type: 'user', actor_id: u.id, action: `kol.version.${kind}`, target: String(col.id), shop_id: col.shop_id, after: { version: r.version } });
     return back(c, path, `已提交第 ${r.version} 版`);
   } catch (e) {

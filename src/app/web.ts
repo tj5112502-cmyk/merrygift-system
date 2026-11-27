@@ -17,6 +17,7 @@ import { jakDay, syncOwn } from '../hub/own';
 import { kb } from './kb';
 import { media } from './media';
 import { tickets } from './tickets';
+import { DEFAULT_SCRIPT_RULES } from '../kol/precheck';
 import { videos } from './video_monitor';
 import { translatePending } from '../brain/translate';
 import { usdIdr } from '../lib/fx';
@@ -571,6 +572,7 @@ web.get('/admin/system', requireAdmin, async (c) => {
   const msgTpl = (await getSetting(c.env, 'kol_msg_templates')) ?? '';
   const tplLen = ((await getSetting(c.env, 'kol_contract_template')) ?? '').length;
   const rules = (await getSetting(c.env, 'kol_review_rules')) || DEFAULT_RULES;
+  const scriptRules = (await getSetting(c.env, 'kol_script_rules')) || DEFAULT_SCRIPT_RULES;
   const L = c.get('lang');
   const set = new Set(
     (await c.env.DB.prepare(`SELECT key FROM settings WHERE key LIKE 'ai_key.%' OR key IN ('lark_webhook','ai_gateway_id','ai_gateway_token','kol_contact','lark_app_id','lark_app_secret','lark_quote_sheet','lark_quote_sheets')`).all<{ key: string }>()).results.map((r) => r.key),
@@ -591,6 +593,8 @@ web.get('/admin/system', requireAdmin, async (c) => {
 <form method="post" action="/admin/system/contract-template" enctype="multipart/form-data" class="inline"><input type="file" name="file" accept=".pdf,.docx" required><button class="ghost">上传标准模板</button></form>
 <details style="margin-top:12px"><summary>试审：粘贴一段合同文字看看 AI 会找出什么</summary><form method="post" action="/admin/system/review-trial"><textarea name="text" style="min-height:160px" placeholder="粘贴合同全文"></textarea><button class="ghost">试审</button></form></details>
 <form method="post" action="/admin/system/review-rules" style="margin-top:12px"><label>审核规则（每行一条，AI 按这些规则检查）<textarea name="rules" style="min-height:220px">${esc(rules)}</textarea></label><button class="ghost">保存审核规则</button></form></div>
+<div class="card"><h2>达人脚本 AI 初审</h2><p class="muted">BD 提交脚本后自动对照 brief 必提卖点、合同挂车商品检查，并按下面的规则找违规和夸大说法。结果只给审批人看，不拦流程。</p>
+<form method="post" action="/admin/system/script-rules"><label>脚本审核规则（每行一条）<textarea name="rules" style="min-height:160px">${esc(scriptRules)}</textarea></label><button class="ghost">保存</button></form></div>
 <div class="card"><h2>达人 AI 打分</h2><form method="post" action="/admin/system/scoring">
 <label>目标人群和品类（AI 判断匹配度用）<textarea name="target" style="min-height:60px">${esc(scoreTarget)}</textarea></label>
 <div class="inline" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px">${(['sales', 'fit', 'price', 'history'] as const).map((d) => `<label>${({ sales: '带货能力', fit: '品类和粉丝匹配', price: '报价性价比', history: '历史合作表现' } as const)[d]}权重<input type="number" min="0" max="100" name="w_${d}" value="${scoreWeights[d]}" style="width:80px"></label>`).join('')}</div>
@@ -691,6 +695,15 @@ web.post('/admin/system/msg-templates', requireAdmin, async (c) => {
   await setSetting(c.env, 'kol_msg_templates', String(f.tpl ?? '').trim().slice(0, 20000));
   await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'kol.templates.update', ip: ip(c) });
   return c.redirect('/admin/system?m=' + encodeURIComponent('话术模板已保存'));
+});
+
+web.post('/admin/system/script-rules', requireAdmin, async (c) => {
+  const f = await c.req.parseBody();
+  const rules = String(f.rules ?? '').trim().slice(0, 8000);
+  if (!rules) return c.redirect('/admin/system');
+  await setSetting(c.env, 'kol_script_rules', rules);
+  await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'kol.script_rules.update', ip: ip(c) });
+  return c.redirect('/admin/system?m=' + encodeURIComponent('脚本审核规则已保存'));
 });
 
 web.post('/admin/system/review-rules', requireAdmin, async (c) => {

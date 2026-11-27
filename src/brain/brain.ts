@@ -68,7 +68,7 @@ export async function runTask(
         errs.push(`${provider}：${lastErr}`);
         continue;
       }
-      const r = await callModel({ provider, model, key, gatewayId, gatewayToken, accountId: env.CF_ACCOUNT_ID, system: opts.system, prompt: opts.prompt, json: opts.json, maxTokens: opts.maxTokens, images: opts.images });
+      const r = await callModel({ provider, model, key, gatewayId, gatewayToken, accountId: env.CF_ACCOUNT_ID, mockBase: (env as any).AI_API_BASE as string | undefined, system: opts.system, prompt: opts.prompt, json: opts.json, maxTokens: opts.maxTokens, images: opts.images });
       const text = r.text;
       await logCall(env, opts, provider, model, 'ok', r.inTok, r.outTok, Date.now() - started);
       return { ok: true, text, provider, model };
@@ -120,6 +120,7 @@ async function callModel(o: {
   json?: boolean;
   maxTokens?: number;
   images?: string[]; // 公开图片网址（商品图、详情图）
+  mockBase?: string; // 只在本地测试用：--var AI_API_BASE 指到假模型
 }): Promise<{ text: string; inTok: number | null; outTok: number | null }> {
   const imgs = o.images ?? [];
   const viaGateway = !!(o.gatewayId && o.gatewayToken);
@@ -137,7 +138,7 @@ async function callModel(o: {
     return { text: (j.content ?? []).map((c: any) => c.text ?? '').join(''), inTok: j.usage?.input_tokens ?? null, outTok: j.usage?.output_tokens ?? null };
   }
 
-  const url = viaGateway ? gw('compat/chat/completions') : DIRECT[o.provider];
+  const url = o.mockBase ? `${o.mockBase}/chat/completions` : viaGateway ? gw('compat/chat/completions') : DIRECT[o.provider];
   if (!url) throw new Error(`不支持的模型提供方：${o.provider}`);
   const body: Record<string, unknown> = {
     model: viaGateway ? `${o.provider}/${o.model}` : o.model,

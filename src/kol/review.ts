@@ -44,7 +44,7 @@ export async function fileToText(bytes: Uint8Array, name: string): Promise<strin
   return '';
 }
 
-async function r2Text(env: Env, key: string | null) {
+export async function r2Text(env: Env, key: string | null) {
   if (!key) return '';
   const obj = await env.RAW.get(key);
   if (!obj) return '';

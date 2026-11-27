@@ -322,7 +322,9 @@ export async function pullSource(env: Env, trigger: 'cron' | 'manual') {
   }
   let text: string;
   try {
-    const r = await fetch(url, { headers, signal: AbortSignal.timeout(30_000) });
+    // Cloudflare 默认会在边缘缓存 .csv：每次带不同的查询参数绕过缓存，保证读到采集器最新发布的文件
+    const fresh = `${url}${url.includes('?') ? '&' : '?'}_=${Date.now()}`;
+    const r = await fetch(fresh, { headers, signal: AbortSignal.timeout(30_000), cf: { cacheTtl: 0, cacheEverything: false } } as RequestInit);
     if (!r.ok) throw new Error(`源端返回 HTTP ${r.status}`);
     const ct = r.headers.get('content-type') ?? '';
     if (ct.includes('text/html')) throw new Error('源端返回的是网页（可能是 Access 登录页，检查服务令牌）');

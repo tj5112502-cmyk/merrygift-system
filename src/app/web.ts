@@ -688,7 +688,7 @@ web.post('/admin/system/route', requireAdmin, async (c) => {
 web.get('/admin/probe', requireAdmin, async (c) => {
   const q = c.req.query();
   const path = String(q.path ?? '');
-  if (!/^\/analytics\/\d{6}\/[a-z_\/0-9]+$/.test(path) && !/^\/product\/202309\/products\/\d+$/.test(path)) return c.json({ error: 'only GET /analytics/* or a product detail allowed' }, 400);
+  if (!/^\/analytics\/\d{6}\/[a-z_\/0-9]+$/.test(path) && !/^\/product\/202309\/products\/\d+$/.test(path) && path !== '/affiliate_seller/202607/creator_outreach/quota') return c.json({ error: 'only GET /analytics/* or a product detail allowed' }, 400);
   const query: Record<string, string> = {};
   for (const [k, v] of Object.entries(q)) if (k !== 'path' && k !== 'shop') query[k] = String(v);
   try {

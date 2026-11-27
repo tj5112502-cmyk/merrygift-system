@@ -87,7 +87,7 @@ async function buildFacts(env: Env, creatorId: number, collabId: number | null) 
     creator: {
       handle: cr.handle,
       followers: cr.follower_count,
-      gmv_30d: cr.gmv_minor != null ? `${cr.gmv_currency ?? ''} ${(cr.gmv_minor / 100).toFixed(2)}` : '未公开',
+      gmv_30d: cr.gmv_minor != null ? `${cr.gmv_currency ?? ''} ${(cr.gmv_minor / 100).toFixed(0)}` : '未公开',
       video_gmv_30d: cr.video_gmv_minor != null ? (cr.video_gmv_minor / 100).toFixed(2) : null,
       live_gmv_30d: cr.live_gmv_minor != null ? (cr.live_gmv_minor / 100).toFixed(2) : null,
       units_sold_range: cr.units_sold_range,

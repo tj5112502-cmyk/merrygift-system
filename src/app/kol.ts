@@ -40,15 +40,19 @@ import { addIssue, closeBlockers, closeCollab, ISSUE_CATEGORIES, rate, rateAs, r
 import { curveSvg, getTrack, lastHourGain, markPotential, samplesOf, setPaused, trackForCollab, type Track } from '../kol/tracking';
 import { roleNames, type Lang } from './i18n';
 import { registerOutreach } from './outreach';
+import { amountIdr, toIdrMinor, usdIdr } from '../lib/fx';
 import { k, stageName, stepLabel } from './kol_i18n';
 import { esc, money, page, ts } from './layout';
 
 type Vars = { user: SessionUser | null; lang: Lang };
 export const kol = new Hono<{ Bindings: Env; Variables: Vars }>();
 
+// 达人广场金额是美元，页面统一按当天汇率换成印尼盾（见 lib/fx.ts）
+let fxRate = 16500;
 kol.use('*', async (c, next) => {
   const u = c.get('user');
   if (!u) return c.redirect('/login');
+  fxRate = await usdIdr(c.env);
   if (!canSeeKol(u)) return c.html(page(u, c.get('lang'), '/kol', k(c.get('lang'), 'no_kol_access'), `<div class="card">${esc(k(c.get('lang'), 'no_kol_access'))}</div>`), 403);
   await next();
 });
@@ -435,7 +439,7 @@ ${rows
     (r) => `<tr><td>${r.open_id && shops.length ? `<a href="/kol/market/creator/${encodeURIComponent(r.open_id)}?shop=${shops[0].id}"><b>@${esc(r.handle)}</b></a>` : `<b>@${esc(r.handle)}</b>`} <a href="https://www.tiktok.com/@${encodeURIComponent(r.handle)}" target="_blank" rel="noopener" title="${esc(k(L, 'open_tiktok'))}">↗</a>${r.nickname ? `<div class="muted">${esc(r.nickname)}</div>` : ''}${r.notes ? `<div class="muted">${esc(r.notes)}</div>` : ''}</td>
 <td>${esc(srcName(r.source))}</td><td>${r.follower_count?.toLocaleString('en-US') ?? '—'}${r.creator_level ? `<div class="muted">Lv${r.creator_level}</div>` : ''}${
       r.enrich_pending ? `<div class="muted" style="font-size:12px">${k(L, 'enrich_pending')}</div>` : shops.length ? `<form method="post" action="/kol/creators/${r.id}/enrich"><button class="ghost" style="padding:2px 8px;font-size:12px" title="${esc(r.profile_synced_at ? ts(r.profile_synced_at) : '')}">${k(L, 'enrich')}</button></form>` : ''
-    }</td><td>${money(r.gmv_minor, r.gmv_currency)}</td>
+    }</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, fxRate), 'IDR')}</td>
 <td>${scorePill(L, scores.get(r.id))}<form method="post" action="/kol/creators/${r.id}/score"><button class="ghost" style="padding:2px 8px;font-size:12px">${k(L, scores.get(r.id) ? 'rescore' : 'ai_score')}</button></form></td>
 <td>${esc(names.get(r.owner_user_id) ?? '—')}</td><td>${r.collabs}</td>
 <td>${shops.length ? `<form method="post" action="/kol/collabs" class="inline"><input type="hidden" name="creator_id" value="${r.id}"><select name="shop_id">${shopOpts}</select>
@@ -528,7 +532,7 @@ ${listRows
 <div class="muted" style="font-size:12px">${esc(r.shop_name)} · ${k(L, r.kind === 'live' ? 'kind_live' : 'kind_video')}${r.has_collaborated ? ` · ${k(L, 'collab_before')}` : ''}${r.mcn_name ? ` · MCN ${esc(r.mcn_name)}` : ''}</div>
 ${r.profile_synced_at ? '' : `<div class="bad" style="font-size:12px">${k(L, 'no_market_data')}</div>`}${r.cr_notes ? `<div class="muted" style="font-size:12px">${esc(String(r.cr_notes).slice(0, 80))}</div>` : ''}</td>
 <td>${r.follower_count?.toLocaleString('en-US') ?? '—'}</td>
-<td>${money(r.gmv_minor, r.gmv_currency)}${r.video_gmv_minor != null ? `<div class="muted" style="font-size:12px">${k(L, 'kind_video')} ${money(r.video_gmv_minor, r.gmv_currency)}${r.live_gmv_minor ? ` · ${k(L, 'kind_live')} ${money(r.live_gmv_minor, r.gmv_currency)}` : ''}</div>` : ''}</td>
+<td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, fxRate), 'IDR')}${r.video_gmv_minor != null ? `<div class="muted" style="font-size:12px">${k(L, 'kind_video')} ${money(toIdrMinor(r.video_gmv_minor, r.gmv_currency, fxRate), 'IDR')}${r.live_gmv_minor ? ` · ${k(L, 'kind_live')} ${money(toIdrMinor(r.live_gmv_minor, r.gmv_currency, fxRate), 'IDR')}` : ''}</div>` : ''}</td>
 <td>${r.avg_video_views?.toLocaleString('en-US') ?? '—'}</td><td>${esc(r.units_sold_range ?? '—')}</td><td>${r.creator_level ?? '—'}</td>
 <td>${scorePill(L, lscores.get(crOf.get(r.collab_id) ?? 0))}</td><td>${esc(names.get(r.bd_user_id) ?? '—')}</td>
 <td><a href="/kol/c/${r.collab_id}#approve">${k(L, 'reject')}…</a></td></tr>`,
@@ -912,7 +916,7 @@ ${col.stage === 'negotiating' ? '' : `<label>${k(L, 'new_quote')}<input name="qu
   const head = `<div class="card"><h1><a href="https://www.tiktok.com/@${encodeURIComponent(cr.handle)}" target="_blank" rel="noopener" style="color:inherit">@${esc(cr.handle)} ↗</a>${cr.open_id ? ` <a href="/kol/market/creator/${encodeURIComponent(cr.open_id)}?shop=${col.shop_id}" style="font-size:14px;font-weight:400">${k(L, 'creator_detail')}</a> <form method="post" action="/kol/inbox/open" style="display:inline"><input type="hidden" name="shop_id" value="${col.shop_id}"><input type="hidden" name="open_id" value="${esc(cr.open_id)}"><button class="ghost" style="padding:2px 10px;font-size:13px">${k(L, 'message_creator')}</button></form>` : ''} <span class="pill">${esc(stageName(L, col.stage))}</span></h1>
 <div class="grid"><div><div class="muted">${k(L, 'shop')}</div>${esc(shop?.name ?? '')}</div><div><div class="muted">${k(L, 'kind')}</div>${k(L, col.kind === 'live' ? 'kind_live' : 'kind_video')}</div>
 <div><div class="muted">${k(L, 'owner')}</div>${esc(names.get(col.bd_user_id ?? 0) ?? '—')}</div><div><div class="muted">${k(L, 'followers')}</div>${cr.follower_count?.toLocaleString('en-US') ?? '—'}</div>
-<div><div class="muted">${k(L, 'gmv30')}</div>${money(cr.gmv_minor, cr.gmv_currency)}</div><div><div class="muted">${k(L, 'quote')}</div>${money(col.quote_minor, col.currency)}</div></div>
+<div><div class="muted">${k(L, 'gmv30')}</div>${money(toIdrMinor(cr.gmv_minor, cr.gmv_currency, fxRate), 'IDR')}</div><div><div class="muted">${k(L, 'quote')}</div>${money(col.quote_minor, col.currency)}</div></div>
 ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" style="margin-top:10px"><input type="hidden" name="ids" value="${col.id}"><button>${k(L, 'submit_list')}</button></form>` : ''}</div>`;
 
   const sc = (await latestScores(c.env, [col.creator_id])).get(col.creator_id);
@@ -1008,7 +1012,7 @@ kol.get('/market/creator/:openId', async (c) => {
   if (!x?.username) return c.html(page(u, L, '/kol', k(L, 'creator_detail'), `<div class="card">${k(L, 'none')}</div>`));
   const handle = String(x.username).toLowerCase();
   const inLib = await c.env.DB.prepare('SELECT id FROM creators WHERE handle = ?').bind(handle).first<{ id: number }>();
-  const amt = (o: any) => (o?.amount != null ? `${esc(o.currency ?? '')} ${Number(o.amount).toLocaleString('en-US', { maximumFractionDigits: 2 })}` : `<span class="muted">${k(L, 'not_shared')}</span>`);
+  const amt = (o: any) => (o?.amount != null ? `${money(Math.round((amountIdr(o, fxRate) ?? 0) * 100), 'IDR')} <span class="muted" style="font-size:12px">${esc(o.currency ?? '')} ${Number(o.amount).toLocaleString('en-US', { maximumFractionDigits: 0 })}</span>` : `<span class="muted">${k(L, 'not_shared')}</span>`);
   const num = (v: any) => (v == null ? '—' : Number(v).toLocaleString('en-US'));
   const bp = (v: any) => (v == null || v === '' ? '—' : `${(Number(v) / 100).toFixed(2)}%`);
   const share = (v: any) => (v == null ? '—' : `${(Number(v) * 100).toFixed(1)}%`);
@@ -1151,7 +1155,7 @@ kol.get('/samples', async (c) => {
       const pick = tab === 'pending' && canWrite ? `<td>${r.status === 'PENDING' && r.is_approvable !== 0 ? `<input class="sp" type="checkbox" name="ids" value="${r.shop_id}:${esc(r.id)}">` : ''}</td>` : '';
       return `<tr>${pick}<td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ` · ${k(L, 'manual_tag')}` : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div></td>
 <td>${esc(r.product_title ?? '')}${r.sku_name ? `<div class="muted">${esc(r.sku_name)}</div>` : ''}${r.tracking_number ? `<div class="muted">${esc(r.courier ?? '')} ${esc(r.tracking_number)}</div>` : ''}</td>
-<td>${r.follower_count?.toLocaleString('en-US') ?? '—'}</td><td>${money(r.gmv_minor, r.gmv_currency)}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>
+<td>${r.follower_count?.toLocaleString('en-US') ?? '—'}</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, fxRate), 'IDR')}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>
 <td><span class="pill">${esc(r.status)}</span>${r.fulfillment_status ? `<div class="muted">${esc(r.fulfillment_status)}</div>` : ''}</td>
 <td>${tab === 'pending' ? ts(r.approve_deadline) : days(r.status_changed_at)}</td><td>${actions}</td></tr>`;
     })

@@ -69,7 +69,7 @@ export default {
             await syncAllOrders(env);
             await retryPendingEvents(env);
             await refreshUnread(env);
-            await runBatches(env, 20_000); // 批量邀约 / 私信排队发送
+            await runBatches(env, 240_000); // 批量邀约 / 私信排队发送（定时任务可以跑几分钟，私信按 1.2 秒间隔发）
           })(),
         );
         break;

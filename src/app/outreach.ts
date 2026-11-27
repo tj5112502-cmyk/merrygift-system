@@ -10,6 +10,7 @@ import {
   categoryTree,
   collectAll,
   COMMISSION,
+  DM_CAP_DEFAULT,
   confirmBatch,
   filterOptions,
   GMV_RANGES,
@@ -25,6 +26,7 @@ import {
 import type { MarketCreator } from '../kol/tiktok';
 import type { Lang } from './i18n';
 import { esc, page, ts } from './layout';
+import { amountIdr, rpShort, usdIdr } from '../lib/fx';
 
 const O = {
   title: ['批量触达', 'Bulk outreach', 'Jangkauan massal'],
@@ -40,12 +42,12 @@ const O = {
   gender_pct: ['占比 ≥ %', 'Share ≥ %', 'Porsi ≥ %'],
   female: ['女性', 'Female', 'Perempuan'],
   male: ['男性', 'Male', 'Laki-laki'],
-  sec_sales: ['带货（近 30 天，TikTok 给的是美元）', 'Sales (30 days, TikTok reports USD)', 'Penjualan (30 hari, USD dari TikTok)'],
-  gmv: ['GMV 区间（TikTok 筛）', 'GMV range (TikTok filter)', 'Rentang GMV (filter TikTok)'],
+  sec_sales: ['带货（近 30 天，金额按当天汇率换成印尼盾，1 USD ≈ {r} IDR）', 'Sales (30 days; amounts in IDR at 1 USD ≈ {r} IDR)', 'Penjualan (30 hari; dalam IDR, 1 USD ≈ {r} IDR)'],
+  gmv: ['GMV 区间（TikTok 按美元分档）', 'GMV range (TikTok USD tiers)', 'Rentang GMV (tingkat USD TikTok)'],
   units: ['销量区间', 'Units sold range', 'Rentang terjual'],
-  gmv_min: ['GMV ≥（精确）', 'GMV ≥ (exact)', 'GMV ≥ (pasti)'],
-  vgmv_min: ['短视频 GMV ≥', 'Video GMV ≥', 'GMV video ≥'],
-  lgmv_min: ['直播 GMV ≥', 'LIVE GMV ≥', 'GMV LIVE ≥'],
+  gmv_min: ['GMV ≥ Rp（精确）', 'GMV ≥ Rp (exact)', 'GMV ≥ Rp (pasti)'],
+  vgmv_min: ['短视频 GMV ≥ Rp', 'Video GMV ≥ Rp', 'GMV video ≥ Rp'],
+  lgmv_min: ['直播 GMV ≥ Rp', 'LIVE GMV ≥ Rp', 'GMV LIVE ≥ Rp'],
   commission: ['平均佣金率', 'Avg commission rate', 'Rata-rata komisi'],
   post_rate: ['收样后发布率', 'Post rate after sample', 'Rasio posting setelah sampel'],
   sec_content: ['内容表现', 'Content performance', 'Performa konten'],
@@ -144,7 +146,7 @@ const O = {
   sent_at: ['时间', 'Time', 'Waktu'],
   filters_used: ['筛选条件', 'Filters used', 'Filter'],
   usd: ['美元', 'USD', 'USD'],
-  hint_exact: ['「精确」条件由系统对 TikTok 返回的数值逐个判断（比如 GMV ≥ 100），其余条件交给 TikTok 筛。精确条件越严，翻的页越多。', '"Exact" conditions are checked by the system on each result (e.g. GMV ≥ 100); the rest are TikTok filters. Strict exact filters need more pages.', 'Kondisi "pasti" dicek sistem per hasil (mis. GMV ≥ 100); sisanya filter TikTok.'],
+  hint_exact: ['「精确」条件由系统对 TikTok 返回的数值逐个判断（比如 GMV ≥ Rp 1.000.000，换算成美元比较），其余条件交给 TikTok 筛。精确条件越严，翻的页越多。', '"Exact" conditions are checked by the system on each result (e.g. GMV ≥ 100); the rest are TikTok filters. Strict exact filters need more pages.', 'Kondisi "pasti" dicek sistem per hasil (mis. GMV ≥ 100); sisanya filter TikTok.'],
 } as const;
 const ot = (L: Lang, k: keyof typeof O, v: Record<string, string | number> = {}) =>
   (O[k][L === 'en' ? 1 : L === 'id' ? 2 : 0] as string).replace(/\{(\w+)\}/g, (_, x) => String(v[x] ?? `{${x}}`));
@@ -208,6 +210,13 @@ export function registerOutreach(kol: Hono<{ Bindings: Env; Variables: any }>, h
     } catch {
       /* 类目取不到就不显示 */
     }
+    const fx = await usdIdr(c.env);
+    const usdTier = (g: string) => {
+      const m = g.match(/GMV_RANGE_(\d+)_(\d+|AND_ABOVE)/);
+      if (!m) return g;
+      const a = rpShort(Number(m[1]) * fx);
+      return m[2] === 'AND_ABOVE' ? `≥ ${a}` : `${a} – ${rpShort(Number(m[2]) * fx)}`;
+    };
     const catSel = val(f, 'cat');
     const subs = cats.find((x) => x.id === catSel)?.children ?? [];
     const sec = (title: string, inner: string, open = false) => `<details ${open ? 'open' : ''} style="margin:8px 0"><summary style="cursor:pointer;font-weight:600">${esc(title)}</summary><div class="inline" style="display:flex;flex-wrap:wrap;gap:10px;margin-top:8px">${inner}</div></details>`;
@@ -218,7 +227,7 @@ export function registerOutreach(kol: Hono<{ Bindings: Env; Variables: any }>, h
     const form = `<div class="card"><form method="get" id="ff"><input type="hidden" name="go" value="1">
 <div class="inline" style="display:flex;flex-wrap:wrap;gap:10px"><label>${esc(ot(L, 'shop'))}<select name="shop">${shops.map((s) => opt(String(s.id), String(shopId), s.name)).join('')}</select></label>${inp('keyword', ot(L, 'keyword'), 200, 'text')}</div>
 ${sec(ot(L, 'sec_follow'), `${inp('fmin', ot(L, 'fmin'))}${inp('fmax', ot(L, 'fmax'))}${multi('ages', ot(L, 'ages'), AGE_RANGES.map((a) => [a, range(a)]))}${sel('gender', ot(L, 'gender'), [['FEMALE', ot(L, 'female')], ['MALE', ot(L, 'male')]])}${inp('gender_pct', ot(L, 'gender_pct'), 80)}`, true)}
-${sec(ot(L, 'sec_sales'), `${multi('gmv', ot(L, 'gmv'), GMV_RANGES.map((g) => [g, `${range(g)} USD`]))}${multi('units', ot(L, 'units'), UNITS_RANGES.map((g) => [g, range(g)]))}${inp('gmv_min', ot(L, 'gmv_min'))}${inp('vgmv_min', ot(L, 'vgmv_min'))}${inp('lgmv_min', ot(L, 'lgmv_min'))}${sel('commission', ot(L, 'commission'), COMMISSION.map((x) => [x, x.replace('LESS_THAN_', '< ')]))}${sel('post_rate', ot(L, 'post_rate'), POST_RATE.map((x) => [x, x]))}`, true)}
+${sec(ot(L, 'sec_sales', { r: Math.round(fx).toLocaleString('en-US') }), `${multi('gmv', ot(L, 'gmv'), GMV_RANGES.map((g) => [g, `${usdTier(g)} (USD ${range(g)})`]))}${multi('units', ot(L, 'units'), UNITS_RANGES.map((g) => [g, range(g)]))}${inp('gmv_min', ot(L, 'gmv_min'), 140)}${inp('vgmv_min', ot(L, 'vgmv_min'), 140)}${inp('lgmv_min', ot(L, 'lgmv_min'), 140)}${sel('commission', ot(L, 'commission'), COMMISSION.map((x) => [x, x.replace('LESS_THAN_', '< ')]))}${sel('post_rate', ot(L, 'post_rate'), POST_RATE.map((x) => [x, x]))}`, true)}
 ${sec(ot(L, 'sec_content'), `${sel('views_kind', ot(L, 'views'), [['all', ot(L, 'views_all')], ['shoppable', ot(L, 'views_shop')]])}${inp('views', ot(L, 'views'))}${inp('avgv_min', ot(L, 'avgv_min'))}${sel('er_kind', ot(L, 'er'), [['all', ot(L, 'views_all')], ['shoppable', ot(L, 'views_shop')]])}${inp('er', ot(L, 'er'), 70)}${sel('live_kind', ot(L, 'live'), [['all', ot(L, 'livek')], ['shoppable', ot(L, 'views_shop')]])}${inp('live', ot(L, 'live'))}${inp('liveuv_min', ot(L, 'liveuv_min'))}${multi('content', ot(L, 'content'), [['VIDEO', ot(L, 'video')], ['LIVE', ot(L, 'livek')]])}`)}
 ${cats.length ? sec(ot(L, 'sec_cat'), `<label>${esc(ot(L, 'cat'))}<select name="cat" onchange="this.form.querySelectorAll('[name=subcat]').forEach(x=>x.checked=false);this.form.go.value='';this.form.submit()"><option value="">${esc(ot(L, 'any'))}</option>${cats.map((x) => opt(x.id, catSel, x.name)).join('')}</select></label>${multi('subcat', ot(L, 'subcat'), subs.map((x) => [x.id, x.name]))}`, !!catSel) : ''}
 ${sec(ot(L, 'sec_profile'), `${inp('lvl_min', ot(L, 'lvl_min'), 70)}${inp('lvl_max', ot(L, 'lvl_max'), 70)}${multi('clevel', ot(L, 'clevel'), opts.levels.map((x) => [x.id, x.name]))}${multi('lang', ot(L, 'lang'), opts.langs.map((x) => [x.id, x.name]))}${multi('vpro', ot(L, 'vpro'), opts.vpro.map((x) => [x.id, x.name]))}${sel('agency', ot(L, 'agency'), [['AGENCY_MANAGED', ot(L, 'agency_y')], ['INDEPENDENT', ot(L, 'agency_n')]])}
@@ -243,7 +252,7 @@ ${chk('fast', '1', vals(f, 'fast'), ot(L, 'fast'))}${chk('not_invited', '1', val
             return `<tr><td>${x.creator_open_id ? `<input type="checkbox" name="pick" value="${data}">` : ''}</td><td>${
               x.avatar?.url ? `<img src="${esc(x.avatar.url)}" alt="" style="width:30px;height:30px;border-radius:50%;float:left;margin-right:8px" referrerpolicy="no-referrer">` : ''
             }${x.creator_open_id ? `<a href="/kol/market/creator/${encodeURIComponent(x.creator_open_id)}?shop=${shopId}" target="_blank"><b>@${esc(x.username)}</b></a>` : `<b>@${esc(x.username)}</b>`}<div class="muted" style="font-size:12px">${esc(x.nickname ?? '')}</div></td>
-<td>${num(x.follower_count)}</td><td>${x.gmv ? `${esc(x.gmv.currency ?? '')} ${num(x.gmv.amount)}` : '—'}</td><td>${x.video_gmv ? num(x.video_gmv.amount) : '—'} / ${x.live_gmv ? num(x.live_gmv.amount) : '—'}</td><td>${num(x.avg_ec_video_view_count)}</td><td>${x.creator_profile?.creator_level ?? '—'}</td><td style="font-size:12px">${esc(x.creator_profile?.creator_bind_mcn_name ?? '')}</td></tr>`;
+<td>${num(x.follower_count)}</td><td>${x.gmv ? `${rpShort(amountIdr(x.gmv, r.rate))}<div class="muted" style="font-size:11px">USD ${num(Math.round(Number(x.gmv.amount)))}</div>` : '—'}</td><td>${x.video_gmv ? rpShort(amountIdr(x.video_gmv, r.rate)) : '—'} / ${x.live_gmv ? rpShort(amountIdr(x.live_gmv, r.rate)) : '—'}</td><td>${num(x.avg_ec_video_view_count)}</td><td>${x.creator_profile?.creator_level ?? '—'}</td><td style="font-size:12px">${esc(x.creator_profile?.creator_bind_mcn_name ?? '')}</td></tr>`;
           })
           .join('');
         results = `<div class="card"><p class="muted">${esc(ot(L, 'scanned', { a: r.scanned, b: r.creators.length }))}</p>
@@ -362,7 +371,7 @@ ${
     const head = `<div class="card"><h2>#${b.id} ${esc(b.name)} <span class="pill">${esc(ot(L, b.kind === 'dm' ? 'dm' : 'invite'))}</span> <span class="pill ${b.status === 'done' ? 'ok' : ''}">${esc(ot(L, `st_${b.status}` as keyof typeof O))}</span></h2>
 <p class="muted">${esc(b.who)} · ${ts(b.created_at)}${b.confirmed_at ? ` · ✓ ${ts(b.confirmed_at)}` : ''}</p>
 <p>${esc(ot(L, 'it_sent'))} <b>${cnt('sent')}</b> · ${esc(ot(L, 'it_skipped'))} <b>${cnt('skipped')}</b> · ${esc(ot(L, 'it_failed'))} <b class="${cnt('failed') ? 'bad' : ''}">${cnt('failed')}</b> · ${esc(ot(L, 'it_pending'))} <b>${cnt('pending')}</b></p>
-${b.kind === 'dm' ? `<p class="muted" style="font-size:12px">${esc(ot(L, 'dm_cap', { n: Number((await getSetting(c.env, 'outreach_dm_daily_cap')) ?? 100) || 100 }))}</p>` : ''}
+${b.kind === 'dm' ? `<p class="muted" style="font-size:12px">${esc(ot(L, 'dm_cap', { n: (Number((await getSetting(c.env, 'outreach_dm_daily_cap')) ?? DM_CAP_DEFAULT) || DM_CAP_DEFAULT).toLocaleString('en-US') }))}</p>` : ''}
 ${b.filters_json && b.filters_json !== '{}' ? `<details><summary class="muted">${esc(ot(L, 'filters_used'))}</summary><code style="font-size:12px">${esc(b.filters_json)}</code></details>` : ''}
 ${b.status === 'running' && (mine || ['admin', 'supervisor'].includes(u.role)) ? `<form method="post" action="/kol/outreach/${b.id}/stop" class="inline"><button class="ghost">${esc(ot(L, 'stop'))}</button></form>` : ''}
 ${!draft && cnt('failed') && mine ? `<form method="post" action="/kol/outreach/${b.id}/retry" class="inline"><button class="ghost">${esc(ot(L, 'retry_failed'))}</button></form>` : ''}</div>`;

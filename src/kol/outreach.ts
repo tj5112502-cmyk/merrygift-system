@@ -5,6 +5,7 @@ import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit, getSetting } from '../lib/db';
 import { loadShopCtx, TtsError, ttsCall } from '../lib/tts';
+import { amountIdr, usdIdr } from '../lib/fx';
 import type { MarketCreator } from './tiktok';
 import { openConversation, sendMessage } from './messages';
 import { KolError } from './service';
@@ -14,6 +15,7 @@ export const GMV_RANGES = ['GMV_RANGE_0_100', 'GMV_RANGE_100_1000', 'GMV_RANGE_1
 export const UNITS_RANGES = ['UNITS_SOLD_RANGE_0_10', 'UNITS_SOLD_RANGE_10_100', 'UNITS_SOLD_RANGE_100_1000', 'UNITS_SOLD_RANGE_1000_AND_ABOVE'] as const;
 export const COMMISSION = ['LESS_THAN_20%', 'LESS_THAN_15%', 'LESS_THAN_10%', 'LESS_THAN_5%'] as const;
 export const POST_RATE = ['OK', 'GOOD', 'BETTER'] as const;
+export const DM_CAP_DEFAULT = 4000;
 
 /** 页面表单里的全部筛选条件（字符串，原样留档） */
 export type Filters = Record<string, string | string[]>;
@@ -79,9 +81,9 @@ export function searchBody(f: Filters) {
   return b;
 }
 
-/** 系统自己再按精确数值筛一遍（TikTok 的 GMV 只有区间，这里能写「GMV ≥ 100」） */
-export function localPass(f: Filters, x: MarketCreator) {
-  const amt = (o?: { amount?: string }) => (o?.amount != null ? Number(o.amount) : null);
+/** 系统自己再按精确数值筛一遍（TikTok 的 GMV 只有美元区间；这里的金额条件按印尼盾填，换算后比较） */
+export function localPass(f: Filters, x: MarketCreator, rate: number) {
+  const amt = (o?: { currency?: string; amount?: string }) => amountIdr(o, rate);
   const checks: Array<[string, number | null]> = [
     ['gmv_min', amt(x.gmv)],
     ['vgmv_min', amt(x.video_gmv)],
@@ -113,7 +115,8 @@ export async function searchPage(env: Env, shopId: number, f: Filters, pageToken
     body,
   });
   const all = d.creators ?? [];
-  return { creators: all.filter((x) => localPass(f, x)), scanned: all.length, next: d.next_page_token || undefined, searchKey: d.search_key };
+  const rate = await usdIdr(env);
+  return { rate, creators: all.filter((x) => localPass(f, x, rate)), scanned: all.length, next: d.next_page_token || undefined, searchKey: d.search_key };
 }
 
 /** 按筛选条件翻页拉，直到凑够 max 个或扫了 maxPages 页 */
@@ -206,6 +209,7 @@ export async function addToBatch(env: Env, u: SessionUser, o: { shopId: number; 
     id = Number(r.meta.last_row_id);
   }
   const rows = o.creators.filter((c) => c.creator_open_id && c.username);
+  const rate = await usdIdr(env);
   for (let i = 0; i < rows.length; i += 50)
     await env.DB.batch(
       rows.slice(i, i + 50).map((c) =>
@@ -215,7 +219,7 @@ export async function addToBatch(env: Env, u: SessionUser, o: { shopId: number; 
           c.username.toLowerCase(),
           c.nickname ?? null,
           c.follower_count ?? null,
-          c.gmv?.amount != null ? `${c.gmv.currency ?? ''} ${c.gmv.amount}` : null,
+          c.gmv?.amount != null ? `IDR ${Math.round(amountIdr(c.gmv, rate) ?? 0).toLocaleString('en-US')}` : null,
           c.creator_profile?.creator_level ?? null,
         ),
       ),
@@ -367,7 +371,8 @@ async function runInvite(env: Env, b: any, deadline: number) {
 
 async function runDm(env: Env, b: any, deadline: number) {
   const p: DmParams = JSON.parse(b.params_json);
-  const cap = Number((await getSetting(env, 'outreach_dm_daily_cap')) ?? 100) || 100;
+  // TikTok 私信接口每店每天 10,000 次调用，一条私信要 2 次（开会话 + 发送），默认 4,000 条，给收件箱同步留余量
+  const cap = Math.min(4800, Number((await getSetting(env, 'outreach_dm_daily_cap')) ?? DM_CAP_DEFAULT) || DM_CAP_DEFAULT);
   const dayStart = Math.floor((now() + 7 * 3600) / 86400) * 86400 - 7 * 3600;
   const user = { id: b.confirmed_by } as SessionUser;
   while (Date.now() < deadline) {
@@ -391,7 +396,7 @@ async function runDm(env: Env, b: any, deadline: number) {
         code === 16030100 ? '和这个达人的私信条数到上限了（等达人回复）' : code === 16030101 ? '店铺等级不够或账号异常，不能联系这个达人' : String((e as Error).message).slice(0, 200);
       await mark(env, b.id, [it.open_id], code === 16030100 ? 'skipped' : 'failed', why, null);
     }
-    await new Promise((r) => setTimeout(r, 2000));
+    await new Promise((r) => setTimeout(r, 1200));
   }
 }
 

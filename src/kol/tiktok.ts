@@ -4,6 +4,7 @@ import type { Env, SessionUser } from '../env';
 import { now, toMinor } from '../env';
 import { audit, getSetting } from '../lib/db';
 import { loadShopCtx, TtsError, ttsCall } from '../lib/tts';
+import { toIdrMinor, usdIdr } from '../lib/fx';
 import { event, getCollab, KolError } from './service';
 
 export interface MarketCreator {
@@ -50,6 +51,10 @@ export async function searchMarketplace(env: Env, shopId: number, f: MarketFilte
 // 把达人广场的一条结果写进达人档案（只更新数据字段，不动来源和负责人）
 export async function saveMarketProfile(env: Env, creatorId: number, m: MarketCreator) {
   const p = m.creator_profile ?? {};
+  // 达人广场给的是美元，存成印尼盾，和我们自己的订单数据同一个币种
+  const fx = await usdIdr(env);
+  const cur = m.gmv?.currency ?? m.video_gmv?.currency ?? null;
+  const idr = (o?: { currency?: string; amount?: string }) => toIdrMinor(toMinor(o?.amount), o?.currency ?? cur, fx);
   await env.DB.prepare(
     `UPDATE creators SET nickname = COALESCE(?, nickname), open_id = COALESCE(?, open_id), avatar_url = ?, follower_count = ?,
         gmv_minor = ?, video_gmv_minor = ?, live_gmv_minor = ?, gmv_currency = ?, units_sold_range = ?, avg_video_views = ?, avg_live_uv = ?,
@@ -61,10 +66,10 @@ export async function saveMarketProfile(env: Env, creatorId: number, m: MarketCr
       m.creator_open_id ?? null,
       m.avatar?.url ?? null,
       m.follower_count ?? null,
-      toMinor(m.gmv?.amount),
-      toMinor(m.video_gmv?.amount),
-      toMinor(m.live_gmv?.amount),
-      m.gmv?.currency ?? m.video_gmv?.currency ?? null,
+      idr(m.gmv),
+      idr(m.video_gmv),
+      idr(m.live_gmv),
+      cur ? 'IDR' : null,
       m.units_sold_range?.formatted_range ?? null,
       m.avg_ec_video_view_count ?? null,
       m.avg_ec_live_uv ?? null,

@@ -16,6 +16,7 @@ import { syncProducts } from '../hub/products';
 import { jakDay, syncOwn } from '../hub/own';
 import { kb } from './kb';
 import { translatePending } from '../brain/translate';
+import { usdIdr } from '../lib/fx';
 import { addSlot, claimVideo, deleteSlot, livesPage, ownSubnav, schedulePage, teamPage, videosPage } from './own';
 import { loadShopCtx, stripBuyerPii, ttsCall } from '../lib/tts';
 import { lowStock, productsPage, pt } from './products';
@@ -580,6 +581,10 @@ web.get('/admin/system', requireAdmin, async (c) => {
 <button class="ghost" style="margin-top:8px">保存</button></form>
 <p class="muted">敏感数据（合同报价、销售、达人资料）当前可发给：<b>${esc(sensitiveProviders)}</b>。数据分析和打分在 Claude Key 到位前暂用 OpenAI。</p></div>
 <div class="card"><h2>私信话术模板</h2><form method="post" action="/admin/system/msg-templates"><label class="muted">每行一个：名称|内容（内容里换行写 \n）</label><textarea name="tpl" style="min-height:140px" placeholder="首次联系|Halo kak! Kami dari MerryGift...\n寄样确认|Kak, sampel sudah kami kirim, resi: ...">${esc(msgTpl)}</textarea><button class="ghost">保存模板</button></form></div>
+<div class="card"><h2>批量触达</h2>
+<form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="outreach_dm_daily_cap"><label>私信每店每天最多（TikTok 私信接口每天 10,000 次，一条私信用 2 次，最多 4,800）<input name="value" type="number" min="1" max="4800" value="${esc((await getSetting(c.env, 'outreach_dm_daily_cap')) ?? '4000')}" style="width:100px"></label><button>${t(L, 'save')}</button></form>
+<form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="outreach_recent_days"><label>多少天内触达过的不再重复发<input name="value" type="number" min="1" max="90" value="${esc((await getSetting(c.env, 'outreach_recent_days')) ?? '14')}" style="width:80px"></label><button>${t(L, 'save')}</button></form>
+<form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="usd_idr_rate"><label>美元兑印尼盾（达人广场金额换算用；填 0 = 每天自动取）当前 ${esc(Math.round(await usdIdr(c.env)).toLocaleString('en-US'))}<input name="value" type="number" min="0" max="100000" value="${esc((await getSetting(c.env, 'usd_idr_rate')) ?? '0')}" style="width:100px"></label><button>${t(L, 'save')}</button></form></div>
 <div class="card"><h2>达人邀约联系方式</h2><form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="kol_contact">
 <label>定向邀约里给达人看的 WhatsApp 号码或邮箱 ${set.has('kol_contact') ? '<span class="pill ok">已设置</span>' : ''}<input name="value" size="30" placeholder="62812xxxx 或 bd@merrygift.id"></label><button>${t(L, 'save')}</button></form></div>
 <div class="card"><h2>Lark 告警</h2><form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="lark_webhook">
@@ -611,6 +616,15 @@ web.post('/admin/system/setting', requireAdmin, async (c) => {
   const f = await c.req.parseBody();
   const key = String(f.key);
   const value = String(f.value ?? '').trim();
+  const numeric: Record<string, [number, number]> = { outreach_dm_daily_cap: [1, 4800], outreach_recent_days: [1, 90], usd_idr_rate: [0, 100000] };
+  if (numeric[key]) {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n < numeric[key][0] || n > numeric[key][1]) return c.redirect('/admin/system?m=' + encodeURIComponent(`数值要在 ${numeric[key][0]}–${numeric[key][1]} 之间`) + '&err=1');
+    await setSetting(c.env, key, String(Math.round(n)), false);
+    if (key === 'usd_idr_rate') await c.env.DB.prepare(`DELETE FROM api_cache WHERE key = 'fx:usd_idr'`).run();
+    await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'setting.update', target: key, after: { value: Math.round(n) }, ip: ip(c) });
+    return c.redirect('/admin/system?m=' + encodeURIComponent('已保存'));
+  }
   const allowed = key === 'lark_app_id' || key === 'lark_app_secret' || key === 'lark_quote_sheet' || key === 'lark_quote_sheets' || key === 'lark_webhook' || key === 'ai_gateway_id' || key === 'ai_gateway_token' || key === 'kol_contact' || AI_PROVIDERS.some((p) => key === `ai_key.${p}`);
   if (!allowed || !value) return c.redirect('/admin/system');
   await setSetting(c.env, key, value, !['ai_gateway_id', 'kol_contact', 'lark_app_id', 'lark_quote_sheet', 'lark_quote_sheets'].includes(key));

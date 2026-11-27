@@ -103,8 +103,8 @@ export async function upsertOrders(env: Env, shopId: number, orders: any[]) {
       env.DB.prepare(
         `INSERT INTO orders (shop_id, order_id, status, currency, total_minor, sub_total_minor, shipping_fee_minor, seller_discount_minor, platform_discount_minor,
             order_type, region_l1, is_cod, fulfillment_type, shipping_provider, tracking_number, create_time, paid_time, update_time, cancel_time, day, source, synced_at,
-            buyer_hash, rts_time, collection_time, delivery_time, cancel_reason, cancel_initiator, payment_method, delivery_option, ship_day)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'api', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            buyer_hash, rts_time, collection_time, delivery_time, cancel_reason, cancel_initiator, payment_method, delivery_option, ship_day, rts_sla_time)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'api', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(shop_id, order_id) DO UPDATE SET status = excluded.status, currency = excluded.currency, total_minor = excluded.total_minor,
             sub_total_minor = excluded.sub_total_minor, shipping_fee_minor = excluded.shipping_fee_minor, seller_discount_minor = excluded.seller_discount_minor,
             platform_discount_minor = excluded.platform_discount_minor, order_type = excluded.order_type, region_l1 = COALESCE(excluded.region_l1, orders.region_l1),
@@ -113,10 +113,11 @@ export async function upsertOrders(env: Env, shopId: number, orders: any[]) {
             cancel_time = excluded.cancel_time, synced_at = excluded.synced_at, buyer_hash = COALESCE(excluded.buyer_hash, orders.buyer_hash),
             rts_time = excluded.rts_time, collection_time = excluded.collection_time, delivery_time = excluded.delivery_time,
             cancel_reason = excluded.cancel_reason, cancel_initiator = excluded.cancel_initiator, payment_method = excluded.payment_method,
-            delivery_option = excluded.delivery_option, ship_day = excluded.ship_day
+            delivery_option = excluded.delivery_option, ship_day = excluded.ship_day, rts_sla_time = excluded.rts_sla_time
          -- TikTok 的 update_time 不变就是订单没变（回看窗口里重复拉到的不重写）
          WHERE orders.update_time IS NOT excluded.update_time
-            OR (orders.buyer_hash IS NULL AND excluded.buyer_hash IS NOT NULL) OR (orders.region_l1 IS NULL AND excluded.region_l1 IS NOT NULL)`,
+            OR (orders.buyer_hash IS NULL AND excluded.buyer_hash IS NOT NULL) OR (orders.region_l1 IS NULL AND excluded.region_l1 IS NOT NULL)
+            OR (orders.rts_sla_time IS NULL AND excluded.rts_sla_time IS NOT NULL)`,
       ).bind(
         shopId,
         String(o.id),
@@ -148,6 +149,7 @@ export async function upsertOrders(env: Env, shopId: number, orders: any[]) {
         o.payment_method_name ?? null,
         o.delivery_option_name ?? null,
         jakartaDay(o.collection_time),
+        Number(o.rts_sla_time) || null, // TikTok 要求的最晚发货时间（售后工单判断快超时）
       ),
     );
     for (const l of lines) {
@@ -404,8 +406,8 @@ export async function syncTracking(env: Env, shopId: number, budgetMs = 180_000)
       const events = (d.tracking ?? []).filter((e) => e.action_code).sort((a, b) => (a.update_time_millis ?? 0) - (b.update_time_millis ?? 0));
       const fail = events.find((e) => FAILED_DELIVERY_CODES.has(Number(e.action_code)));
       const last = events[events.length - 1];
-      await env.DB.prepare('UPDATE orders SET tracked_at = ?, last_track_code = ?, delivery_failed_at = ?, failed_code = ? WHERE shop_id = ? AND order_id = ?')
-        .bind(now(), last?.action_code ?? null, fail ? Math.floor((fail.update_time_millis ?? Date.now()) / 1000) : null, fail?.action_code ?? null, shopId, r.order_id)
+      await env.DB.prepare('UPDATE orders SET tracked_at = ?, last_track_code = ?, last_track_at = ?, delivery_failed_at = ?, failed_code = ? WHERE shop_id = ? AND order_id = ?')
+        .bind(now(), last?.action_code ?? null, last?.update_time_millis ? Math.floor(last.update_time_millis / 1000) : null, fail ? Math.floor((fail.update_time_millis ?? Date.now()) / 1000) : null, fail?.action_code ?? null, shopId, r.order_id)
         .run();
       checked++;
       if (fail) failed++;

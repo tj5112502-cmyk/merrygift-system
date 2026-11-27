@@ -17,6 +17,7 @@ import { translatePending } from './brain/translate';
 import { processEnrichQueue } from './kol/tiktok';
 import { runBatches } from './kol/outreach';
 import { liveReminders } from './kol/lives';
+import { scanTickets } from './hub/tickets';
 import { kolDailyReminders } from './kol/reminders';
 import { syncAllSamples } from './kol/samples';
 import { refreshUnread } from './kol/messages';
@@ -83,6 +84,7 @@ export default {
             await syncAllTracking(env);
             await syncAllFinance(env, 7); // 结算单（印尼按天出）
             await syncAllAfterSales(env); // 退货退款、取消申请（增量）
+            await scanTickets(env); // 售后工单：建新单、关掉已解决的（放在售后和物流同步之后）
             await syncAllProducts(env); // 商品和 SKU（价格、库存、状态）
             await syncAllOwn(env, 2); // 自营短视频、直播（昨天、前天）
             await translatePending(env, 120); // 新商品名、视频 / 直播标题翻成中文

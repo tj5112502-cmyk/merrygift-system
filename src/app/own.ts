@@ -133,7 +133,7 @@ function shopRangeForm(L: Lang, shops: Array<{ id: number; name: string }>, f: {
 }
 
 async function claimers(env: Env) {
-  return (await env.DB.prepare(`SELECT id, display_name FROM users WHERE active = 1 AND role IN ('editor', 'ops', 'live', 'supervisor', 'admin') ORDER BY role = 'editor' DESC, display_name`).all<{ id: number; display_name: string }>())
+  return (await env.DB.prepare(`SELECT id, display_name FROM users WHERE active = 1 AND role_ext IS NULL AND role IN ('editor', 'ops', 'live', 'supervisor', 'admin') ORDER BY role = 'editor' DESC, display_name`).all<{ id: number; display_name: string }>())
     .results;
 }
 

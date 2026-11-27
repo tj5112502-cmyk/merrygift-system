@@ -16,6 +16,7 @@ import { syncProducts } from '../hub/products';
 import { jakDay, syncOwn } from '../hub/own';
 import { kb } from './kb';
 import { media } from './media';
+import { tickets } from './tickets';
 import { translatePending } from '../brain/translate';
 import { usdIdr } from '../lib/fx';
 import { addSlot, claimVideo, deleteSlot, livesPage, ownSubnav, schedulePage, teamPage, videosPage } from './own';
@@ -33,7 +34,9 @@ export const web = new Hono<{ Bindings: Env; Variables: Vars }>();
 
 const SESSION_COOKIE = 'mg_session';
 const SESSION_DAYS = 14;
-const ROLES: Role[] = ['admin', 'supervisor', 'brand_manager', 'bd', 'editor', 'live', 'ops'];
+const ROLES: Role[] = ['admin', 'supervisor', 'brand_manager', 'bd', 'editor', 'live', 'ops', 'warehouse'];
+// 仓库角色存成 role='ops' + role_ext='warehouse'（users.role 的 CHECK 改不了，见迁移 0029）
+const storedRole = (r: Role) => (r === 'warehouse' ? { role: 'ops', ext: 'warehouse' } : { role: r, ext: null });
 
 // ---------- 会话、语言、CSRF ----------
 web.use('*', async (c, next) => {
@@ -41,7 +44,7 @@ web.use('*', async (c, next) => {
   const tok = getCookie(c, SESSION_COOKIE);
   if (tok) {
     user = await c.env.DB.prepare(
-      `SELECT u.id, u.username, u.display_name, u.role, u.shop_scope, u.lang FROM sessions s JOIN users u ON u.id = s.user_id
+      `SELECT u.id, u.username, u.display_name, COALESCE(u.role_ext, u.role) AS role, u.shop_scope, u.lang FROM sessions s JOIN users u ON u.id = s.user_id
         WHERE s.id = ? AND s.expires_at > ? AND u.active = 1`,
     )
       .bind(await sha256Hex(tok), now())
@@ -176,7 +179,15 @@ web.get('/', requireUser, async (c) => {
   }
   if (!shops.length) cards = `<div class="card">${t(L, 'no_data')}${u.role === 'admin' ? ` · <a href="/admin/shops">${t(L, 'shops')}</a>` : ''}</div>`;
   const ful = shops.length ? await fulfillmentSection(c.env, u, L, c.req.query()) : '';
-  return c.html(page(u, L, '/', t(L, 'today'), `<h1>${t(L, 'today')} · ${today}</h1>${cards}
+  // 售后工单：我手上没处理完的
+  let ticketCard = '';
+  if (['admin', 'supervisor', 'ops', 'warehouse'].includes(u.role)) {
+    const tk = await c.env.DB.prepare(`SELECT COUNT(*) AS n, SUM(due_at IS NOT NULL AND due_at < ?) AS late FROM tickets WHERE assignee = ? AND status IN ('open', 'doing')`)
+      .bind(now(), u.id)
+      .first<{ n: number; late: number | null }>();
+    if (tk?.n) ticketCard = `<div class="card"><a href="/tickets?mine=1"><b>${t(L, 'tickets')}：${tk.n}</b></a>${tk.late ? ` <span class="pill bad">⚠ ${tk.late}</span>` : ''}</div>`;
+  }
+  return c.html(page(u, L, '/', t(L, 'today'), `<h1>${t(L, 'today')} · ${today}</h1>${ticketCard}${cards}
 ${await homeDigest(c.env, u, L, shops)}${await (async () => {
     const low = await lowStock(c.env, shops.map((s: any) => s.id));
     return low.length
@@ -193,6 +204,7 @@ ${await homeDigest(c.env, u, L, shops)}${await (async () => {
 web.route('/kol', kol);
 web.route('/kb', kb);
 web.route('/own', media);
+web.route('/tickets', tickets);
 
 for (const [path, key] of [
   ['/ads', 'ads'],
@@ -365,7 +377,7 @@ web.get('/admin', requireAdmin, (c) => {
 // ---------- 人员与权限 ----------
 web.get('/admin/users', requireAdmin, async (c) => {
   const L = c.get('lang');
-  const users = (await c.env.DB.prepare('SELECT id, username, display_name, role, shop_scope, lang, active FROM users ORDER BY id').all<any>()).results;
+  const users = (await c.env.DB.prepare('SELECT id, username, display_name, COALESCE(role_ext, role) AS role, shop_scope, lang, active FROM users ORDER BY id').all<any>()).results;
   const roleOpts = (sel: string) => ROLES.map((r) => `<option value="${r}" ${r === sel ? 'selected' : ''}>${esc(roleNames[r][L])}</option>`).join('');
   const rows = users
     .map(
@@ -399,9 +411,9 @@ web.post('/admin/users', requireAdmin, async (c) => {
   if (await c.env.DB.prepare('SELECT 1 FROM users WHERE LOWER(username) = LOWER(?)').bind(username).first()) return fail(`没有创建：账号 ${username} 已经存在`);
   const t0 = now();
   await c.env.DB.prepare(
-    `INSERT INTO users (username, display_name, pw_hash, role, shop_scope, lang, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'zh', 1, ?, ?)`,
+    `INSERT INTO users (username, display_name, pw_hash, role, role_ext, shop_scope, lang, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'zh', 1, ?, ?)`,
   )
-    .bind(username, String(f.display_name).trim(), await hashPassword(String(f.password)), role, String(f.shop_scope || '*').trim(), t0, t0)
+    .bind(username, String(f.display_name).trim(), await hashPassword(String(f.password)), storedRole(role).role, storedRole(role).ext, String(f.shop_scope || '*').trim(), t0, t0)
     .run();
   await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'user.create', target: String(f.username), after: { role, shop_scope: f.shop_scope }, ip: ip(c) });
   return c.redirect(`/admin/users?m=${encodeURIComponent(`已创建 ${username}`)}`);
@@ -415,9 +427,9 @@ web.post('/admin/users/:id', requireAdmin, async (c) => {
   const me = c.get('user')!;
   // 不能把自己降级或停用，避免把系统锁死
   if (id === me.id && (role !== 'admin' || String(f.active) !== '1')) return c.redirect('/admin/users');
-  const before = await c.env.DB.prepare('SELECT role, shop_scope, active FROM users WHERE id = ?').bind(id).first();
-  await c.env.DB.prepare('UPDATE users SET role = ?, shop_scope = ?, active = ?, updated_at = ? WHERE id = ?')
-    .bind(role, String(f.shop_scope || '*').trim(), String(f.active) === '1' ? 1 : 0, now(), id)
+  const before = await c.env.DB.prepare('SELECT COALESCE(role_ext, role) AS role, shop_scope, active FROM users WHERE id = ?').bind(id).first();
+  await c.env.DB.prepare('UPDATE users SET role = ?, role_ext = ?, shop_scope = ?, active = ?, updated_at = ? WHERE id = ?')
+    .bind(storedRole(role).role, storedRole(role).ext, String(f.shop_scope || '*').trim(), String(f.active) === '1' ? 1 : 0, now(), id)
     .run();
   if (String(f.password ?? '').length >= 10) {
     await c.env.DB.prepare('UPDATE users SET pw_hash = ? WHERE id = ?').bind(await hashPassword(String(f.password)), id).run();

@@ -13,7 +13,7 @@ export interface Env {
   CF_ACCOUNT_ID: string;   // AI Gateway 用
 }
 
-export type Role = 'admin' | 'supervisor' | 'brand_manager' | 'bd' | 'editor' | 'live' | 'ops';
+export type Role = 'admin' | 'supervisor' | 'brand_manager' | 'bd' | 'editor' | 'live' | 'ops' | 'warehouse';
 
 export interface SessionUser {
   id: number;

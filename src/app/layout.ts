@@ -25,12 +25,13 @@ form.inline{display:flex;gap:8px;flex-wrap:wrap;align-items:end}form.inline labe
 @media(max-width:640px){main{padding:12px}th,td{padding:6px 4px;font-size:13px}}
 `;
 
-const menu: Array<{ href: string; key: Parameters<typeof t>[1]; soon?: boolean; adminOnly?: boolean }> = [
+const menu: Array<{ href: string; key: Parameters<typeof t>[1]; soon?: boolean; adminOnly?: boolean; roles?: string[] }> = [
   { href: '/', key: 'today' },
   { href: '/kol', key: 'kol' },
   { href: '/own', key: 'own' },
   { href: '/products', key: 'products' },
   { href: '/orders', key: 'orders' },
+  { href: '/tickets', key: 'tickets', roles: ['admin', 'supervisor', 'ops', 'warehouse'] },
   { href: '/ads', key: 'ads', soon: true },
   { href: '/kb', key: 'kb' },
   { href: '/brain', key: 'brain' },
@@ -40,7 +41,7 @@ const menu: Array<{ href: string; key: Parameters<typeof t>[1]; soon?: boolean; 
 export function page(user: SessionUser | null, lang: Lang, active: string, title: string, body: string, flash?: { msg: string; err?: boolean }) {
   const nav = user
     ? menu
-        .filter((m) => !m.adminOnly || user.role === 'admin')
+        .filter((m) => (!m.adminOnly || user.role === 'admin') && (!m.roles || m.roles.includes(user.role)))
         .map(
           (m) =>
             `<a href="${m.href}" class="${active === m.href ? 'on' : ''}">${esc(t(lang, m.key))}${m.soon ? `<span class="soon">${esc(t(lang, 'coming_soon'))}</span>` : ''}</a>`,

@@ -9,6 +9,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 页面外壳、CSS、菜单、`esc` | src/app/layout.ts |
 | 首页「今日」、订单、系统设置、店铺管理 | src/app/web.ts |
 | 履约看板（拒收口径、SKU/省份解析） | src/app/fulfillment.ts |
+| 售后工单（ORD-04）：售后待处理 / 快超时未发货 / 物流停滞 / 派送失败，每小时建单、自动关闭，派给仓库角色 | 页面 src/app/tickets.ts（/tickets）；扫描 src/hub/tickets.ts |
 | 商品管理（只读列表）、改价/改库存/上下架（发起 → 发起人确认 → TikTok） | src/app/products.ts、product_changes.ts；同步 hub/products.ts |
 | 自营：短视频表现榜、直播场次、视频认领/组员产出、直播排班 | src/app/own.ts；同步 hub/own.ts（官方号 + 营销号，按天） |
 | 自营素材库（自拍素材 + 达人原片 kol_assets）、成片审核（≤30 秒、原声 ≤10 秒、主管审核、贴链接自动认领） | src/app/media.ts（挂在 /own） |
@@ -36,6 +37,8 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 - GMV 口径：买家实付、不含平台补贴、含取消单（已和 Seller Center 对上）。
 - 拒收 = 已发货 && 未签收 && 派送失败（物流轨迹失败节点，或取消原因是派送失败/拒收），按订单去重，签收优先。
 - 发货后取消 = 已发货 && 未签收 && 取消 && 没有派送失败（途中退回），单独统计，不算拒收。口径在 fulfillment.ts 的 `fate()` / `FATE_SQL`，两处同步改。
+
+- 仓库角色：users.role 存 'ops'、role_ext 存 'warehouse'（D1 不能重建被外键引用的 users 表），读用户角色一律 `COALESCE(role_ext, role)`。
 
 ## 写法约定
 - 服务端拼 HTML（Hono），不引前端框架；所有输出用 `esc()`；样式用 layout.ts 里已有的 class（card / grid / kpi / pill / muted / bad / ok / ghost / form.inline），不要内联新颜色。

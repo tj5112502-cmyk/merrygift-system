@@ -17,6 +17,7 @@ const dict = {
   kol: { zh: '达人联盟', en: 'Creator affiliate', id: 'Afiliasi kreator' },
   own: { zh: '自营', en: 'Own content', id: 'Konten sendiri' },
   kb: { zh: '知识库', en: 'Knowledge base', id: 'Basis pengetahuan' },
+  tickets: { zh: '售后工单', en: 'Tickets', id: 'Tiket' },
   products: { zh: '商品管理', en: 'Products', id: 'Produk' },
   ads: { zh: '投放', en: 'Ads', id: 'Iklan' },
   brain: { zh: 'AI 大脑', en: 'AI brain', id: 'Otak AI' },
@@ -68,4 +69,5 @@ export const roleNames: Record<string, Record<Lang, string>> = {
   editor: { zh: '剪辑', en: 'Video editor', id: 'Editor video' },
   live: { zh: '直播组', en: 'Live team', id: 'Tim live' },
   ops: { zh: '运营', en: 'Operations', id: 'Operasional' },
+  warehouse: { zh: '仓库', en: 'Warehouse', id: 'Gudang' },
 };

@@ -19,7 +19,7 @@ import { media } from './media';
 import { tickets } from './tickets';
 import { translatePending } from '../brain/translate';
 import { usdIdr } from '../lib/fx';
-import { addSlot, claimVideo, deleteSlot, livesPage, ownSubnav, schedulePage, teamPage, videosPage } from './own';
+import { addSlot, claimVideo, deleteSlot, hostsPage, livesPage, ownSubnav, schedulePage, teamPage, videosPage } from './own';
 import { loadShopCtx, stripBuyerPii, ttsCall } from '../lib/tts';
 import { lowStock, productsPage, pt } from './products';
 import { cancelChange, changePage, changesPage, confirmChange, createChange, editPage, pc } from './product_changes';
@@ -241,12 +241,12 @@ web.get('/products', requireUser, async (c) => {
 });
 // 自营：短视频、直播场次、组员产出、直播排班
 web.get('/own', requireUser, (c) => c.redirect('/own/videos'));
-for (const [k, f] of [['videos', videosPage], ['lives', livesPage], ['team', teamPage], ['schedule', schedulePage]] as const) {
+for (const [k, f] of [['videos', videosPage], ['lives', livesPage], ['team', teamPage], ['schedule', schedulePage], ['hosts', hostsPage]] as const) {
   web.get(`/own/${k}`, requireUser, async (c) => {
     const u = c.get('user')!;
     const L = c.get('lang');
     const q = c.req.query();
-    const qs = k === 'schedule' ? '' : `?shop=${encodeURIComponent(q.shop ?? '')}&range=${encodeURIComponent(q.range ?? '')}`;
+    const qs = k === 'schedule' || k === 'hosts' ? '' : `?shop=${encodeURIComponent(q.shop ?? '')}&range=${encodeURIComponent(q.range ?? '')}`;
     return c.html(page(u, L, '/own', t(L, 'own'), `<h1>${t(L, 'own')}</h1>${ownSubnav(L, k, qs)}${await f(c.env, u, L, q)}`, flashQ(c)));
   });
 }

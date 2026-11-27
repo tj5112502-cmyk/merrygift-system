@@ -13,6 +13,21 @@ const O = {
   lives: ['直播场次', 'LIVE sessions', 'Sesi LIVE'],
   team: ['组员产出', 'Team output', 'Output tim'],
   schedule: ['直播排班', 'LIVE schedule', 'Jadwal LIVE'],
+  hosts: ['主播绩效', 'Host performance', 'Kinerja host'],
+  month: ['月份', 'Month', 'Bulan'],
+  rank: ['排名', 'Rank', 'Peringkat'],
+  slots_n: ['排班场次', 'Scheduled', 'Terjadwal'],
+  done_n: ['实际开播', 'Went live', 'Live'],
+  missed_n: ['未开播', 'Missed', 'Tidak live'],
+  late_n: ['迟到 ≥10 分钟', 'Late ≥10 min', 'Telat ≥10 mnt'],
+  short_n: ['少播 ≥15 分钟', 'Short ≥15 min', 'Kurang ≥15 mnt'],
+  h_note: [
+    '按直播排班对上的实际场次统计：一场直播跨两个班次时，GMV、订单、新增粉丝按重叠时长分给两位主播。只出数据和排名，不算钱；迟到 / 少播 / 未开播只统计次数。主播账号（直播组）只看到自己的。',
+    'Built from schedule slots matched to actual LIVE sessions; a session spanning two slots is split by overlap. Data and ranking only; late/short/missed are counted, not deducted. LIVE-team accounts see only their own row.',
+    'Dari jadwal yang cocok dengan sesi LIVE; sesi lintas jadwal dibagi sesuai waktu. Hanya data dan peringkat. Akun tim live hanya melihat milik sendiri.',
+  ],
+  you: ['（你）', ' (you)', ' (Anda)'],
+  no_slots: ['这个月还没有排班，先在「直播排班」里排。', 'No schedule this month; add slots under "LIVE schedule".', 'Belum ada jadwal bulan ini.'],
   assets: ['素材库', 'Footage', 'Materi'],
   cuts: ['成片审核', 'Final cuts', 'Video final'],
   shop: ['店铺', 'Shop', 'Toko'],
@@ -106,9 +121,9 @@ const opt = (v: string, cur: string, label: string) => `<option value="${esc(v)}
 const pct = (v: number | null) => (v == null ? '—' : `${(v * 100).toFixed(2)}%`);
 const int = (n: number) => n.toLocaleString('en-US');
 
-export function ownSubnav(L: Lang, active: 'videos' | 'lives' | 'team' | 'schedule' | 'assets' | 'cuts', qs = '') {
-  return `<p>${(['videos', 'lives', 'team', 'schedule', 'assets', 'cuts'] as const)
-    .map((k) => (k === active ? `<b>${esc(ot(L, k))}</b>` : `<a href="/own/${k}${k === 'assets' || k === 'cuts' ? '' : qs}">${esc(ot(L, k))}</a>`))
+export function ownSubnav(L: Lang, active: 'videos' | 'lives' | 'team' | 'schedule' | 'hosts' | 'assets' | 'cuts', qs = '') {
+  return `<p>${(['videos', 'lives', 'team', 'schedule', 'hosts', 'assets', 'cuts'] as const)
+    .map((k) => (k === active ? `<b>${esc(ot(L, k))}</b>` : `<a href="/own/${k}${k === 'assets' || k === 'cuts' || k === 'hosts' ? '' : qs}">${esc(ot(L, k))}</a>`))
     .join(' · ')}</p>`;
 }
 
@@ -480,4 +495,87 @@ export async function deleteSlot(env: Env, u: SessionUser, L: Lang, id: number) 
   await env.DB.prepare('DELETE FROM live_slots WHERE id = ?').bind(id).run();
   await audit(env, { actor_type: 'user', actor_id: u.id, action: 'own.slot.delete', target: String(id), shop_id: s.shop_id, before: s });
   return { msg: ot(L, 'saved'), err: false };
+}
+
+// ---------- 主播绩效（OWN-07）：只出数据和排名，不算钱；迟到 / 少播 / 未开播只统计次数（用户确认 2026-11-27） ----------
+export async function hostsPage(env: Env, u: SessionUser, L: Lang, q: Record<string, string | undefined>) {
+  const shops = await scopeShops(env, u);
+  const ids = shops.map((s) => s.id);
+  const thisMonth = jakDay(0).slice(0, 7);
+  const month = /^\d{4}-\d{2}$/.test(q.month ?? '') ? q.month! : thisMonth;
+  const m0 = Date.parse(`${month}-01T00:00:00+07:00`) / 1000;
+  const [y, mo] = month.split('-').map(Number);
+  const nextM = `${mo === 12 ? y + 1 : y}-${String(mo === 12 ? 1 : mo + 1).padStart(2, '0')}`;
+  const m1 = Date.parse(`${nextM}-01T00:00:00+07:00`) / 1000;
+  const months = Array.from({ length: 6 }, (_, i) => {
+    const d = new Date(Date.UTC(Number(thisMonth.slice(0, 4)), Number(thisMonth.slice(5, 7)) - 1 - i, 1));
+    return d.toISOString().slice(0, 7);
+  });
+  const form = `<div class="card"><form class="inline"><label>${esc(ot(L, 'month'))}<select name="month">${months.map((m) => opt(m, month, m)).join('')}</select></label><button class="ghost">OK</button></form></div>`;
+  if (!ids.length) return form;
+  const slots = (
+    await env.DB.prepare(
+      `SELECT ls.*, us.display_name AS host FROM live_slots ls LEFT JOIN users us ON us.id = ls.host_user WHERE ls.shop_id IN (${ph(ids)}) AND ls.start_time >= ? AND ls.start_time < ? ORDER BY ls.start_time`,
+    )
+      .bind(...ids, m0, m1)
+      .all<Slot>()
+  ).results;
+  if (!slots.length) return `${form}<div class="card muted">${esc(ot(L, 'no_slots'))}</div>`;
+  const lives = (
+    await env.DB.prepare(`SELECT shop_id, start_time, end_time, gmv_minor, sku_orders, new_followers FROM own_lives WHERE shop_id IN (${ph(ids)}) AND start_time < ? AND IFNULL(end_time, start_time) > ?`)
+      .bind(...ids, m1 + 43200, m0 - 43200)
+      .all<{ shop_id: number; start_time: number; end_time: number | null; gmv_minor: number; sku_orders: number; new_followers: number }>()
+  ).results;
+  const latestData = (await env.DB.prepare(`SELECT MAX(start_time) AS t FROM own_lives`).first<{ t: number | null }>())?.t ?? 0;
+  type Acc = { key: string; name: string; userId: number | null; slots: number; done: number; missed: number; late: number; short: number; sec: number; gmv: number; orders: number; followers: number };
+  const by = new Map<string, Acc>();
+  const t = now();
+  for (const s of slots) {
+    const key = s.host_user ? `u${s.host_user}` : `n${(s.host_name ?? '').toLowerCase()}`;
+    const a = by.get(key) ?? { key, name: slotHost(s), userId: s.host_user, slots: 0, done: 0, missed: 0, late: 0, short: 0, sec: 0, gmv: 0, orders: 0, followers: 0 };
+    a.slots++;
+    const m = lives.filter((l) => l.shop_id === s.shop_id && l.start_time < s.end_time && (l.end_time ?? l.start_time) > s.start_time);
+    if (m.length) {
+      a.done++;
+      let ov = 0;
+      for (const l of m) {
+        const len = Math.max(1, (l.end_time ?? l.start_time) - l.start_time);
+        const o = Math.max(0, Math.min(s.end_time, l.end_time ?? l.start_time) - Math.max(s.start_time, l.start_time));
+        const share = o / len;
+        ov += o;
+        a.gmv += l.gmv_minor * share;
+        a.orders += l.sku_orders * share;
+        a.followers += l.new_followers * share;
+      }
+      a.sec += ov;
+      if (Math.min(...m.map((l) => l.start_time)) - s.start_time >= 600) a.late++;
+      if (s.end_time - s.start_time - ov >= 900) a.short++;
+    } else if (s.end_time < t && latestData >= s.end_time) a.missed++;
+    by.set(key, a);
+  }
+  const all = [...by.values()].sort((a, b) => b.gmv - a.gmv);
+  const manager = ['admin', 'supervisor', 'brand_manager'].includes(u.role);
+  const visible = manager ? all : all.filter((a) => a.userId === u.id);
+  const head = [ot(L, 'rank'), ot(L, 'host'), ot(L, 'slots_n'), ot(L, 'done_n'), ot(L, 'hours'), ot(L, 'gmv'), ot(L, 'orders'), ot(L, 'gmv_h'), ot(L, 'followers'), ot(L, 'late_n'), ot(L, 'short_n'), ot(L, 'missed_n')];
+  const body = visible
+    .map((a) => {
+      const h = a.sec / 3600;
+      const cells: Array<[string, string | number]> = [
+        [String(all.indexOf(a) + 1), all.indexOf(a)],
+        [`${esc(a.name)}${a.userId === u.id ? esc(ot(L, 'you')) : ''}`, a.name],
+        [int(a.slots), a.slots],
+        [int(a.done), a.done],
+        [h.toFixed(1), h],
+        [money(Math.round(a.gmv), 'IDR'), a.gmv],
+        [int(Math.round(a.orders)), a.orders],
+        [h ? money(Math.round(a.gmv / h), 'IDR') : '—', h ? a.gmv / h : -1],
+        [int(Math.round(a.followers)), a.followers],
+        [a.late ? `<span class="bad">${a.late}</span>` : '0', a.late],
+        [a.short ? `<span class="bad">${a.short}</span>` : '0', a.short],
+        [a.missed ? `<span class="bad">${a.missed}</span>` : '0', a.missed],
+      ];
+      return `<tr>${cells.map(([x, v]) => `<td data-v="${esc(v)}">${x}</td>`).join('')}</tr>`;
+    })
+    .join('');
+  return `${form}<div class="card"><div style="overflow-x:auto"><table class="sortable"><thead><tr>${head.map((x, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(x)} ↕</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div><p class="muted" style="font-size:12px">${esc(ot(L, 'h_note'))}</p></div>${sortScript}`;
 }

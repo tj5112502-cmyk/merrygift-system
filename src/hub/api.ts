@@ -129,3 +129,51 @@ hubApi.get('/monitor/targets', async (c) => {
   const list = await monitorTargets(c.env);
   return c.text(list.join('\n') + (list.length ? '\n' : ''), 200, { 'cache-control': 'no-store' });
 });
+
+// ---------- 视频监测汇总（read 权限）：每条视频一行、每天一行、原始 15 分钟记录 ----------
+function videoScope(c: { get: (k: 'client') => Client }) {
+  const scope = c.get('client').shop_scope;
+  if (scope === '*') return { sql: '', args: [] as unknown[] };
+  const ids = scope.split(',').map((x) => Number(x)).filter((x) => x > 0);
+  return { sql: ` AND (shop_id IS NULL OR shop_id IN (${ids.map(() => '?').join(',')}))`, args: ids as unknown[] };
+}
+
+hubApi.get('/videos', async (c) => {
+  const f = videoScope(c);
+  const where: string[] = ['1 = 1'];
+  const args: unknown[] = [];
+  const q = c.req.query();
+  if (q.kind === 'own' || q.kind === 'kol') {
+    where.push('kind = ?');
+    args.push(q.kind);
+  }
+  if (q.state === 'active' || q.state === 'ended') {
+    where.push('state = ?');
+    args.push(q.state);
+  }
+  if (q.updated_since && /^\d+$/.test(q.updated_since)) {
+    where.push('updated_at >= ?');
+    args.push(Number(q.updated_since));
+  }
+  const limit = Math.min(1000, Number(q.limit ?? 200) || 200);
+  const r = await c.env.DB.prepare(`SELECT * FROM video_stats WHERE ${where.join(' AND ')}${f.sql} ORDER BY cycle_start DESC LIMIT ?`)
+    .bind(...args, ...f.args, limit)
+    .all();
+  return c.json({ videos: r.results });
+});
+
+hubApi.get('/videos/:videoId{[0-9]+}', async (c) => {
+  const f = videoScope(c);
+  const v = await c.env.DB.prepare(`SELECT * FROM video_stats WHERE video_id = ?${f.sql}`).bind(c.req.param('videoId'), ...f.args).first();
+  if (!v) return c.json({ error: 'not found' }, 404);
+  const days = await c.env.DB.prepare('SELECT * FROM video_stat_days WHERE video_id = ? ORDER BY day').bind(c.req.param('videoId')).all();
+  return c.json({ video: v, days: days.results });
+});
+
+hubApi.get('/videos/:videoId{[0-9]+}/samples', async (c) => {
+  const f = videoScope(c);
+  const v = await c.env.DB.prepare(`SELECT track_id FROM video_stats WHERE video_id = ?${f.sql}`).bind(c.req.param('videoId'), ...f.args).first<{ track_id: number }>();
+  if (!v) return c.json({ error: 'not found' }, 404);
+  const r = await c.env.DB.prepare('SELECT at, observed, views AS plays, likes, comments, shares, status, origin FROM video_samples WHERE track_id = ? ORDER BY at').bind(v.track_id).all();
+  return c.json({ samples: r.results });
+});

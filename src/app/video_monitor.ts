@@ -79,6 +79,11 @@ const W = {
   stop: ['停止采集', 'Stop collecting', 'Hentikan'],
   stop_confirm: ['停止后采集器不再采这条视频，已采数据保留。确定？', 'Stop collecting this video? Data is kept.', 'Hentikan pengumpulan?'],
   stopped: ['已停止采集', 'Stopped', 'Dihentikan'],
+  daily: ['每日汇总（雅加达自然日，当天最后一次有效采集）', 'Daily summary (Jakarta day, last valid observation)', 'Ringkasan harian'],
+  day: ['日期', 'Day', 'Tanggal'],
+  shop_views: ['店铺后台播放', 'Shop analytics views', 'Tayangan (analitik toko)'],
+  gmv: ['GMV', 'GMV', 'GMV'],
+  orders: ['订单', 'Orders', 'Pesanan'],
   snap: ['周期快照', 'Cycle snapshots', 'Snapshot siklus'],
   d1: ['第 1 天', 'Day 1', 'Hari 1'],
   d3: ['第 3 天', 'Day 3', 'Hari 3'],
@@ -223,6 +228,29 @@ export async function watchCard(env: Env, L: Lang, u: SessionUser, tr: WatchTrac
       .map((k) => `<tr><td>${esc(wt(L, k))} <span class="muted" style="font-size:12px">${ts(s[k].at)}</span></td><td>${n(s[k].plays)}</td><td>${n(s[k].likes)}</td><td>${n(s[k].comments)}</td><td>${n(s[k].shares)}</td></tr>`)
       .join('')}</table>`;
   }
+  // 每日汇总（video_stat_days）；自营视频对上店铺后台同一天的播放、GMV、订单（own_video_days）
+  const days = (
+    await env.DB.prepare(
+      `SELECT d.*, o.views AS shop_views, o.gmv_minor, o.sku_orders FROM video_stat_days d
+         LEFT JOIN own_video_days o ON o.video_id = d.video_id AND o.day = d.day AND o.shop_id = ?
+        WHERE d.video_id = ? ORDER BY d.day`,
+    )
+      .bind(tr.shop_id ?? 0, tr.video_id ?? '')
+      .all<any>()
+  ).results;
+  const own = tr.kind === 'own';
+  const daily = days.length
+    ? `<h3>${esc(wt(L, 'daily'))}</h3><div style="overflow-x:auto"><table><tr><th>${esc(wt(L, 'day'))}</th>${MLABEL.map((m) => `<th>${esc(wt(L, m))}</th>`).join('')}${
+        own ? `<th>${esc(wt(L, 'shop_views'))}</th><th>${esc(wt(L, 'gmv'))}</th><th>${esc(wt(L, 'orders'))}</th>` : ''
+      }<th>${esc(wt(L, 'points'))}</th></tr>${days
+        .map(
+          (d) =>
+            `<tr><td>${esc(d.day)}</td>${METRICS.map((m, i) => `<td>${n(d[MLABEL[i] === 'plays' ? 'plays' : MLABEL[i]])} <span class="muted" style="font-size:12px">${plus(d['gain_' + (MLABEL[i] === 'plays' ? 'plays' : MLABEL[i])])}</span></td>`).join('')}${
+              own ? `<td>${n(d.shop_views)}</td><td>${d.gmv_minor == null ? '—' : `Rp ${n(Math.round(d.gmv_minor / 100))}`}</td><td>${n(d.sku_orders)}</td>` : ''
+            }<td>${d.samples}${d.failed ? ` <span class="bad" style="font-size:12px">(${d.failed})</span>` : ''}</td></tr>`,
+        )
+        .join('')}</table></div>`
+    : '';
   const can = canOp(u, tr, o.bd ?? null);
   const back = encodeURIComponent(o.back);
   const canExtend = can && !tr.extended_at && tr.cycle_days < MAX_DAYS && start + MAX_DAYS * DAY > t;
@@ -235,7 +263,7 @@ export async function watchCard(env: Env, L: Lang, u: SessionUser, tr: WatchTrac
   return `<div class="card">${o.title === false ? '' : `<h3 style="margin-top:0">${esc(wt(L, 'title'))}</h3>`}
 <p><b>@${esc(tr.account ?? '?')}</b> · <a href="${esc(link)}" target="_blank" rel="noopener">${esc(tr.video_id ?? '')} ↗</a> ${pills}</p>
 <p class="muted" style="font-size:13px">${esc(wt(L, 'cycle'))}：${ts(start)} → ${esc(when)}${tr.last_sample_at ? ` · ${esc(wt(L, 'last_obs'))} ${ts(tr.last_sample_at)}` : ''}${tr.last_error ? ` · <span class="bad">${esc(tr.last_error)}</span>` : ''}</p>
-${kpis}${charts}${snaps}${acts}</div>`;
+${kpis}${charts}${daily}${snaps}${acts}</div>`;
 }
 
 /** 合作页 / 成片页用：按视频或合作找到追踪再出卡片 */

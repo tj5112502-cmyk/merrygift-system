@@ -5,6 +5,7 @@
 // - 一个视频（video_id）只有一条追踪；同一视频再次推送不重开周期。
 import type { Env } from '../env';
 import { now } from '../env';
+import { refreshRecentStats, refreshStats } from './video_stats';
 
 export const BASE_DAYS = 7;
 export const MAX_DAYS = 14;
@@ -101,7 +102,9 @@ export async function watchVideo(
   )
     .bind(o.shopId ?? null, o.collabId ?? null, o.kind, taken ? `${o.url}#${t}` : o.url, vid, account, t, t + BASE_DAYS * DAY, o.userId ?? null, t, o.kind, o.origin, account, cu, t, BASE_DAYS)
     .run();
-  return { id: Number(r.meta.last_row_id), created: true, collectable: !!cu };
+  const id = Number(r.meta.last_row_id);
+  await refreshStats(env, [id]);
+  return { id, created: true, collectable: !!cu };
 }
 
 /** 爆款延长：+7 天，只能一次，最长 14 天；周期已到 14 天上限的不能再延 */
@@ -115,6 +118,7 @@ export async function extendTrack(env: Env, tr: WatchTrack, by: { userId?: numbe
   )
     .bind(MAX_DAYS, until, now(), by.userId ?? null, by.reason, tr.id)
     .run();
+  await refreshStats(env, [tr.id]);
 }
 
 /** 手动停止：采集器下一轮不再采，写快照 */
@@ -122,6 +126,7 @@ export async function stopTrack(env: Env, tr: WatchTrack) {
   const t = now();
   await env.DB.prepare('UPDATE video_tracks SET paused = 1, track_until = MIN(track_until, ?) WHERE id = ?').bind(t, tr.id).run();
   await finalizeOne(env, tr.id);
+  await refreshStats(env, [tr.id]);
 }
 
 /** 采集器要采的：周期内、没停、有标准链接 */
@@ -175,6 +180,7 @@ export async function cycleMaintenance(env: Env) {
   await autoHot(env);
   const due = (await env.DB.prepare('SELECT id FROM video_tracks WHERE ended_at IS NULL AND cycle_start IS NOT NULL AND (track_until <= ? OR paused = 1) LIMIT 200').bind(t).all<{ id: number }>()).results;
   for (const d of due) await finalizeOne(env, d.id);
+  await refreshRecentStats(env);
   return due.length;
 }
 

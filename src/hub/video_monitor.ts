@@ -10,6 +10,7 @@ import type { Env } from '../env';
 import { now } from '../env';
 import { getSetting } from '../lib/db';
 import { activeTargets } from './video_watch';
+import { refreshRecentStats, refreshStats } from './video_stats';
 
 const LOCK_SECONDS = 600;
 
@@ -239,6 +240,9 @@ export async function ingest(env: Env, text: string, trigger: string, source: st
         .bind(...part)
         .run();
     }
+    // 汇总表（每条视频一行 + 每天一行）：上传历史文件时全量重算日汇总，定时同步只算最近 3 天
+    await refreshStats(env, touched, trigger === 'upload' ? '0000-00-00' : undefined);
+    if (!(await env.DB.prepare('SELECT 1 FROM video_stats LIMIT 1').first())) await refreshRecentStats(env); // 首次：全量回填
     const verify = await verifyAgainst(env, rows, list, trackOf);
     await env.DB.prepare(
       `UPDATE video_monitor_runs SET finished_at = ?, status = 'ok', bytes = ?, rows_read = ?, rows_target = ?, inserted = ?, duplicates = ?, conflicts = ?, invalid = ?, verify_json = ?, content_sha = ? WHERE id = ?`,

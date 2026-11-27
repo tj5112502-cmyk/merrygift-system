@@ -41,6 +41,7 @@ import { curveSvg, getTrack, lastHourGain, markPotential, samplesOf, setPaused, 
 import { roleNames, type Lang } from './i18n';
 import { registerOutreach } from './outreach';
 import { liveCard, registerLives } from './kol_lives';
+import { registerVideoMonitor } from './video_monitor';
 import { amountIdr, toIdrMinor, usdIdr } from '../lib/fx';
 import { k, stageName, stepLabel } from './kol_i18n';
 import { esc, money, page, ts } from './layout';
@@ -156,6 +157,7 @@ ${tab('/kol/roi', 'recover', k(L, 'recover'))}</div>`;
 // 批量触达（筛选 → 批量邀约 / 私信）页面在 outreach.ts
 registerOutreach(kol, async (c) => subnav(c.get('lang'), 'outreach', await myPending(c.env, c.get('user')!)));
 registerLives(kol, { header: async (c) => subnav(c.get('lang'), 'lives', await myPending(c.env, c.get('user')!)), loadForOp: (c) => loadForOp(c), back: (c, p, m, e) => back(c, p, m, e) });
+registerVideoMonitor(kol, async (c) => subnav(c.get('lang'), 'videos', await myPending(c.env, c.get('user')!)));
 
 // 导航上的待办数：待我审批 + 待我登记付款（主管 / 管理员）+ 我负责、轮到我做的合作
 async function myPending(env: Env, u: SessionUser) {
@@ -2175,7 +2177,7 @@ kol.get('/videos', async (c) => {
          (SELECT likes FROM video_samples s WHERE s.track_id = t.id ORDER BY at DESC LIMIT 1) AS l,
          (SELECT comments FROM video_samples s WHERE s.track_id = t.id ORDER BY at DESC LIMIT 1) AS cm,
          (SELECT views FROM video_samples s WHERE s.track_id = t.id AND s.at <= IFNULL(t.last_sample_at, 0) - 3600 ORDER BY at DESC LIMIT 1) AS v1h
-       FROM video_tracks t LEFT JOIN kol_collabs c ON c.id = t.collab_id
+       FROM video_tracks t LEFT JOIN kol_collabs c ON c.id = t.collab_id WHERE t.source != 'monitor'
        ORDER BY (t.track_until > strftime('%s','now') AND t.paused = 0) DESC, t.potential DESC, t.started_at DESC LIMIT 200`,
     ).all<any>()
   ).results.filter((r) => (r.collab_id ? inShopScope(u.shop_scope, r.c_shop) && (seesAllCollabs(u) || r.bd_user_id === u.id) : seesAllCollabs(u)));
@@ -2191,7 +2193,7 @@ kol.get('/videos', async (c) => {
         })
         .join('')}</table>`
     : `<p class="muted">${k(L, 'none')}</p>`;
-  return c.html(page(u, L, '/kol', k(L, 'videos'), `${nav}<div class="card"><h2>${k(L, 'videos')}</h2><p class="muted">${k(L, 'videos_hint')}</p>${table}</div>`, flashOf(c)));
+  return c.html(page(u, L, '/kol', k(L, 'videos'), `${nav}${seesAllCollabs(u) ? `<div class="card"><a href="/kol/videos/monitor"><b>${L === 'en' ? 'Video monitor (22 videos, every 15 min) →' : L === 'id' ? 'Pemantauan video (22 video, tiap 15 menit) →' : '视频监测（22 条，每 15 分钟）→'}</b></a></div>` : ''}<div class="card"><h2>${k(L, 'videos')}</h2><p class="muted">${k(L, 'videos_hint')}</p>${table}</div>`, flashOf(c)));
 });
 
 // ---------- 合作投入产出 ----------

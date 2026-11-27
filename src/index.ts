@@ -1,6 +1,7 @@
 // 入口：按域名分流
 //   api.tobiahwork.com → 数据中台（授权回调、TikTok 推送、/v1 内部接口）
 //   app.tobiahwork.com → 工作台
+import { pullSource } from './hub/video_monitor';
 import { Hono } from 'hono';
 import type { Env } from './env';
 import { now } from './env';
@@ -75,6 +76,9 @@ export default {
             await runBatches(env, 240_000); // 批量邀约 / 私信排队发送（定时任务可以跑几分钟，私信按 1.2 秒间隔发）
           })(),
         );
+        break;
+      case '*/15 * * * *': // 每 15 分钟：TikTok 视频监测——从 Vultr 采集器（Cloudflare Tunnel + Access）拉 history.csv 入库
+        ctx.waitUntil(pullSource(env, 'cron').then(() => undefined));
         break;
       case '7 * * * *': // 每小时：联盟订单回看 3 天（佣金结算状态会变）；在途订单查物流轨迹识别派送失败；结算单
         ctx.waitUntil(

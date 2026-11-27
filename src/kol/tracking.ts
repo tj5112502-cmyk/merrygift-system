@@ -77,7 +77,7 @@ export async function dueTracks(env: Env, shopIds: number[] | '*') {
   const scope = shopIds === '*' ? '' : ` AND (shop_id IS NULL OR shop_id IN (${shopIds.map(() => '?').join(',')}))`;
   return (
     await env.DB.prepare(
-      `SELECT id, url, video_id FROM video_tracks WHERE paused = 0 AND track_until > ? AND (last_sample_at IS NULL OR last_sample_at <= ?)${scope} ORDER BY IFNULL(last_sample_at, 0) LIMIT 200`,
+      `SELECT id, url, video_id FROM video_tracks WHERE source != 'monitor' AND paused = 0 AND track_until > ? AND (last_sample_at IS NULL OR last_sample_at <= ?)${scope} ORDER BY IFNULL(last_sample_at, 0) LIMIT 200`,
     )
       .bind(t, t - MIN_GAP, ...(shopIds === '*' ? [] : shopIds))
       .all<{ id: number; url: string; video_id: string | null }>()

@@ -5,6 +5,7 @@ import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { jakDay } from '../hub/own';
 import { audit, inShopScope } from '../lib/db';
+import { zhLines } from '../brain/translate';
 import type { Lang } from './i18n';
 import { esc, money, page, ts } from './layout';
 
@@ -232,11 +233,12 @@ kb.get('/products', async (c) => {
     : [];
   const form = `<div class="card"><form class="inline"><label>${esc(kt(L, 'shop'))}<select name="shop">${opt('0', String(shopId), kt(L, 'all'))}${shops.map((s) => opt(String(s.id), String(shopId), s.name)).join('')}</select></label>
 <label><select name="fill">${opt('', fill, kt(L, 'all'))}${opt('y', fill, kt(L, 'filled'))}${opt('n', fill, kt(L, 'empty'))}</select></label><button class="ghost">OK</button></form></div>`;
+  const zh = await zhLines(c.env, L, rows.map((r) => r.title));
   const body = rows.length
     ? `<div class="card"><table><thead><tr><th>${esc(kt(L, 'products'))}</th><th></th><th>${esc(kt(L, 'updated'))}</th></tr></thead><tbody>${rows
         .map(
           (r) =>
-            `<tr><td><a href="/kb/product/${r.shop_id}/${encodeURIComponent(r.product_id)}">${esc(r.title ?? r.product_id)}</a>${ids.length > 1 ? `<div class="muted" style="font-size:12px">${esc(r.shop_name)}</div>` : ''}</td><td>${
+            `<tr><td><a href="/kb/product/${r.shop_id}/${encodeURIComponent(r.product_id)}">${esc(r.title ?? r.product_id)}</a>${zh(r.title, esc)}${ids.length > 1 ? `<div class="muted" style="font-size:12px">${esc(r.shop_name)}</div>` : ''}</td><td>${
               r.item_id ? `<span class="pill ok">${esc(kt(L, 'filled'))}</span>` : `<span class="pill">${esc(kt(L, 'empty'))}</span>`
             }</td><td class="muted">${r.item_id ? `${ts(r.updated_at)} · ${esc(r.editor ?? '')}` : ''}</td></tr>`,
         )
@@ -262,7 +264,8 @@ kb.get('/product/:shop/:pid', async (c) => {
     data = {};
   }
   const skus = (await c.env.DB.prepare('SELECT sku_name, seller_sku, list_price_minor, currency FROM product_skus WHERE shop_id = ? AND product_id = ? ORDER BY seller_sku').bind(shopId, pid).all<any>()).results;
-  const head = `<div class="card"><h2>${esc(p.title ?? pid)}</h2><p class="muted">${esc(p.shop_name)} · ${esc(pid)}</p><p>${skus
+  const zhp = await zhLines(c.env, L, [p.title]);
+  const head = `<div class="card"><h2>${esc(p.title ?? pid)}</h2>${zhp(p.title, esc)}<p class="muted">${esc(p.shop_name)} · ${esc(pid)}</p><p>${skus
     .map((s) => `<span class="pill">${esc([s.sku_name, s.seller_sku].filter(Boolean).join(' · ') || '—')} ${money(s.list_price_minor, s.currency)}</span>`)
     .join(' ')}</p>${it ? `${tagPills(it.tags)}${meta(L, it)}` : ''}</div>`;
   const view = FIELDS.filter((k) => data[k])
@@ -523,7 +526,7 @@ kb.get('/videos', async (c) => {
     ? `<div class="card"><h3>${esc(kt(L, 'collected'))}</h3><table><thead><tr><th>${esc(kt(L, 'title'))}</th><th>${esc(kt(L, 'author'))}</th><th>${esc(kt(L, 'why'))}</th><th>${esc(kt(L, 'updated'))}</th></tr></thead><tbody>${collected
         .map(
           (x) =>
-            `<tr><td><a href="/kb/item/${x.id}">${esc(x.title.slice(0, 60))}</a> ${tagPills(x.tags)}<div class="muted" style="font-size:12px">${esc(shopName.get(x.shop_id!) ?? '')} · ${esc(stLabel(L, x.subtype))}</div></td><td>@${esc(x.username ?? '')}</td><td style="font-size:13px">${esc(
+            `<tr><td><a href="/kb/item/${x.id}">${esc(x.title.slice(0, 60))}</a> ${tagPills(x.tags)}${zh(x.title, esc)}<div class="muted" style="font-size:12px">${esc(shopName.get(x.shop_id!) ?? '')} · ${esc(stLabel(L, x.subtype))}</div></td><td>@${esc(x.username ?? '')}</td><td style="font-size:13px">${esc(
               x.body.slice(0, 120),
             )}</td><td class="muted">${ts(x.updated_at)}</td></tr>`,
         )
@@ -549,12 +552,13 @@ kb.get('/videos', async (c) => {
       .all<any>()
   ).results.filter((r) => !have.has(`${r.shop_id}|${r.video_id}`)).slice(0, 15);
   const edit = canEditKb(u);
+  const zh = await zhLines(c.env, L, [...own.map((r) => r.title), ...collected.map((x) => x.title)]);
   const candTable = (rows: any[], kind: 'own' | 'creator') =>
     rows.length
       ? `<table><thead><tr><th>${esc(kt(L, 'title'))}</th><th>${esc(kt(L, 'gmv30'))}</th><th>${esc(kt(L, 'orders30'))}</th>${kind === 'own' ? `<th>${esc(kt(L, 'views30'))}</th>` : ''}${edit ? `<th>${esc(kt(L, 'why'))}</th>` : ''}</tr></thead><tbody>${rows
           .map(
             (r) =>
-              `<tr><td><a href="${esc(videoUrl(r.username, r.video_id))}" target="_blank" rel="noopener">${esc((r.title ?? `@${r.username ?? ''} · ${r.video_id}`).slice(0, 60))}</a><div class="muted" style="font-size:12px">${esc(shopName.get(r.shop_id) ?? '')} · @${esc(r.username ?? '')}</div></td><td>${money(
+              `<tr><td><a href="${esc(videoUrl(r.username, r.video_id))}" target="_blank" rel="noopener">${esc((r.title ?? `@${r.username ?? ''} · ${r.video_id}`).slice(0, 60))}</a>${zh(r.title, esc)}<div class="muted" style="font-size:12px">${esc(shopName.get(r.shop_id) ?? '')} · @${esc(r.username ?? '')}</div></td><td>${money(
                 r.gmv,
                 'IDR',
               )}</td><td>${r.orders}</td>${kind === 'own' ? `<td>${Number(r.views).toLocaleString('en-US')}</td>` : ''}${

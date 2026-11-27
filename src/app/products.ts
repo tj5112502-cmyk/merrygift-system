@@ -3,6 +3,7 @@ import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { inShopScope } from '../lib/db';
 import { canSeeBiz } from './biz';
+import { zhLines } from '../brain/translate';
 import { canEditProducts, pc } from './product_changes';
 import { FATE_SQL, sortScript } from './fulfillment';
 import type { Lang } from './i18n';
@@ -113,13 +114,14 @@ export async function productsPage(env: Env, u: SessionUser, L: Lang, q: Record<
   // 默认：可售天数少的在前（没销量的排后）
   rows.sort((a, b) => (daysOfStock(a) ?? 1e9) - (daysOfStock(b) ?? 1e9) || b.u30 - a.u30);
   const pct = (n: number, d: number) => (d ? `${((n / d) * 100).toFixed(1)}%` : '—');
+  const zh = await zhLines(env, L, rows.map((r) => r.title));
   const head = [pt(L, 'product'), pt(L, 'status'), pt(L, 'price'), pt(L, 'stock'), pt(L, 'days'), pt(L, 'u7'), pt(L, 'u30'), pt(L, 's30'), pt(L, 'rej'), pt(L, 'ret'), ...(biz ? [pt(L, 'cost'), pt(L, 'margin')] : [])];
   const body = rows
     .map((r) => {
       const dos = daysOfStock(r);
       const price = r.sale_price_minor ?? r.list_price_minor;
       const priceHtml = `${money(price, r.currency)}${r.list_price_minor && r.sale_price_minor && r.sale_price_minor < r.list_price_minor ? ` <span class="muted" style="text-decoration:line-through;font-size:12px">${money(r.list_price_minor, r.currency)}</span>` : ''}`;
-      const name = `${esc(r.title ?? r.product_id)}${r.sku_name ? ` · <b>${esc(r.sku_name)}</b>` : ''}<div class="muted" style="font-size:12px">${ids.length > 1 ? `${esc(r.shop_name)} · ` : ''}${esc(r.seller_sku ?? '')} · ${esc(r.sku_id)}${edit ? ` · <a href="/products/edit/${r.shop_id}/${encodeURIComponent(r.product_id)}">${esc(pc(L, 'edit'))}</a>` : ''}</div>`;
+      const name = `${esc(r.title ?? r.product_id)}${r.sku_name ? ` · <b>${esc(r.sku_name)}</b>` : ''}${zh(r.title, esc)}<div class="muted" style="font-size:12px">${ids.length > 1 ? `${esc(r.shop_name)} · ` : ''}${esc(r.seller_sku ?? '')} · ${esc(r.sku_id)}${edit ? ` · <a href="/products/edit/${r.shop_id}/${encodeURIComponent(r.product_id)}">${esc(pc(L, 'edit'))}</a>` : ''}</div>`;
       const cells: Array<[string, string | number]> = [
         [name, r.title ?? ''],
         [`<span class="pill">${esc(r.status === 'ACTIVATE' ? pt(L, 'active') : r.status ?? '—')}</span>`, r.status ?? ''],

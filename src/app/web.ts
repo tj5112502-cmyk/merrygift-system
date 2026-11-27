@@ -15,6 +15,7 @@ import { syncAfterSales } from '../hub/aftersales';
 import { syncProducts } from '../hub/products';
 import { jakDay, syncOwn } from '../hub/own';
 import { kb } from './kb';
+import { translatePending } from '../brain/translate';
 import { addSlot, claimVideo, deleteSlot, livesPage, ownSubnav, schedulePage, teamPage, videosPage } from './own';
 import { loadShopCtx, stripBuyerPii, ttsCall } from '../lib/tts';
 import { lowStock, productsPage, pt } from './products';
@@ -456,7 +457,7 @@ web.get('/admin/shops', requireAdmin, async (c) => {
 <td>${r.shop_id ? `#${r.shop_id} ${esc(r.shop_name)} <span class="pill">${esc(r.status)}</span><div class="muted">${esc(r.region)} · token 到期 ${ts(r.access_expires_at)} · 授权到期 ${ts(r.refresh_expires_at)}</div>` : `<span class="muted">未授权</span>`}</td>
 <td>${scopes.length ? `<details><summary>${scopes.length} 项</summary><div class="muted">${scopes.map(esc).join('<br>')}</div></details>` : '—'}</td>
 <td><form method="post" action="/admin/shops/${r.app_id}/authorize"><button>${t(L, 'authorize')}</button></form>
-${r.shop_id && r.status === 'active' ? `<form method="post" action="/admin/shops/${r.shop_id}/sync" style="margin-top:6px"><button class="ghost">${t(L, 'sync_now')}</button></form><form method="post" action="/admin/shops/${r.shop_id}/track" style="margin-top:6px"><button class="ghost">查物流轨迹</button></form><form method="post" action="/admin/shops/${r.shop_id}/finance" style="margin-top:6px"><button class="ghost">同步结算</button></form><form method="post" action="/admin/shops/${r.shop_id}/aftersales" style="margin-top:6px"><button class="ghost">同步售后</button></form><form method="post" action="/admin/shops/${r.shop_id}/products" style="margin-top:6px"><button class="ghost">同步商品</button></form><form method="post" action="/admin/shops/${r.shop_id}/own" style="margin-top:6px"><button class="ghost">同步自营</button></form>` : ''}</td></tr>`;
+${r.shop_id && r.status === 'active' ? `<form method="post" action="/admin/shops/${r.shop_id}/sync" style="margin-top:6px"><button class="ghost">${t(L, 'sync_now')}</button></form><form method="post" action="/admin/shops/${r.shop_id}/track" style="margin-top:6px"><button class="ghost">查物流轨迹</button></form><form method="post" action="/admin/shops/${r.shop_id}/finance" style="margin-top:6px"><button class="ghost">同步结算</button></form><form method="post" action="/admin/shops/${r.shop_id}/aftersales" style="margin-top:6px"><button class="ghost">同步售后</button></form><form method="post" action="/admin/shops/${r.shop_id}/products" style="margin-top:6px"><button class="ghost">同步商品</button></form><form method="post" action="/admin/shops/${r.shop_id}/own" style="margin-top:6px"><button class="ghost">同步自营</button></form><form method="post" action="/admin/translate" style="margin-top:6px"><button class="ghost">翻译标题</button></form>` : ''}</td></tr>`;
     })
     .join('');
   return c.html(
@@ -524,6 +525,11 @@ web.post('/admin/shops/:shopId/products', requireAdmin, async (c) => {
   return c.redirect('/admin/shops?m=' + encodeURIComponent('已开始同步商品，稍后到「商品管理」查看'));
 });
 
+web.post('/admin/translate', requireAdmin, async (c) => {
+  c.executionCtx.waitUntil(translatePending(c.env, 400));
+  await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'brain.translate.manual', ip: ip(c) });
+  return c.redirect('/admin/shops?m=' + encodeURIComponent('已开始把商品名、视频和直播标题翻成中文（本次最多 400 条，其余每小时自动翻）'));
+});
 web.post('/admin/shops/:shopId/own', requireAdmin, async (c) => {
   const shopId = Number(c.req.param('shopId'));
   c.executionCtx.waitUntil(syncOwn(c.env, shopId, Array.from({ length: 30 }, (_, i) => jakDay(-(i + 1))), 25_000));

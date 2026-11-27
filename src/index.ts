@@ -13,6 +13,7 @@ import { syncAllFinance } from './hub/finance';
 import { syncAllAfterSales } from './hub/aftersales';
 import { syncAllProducts } from './hub/products';
 import { syncAllOwn } from './hub/own';
+import { translatePending } from './brain/translate';
 import { kolDailyReminders } from './kol/reminders';
 import { syncAllSamples } from './kol/samples';
 import { refreshUnread } from './kol/messages';
@@ -79,6 +80,7 @@ export default {
             await syncAllAfterSales(env); // 退货退款、取消申请（增量）
             await syncAllProducts(env); // 商品和 SKU（价格、库存、状态）
             await syncAllOwn(env, 2); // 自营短视频、直播（昨天、前天）
+            await translatePending(env, 120); // 新商品名、视频 / 直播标题翻成中文
           })(),
         );
         break;

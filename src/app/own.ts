@@ -3,6 +3,7 @@ import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { jakDay } from '../hub/own';
 import { audit, inShopScope } from '../lib/db';
+import { zhLines } from '../brain/translate';
 import { sortScript } from './fulfillment';
 import type { Lang } from './i18n';
 import { esc, money, ts } from './layout';
@@ -190,6 +191,7 @@ export async function videosPage(env: Env, u: SessionUser, L: Lang, q: Record<st
     if (canClaim(u)) return `<form method="post" action="${base}/claim" class="inline">${hidden}<button class="ghost" style="font-size:12px">${esc(ot(L, 'claim'))}</button></form>`;
     return '—';
   };
+  const zh = await zhLines(env, L, rows.map((r) => r.title));
   const head = [ot(L, 'video'), ot(L, 'account'), ot(L, 'posted'), ot(L, 'views'), ot(L, 'ctr'), ot(L, 'orders'), ot(L, 'gmv'), ot(L, 'gpm'), ot(L, 'trend'), ot(L, 'owner')];
   const body = rows
     .map((r) => {
@@ -199,7 +201,7 @@ export async function videosPage(env: Env, u: SessionUser, L: Lang, q: Record<st
       const title = (r.title ?? '').slice(0, 70) || r.video_id;
       const link = r.username ? `https://www.tiktok.com/@${encodeURIComponent(r.username)}/video/${encodeURIComponent(r.video_id)}` : '';
       const cells: Array<[string, string | number]> = [
-        [`${link ? `<a href="${esc(link)}" target="_blank" rel="noopener">${esc(title)}</a>` : esc(title)}${f.ids.length > 1 ? `<div class="muted" style="font-size:12px">${esc(r.shop_name)}</div>` : ''}`, title],
+        [`${link ? `<a href="${esc(link)}" target="_blank" rel="noopener">${esc(title)}</a>` : esc(title)}${zh(r.title, esc)}${f.ids.length > 1 ? `<div class="muted" style="font-size:12px">${esc(r.shop_name)}</div>` : ''}`, title],
         [`${esc(r.username ?? '')}<div class="muted" style="font-size:12px">${esc(ot(L, r.account_type === 'OFFICIAL_ACCOUNTS' ? 'official' : 'marketing'))}</div>`, r.username ?? ''],
         [ts(r.post_time), r.post_time ?? 0],
         [int(r.views), r.views],
@@ -285,13 +287,14 @@ export async function livesPage(env: Env, u: SessionUser, L: Lang, q: Record<str
     ot(L, 'gmv_h'),
     tot.sec ? money(Math.round(tot.gmv / (tot.sec / 3600)), 'IDR') : '—',
   )}${kpi(ot(L, 'followers'), int(tot.fol))}</div>`;
+  const zh = await zhLines(env, L, rows.map((l) => l.title));
   const head = [ot(L, 'start'), ot(L, 'account'), ot(L, 'host'), ot(L, 'hours'), ot(L, 'gmv'), ot(L, 'orders'), ot(L, 'gmv_h'), ot(L, 'viewers'), ot(L, 'ctr'), ot(L, 'c2o'), ot(L, 'avg_view'), ot(L, 'followers')];
   const body = rows
     .map((l) => {
       const h = dur(l) / 3600;
       const gh = h ? Math.round(l.gmv_minor / h) : null;
       const cells: Array<[string, string | number]> = [
-        [`${ts(l.start_time)}<div class="muted" style="font-size:12px">${esc(l.title ?? '')}${f.ids.length > 1 ? ` · ${esc(l.shop_name)}` : ''}</div>`, l.start_time],
+        [`${ts(l.start_time)}<div class="muted" style="font-size:12px">${esc(l.title ?? '')}${f.ids.length > 1 ? ` · ${esc(l.shop_name)}` : ''}</div>${zh(l.title, esc)}`, l.start_time],
         [esc(l.username ?? ''), l.username ?? ''],
         [esc(hostOf(l) || '—'), hostOf(l)],
         [h.toFixed(1), h],

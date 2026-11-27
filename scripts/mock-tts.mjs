@@ -197,6 +197,8 @@ http
         },
       });
     if (url.pathname === '/affiliate_seller/202608/marketplace_creators/search') {
+      // 关键词 rlcreator：前 4 次返回频率限制（ttsCall 自带 3 次重试会被耗尽），之后正常
+      if (body.includes('rlcreator') && (calls.rl = (calls.rl ?? 0) + 1) <= 4) return send({ code: 36009002, message: 'Too many requests. This app has exceeded a shared app-group rate limit.' });
       const b = JSON.parse(body || '{}');
       const all = [
         { username: 'Alpha.One', nickname: 'Alpha', creator_open_id: 'OPEN_alpha', follower_count: 52000, gmv: { currency: 'USD', amount: '1530.20' }, video_gmv: { currency: 'USD', amount: '1200' }, live_gmv: { currency: 'USD', amount: '330.2' }, creator_profile: { creator_level: 3, pps_score: '4.1' } },

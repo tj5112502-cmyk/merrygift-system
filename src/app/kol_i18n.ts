@@ -187,6 +187,8 @@ const d = {
   status: { zh: '状态', en: 'Status', id: 'Status' },
   enrich: { zh: '从达人广场补全', en: 'Fill from Marketplace', id: 'Lengkapi dari Marketplace' },
   enriched: { zh: '档案已更新', en: 'Profile updated', id: 'Profil diperbarui' },
+  enrich_queued: { zh: 'TikTok 达人广场这会儿查询太频繁（接口有频率限制），已排队，系统每小时自动补全，不用再点', en: 'TikTok Marketplace is rate-limited right now; queued and will fill in automatically within the hour', id: 'Marketplace TikTok sedang dibatasi; masuk antrean dan akan dilengkapi otomatis dalam satu jam' },
+  enrich_pending: { zh: '排队补全中', en: 'Queued', id: 'Dalam antrean' },
   not_in_market: { zh: '达人广场里没找到这个账号（可能未开通带货或账号写错）', en: 'Not found in Creator Marketplace', id: 'Tidak ditemukan di Marketplace Kreator' },
   market_search: { zh: '搜达人广场', en: 'Search Creator Marketplace', id: 'Cari Marketplace Kreator' },
   market_hint: { zh: '按关键词、粉丝数、GMV 筛选，勾选后加入达人库', en: 'Filter by keyword, followers, GMV; add selected to the library', id: 'Saring kata kunci, pengikut, GMV; tambahkan ke daftar' },

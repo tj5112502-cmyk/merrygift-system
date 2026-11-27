@@ -31,7 +31,7 @@ import { DIMENSIONS, latestScores, scoreCreator, type ScoreDetail } from '../kol
 import { fetchMessages, listConversations, markRead, openConversation, sendMessage, type MsgType } from '../kol/messages';
 import { recordManualSample, REJECT_REASONS, reviewSample, setManualStatus, syncSamples, ACTIVE_STATUSES, type RejectReason, createSamplePlan, shipSamplePlan, receiveSamplePlan } from '../kol/samples';
 import { latestReview, runContractReview, type ReviewResult } from '../kol/review';
-import { enrichCreator, getMarketCreator, getQuota, inviteEndTime, searchMarketplace, sendTargetInvite } from '../kol/tiktok';
+import { enrichCreator, enrichOrQueue, getMarketCreator, getQuota, inviteEndTime, searchMarketplace, sendTargetInvite } from '../kol/tiktok';
 import { getSetting } from '../lib/db';
 import { LarkError, listTabs, quoteSheets, readTab, resolveSheet } from '../lark/sheets';
 import { applyImport, guessMapping, previewImport, type Mapping } from '../kol/quotes';
@@ -323,8 +323,9 @@ async function enrichMany(env: Env, shopId: number, creatorIds: number[], ctx?: 
   let done = 0;
   const one = async (id: number) => {
     try {
-      if (await enrichCreator(env, shopId, id)) done++;
-      else {
+      const r = await enrichOrQueue(env, shopId, id);
+      if (r === 'found') done++;
+      else if (r === 'missing') {
         const h = await env.DB.prepare('SELECT handle FROM creators WHERE id = ?').bind(id).first<{ handle: string }>();
         notFound.push(`@${h?.handle ?? id}`);
       }
@@ -334,7 +335,8 @@ async function enrichMany(env: Env, shopId: number, creatorIds: number[], ctx?: 
   };
   const deadline = Date.now() + 20_000;
   let i = 0;
-  for (; i < need.length && Date.now() < deadline; i += 4) await Promise.all(need.slice(i, i + 4).map(one));
+  // 并发 2：达人广场查询有 app 级频率限制，太快会被拒（被拒的排队，每小时自动补）
+  for (; i < need.length && Date.now() < deadline; i += 2) await Promise.all(need.slice(i, i + 2).map(one));
   const rest = need.slice(i);
   if (rest.length && ctx) ctx.waitUntil((async () => { for (const id of rest) await one(id); })());
   return { done, notFound, later: rest.length };
@@ -427,7 +429,7 @@ ${rows
   .map(
     (r) => `<tr><td>${r.open_id && shops.length ? `<a href="/kol/market/creator/${encodeURIComponent(r.open_id)}?shop=${shops[0].id}"><b>@${esc(r.handle)}</b></a>` : `<b>@${esc(r.handle)}</b>`} <a href="https://www.tiktok.com/@${encodeURIComponent(r.handle)}" target="_blank" rel="noopener" title="${esc(k(L, 'open_tiktok'))}">↗</a>${r.nickname ? `<div class="muted">${esc(r.nickname)}</div>` : ''}${r.notes ? `<div class="muted">${esc(r.notes)}</div>` : ''}</td>
 <td>${esc(srcName(r.source))}</td><td>${r.follower_count?.toLocaleString('en-US') ?? '—'}${r.creator_level ? `<div class="muted">Lv${r.creator_level}</div>` : ''}${
-      shops.length ? `<form method="post" action="/kol/creators/${r.id}/enrich"><button class="ghost" style="padding:2px 8px;font-size:12px" title="${esc(r.profile_synced_at ? ts(r.profile_synced_at) : '')}">${k(L, 'enrich')}</button></form>` : ''
+      r.enrich_pending ? `<div class="muted" style="font-size:12px">${k(L, 'enrich_pending')}</div>` : shops.length ? `<form method="post" action="/kol/creators/${r.id}/enrich"><button class="ghost" style="padding:2px 8px;font-size:12px" title="${esc(r.profile_synced_at ? ts(r.profile_synced_at) : '')}">${k(L, 'enrich')}</button></form>` : ''
     }</td><td>${money(r.gmv_minor, r.gmv_currency)}</td>
 <td>${scorePill(L, scores.get(r.id))}<form method="post" action="/kol/creators/${r.id}/score"><button class="ghost" style="padding:2px 8px;font-size:12px">${k(L, scores.get(r.id) ? 'rescore' : 'ai_score')}</button></form></td>
 <td>${esc(names.get(r.owner_user_id) ?? '—')}</td><td>${r.collabs}</td>
@@ -468,7 +470,7 @@ kol.post('/creators', async (c) => {
   if (shop && fresh.length) {
     c.executionCtx.waitUntil(
       (async () => {
-        for (const id of fresh.slice(0, 20)) await enrichCreator(c.env, shop.id, id).catch(() => false);
+        for (const id of fresh.slice(0, 20)) await enrichOrQueue(c.env, shop.id, id).catch(() => 'missing');
       })(),
     );
   }
@@ -1588,7 +1590,7 @@ kol.post('/market/add', async (c) => {
     try {
       const r = await upsertCreator(c.env, u, { handle: String(p), source: 'marketplace' });
       // 档案数据由服务端重新从达人广场取，不用页面传来的数据
-      await enrichCreator(c.env, shopId, r.id).catch(() => false);
+      await enrichOrQueue(c.env, shopId, r.id).catch(() => 'missing');
       if (r.created) n++;
     } catch {
       /* 单条失败跳过 */
@@ -1603,8 +1605,9 @@ kol.post('/creators/:id/enrich', async (c) => {
   const shop = (await visibleShops(c.env, u))[0];
   if (!shop) return back(c, '/kol/creators', '没有可用店铺', true);
   try {
-    const ok = await enrichCreator(c.env, shop.id, Number(c.req.param('id')));
-    return back(c, '/kol/creators', k(L, ok ? 'enriched' : 'not_in_market'), !ok);
+    const r = await enrichOrQueue(c.env, shop.id, Number(c.req.param('id')));
+    if (r === 'queued') return back(c, '/kol/creators', k(L, 'enrich_queued'));
+    return back(c, '/kol/creators', k(L, r === 'found' ? 'enriched' : 'not_in_market'), r !== 'found');
   } catch (e) {
     return back(c, '/kol/creators', (e as Error).message, true);
   }

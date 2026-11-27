@@ -3,7 +3,7 @@
 import type { Env, SessionUser } from '../env';
 import { now, toMinor } from '../env';
 import { audit, getSetting } from '../lib/db';
-import { loadShopCtx, ttsCall } from '../lib/tts';
+import { loadShopCtx, TtsError, ttsCall } from '../lib/tts';
 import { event, getCollab, KolError } from './service';
 
 export interface MarketCreator {
@@ -90,6 +90,36 @@ export async function enrichCreator(env: Env, shopId: number, creatorId: number)
   if (!hit) return false;
   await saveMarketProfile(env, creatorId, hit);
   return true;
+}
+
+/** 补全档案；遇到 TikTok 频率限制不报错，排队等每小时任务补。返回 found / missing / queued */
+export async function enrichOrQueue(env: Env, shopId: number, creatorId: number): Promise<'found' | 'missing' | 'queued'> {
+  try {
+    const ok = await enrichCreator(env, shopId, creatorId);
+    await env.DB.prepare('UPDATE creators SET enrich_pending = NULL WHERE id = ? AND enrich_pending IS NOT NULL').bind(creatorId).run();
+    return ok ? 'found' : 'missing';
+  } catch (e) {
+    if (e instanceof TtsError && e.isRateLimited) {
+      await env.DB.prepare('UPDATE creators SET enrich_pending = COALESCE(enrich_pending, ?) WHERE id = ?').bind(now(), creatorId).run();
+      return 'queued';
+    }
+    throw e;
+  }
+}
+
+/** 每小时：慢慢补排队的达人（间隔 2 秒，又碰到频率限制就停，下小时再来） */
+export async function processEnrichQueue(env: Env, max = 30) {
+  const shop = await env.DB.prepare(`SELECT id FROM shops WHERE status = 'active' ORDER BY id LIMIT 1`).first<{ id: number }>();
+  if (!shop) return;
+  const ids = (await env.DB.prepare('SELECT id FROM creators WHERE enrich_pending IS NOT NULL ORDER BY enrich_pending LIMIT ?').bind(max).all<{ id: number }>()).results.map((r) => r.id);
+  for (const id of ids) {
+    try {
+      if ((await enrichOrQueue(env, shop.id, id)) === 'queued') return;
+    } catch {
+      await env.DB.prepare('UPDATE creators SET enrich_pending = NULL WHERE id = ?').bind(id).run();
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
 }
 
 export interface Quota {

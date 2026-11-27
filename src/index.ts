@@ -14,6 +14,7 @@ import { syncAllAfterSales } from './hub/aftersales';
 import { syncAllProducts } from './hub/products';
 import { syncAllOwn } from './hub/own';
 import { translatePending } from './brain/translate';
+import { processEnrichQueue } from './kol/tiktok';
 import { kolDailyReminders } from './kol/reminders';
 import { syncAllSamples } from './kol/samples';
 import { refreshUnread } from './kol/messages';
@@ -81,6 +82,7 @@ export default {
             await syncAllProducts(env); // 商品和 SKU（价格、库存、状态）
             await syncAllOwn(env, 2); // 自营短视频、直播（昨天、前天）
             await translatePending(env, 120); // 新商品名、视频 / 直播标题翻成中文
+            await processEnrichQueue(env, 30); // 达人广场补全被限流的，慢慢补
           })(),
         );
         break;

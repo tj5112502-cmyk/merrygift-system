@@ -2,6 +2,7 @@
 //   api.tobiahwork.com → 数据中台（授权回调、TikTok 推送、/v1 内部接口）
 //   app.tobiahwork.com → 工作台
 import { pullSource } from './hub/video_monitor';
+import { cycleMaintenance } from './hub/video_watch';
 import { Hono } from 'hono';
 import type { Env } from './env';
 import { now } from './env';
@@ -88,6 +89,7 @@ export default {
             await syncAllTracking(env);
             await syncAllFinance(env, 7); // 结算单（印尼按天出）
             await syncAllAfterSales(env); // 退货退款、取消申请（增量）
+            await cycleMaintenance(env); // 视频监测：到期停采写快照、补自营账号
             await scanTickets(env); // 售后工单：建新单、关掉已解决的（放在售后和物流同步之后）
             await syncAllProducts(env); // 商品和 SKU（价格、库存、状态）
             await syncAllOwn(env, 2); // 自营短视频、直播（昨天、前天）

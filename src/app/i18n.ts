@@ -18,6 +18,7 @@ const dict = {
   own: { zh: '自营', en: 'Own content', id: 'Konten sendiri' },
   kb: { zh: '知识库', en: 'Knowledge base', id: 'Basis pengetahuan' },
   tickets: { zh: '售后工单', en: 'Tickets', id: 'Tiket' },
+  videos: { zh: '视频监测', en: 'Video monitor', id: 'Pemantauan video' },
   products: { zh: '商品管理', en: 'Products', id: 'Produk' },
   ads: { zh: '投放', en: 'Ads', id: 'Iklan' },
   brain: { zh: 'AI 大脑', en: 'AI brain', id: 'Otak AI' },

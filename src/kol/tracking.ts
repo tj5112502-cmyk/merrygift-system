@@ -1,12 +1,15 @@
 // KOL-14 / DATA-03：视频发布后的 15 分钟曲线追踪
-// 中台只登记「要追哪些视频、追到什么时候」；真正去 TikTok 页面读数的是视频监测插件（DATA-03），采完回写到这里。
+// 中台只登记「要追哪些视频、追到什么时候」。主采集是 Vultr 采集器（hub/video_monitor.ts，周期规则在 hub/video_watch.ts）；
+// Chrome 插件（DATA-03）保留作备用：只领最近 45 分钟没有采集器数据的视频。
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { alert } from '../ops/alerts';
+import { BASE_DAYS, extendTrack, MAX_DAYS, resolveUrl, watchVideo, type WatchTrack } from '../hub/video_watch';
 
-export const TRACK_DAYS = 3;
-export const POTENTIAL_DAYS = 7;
+export const TRACK_DAYS = BASE_DAYS;
+export const POTENTIAL_DAYS = MAX_DAYS;
 const DAY = 86400;
+const BACKUP_AFTER = 45 * 60; // 采集器 45 分钟没给数据，插件才接手
 const MIN_GAP = 10 * 60; // 两次采样至少间隔 10 分钟，插件按整 15 分钟来领
 
 export type Track = {
@@ -32,15 +35,18 @@ export function videoIdFrom(url: string): string | null {
   return m ? m[1] : null;
 }
 
-/** 贴了发布链接就开始追：默认追 3 天；同一链接只登记一次 */
+/** 贴了发布链接就开始追：进采集器 7 天（短链先解析）；同一视频只登记一次 */
 export async function startTrack(env: Env, opt: { url: string; shopId?: number | null; collabId?: number | null; handle?: string | null; source?: 'kol' | 'own'; userId?: number | null }) {
-  const t = now();
-  await env.DB.prepare(
-    `INSERT INTO video_tracks (shop_id, collab_id, source, url, video_id, creator_handle, started_at, track_until, created_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(url) DO NOTHING`,
-  )
-    .bind(opt.shopId ?? null, opt.collabId ?? null, opt.source ?? 'kol', opt.url, videoIdFrom(opt.url), opt.handle ?? null, t, t + TRACK_DAYS * DAY, opt.userId ?? null, t)
-    .run();
+  const r = await resolveUrl(opt.url);
+  return watchVideo(env, {
+    url: r?.url ?? opt.url,
+    kind: opt.source ?? 'kol',
+    origin: 'auto',
+    shopId: opt.shopId,
+    collabId: opt.collabId,
+    account: r?.handle ?? opt.handle?.replace(/^@/, '') ?? null,
+    userId: opt.userId,
+  });
 }
 
 export async function trackForCollab(env: Env, collabId: number) {
@@ -55,15 +61,14 @@ export async function samplesOf(env: Env, trackId: number): Promise<Sample[]> {
   return (await env.DB.prepare('SELECT at, views, likes, comments, shares, saves FROM video_samples WHERE track_id = ? ORDER BY at').bind(trackId).all<Sample>()).results;
 }
 
-/** 标记潜力：追踪延到发布后 7 天，并发一条通知（判断标准等数据积累后再定） */
+/** 标记爆款：采集周期 +7 天（最长 14 天，只能一次），并发一条通知 */
 export async function markPotential(env: Env, user: SessionUser, tr: Track) {
-  const until = Math.max(tr.track_until, tr.started_at + POTENTIAL_DAYS * DAY);
-  await env.DB.prepare('UPDATE video_tracks SET potential = 1, track_until = ?, paused = 0 WHERE id = ?').bind(until, tr.id).run();
-  const last = await env.DB.prepare('SELECT views, likes, comments FROM video_samples WHERE track_id = ? ORDER BY at DESC LIMIT 1').bind(tr.id).first<Sample>();
+  await extendTrack(env, tr as unknown as WatchTrack, { userId: user.id, reason: 'manual' });
+  const last = await env.DB.prepare('SELECT views, likes, comments FROM video_samples WHERE track_id = ? AND views IS NOT NULL ORDER BY at DESC LIMIT 1').bind(tr.id).first<Sample>();
   await alert(
     env,
     `potential-${tr.id}`,
-    `🌟 潜力视频：@${tr.creator_handle ?? '?'} ${tr.url}\n${user.display_name} 标记；当前播放 ${last?.views ?? '-'}、点赞 ${last?.likes ?? '-'}、评论 ${last?.comments ?? '-'}；追踪延到发布后 ${POTENTIAL_DAYS} 天`,
+    `🔥 爆款延长：@${tr.creator_handle ?? '?'} ${tr.url}\n${user.display_name} 标记；当前播放 ${last?.views ?? '-'}、点赞 ${last?.likes ?? '-'}、评论 ${last?.comments ?? '-'}；采集周期延到 ${POTENTIAL_DAYS} 天`,
   ).catch(() => {});
 }
 
@@ -77,9 +82,10 @@ export async function dueTracks(env: Env, shopIds: number[] | '*') {
   const scope = shopIds === '*' ? '' : ` AND (shop_id IS NULL OR shop_id IN (${shopIds.map(() => '?').join(',')}))`;
   return (
     await env.DB.prepare(
-      `SELECT id, url, video_id FROM video_tracks WHERE source != 'monitor' AND paused = 0 AND track_until > ? AND (last_sample_at IS NULL OR last_sample_at <= ?)${scope} ORDER BY IFNULL(last_sample_at, 0) LIMIT 200`,
+      `SELECT id, url, video_id FROM video_tracks t WHERE paused = 0 AND ended_at IS NULL AND track_until > ? AND (last_sample_at IS NULL OR last_sample_at <= ?)
+         AND NOT EXISTS (SELECT 1 FROM video_samples s WHERE s.track_id = t.id AND s.origin = 'monitor' AND s.at > ?)${scope} ORDER BY IFNULL(last_sample_at, 0) LIMIT 200`,
     )
-      .bind(t, t - MIN_GAP, ...(shopIds === '*' ? [] : shopIds))
+      .bind(t, t - MIN_GAP, t - BACKUP_AFTER, ...(shopIds === '*' ? [] : shopIds))
       .all<{ id: number; url: string; video_id: string | null }>()
   ).results;
 }

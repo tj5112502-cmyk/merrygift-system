@@ -2,6 +2,8 @@
 // 素材库：自拍素材（media_assets）+ 达人原片（kol_assets，来自合作），统计每条素材被多少成片用过，超过阈值提示同质化。
 // 成片：剪辑上传（≤30 秒、达人原声 ≤10 秒，自报；以后接 AI 看片），勾选用到的素材 → 电商主管 / 管理员审核 → 通过后贴发布链接，
 // 自动对上自营视频数据并认领给剪辑。
+import { startTrack } from '../kol/tracking';
+import { watchCardFor } from './video_monitor';
 import { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
@@ -515,7 +517,9 @@ ${cut.video_id ? `<p><a href="https://www.tiktok.com/video/${encodeURIComponent(
   if ((cut.status === 'approved' || cut.status === 'published') && (cut.editor_id === u.id || canReviewCut(u)))
     actions = `<div class="card"><form method="post" action="/own/cuts/${cut.id}/publish" class="inline"><label>${esc(mt(L, 'publish'))}<input name="url" type="url" value="${cut.video_id ? `https://www.tiktok.com/video/${esc(cut.video_id)}` : ''}" required style="width:360px" placeholder="https://www.tiktok.com/@…/video/…"></label><button>${esc(mt(L, 'publish_btn'))}</button></form></div>`;
   const hist = versions.length > 1 ? `<div class="card"><h3>${esc(mt(L, 'versions'))}</h3>${versions.map((v) => `<div>v${v.version} · ${sec(v.duration)} · ${ts(v.created_at)}${v.review_note ? ` · <span class="muted">${esc(v.review_note)}</span>` : ''}</div>`).join('')}</div>` : '';
-  return render(c, 'cuts', cut.title, `${head}${actions}${hist}`);
+  // 发布后：视频监测采集器的数据（7 天周期，爆款可延长到 14 天）
+  const watch = cut.video_id ? await watchCardFor(c.env, L, u, { videoId: cut.video_id }, `/own/cuts/${cut.id}`) : '';
+  return render(c, 'cuts', cut.title, `${head}${watch}${actions}${hist}`);
 });
 
 media.get('/cuts/:id{[0-9]+}/file', async (c) => {
@@ -556,6 +560,9 @@ media.post('/cuts/:id{[0-9]+}/publish', async (c) => {
   await c.env.DB.prepare(`UPDATE cuts SET video_id = ?, status = 'published', published_at = COALESCE(published_at, ?), updated_at = ? WHERE id = ?`).bind(m[1], t0, t0, cut.id).run();
   // 发布的自营视频自动认领给剪辑（已被别人认领的不动）
   const claim = await c.env.DB.prepare('UPDATE own_videos SET claimed_by = ?, claimed_at = ? WHERE shop_id = ? AND video_id = ? AND claimed_by IS NULL').bind(cut.editor_id, t0, cut.shop_id, m[1]).run();
+  // 自动推送到视频监测采集器（7 天周期）；链接没带 @账号 时用自营视频同步到的账号，都没有就等每小时补齐
+  const ov = await c.env.DB.prepare('SELECT username FROM own_videos WHERE shop_id = ? AND video_id = ?').bind(cut.shop_id, m[1]).first<{ username: string | null }>();
+  await startTrack(c.env, { url: String(f.url).trim(), shopId: cut.shop_id, handle: ov?.username ?? null, source: 'own', userId: u.id }).catch(() => {});
   await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'media.cut.publish', target: String(cut.id), shop_id: cut.shop_id, after: { video_id: m[1] } });
   return back(c, path, claim.meta.changes ? `${mt(L, 'saved')} · ${mt(L, 'claimed')}` : mt(L, 'saved'));
 });

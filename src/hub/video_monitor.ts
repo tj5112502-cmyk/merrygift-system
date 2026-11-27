@@ -8,9 +8,9 @@
 // - 每 15 分钟一轮，防重叠（同一时间只允许一轮在跑）；源不可用时记错误，下轮自动重试，已入库数据不动。
 import type { Env } from '../env';
 import { now } from '../env';
-import { getSetting, setSetting } from '../lib/db';
+import { getSetting } from '../lib/db';
+import { activeTargets } from './video_watch';
 
-export const TARGETS_KEY = 'monitor_targets';
 const LOCK_SECONDS = 600;
 
 export interface MonitorRow {
@@ -119,35 +119,12 @@ export function parseHistory(text: string): { rows: MonitorRow[]; invalid: numbe
   return { rows, invalid, total: all.length - 1 };
 }
 
-export async function targets(env: Env): Promise<string[]> {
-  return ((await getSetting(env, TARGETS_KEY)) ?? '')
-    .split(/\s+/)
-    .map((x) => x.trim())
-    .filter((x) => /^https:\/\/www\.tiktok\.com\/@[\w.]+\/video\/\d+$/.test(x));
-}
+/** 采集器现在要采的视频（周期内、没停）；规则在 video_watch.ts */
+export const targets = activeTargets;
 
-/** 正式清单里的每个视频确保有一条 source='monitor' 的追踪（不派给插件） */
-export async function ensureTracks(env: Env, urls: string[]) {
-  const t = now();
-  for (const url of urls) {
-    const vid = videoIdOf(url)!;
-    const ex = await env.DB.prepare(`SELECT id FROM video_tracks WHERE source = 'monitor' AND video_id = ?`).bind(vid).first<{ id: number }>();
-    if (ex) {
-      await env.DB.prepare(`UPDATE video_tracks SET paused = 0 WHERE id = ? AND paused = 1`).bind(ex.id).run();
-      continue;
-    }
-    // 同一个链接如果已经在合作曲线里追踪，监测另建一条（url 唯一，加 #monitor 区分）
-    const taken = await env.DB.prepare('SELECT id FROM video_tracks WHERE url = ?').bind(url).first();
-    await env.DB.prepare(
-      `INSERT INTO video_tracks (source, url, video_id, creator_handle, started_at, track_until, created_at) VALUES ('monitor', ?, ?, ?, ?, 4102444800, ?)`,
-    )
-      .bind(taken ? `${url}#monitor` : url, vid, handleOf(url), t, t)
-      .run();
-  }
-  // 移出清单的视频：历史保留，标记停止（paused = 1）
-  const ids = urls.map((u) => videoIdOf(u)!);
-  await env.DB.prepare(`UPDATE video_tracks SET paused = 1 WHERE source = 'monitor' AND paused = 0 AND video_id NOT IN (${ids.map(() => '?').join(',')})`).bind(...ids).run();
-  const rows = (await env.DB.prepare(`SELECT id, video_id FROM video_tracks WHERE source = 'monitor'`).all<{ id: number; video_id: string }>()).results;
+/** 库里所有追踪：video_id → 追踪 id（一个视频一条；历史行也收，便于补齐周期内晚到的数据） */
+async function trackMap(env: Env) {
+  const rows = (await env.DB.prepare(`SELECT MIN(id) AS id, video_id FROM video_tracks WHERE video_id IS NOT NULL GROUP BY video_id`).all<{ id: number; video_id: string }>()).results;
   return new Map(rows.map((r) => [r.video_id, r.id]));
 }
 
@@ -186,14 +163,13 @@ export async function ingest(env: Env, text: string, trigger: string, source: st
   const res: IngestResult = { runId, rowsRead: 0, rowsTarget: 0, inserted: 0, duplicates: 0, conflicts: 0, invalid: 0 };
   try {
     const list = await targets(env);
-    if (list.length === 0) throw new Error('监测清单是空的');
     const parsed = parseHistory(text);
     res.rowsRead = parsed.total;
     res.invalid = parsed.invalid;
-    const wanted = new Set(list.map((u) => videoIdOf(u)!));
-    const rows = parsed.rows.filter((r) => wanted.has(r.videoId));
+    const trackOf = await trackMap(env);
+    const rows = parsed.rows.filter((r) => trackOf.has(r.videoId));
     res.rowsTarget = rows.length;
-    const trackOf = await ensureTracks(env, list);
+    const wanted = new Set(trackOf.keys());
     // 省读量：采集器按采集时间排序、只在末尾追加。上一轮同一来源读过的那段如果逐字节相同（SHA-256），这段每行都已比对过，直接记重复，只逐条比对新增的尾部
     const sha = await sha256(text);
     let skip = 0;
@@ -252,11 +228,17 @@ export async function ingest(env: Env, text: string, trigger: string, source: st
     }
     for (let i = 0; i < stmts.length; i += 100) await env.DB.batch(stmts.slice(i, i + 100));
     // 每条追踪的最近采集时间 / 最近错误
-    await env.DB.prepare(
-      `UPDATE video_tracks SET last_sample_at = (SELECT MAX(at) FROM video_samples s WHERE s.track_id = video_tracks.id),
-         last_error = (SELECT CASE WHEN s.status IS NULL OR s.status IN ('ok') THEN NULL ELSE s.status END FROM video_samples s WHERE s.track_id = video_tracks.id ORDER BY s.at DESC LIMIT 1)
-       WHERE source = 'monitor'`,
-    ).run();
+    const touched = [...new Set([...seenInFile.keys()].map((k) => Number(k.split('|')[0])))];
+    for (let i = 0; i < touched.length; i += 50) {
+      const part = touched.slice(i, i + 50);
+      await env.DB.prepare(
+        `UPDATE video_tracks SET last_sample_at = (SELECT MAX(at) FROM video_samples s WHERE s.track_id = video_tracks.id),
+           last_error = (SELECT CASE WHEN s.status IS NULL OR s.status IN ('ok') THEN NULL ELSE s.status END FROM video_samples s WHERE s.track_id = video_tracks.id ORDER BY s.at DESC LIMIT 1)
+         WHERE id IN (${part.map(() => '?').join(',')})`,
+      )
+        .bind(...part)
+        .run();
+    }
     const verify = await verifyAgainst(env, rows, list, trackOf);
     await env.DB.prepare(
       `UPDATE video_monitor_runs SET finished_at = ?, status = 'ok', bytes = ?, rows_read = ?, rows_target = ?, inserted = ?, duplicates = ?, conflicts = ?, invalid = ?, verify_json = ?, content_sha = ? WHERE id = ?`,
@@ -284,31 +266,47 @@ export interface VerifyItem {
 
 /** 逐条核对：源端（这份 CSV）最新有效记录 vs 库里最新有效记录（有效 = status ok 且四项都有值） */
 async function verifyAgainst(env: Env, rows: MonitorRow[], list: string[], trackOf: Map<string, number>): Promise<VerifyItem[]> {
-  const out: VerifyItem[] = [];
-  for (const url of list) {
+  const srcLatest = new Map<string, MonitorRow>();
+  for (const r of rows) {
+    if (r.status !== 'ok' || r.plays == null || r.likes == null || r.comments == null || r.shares == null) continue;
+    const cur = srcLatest.get(r.videoId);
+    if (!cur || r.at > cur.at) srcLatest.set(r.videoId, r);
+  }
+  const ids = list.map((u) => trackOf.get(videoIdOf(u)!)).filter((x): x is number => x != null);
+  const dbLatest = new Map<number, { at: number; plays: number; likes: number; comments: number; shares: number }>();
+  const agg = new Map<number, { first: number | null; n: number }>();
+  for (let i = 0; i < ids.length; i += 50) {
+    const part = ids.slice(i, i + 50);
+    const q = part.map(() => '?').join(',');
+    const l = (
+      await env.DB.prepare(
+        `SELECT track_id, at, views AS plays, likes, comments, shares FROM (
+           SELECT *, ROW_NUMBER() OVER (PARTITION BY track_id ORDER BY at DESC) AS rn FROM video_samples
+           WHERE track_id IN (${q}) AND status = 'ok' AND views IS NOT NULL AND likes IS NOT NULL AND comments IS NOT NULL AND shares IS NOT NULL) WHERE rn = 1`,
+      )
+        .bind(...part)
+        .all<any>()
+    ).results;
+    for (const x of l) dbLatest.set(x.track_id, { at: x.at, plays: x.plays, likes: x.likes, comments: x.comments, shares: x.shares });
+    const g = (await env.DB.prepare(`SELECT track_id, MIN(at) AS first, COUNT(*) AS n FROM video_samples WHERE track_id IN (${q}) GROUP BY track_id`).bind(...part).all<any>()).results;
+    for (const x of g) agg.set(x.track_id, { first: x.first, n: x.n });
+  }
+  return list.map((url) => {
     const vid = videoIdOf(url)!;
-    const tid = trackOf.get(vid)!;
-    const src = rows
-      .filter((r) => r.videoId === vid && r.status === 'ok' && r.plays != null && r.likes != null && r.comments != null && r.shares != null)
-      .sort((a, b) => b.at - a.at)[0];
-    const db = await env.DB.prepare(
-      `SELECT at, views AS plays, likes, comments, shares FROM video_samples WHERE track_id = ? AND status = 'ok' AND views IS NOT NULL AND likes IS NOT NULL AND comments IS NOT NULL AND shares IS NOT NULL ORDER BY at DESC LIMIT 1`,
-    )
-      .bind(tid)
-      .first<{ at: number; plays: number; likes: number; comments: number; shares: number }>();
-    const agg = await env.DB.prepare('SELECT MIN(at) AS first, COUNT(*) AS n FROM video_samples WHERE track_id = ?').bind(tid).first<{ first: number | null; n: number }>();
+    const tid = trackOf.get(vid);
+    const src = srcLatest.get(vid);
     const s = src ? { at: src.at, plays: src.plays, likes: src.likes, comments: src.comments, shares: src.shares } : null;
-    out.push({
+    const db = tid != null ? dbLatest.get(tid) ?? null : null;
+    return {
       video_id: vid,
       url,
       src: s,
-      db: db ?? null,
+      db,
       match: !!s && !!db && s.at === db.at && s.plays === db.plays && s.likes === db.likes && s.comments === db.comments && s.shares === db.shares,
-      first: agg?.first ?? null,
-      count: agg?.n ?? 0,
-    });
-  }
-  return out;
+      first: tid != null ? agg.get(tid)?.first ?? null : null,
+      count: tid != null ? agg.get(tid)?.n ?? 0 : 0,
+    };
+  });
 }
 
 /** 从配置的源地址拉最新完整版本（Cloudflare Tunnel + Access 服务令牌；不开放端口、不放 SSH 私钥） */
@@ -345,55 +343,3 @@ async function sha256(t: string) {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export const MAX_TARGETS = 100;
-export const TARGET_RE = /^https:\/\/www\.tiktok\.com\/@[\w.]+\/video\/\d+$/;
-
-/** 把用户贴的链接整理成标准形式：去掉 ? 参数；vt.tiktok.com / vm.tiktok.com 短链跟一次跳转取真实地址 */
-export async function normalizeTarget(raw: string): Promise<string | null> {
-  let u = raw.trim();
-  if (!u) return null;
-  if (/^https?:\/\/(vt|vm)\.tiktok\.com\/\w+\/?$/i.test(u)) {
-    try {
-      const r = await fetch(u, { redirect: 'manual', signal: AbortSignal.timeout(10_000), headers: { 'user-agent': 'Mozilla/5.0' } });
-      u = r.headers.get('location') ?? '';
-    } catch {
-      return null;
-    }
-  }
-  u = u.replace(/^http:/, 'https:').replace(/^https:\/\/(m\.)?tiktok\.com/, 'https://www.tiktok.com').split(/[?#]/)[0].replace(/\/$/, '');
-  return TARGET_RE.test(u) ? u : null;
-}
-
-/** 加入清单：返回新加、已在清单、无法识别的链接 */
-export async function addTargets(env: Env, input: string) {
-  const list = await targets(env);
-  const ids = new Set(list.map((u) => videoIdOf(u)!));
-  const added: string[] = [];
-  const existed: string[] = [];
-  const bad: string[] = [];
-  for (const raw of [...new Set(input.split(/\s+/).filter(Boolean))]) {
-    const u = await normalizeTarget(raw);
-    if (!u) bad.push(raw);
-    else if (ids.has(videoIdOf(u)!)) existed.push(u);
-    else {
-      ids.add(videoIdOf(u)!);
-      added.push(u);
-    }
-  }
-  if (list.length + added.length > MAX_TARGETS) throw new Error(`清单最多 ${MAX_TARGETS} 条（现在 ${list.length} 条）`);
-  if (added.length) {
-    await setSetting(env, TARGETS_KEY, [...list, ...added].join('\n'), false);
-    await ensureTracks(env, [...list, ...added]);
-  }
-  return { added, existed, bad, total: list.length + added.length };
-}
-
-/** 移出清单（历史数据保留，曲线页里显示为已停止） */
-export async function removeTarget(env: Env, videoId: string) {
-  const list = await targets(env);
-  const next = list.filter((u) => videoIdOf(u) !== videoId);
-  if (next.length === list.length) return false;
-  await setSetting(env, TARGETS_KEY, next.join('\n'), false);
-  await env.DB.prepare(`UPDATE video_tracks SET paused = 1 WHERE source = 'monitor' AND video_id = ?`).bind(videoId).run();
-  return true;
-}

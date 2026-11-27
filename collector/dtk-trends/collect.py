@@ -34,12 +34,18 @@ db = sqlite3.connect(state/'history.sqlite')
 db.execute("create table if not exists samples (video text, slot integer, observed text, plays integer, likes integer, comments integer, shares integer, status text, primary key(video,slot))")
 tz = dt.timezone(dt.timedelta(hours=7))
 fields = ('play_count','digg_count','comment_count','share_count')
+HEADER=['url','slot_unix','observed_jakarta','plays','likes','comments','shares','status']
+def write_csv(name, rows):
+    tmp=public/(name+'.tmp')
+    with tmp.open('w',encoding='utf-8-sig',newline='') as f:
+        w=csv.writer(f); w.writerow(HEADER); w.writerows(rows)
+    tmp.replace(public/name)
+def publish_recent():
+    # 工作台每 15 分钟同步这个小文件（最近 3 天）；完整历史在 history.csv
+    write_csv('recent.csv', db.execute('select * from samples where slot>=? order by observed,video',(int(time.time())-3*86400,)))
 def publish():
-    with (public/'history.csv.tmp').open('w',encoding='utf-8-sig',newline='') as f:
-        w=csv.writer(f)
-        w.writerow(['url','slot_unix','observed_jakarta','plays','likes','comments','shares','status'])
-        w.writerows(db.execute('select * from samples order by observed,video'))
-    (public/'history.csv.tmp').replace(public/'history.csv')
+    publish_recent()
+    write_csv('history.csv', db.execute('select * from samples order by observed,video'))
     cutoff=int(time.time())-7*86400
     data={u:list(db.execute('select observed,plays,likes,comments,shares,status from samples where video=? and slot>=? order by observed',(u,cutoff))) for u in urls}
     content=(app/'chart.html').read_text().replace('/*DATA*/{}',json.dumps(data,ensure_ascii=False))
@@ -60,9 +66,7 @@ original_slot=slot
 if len(sys.argv)==3 and sys.argv[1]=='--repair':
     original_slot=int(sys.argv[2])
     slot=int(time.time())
-for url in urls:
-    if original_slot!=slot and not db.execute("select 1 from samples where slot=? and video=? and status!='ok'",(original_slot,url)).fetchone(): continue
-    if db.execute('select 1 from samples where video=? and slot=?',(url,slot)).fetchone(): continue
+def fetch(url):
     values=[None]*4
     status='fetch_failed'
     try:
@@ -79,9 +83,42 @@ for url in urls:
             code=re.search(r'\b([A-Z][A-Z_]{3,}):',p.stderr+' '+p.stdout)
             if code:status=code[1]
     except subprocess.TimeoutExpired: status='timeout'
-    except (ValueError,KeyError,TypeError,AttributeError): values=[None]*4;status='invalid_response'
-    now=dt.datetime.now(tz).isoformat(timespec='seconds')
-    with db: db.execute('insert into samples values(?,?,?,?,?,?,?,?)',(url,slot,now,*values,status))
-    publish()
-    print(url.rsplit('/',1)[1],status,flush=True)
+    except (ValueError,KeyError,TypeError,AttributeError,IndexError): values=[None]*4;status='invalid_response'
+    return values,status
+
+todo=[]
+for url in urls:
+    if original_slot!=slot and not db.execute("select 1 from samples where slot=? and video=? and status!='ok'",(original_slot,url)).fetchone(): continue
+    if db.execute('select 1 from samples where video=? and slot=?',(url,slot)).fetchone(): continue
+    todo.append(url)
+
+# 并行采集（视频多时一轮也能在 15 分钟内采完）；并发数 DTK_WORKERS，默认 4。
+# 写库只在主线程，采集时间（observed）在写入那一刻取，所以 CSV 按 observed 排序后新行总在末尾。
+# 一轮最多跑 DEADLINE 秒（systemd 14 分钟上限之前收尾），没轮到的视频这个时段记为缺失，下一轮照常。
+from concurrent.futures import ThreadPoolExecutor, as_completed
+WORKERS=max(1,min(16,int(os.environ.get('DTK_WORKERS','4') or 4)))
+DEADLINE=time.time()+12*60
+done=0; last_pub=time.time()
+with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+    it=iter(todo); running={}
+    def submit_next():
+        if time.time()>DEADLINE: return False
+        u=next(it,None)
+        if u is None: return False
+        running[pool.submit(fetch,u)]=u; return True
+    for _ in range(WORKERS*2):
+        if not submit_next(): break
+    while running:
+        fut=next(as_completed(list(running)))
+        url=running.pop(fut)
+        values,status=fut.result()
+        now=dt.datetime.now(tz).isoformat(timespec='seconds')
+        with db: db.execute('insert or ignore into samples values(?,?,?,?,?,?,?,?)',(url,slot,now,*values,status))
+        print(url.rsplit('/',1)[1],status,flush=True)
+        done+=1
+        if done%25==0 or time.time()-last_pub>60:
+            publish_recent(); last_pub=time.time()
+        submit_next()
+skipped=len(todo)-done
+if skipped: print(f'deadline: {skipped} videos not collected this slot',flush=True)
 publish()

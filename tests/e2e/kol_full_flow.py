@@ -5,6 +5,8 @@ import re, sys, time
 H = f'flow_{int(time.time())%100000}'
 from playwright.sync_api import sync_playwright
 B = 'http://localhost:8787'
+import time as _t
+RUN = str(int(_t.time()))[-7:]  # 每次运行的视频 ID 不同（同一视频只登记一条追踪）
 PW = {'boss':'pass123456','sup':'pass123456','bm':'pass123456','maria':'Maria-test-2026','nasshiwa':'Nass-test-2026','rere':'Rere-test-2026'}
 ok, bad = [], []
 def check(name, cond, extra=''):
@@ -123,9 +125,9 @@ with sync_playwright() as p:
 
     # 11) 发布 2 条 → 品牌经理核对
     for i in (1,2):
-        msg = submit(m, f'{href}/publish', {'url':'https://www.tiktok.com/@'+H+f'/video/74100000000000000{i}','ad_code':f'#AD-{i}'}, checks=['matches_draft','product_ok'])
+        msg = submit(m, f'{href}/publish', {'url':'https://www.tiktok.com/@'+H+f'/video/741{RUN}00000000{i}','ad_code':f'#AD-{i}'}, checks=['matches_draft','product_ok'])
         check(f'发布第 {i} 条', '已登记发布' in msg, msg)
-    msg = submit(m, f'{href}/publish', {'url':'https://www.tiktok.com/@'+H+'/video/741000000000000001'}, checks=['matches_draft','product_ok']) if m.locator(f'form[action="{href}/publish"]').count() else '已全部发布，没有发布表单'
+    msg = submit(m, f'{href}/publish', {'url':'https://www.tiktok.com/@'+H+f'/video/741{RUN}000000001'}, checks=['matches_draft','product_ok']) if m.locator(f'form[action="{href}/publish"]').count() else '已全部发布，没有发布表单'
     check('重复链接被拒（或已无发布表单）', '已经登记' in msg or '没有发布表单' in msg, msg)
     m.goto(C); check('BD 页面没有自己核对的按钮', m.locator('#approve').count() == 0)
     check('品牌经理核对 2 条', approve(bm,'bm','发布核对') == 2)

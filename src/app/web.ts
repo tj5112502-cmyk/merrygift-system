@@ -17,6 +17,7 @@ import { jakDay, syncOwn } from '../hub/own';
 import { kb } from './kb';
 import { media } from './media';
 import { tickets } from './tickets';
+import { videos } from './video_monitor';
 import { translatePending } from '../brain/translate';
 import { usdIdr } from '../lib/fx';
 import { addSlot, claimVideo, deleteSlot, hostsPage, livesPage, ownSubnav, schedulePage, teamPage, videosPage } from './own';
@@ -205,6 +206,7 @@ web.route('/kol', kol);
 web.route('/kb', kb);
 web.route('/own', media);
 web.route('/tickets', tickets);
+web.route('/videos', videos);
 
 for (const [path, key] of [
   ['/ads', 'ads'],

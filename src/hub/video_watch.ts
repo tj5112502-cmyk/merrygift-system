@@ -1,0 +1,184 @@
+// 视频监测周期（用户需求 2026-11-27）
+// - 自营成片贴发布链接、达人合作贴发布链接 → 自动加入（origin=auto）；监测页可手动加入（origin=manual，加入时选自营 / 达人）。
+// - 周期从加入起 7 天；「爆款延长」+7 天，只能一次，最长 14 天（手动；系统判断爆款的规则以后在 autoHot() 里补）。
+// - 到期或手动停止：采集器不再采（/v1/monitor/targets 只给周期内的），数据留库，写 d1/d3/d7/d14/最终 快照。
+// - 一个视频（video_id）只有一条追踪；同一视频再次推送不重开周期。
+import type { Env } from '../env';
+import { now } from '../env';
+
+export const BASE_DAYS = 7;
+export const MAX_DAYS = 14;
+const DAY = 86400;
+export const TARGET_RE = /^https:\/\/www\.tiktok\.com\/@[\w.]+\/video\/\d+$/;
+
+export type Kind = 'own' | 'kol';
+export type WatchTrack = {
+  id: number;
+  shop_id: number | null;
+  collab_id: number | null;
+  source: string;
+  url: string;
+  video_id: string | null;
+  kind: Kind | null;
+  origin: string | null;
+  account: string | null;
+  collect_url: string | null;
+  started_at: number;
+  cycle_start: number | null;
+  cycle_days: number;
+  track_until: number;
+  paused: number;
+  potential: number;
+  extended_at: number | null;
+  extend_reason: string | null;
+  ended_at: number | null;
+  summary_json: string | null;
+  last_sample_at: number | null;
+  last_error: string | null;
+};
+
+export const videoIdOf = (url: string) => url.match(/\/video\/(\d{8,25})/)?.[1] ?? url.match(/[?&]item_id=(\d{8,25})/)?.[1] ?? null;
+export const handleOf = (url: string) => url.match(/tiktok\.com\/@([\w.]+)/)?.[1]?.toLowerCase() ?? null;
+
+/** 整理成标准链接：vt/vm 短链跟一次跳转；去掉参数；没有 @账号 的返回 null（采集器需要完整链接） */
+export async function resolveUrl(raw: string): Promise<{ url: string; videoId: string; handle: string | null } | null> {
+  let u = raw.trim();
+  if (/^https?:\/\/(vt|vm)\.tiktok\.com\/\w+\/?/i.test(u)) {
+    try {
+      const r = await fetch(u, { redirect: 'manual', signal: AbortSignal.timeout(10_000), headers: { 'user-agent': 'Mozilla/5.0' } });
+      u = r.headers.get('location') ?? '';
+    } catch {
+      return null;
+    }
+  }
+  u = u.replace(/^http:/, 'https:').replace(/^https:\/\/(m\.)?tiktok\.com/, 'https://www.tiktok.com').split(/[?#]/)[0].replace(/\/$/, '');
+  const vid = videoIdOf(u);
+  if (!vid) return null;
+  return { url: u, videoId: vid, handle: handleOf(u) };
+}
+
+export const collectUrlOf = (account: string | null, videoId: string | null) =>
+  account && videoId && /^[\w.]+$/.test(account) ? `https://www.tiktok.com/@${account}/video/${videoId}` : null;
+
+export const cycleEnd = (t: Pick<WatchTrack, 'cycle_start' | 'cycle_days'>) => (t.cycle_start ?? 0) + t.cycle_days * DAY;
+export const isActive = (t: WatchTrack, at = now()) => !t.paused && !t.ended_at && t.track_until > at;
+export const dayOf = (t: WatchTrack, at = now()) => Math.min(t.cycle_days, Math.floor((Math.min(at, t.track_until) - (t.cycle_start ?? at)) / DAY) + 1);
+
+export async function trackByVideo(env: Env, videoId: string) {
+  return env.DB.prepare('SELECT * FROM video_tracks WHERE video_id = ? ORDER BY id LIMIT 1').bind(videoId).first<WatchTrack>();
+}
+
+/**
+ * 加入监测。已有同一视频：自动推送时补上关联（合作 / 店铺 / 账号），不重开周期；手动加入时返回 existed。
+ * 返回追踪 id 和是否新建。
+ */
+export async function watchVideo(
+  env: Env,
+  o: { url: string; kind: Kind; origin: 'auto' | 'manual'; shopId?: number | null; collabId?: number | null; account?: string | null; userId?: number | null },
+): Promise<{ id: number; created: boolean; collectable: boolean }> {
+  const vid = videoIdOf(o.url);
+  if (!vid) throw new Error('链接里找不到视频 ID');
+  const account = (o.account ?? handleOf(o.url))?.toLowerCase() ?? null;
+  const cu = collectUrlOf(account, vid);
+  const ex = await trackByVideo(env, vid);
+  const t = now();
+  if (ex) {
+    await env.DB.prepare(
+      `UPDATE video_tracks SET kind = COALESCE(kind, ?), shop_id = COALESCE(shop_id, ?), collab_id = COALESCE(collab_id, ?),
+         account = COALESCE(account, ?), creator_handle = COALESCE(creator_handle, ?), collect_url = COALESCE(collect_url, ?),
+         origin = CASE WHEN ? = 'auto' THEN 'auto' ELSE origin END WHERE id = ?`,
+    )
+      .bind(o.kind, o.shopId ?? null, o.collabId ?? null, account, account, cu, o.origin, ex.id)
+      .run();
+    return { id: ex.id, created: false, collectable: !!(ex.collect_url ?? cu) };
+  }
+  // url 唯一：极少数旧数据里同一链接已登记但没解析出 video_id，换个后缀避免冲突
+  const taken = await env.DB.prepare('SELECT 1 FROM video_tracks WHERE url = ?').bind(o.url).first();
+  const r = await env.DB.prepare(
+    `INSERT INTO video_tracks (shop_id, collab_id, source, url, video_id, creator_handle, started_at, track_until, created_by, created_at,
+       kind, origin, account, collect_url, cycle_start, cycle_days)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(o.shopId ?? null, o.collabId ?? null, o.kind, taken ? `${o.url}#${t}` : o.url, vid, account, t, t + BASE_DAYS * DAY, o.userId ?? null, t, o.kind, o.origin, account, cu, t, BASE_DAYS)
+    .run();
+  return { id: Number(r.meta.last_row_id), created: true, collectable: !!cu };
+}
+
+/** 爆款延长：+7 天，只能一次，最长 14 天；周期已到 14 天上限的不能再延 */
+export async function extendTrack(env: Env, tr: WatchTrack, by: { userId?: number | null; reason: string }) {
+  if (tr.extended_at || tr.cycle_days >= MAX_DAYS) throw new Error('这条视频已经延长过（最长 14 天）');
+  const start = tr.cycle_start ?? tr.started_at;
+  const until = start + MAX_DAYS * DAY;
+  if (until <= now()) throw new Error('已超过 14 天，不能再延长');
+  await env.DB.prepare(
+    `UPDATE video_tracks SET cycle_days = ?, track_until = ?, extended_at = ?, extended_by = ?, extend_reason = ?, potential = 1, paused = 0, ended_at = NULL, summary_json = NULL WHERE id = ?`,
+  )
+    .bind(MAX_DAYS, until, now(), by.userId ?? null, by.reason, tr.id)
+    .run();
+}
+
+/** 手动停止：采集器下一轮不再采，写快照 */
+export async function stopTrack(env: Env, tr: WatchTrack) {
+  const t = now();
+  await env.DB.prepare('UPDATE video_tracks SET paused = 1, track_until = MIN(track_until, ?) WHERE id = ?').bind(t, tr.id).run();
+  await finalizeOne(env, tr.id);
+}
+
+/** 采集器要采的：周期内、没停、有标准链接 */
+export async function activeTargets(env: Env): Promise<string[]> {
+  return (
+    await env.DB.prepare(
+      `SELECT collect_url FROM video_tracks WHERE paused = 0 AND ended_at IS NULL AND track_until > ? AND collect_url IS NOT NULL ORDER BY cycle_start DESC LIMIT 1000`,
+    )
+      .bind(now())
+      .all<{ collect_url: string }>()
+  ).results.map((r) => r.collect_url);
+}
+
+type Pt = { at: number; views: number | null; likes: number | null; comments: number | null; shares: number | null };
+const snap = (p: Pt | undefined) => (p ? { at: p.at, plays: p.views, likes: p.likes, comments: p.comments, shares: p.shares } : null);
+
+/** 周期快照：第 1 / 3 / 7 / 14 天末（不晚于该时刻的最后一个有效点）和最终值 */
+export async function summaryOf(env: Env, tr: { id: number; cycle_start: number | null; track_until: number }) {
+  const pts = (
+    await env.DB.prepare(
+      `SELECT at, views, likes, comments, shares FROM video_samples WHERE track_id = ? AND views IS NOT NULL AND (status IS NULL OR status = 'ok') ORDER BY at`,
+    )
+      .bind(tr.id)
+      .all<Pt>()
+  ).results;
+  const start = tr.cycle_start ?? pts[0]?.at ?? 0;
+  const endT = Math.min(now(), tr.track_until);
+  // 只给周期里真正走到的那几天（7 天周期没有第 14 天）
+  const at = (d: number) => (start + d * DAY <= endT + 900 ? [...pts].reverse().find((p) => p.at <= start + d * DAY) : undefined);
+  return { d1: snap(at(1)), d3: snap(at(3)), d7: snap(at(7)), d14: snap(at(14)), final: snap(pts[pts.length - 1]), points: pts.length };
+}
+
+async function finalizeOne(env: Env, id: number) {
+  const tr = await env.DB.prepare('SELECT * FROM video_tracks WHERE id = ?').bind(id).first<WatchTrack>();
+  if (!tr) return;
+  const s = await summaryOf(env, tr);
+  await env.DB.prepare('UPDATE video_tracks SET ended_at = COALESCE(ended_at, ?), summary_json = ? WHERE id = ?').bind(now(), JSON.stringify(s), id).run();
+}
+
+/** 每小时：到期的写快照、标结束；补齐缺账号的自营链接；系统爆款判断（规则待补） */
+export async function cycleMaintenance(env: Env) {
+  const t = now();
+  // 自营：发布链接没带 @账号 的，用自营视频同步到的账号补齐
+  await env.DB.prepare(
+    `UPDATE video_tracks SET account = (SELECT LOWER(o.username) FROM own_videos o WHERE o.video_id = video_tracks.video_id AND o.username IS NOT NULL LIMIT 1)
+     WHERE kind = 'own' AND account IS NULL AND video_id IS NOT NULL`,
+  ).run();
+  await env.DB.prepare(
+    `UPDATE video_tracks SET collect_url = 'https://www.tiktok.com/@' || account || '/video/' || video_id WHERE collect_url IS NULL AND account IS NOT NULL AND video_id IS NOT NULL`,
+  ).run();
+  await autoHot(env);
+  const due = (await env.DB.prepare('SELECT id FROM video_tracks WHERE ended_at IS NULL AND cycle_start IS NOT NULL AND (track_until <= ? OR paused = 1) LIMIT 200').bind(t).all<{ id: number }>()).results;
+  for (const d of due) await finalizeOne(env, d.id);
+  return due.length;
+}
+
+/** 系统判断爆款（以后补规则）：命中的调用 extendTrack(env, tr, { reason: 'auto:规则名' }) */
+async function autoHot(_env: Env) {
+  // 规则待定（用户后续提供），先不做任何事
+}

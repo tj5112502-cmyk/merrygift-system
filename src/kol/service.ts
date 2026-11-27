@@ -481,8 +481,9 @@ export async function publish(env: Env, user: SessionUser, c: Collab, f: { deliv
   // KOL-14：视频贴了链接就开始 15 分钟曲线追踪（直播不追）
   if (d.kind === 'video') {
     const cr = await env.DB.prepare('SELECT handle FROM creators WHERE id = ?').bind(c.creator_id).first<{ handle: string }>();
-    await startTrack(env, { url, shopId: c.shop_id, collabId: c.id, handle: cr?.handle ?? null, userId: user.id });
-    await env.DB.prepare('UPDATE video_tracks SET deliverable_id = ? WHERE url = ?').bind(d.id, url).run();
+    // 进视频监测采集器（7 天周期，爆款可延长到 14 天）
+    const w = await startTrack(env, { url, shopId: c.shop_id, collabId: c.id, handle: cr?.handle ?? null, userId: user.id }).catch(() => null);
+    if (w) await env.DB.prepare('UPDATE video_tracks SET deliverable_id = COALESCE(deliverable_id, ?) WHERE id = ?').bind(d.id, w.id).run();
   }
 }
 

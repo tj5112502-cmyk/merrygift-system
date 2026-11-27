@@ -29,6 +29,7 @@ const menu: Array<{ href: string; key: Parameters<typeof t>[1]; soon?: boolean; 
   { href: '/', key: 'today' },
   { href: '/kol', key: 'kol' },
   { href: '/own', key: 'own' },
+  { href: '/videos', key: 'videos', roles: ['admin', 'supervisor', 'brand_manager', 'bd', 'editor', 'live', 'ops'] },
   { href: '/products', key: 'products' },
   { href: '/orders', key: 'orders' },
   { href: '/tickets', key: 'tickets', roles: ['admin', 'supervisor', 'ops', 'warehouse'] },

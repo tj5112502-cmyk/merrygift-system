@@ -1,69 +1,139 @@
-// TikTok 视频监测页（达人联盟 → 回收 → 视频曲线 → 视频监测）：选视频、时间范围，播放 / 点赞 / 评论 / 分享四条累计曲线，
-// 失败或缺失处断开；页面打开时每分钟自动刷新；显示最近成功同步时间和所选视频最新实际采集时间。管理员可配置源、清单、手动同步、上传 CSV。
-import type { Hono } from 'hono';
+// 视频监测（/videos）：自营 + 达人视频统一由 Vultr 采集器每 15 分钟采集（周期规则见 hub/video_watch.ts）。
+// - 板块：全部 / 自营 / 达人；筛选：自营按店铺、账号；达人按等级、粉丝量段、主营类目、合作方式（付费 / 寄样）、种草 / 带货；状态；时间段。
+// - 列表显示最新计数和所选时间段内的增量；点一条看四条累计曲线（失败 / 缺失处断开）。
+// - watchCard() 也挂在达人合作页、自营成片页（「每条视频下面显示采集数据」）。
+// - 管理员区：数据源、立即同步、上传 CSV、同步记录、逐条核对、冲突。
+import { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
-import { audit, getSetting, setSetting } from '../lib/db';
-import { addTargets, ingest, MAX_TARGETS, pullSource, removeTarget, targets, type VerifyItem } from '../hub/video_monitor';
-import { seesAllCollabs } from '../kol/rules';
+import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
+import { ingest, pullSource, type VerifyItem } from '../hub/video_monitor';
+import { BASE_DAYS, cycleEnd, dayOf, extendTrack, isActive, MAX_DAYS, resolveUrl, stopTrack, watchVideo, type Kind, type WatchTrack } from '../hub/video_watch';
+import { canSeeKol, seesAllCollabs } from '../kol/rules';
 import type { Lang } from './i18n';
 import { esc, page, ts } from './layout';
 
 const W = {
   title: ['视频监测', 'Video monitor', 'Pemantauan video'],
+  all: ['全部', 'All', 'Semua'],
+  own: ['自营视频', 'Own videos', 'Video sendiri'],
+  kol: ['达人视频', 'Creator videos', 'Video kreator'],
+  own_s: ['自营', 'Own', 'Sendiri'],
+  kol_s: ['达人', 'Creator', 'Kreator'],
   video: ['视频', 'Video', 'Video'],
-  range: ['时间范围', 'Range', 'Rentang'],
+  account: ['账号', 'Account', 'Akun'],
+  shop: ['店铺', 'Shop', 'Toko'],
+  level: ['达人等级', 'Creator level', 'Level kreator'],
+  fans: ['粉丝量段', 'Followers', 'Pengikut'],
+  fb0: ['1 万以下', '< 10K', '< 10K'],
+  fb1: ['1–10 万', '10K–100K', '10K–100K'],
+  fb2: ['10–50 万', '100K–500K', '100K–500K'],
+  fb3: ['50 万以上', '500K+', '500K+'],
+  category: ['主营类目', 'Category', 'Kategori'],
+  mode: ['合作方式', 'Collab type', 'Jenis kerja sama'],
+  paid: ['付费合作', 'Paid', 'Berbayar'],
+  sample: ['纯寄样', 'Sample only', 'Sampel saja'],
+  purpose: ['种草 / 带货', 'Seeding / Sales', 'Seeding / Jualan'],
+  seeding: ['种草', 'Seeding', 'Seeding'],
+  sales: ['带货', 'Sales', 'Jualan'],
+  unset: ['未设置', 'Not set', 'Belum diatur'],
+  state: ['状态', 'Status', 'Status'],
+  s_active: ['采集中', 'Collecting', 'Dikumpulkan'],
+  s_ended: ['已结束', 'Ended', 'Selesai'],
+  s_hot: ['已延长（爆款）', 'Extended (hot)', 'Diperpanjang'],
+  s_wait: ['等账号补齐', 'Waiting for account', 'Menunggu akun'],
+  any: ['不限', 'Any', 'Semua'],
+  range: ['时间段', 'Period', 'Periode'],
+  r_cycle: ['整个周期', 'Whole cycle', 'Seluruh siklus'],
   r24: ['近 24 小时', 'Last 24 h', '24 jam'],
   r3: ['近 3 天', 'Last 3 days', '3 hari'],
   r7: ['近 7 天', 'Last 7 days', '7 hari'],
-  rall: ['全部历史', 'All history', 'Semua'],
   from: ['从', 'From', 'Dari'],
   to: ['到', 'To', 'Sampai'],
+  filter: ['筛选', 'Filter', 'Filter'],
   plays: ['播放', 'Plays', 'Tayangan'],
   likes: ['点赞', 'Likes', 'Suka'],
   comments: ['评论', 'Comments', 'Komentar'],
   shares: ['分享', 'Shares', 'Bagikan'],
+  latest: ['最新', 'Latest', 'Terbaru'],
+  gain: ['时段增量', 'Gain in period', 'Kenaikan'],
+  cycle: ['周期', 'Cycle', 'Siklus'],
+  day_of: ['第 {d} / {n} 天', 'Day {d} / {n}', 'Hari {d} / {n}'],
+  until: ['到 {t}', 'until {t}', 'sampai {t}'],
+  ended_at: ['{t} 结束', 'ended {t}', 'selesai {t}'],
+  origin_auto: ['自动推送', 'Auto', 'Otomatis'],
+  origin_manual: ['手动加入', 'Manual', 'Manual'],
+  total: ['合计', 'Total', 'Total'],
+  count: ['{n} 条', '{n} videos', '{n} video'],
   last_sync: ['最近成功同步', 'Last successful sync', 'Sinkron terakhir'],
-  last_obs: ['这条视频最新实际采集', 'Latest observation for this video', 'Observasi terakhir'],
+  last_obs: ['最新实际采集', 'Latest observation', 'Observasi terakhir'],
   points: ['记录数', 'Records', 'Catatan'],
   failed: ['失败 / 缺值', 'Failed / missing', 'Gagal / kosong'],
   gap_note: ['线断开 = 那次采集失败、有空值，或两次采集间隔超过 30 分钟（缺失）；红色刻度是失败的采集。时间按雅加达显示。', 'A break means a failed or empty observation, or a gap over 30 min; red ticks mark failures. Times in Jakarta.', 'Garis putus = gagal/kosong atau jeda > 30 menit.'],
-  none: ['还没有数据。', 'No data yet.', 'Belum ada data.'],
+  none: ['没有符合条件的视频。', 'No videos match.', 'Tidak ada video.'],
+  no_data: ['还没有采集数据。', 'No data yet.', 'Belum ada data.'],
+  rule: ['规则：自营成片、达人合作贴发布链接后自动加入；每条采 {b} 天，爆款可延长一次 +7 天，最长 {m} 天；到期停采，数据保留。', 'Rule: own cuts and creator collabs join automatically when the publish link is posted; {b} days per video, hot videos can be extended once (+7 days, max {m}); data kept after the cycle.', 'Aturan: {b} hari per video, bisa diperpanjang sekali (+7, maks {m}).'],
+  extend: ['爆款延长 +7 天', 'Hot: extend +7 days', 'Perpanjang +7 hari'],
+  extend_confirm: ['确认这条是爆款，采集周期延长到 14 天？只能延长一次。', 'Extend to 14 days? Only once.', 'Perpanjang ke 14 hari?'],
+  extended: ['已延长到 14 天', 'Extended to 14 days', 'Diperpanjang ke 14 hari'],
+  stop: ['停止采集', 'Stop collecting', 'Hentikan'],
+  stop_confirm: ['停止后采集器不再采这条视频，已采数据保留。确定？', 'Stop collecting this video? Data is kept.', 'Hentikan pengumpulan?'],
+  stopped: ['已停止采集', 'Stopped', 'Dihentikan'],
+  snap: ['周期快照', 'Cycle snapshots', 'Snapshot siklus'],
+  d1: ['第 1 天', 'Day 1', 'Hari 1'],
+  d3: ['第 3 天', 'Day 3', 'Hari 3'],
+  d7: ['第 7 天', 'Day 7', 'Hari 7'],
+  d14: ['第 14 天', 'Day 14', 'Hari 14'],
+  final: ['最终', 'Final', 'Akhir'],
+  add_title: ['手动加入监测', 'Add manually', 'Tambah manual'],
+  add_hint: ['贴 TikTok 链接（完整链接或 vt.tiktok.com 短链，可多条，空格或换行分隔）。同一视频已在监测的不会重复加。', 'Paste TikTok links (full or vt.tiktok.com short links, several allowed). Videos already monitored are skipped.', 'Tempel link TikTok (boleh beberapa).'],
+  add: ['加入监测', 'Add', 'Tambah'],
+  added: ['已加入 {a} 条；已在监测 {e} 条；无法识别 {b} 条{x}', 'Added {a}; already monitored {e}; unrecognized {b}{x}', 'Ditambah {a}; sudah ada {e}; tidak dikenali {b}{x}'],
+  no_acct: ['（链接里没有 @账号，补齐前采集器采不了）', ' (no @account in link; cannot collect yet)', ' (tanpa @akun)'],
+  open: ['看曲线', 'Curves', 'Kurva'],
+  collab: ['合作', 'Collab', 'Kerja sama'],
+  cut: ['成片', 'Cut', 'Potongan'],
+  saved: ['已保存', 'Saved', 'Tersimpan'],
+  no_perm: ['没有权限', 'No permission', 'Tidak ada izin'],
   admin: ['数据源与同步（管理员）', 'Source & sync (admin)', 'Sumber & sinkron (admin)'],
-  src_url: ['源地址（Cloudflare Tunnel 后面的 history.csv）', 'Source URL (history.csv behind Cloudflare Tunnel)', 'URL sumber'],
+  src_url: ['源地址（Cloudflare Tunnel 后面的 recent.csv / history.csv）', 'Source URL (recent.csv / history.csv behind Cloudflare Tunnel)', 'URL sumber'],
   access_id: ['Access 服务令牌 Client ID', 'Access service token Client ID', 'Client ID'],
   access_secret: ['Access 服务令牌 Client Secret（加密保存，不回显）', 'Client Secret (encrypted, never shown)', 'Client Secret'],
   set: ['已设置', 'Set', 'Diatur'],
   save: ['保存', 'Save', 'Simpan'],
-  list: ['监测清单', 'Monitored videos', 'Daftar pantauan'],
-  list_hint: ['加入后采集器下一轮（15 分钟内）开始采集；移出后停止采集，已采到的历史保留。支持 www.tiktok.com/@账号/video/… 和 vt.tiktok.com 短链，可一次贴多条（空格或换行分隔）。', 'Added videos are collected from the next 15-min round; removed ones stop, history is kept. Full links or vt.tiktok.com short links, several at once.', 'Video baru dikumpulkan mulai putaran berikutnya; yang dihapus berhenti, riwayat tetap.'],
-  add: ['加入监测', 'Add', 'Tambah'],
-  remove: ['移出', 'Remove', 'Hapus'],
-  remove_confirm: ['移出后不再采集这条视频（历史保留），确定？', 'Stop monitoring this video? History is kept.', 'Hentikan pemantauan video ini?'],
-  added: ['已加入 {a} 条；已在清单 {e} 条；无法识别 {b} 条{x}。现在共 {n} 条', 'Added {a}; already listed {e}; unrecognized {b}{x}. Total {n}', 'Ditambah {a}; sudah ada {e}; tidak dikenali {b}{x}. Total {n}'],
-  removed: ['已移出', 'Removed', 'Dihapus'],
-  stopped: ['已停止', 'stopped', 'berhenti'],
-  no_data_yet: ['等待首次采集', 'waiting for first sample', 'menunggu'],
   sync_now: ['立即同步', 'Sync now', 'Sinkron sekarang'],
   upload: ['上传 history.csv 导入（首次导入 / 合并旧文件）', 'Upload history.csv (first import / merge old file)', 'Unggah history.csv'],
   runs: ['同步记录', 'Sync runs', 'Riwayat sinkron'],
-  verify: ['逐条核对（源端最新有效记录 vs 库里最新有效记录）', 'Per-video check (latest valid source vs database)', 'Cek per video'],
+  verify: ['逐条核对（源端最新有效记录 vs 库里最新有效记录，周期内的视频）', 'Per-video check (latest valid source vs database, active videos)', 'Cek per video'],
   conflicts: ['冲突记录（同一视频同一采集时间计数不一致，未覆盖）', 'Conflicts (same video & time, different counts; not overwritten)', 'Konflik'],
   no_conflicts: ['没有冲突。', 'No conflicts.', 'Tidak ada konflik.'],
   match: ['一致', 'Match', 'Cocok'],
   mismatch: ['不一致', 'Mismatch', 'Tidak cocok'],
-  saved: ['已保存', 'Saved', 'Tersimpan'],
   synced: ['同步完成：新增 {i}、重复 {d}、冲突 {c}、无法解析 {x}', 'Synced: {i} new, {d} duplicate, {c} conflicts, {x} invalid', 'Sinkron: {i} baru, {d} duplikat, {c} konflik, {x} tidak valid'],
   skipped: ['上一轮还在运行，这次跳过', 'Previous run still running; skipped', 'Dilewati'],
   no_source: ['还没配置源地址', 'No source configured', 'Sumber belum diatur'],
-  no_perm: ['没有权限', 'No permission', 'Tidak ada izin'],
-  first_last: ['最早 / 最新记录', 'First / last record', 'Pertama / terakhir'],
-  cron: ['定时任务：每 15 分钟（Cloudflare Cron Trigger「*/15 * * * *」），下一次运行 {t}', 'Scheduled every 15 min (Cron Trigger */15), next run {t}', 'Terjadwal tiap 15 menit, berikutnya {t}'],
+  first_last: ['最早记录', 'First record', 'Pertama'],
+  cron: ['定时同步：每 15 分钟（Cloudflare Cron Trigger「*/15 * * * *」），下一次 {t}', 'Synced every 15 min (Cron Trigger */15), next {t}', 'Sinkron tiap 15 menit, berikutnya {t}'],
 } as const;
 const wt = (L: Lang, k: keyof typeof W, v: Record<string, string | number> = {}) =>
   (W[k][L === 'en' ? 1 : L === 'id' ? 2 : 0] as string).replace(/\{(\w+)\}/g, (_, x) => String(v[x] ?? ''));
-const n = (v: number | null | undefined) => (v == null ? '—' : v.toLocaleString('en-US'));
+const n = (v: number | null | undefined) => (v == null ? '—' : Number(v).toLocaleString('en-US'));
+const plus = (v: number | null | undefined) => (v == null ? '—' : `${v >= 0 ? '+' : ''}${Number(v).toLocaleString('en-US')}`);
 const opt = (v: string, cur: string, label: string) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
+const nextQuarter = () => (Math.floor(now() / 900) + 1) * 900;
+const DAY = 86400;
+const COLORS = ['var(--accent)', '#d9822b', 'var(--ok)', '#8e44ad'];
+const METRICS = ['views', 'likes', 'comments', 'shares'] as const;
+const MLABEL = ['plays', 'likes', 'comments', 'shares'] as const;
+
+// 谁能看哪个板块、能不能操作（延长 / 停止 / 设置种草带货）
+const seesOwn = (u: SessionUser) => u.role !== 'warehouse';
+const seesKol = (u: SessionUser) => canSeeKol(u);
+function canOp(u: SessionUser, tr: { kind: string | null }, bd: number | null) {
+  if (u.role === 'admin' || u.role === 'supervisor') return true;
+  if (tr.kind === 'kol') return seesKol(u) && (seesAllCollabs(u) || bd === u.id);
+  return ['editor', 'ops', 'live', 'brand_manager'].includes(u.role);
+}
 
 type Pt = { at: number; v: number | null; ok: boolean };
 /** 一条累计曲线：失败 / 空值 / 间隔 > 30 分钟处断开，失败点在底部画红色刻度 */
@@ -113,142 +183,412 @@ ${lines}${fails}
 <text x="${pad.l}" y="${h - 4}" font-size="11" fill="var(--quiet)">${fmt(t0)}</text><text x="${w - pad.r}" y="${h - 4}" font-size="11" fill="var(--quiet)" text-anchor="end">${fmt(t1)}</text></svg></div>`;
 }
 
-const nextQuarter = () => (Math.floor(now() / 900) + 1) * 900;
 
-export function registerVideoMonitor(kol: Hono<{ Bindings: Env; Variables: any }>, header: (c: any) => Promise<string>) {
-  const back = (c: any, msg: string, err = false) => c.redirect(`/kol/videos/monitor?m=${encodeURIComponent(msg)}${err ? '&err=1' : ''}`);
+type Sample = { at: number; views: number | null; likes: number | null; comments: number | null; shares: number | null; status: string | null };
+const okRow = (r: Sample) => r.status == null || r.status === 'ok';
 
-  kol.get('/videos/monitor', async (c) => {
-    const u = c.get('user') as SessionUser;
-    const L = c.get('lang') as Lang;
-    if (!seesAllCollabs(u)) return c.html(page(u, L, '/kol', wt(L, 'title'), `<div class="card">${esc(wt(L, 'no_perm'))}</div>`), 403);
-    const tracks = (
-      await c.env.DB.prepare(
-        `SELECT t.id, t.video_id, t.creator_handle, t.url, t.paused, (SELECT MAX(at) FROM video_samples s WHERE s.track_id = t.id) AS last_at, (SELECT COUNT(*) FROM video_samples s WHERE s.track_id = t.id) AS cnt
-           FROM video_tracks t WHERE t.source = 'monitor' ORDER BY t.paused, t.creator_handle, t.video_id`,
-      ).all<{ id: number; video_id: string; creator_handle: string | null; url: string; paused: number; last_at: number | null; cnt: number }>()
-    ).results;
-    const q = c.req.query();
-    const sel = tracks.find((t) => t.video_id === q.video) ?? tracks[0];
-    const range = ['24h', '3d', '7d', 'all', 'custom'].includes(q.range ?? '') ? q.range! : '3d';
-    let t0: number;
-    let t1 = now();
-    if (range === 'custom' && q.from) {
-      t0 = Date.parse(`${q.from}T00:00:00+07:00`) / 1000;
-      if (q.to) t1 = Date.parse(`${q.to}T23:59:59+07:00`) / 1000;
-    } else t0 = range === '24h' ? t1 - 86400 : range === '7d' ? t1 - 7 * 86400 : range === 'all' ? 0 : t1 - 3 * 86400;
-    const lastOk = await c.env.DB.prepare(`SELECT finished_at FROM video_monitor_runs WHERE status = 'ok' ORDER BY id DESC LIMIT 1`).first<{ finished_at: number }>();
-    let charts = `<div class="card muted">${esc(wt(L, 'none'))}</div>`;
-    let meta = '';
-    if (sel) {
-      const rows = (
-        await c.env.DB.prepare(`SELECT at, views, likes, comments, shares, status FROM video_samples WHERE track_id = ? AND at BETWEEN ? AND ? ORDER BY at`)
-          .bind(sel.id, Number.isFinite(t0) ? t0 : 0, Number.isFinite(t1) ? t1 : now())
-          .all<{ at: number; views: number | null; likes: number | null; comments: number | null; shares: number | null; status: string | null }>()
-      ).results;
-      if (rows.length) {
-        const a = range === 'all' ? rows[0].at : t0;
-        const b = range === 'all' ? Math.max(rows[rows.length - 1].at, a + 1) : t1;
-        const ok = (r: (typeof rows)[number]) => r.status == null || r.status === 'ok';
-        const mk = (k: 'views' | 'likes' | 'comments' | 'shares'): Pt[] => rows.map((r) => ({ at: r.at, v: r[k], ok: ok(r) }));
-        charts = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(340px,1fr))">${chart(wt(L, 'plays'), mk('views'), 'var(--accent)', a, b)}${chart(wt(L, 'likes'), mk('likes'), '#d9822b', a, b)}${chart(
-          wt(L, 'comments'),
-          mk('comments'),
-          'var(--ok)',
-          a,
-          b,
-        )}${chart(wt(L, 'shares'), mk('shares'), '#8e44ad', a, b)}</div>`;
-        meta = ` · ${esc(wt(L, 'points'))} ${rows.length} · ${esc(wt(L, 'failed'))} ${rows.filter((r) => !ok(r) || r.views == null).length}`;
-      }
-    }
-    const head = `<div class="card"><p>${esc(wt(L, 'last_sync'))}：<b>${lastOk ? ts(lastOk.finished_at) : '—'}</b> · ${esc(wt(L, 'last_obs'))}：<b>${sel?.last_at ? ts(sel.last_at) : '—'}</b>${meta}</p>
-<p class="muted" style="font-size:12px">${esc(wt(L, 'cron', { t: ts(nextQuarter()) }))}</p></div>`;
-    const live = `<div id="vm-live">${head}${charts}<p class="muted" style="font-size:12px">${esc(wt(L, 'gap_note'))}</p></div>`;
-    if (q.frag === '1') return c.html(live);
-    const form = `<div class="card"><form class="inline" id="vmf"><label>${esc(wt(L, 'video'))}<select name="video">${tracks
-      .map((t) => opt(t.video_id, sel?.video_id ?? '', `@${t.creator_handle ?? '?'} · ${t.video_id} (${t.cnt})${t.paused ? ` · ${wt(L, 'stopped')}` : ''}`))
-      .join('')}</select></label>
-<label>${esc(wt(L, 'range'))}<select name="range">${opt('24h', range, wt(L, 'r24'))}${opt('3d', range, wt(L, 'r3'))}${opt('7d', range, wt(L, 'r7'))}${opt('all', range, wt(L, 'rall'))}${opt('custom', range, `${wt(L, 'from')}…`)}</select></label>
-<label>${esc(wt(L, 'from'))}<input type="date" name="from" value="${esc(q.from ?? '')}"></label><label>${esc(wt(L, 'to'))}<input type="date" name="to" value="${esc(q.to ?? '')}"></label><button class="ghost">OK</button>
-${sel ? ` <a href="${esc(sel.url.replace('#monitor', ''))}" target="_blank" rel="noopener">TikTok ↗</a>` : ''}</form></div>`;
-    const refresh = `<script>setInterval(function(){var u=new URL(location.href);u.searchParams.set('frag','1');fetch(u).then(function(r){return r.ok?r.text():null}).then(function(h){if(h)document.getElementById('vm-live').outerHTML=h})},60000)</script>`;
-    const listBox = await listPanel(c.env, L, tracks);
-    const adminBox = u.role === 'admin' ? await adminPanel(c.env, L) : '';
-    return c.html(page(u, L, '/kol', wt(L, 'title'), `${await header(c)}<h2>${esc(wt(L, 'title'))}</h2>${form}${live}${listBox}${adminBox}${refresh}`, q.m ? { msg: q.m, err: q.err === '1' } : undefined));
-  });
-
-  kol.post('/videos/monitor/settings', async (c) => {
-    const u = c.get('user') as SessionUser;
-    const L = c.get('lang') as Lang;
-    if (u.role !== 'admin') return back(c, wt(L, 'no_perm'), true);
-    const f = await c.req.parseBody();
-    const url = String(f.url ?? '').trim();
-    if (url) {
-      if (!/^https:\/\/[\w.-]+\.[a-z]{2,}(\/[\w./-]*)?$/i.test(url)) return back(c, 'URL 要以 https:// 开头', true);
-      await setSetting(c.env, 'monitor_source_url', url, false);
-    }
-    if (String(f.access_id ?? '').trim()) await setSetting(c.env, 'monitor_access_id', String(f.access_id).trim(), true);
-    if (String(f.access_secret ?? '').trim()) await setSetting(c.env, 'monitor_access_secret', String(f.access_secret).trim(), true);
-    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'monitor.settings', target: 'video_monitor', after: { url: url || undefined } });
-    return back(c, wt(L, 'saved'));
-  });
-
-  kol.post('/videos/monitor/targets/add', async (c) => {
-    const u = c.get('user') as SessionUser;
-    const L = c.get('lang') as Lang;
-    if (!seesAllCollabs(u)) return back(c, wt(L, 'no_perm'), true);
-    const f = await c.req.parseBody();
-    try {
-      const r = await addTargets(c.env, String(f.links ?? ''));
-      await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'monitor.targets.add', target: 'video_monitor', after: r });
-      return back(c, wt(L, 'added', { a: r.added.length, e: r.existed.length, b: r.bad.length, x: r.bad.length ? `（${r.bad.slice(0, 3).join(' ')}）` : '', n: r.total }), r.bad.length > 0 && !r.added.length);
-    } catch (e) {
-      return back(c, String((e as Error).message ?? e), true);
-    }
-  });
-
-  kol.post('/videos/monitor/targets/:vid/remove', async (c) => {
-    const u = c.get('user') as SessionUser;
-    const L = c.get('lang') as Lang;
-    if (!seesAllCollabs(u)) return back(c, wt(L, 'no_perm'), true);
-    const vid = c.req.param('vid');
-    if (!/^\d{6,25}$/.test(vid)) return back(c, 'bad id', true);
-    const ok = await removeTarget(c.env, vid);
-    if (ok) await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'monitor.targets.remove', target: vid });
-    return back(c, wt(L, 'removed'));
-  });
-
-  kol.post('/videos/monitor/sync', async (c) => {
-    const u = c.get('user') as SessionUser;
-    const L = c.get('lang') as Lang;
-    if (u.role !== 'admin') return back(c, wt(L, 'no_perm'), true);
-    if (!(await getSetting(c.env, 'monitor_source_url'))) return back(c, wt(L, 'no_source'), true);
-    const r = await pullSource(c.env, 'manual');
-    if (!r) {
-      const e = await c.env.DB.prepare(`SELECT error FROM video_monitor_runs ORDER BY id DESC LIMIT 1`).first<{ error: string | null }>();
-      return back(c, e?.error ?? 'error', true);
-    }
-    if (r.skipped) return back(c, wt(L, 'skipped'), true);
-    return back(c, wt(L, 'synced', { i: r.inserted, d: r.duplicates, c: r.conflicts, x: r.invalid }));
-  });
-
-  kol.post('/videos/monitor/upload', async (c) => {
-    const u = c.get('user') as SessionUser;
-    const L = c.get('lang') as Lang;
-    if (u.role !== 'admin') return back(c, wt(L, 'no_perm'), true);
-    const f = await c.req.parseBody();
-    const file = f.file as File;
-    if (!(file instanceof File) || !file.size || file.size > 50 * 1024 * 1024) return back(c, 'CSV 文件（≤ 50MB）', true);
-    try {
-      const r = await ingest(c.env, await file.text(), 'upload', `upload:${file.name.slice(0, 80)}`);
-      if (r.skipped) return back(c, wt(L, 'skipped'), true);
-      await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'monitor.upload', target: file.name.slice(0, 80), after: r });
-      return back(c, wt(L, 'synced', { i: r.inserted, d: r.duplicates, c: r.conflicts, x: r.invalid }));
-    } catch (e) {
-      return back(c, String((e as Error).message ?? e), true);
-    }
-  });
+/** 一条视频的采集卡片：周期状态、最新计数、四条累计曲线、快照、操作。达人合作页、自营成片页、监测页共用 */
+export async function watchCard(env: Env, L: Lang, u: SessionUser, tr: WatchTrack, o: { back: string; t0?: number; t1?: number; bd?: number | null; title?: boolean }) {
+  const t = now();
+  const start = tr.cycle_start ?? tr.started_at;
+  const end = Math.min(t, tr.track_until);
+  const t0 = o.t0 ?? start - 3600;
+  const t1 = o.t1 ?? Math.max(end, t0 + 3600);
+  const rows = (
+    await env.DB.prepare(`SELECT at, views, likes, comments, shares, status FROM video_samples WHERE track_id = ? AND at BETWEEN ? AND ? ORDER BY at`).bind(tr.id, t0, t1).all<Sample>()
+  ).results;
+  const active = isActive(tr, t);
+  const pills = [
+    `<span class="pill">${esc(wt(L, tr.kind === 'own' ? 'own_s' : 'kol_s'))}</span>`,
+    `<span class="pill">${esc(wt(L, tr.origin === 'manual' ? 'origin_manual' : 'origin_auto'))}</span>`,
+    active ? `<span class="pill ok">${esc(wt(L, 's_active'))} · ${esc(wt(L, 'day_of', { d: dayOf(tr, t), n: tr.cycle_days }))}</span>` : `<span class="pill">${esc(wt(L, 's_ended'))}</span>`,
+    tr.extended_at ? `<span class="pill" style="background:#fdf0e1">🔥 ${esc(wt(L, 's_hot'))}</span>` : '',
+    !tr.collect_url && active ? `<span class="pill bad">${esc(wt(L, 's_wait'))}</span>` : '',
+  ].join(' ');
+  const when = active ? wt(L, 'until', { t: ts(tr.track_until) }) : wt(L, 'ended_at', { t: ts(tr.ended_at ?? tr.track_until) });
+  const lastValid = [...rows].reverse().find((r) => okRow(r) && r.views != null);
+  const kpis = lastValid
+    ? `<div class="grid" style="margin:8px 0">${METRICS.map((m, i) => `<div class="kpi"><div class="v" style="color:${COLORS[i]}">${n(lastValid[m])}</div><div class="l">${esc(wt(L, MLABEL[i]))}</div></div>`).join('')}</div>`
+    : '';
+  const charts = rows.length
+    ? `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(300px,1fr))">${METRICS.map((m, i) =>
+        chart(wt(L, MLABEL[i]), rows.map((r) => ({ at: r.at, v: r[m], ok: okRow(r) })), COLORS[i], t0, t1),
+      ).join('')}</div><p class="muted" style="font-size:12px">${esc(wt(L, 'points'))} ${rows.length} · ${esc(wt(L, 'failed'))} ${rows.filter((r) => !okRow(r) || r.views == null).length} · ${esc(wt(L, 'gap_note'))}</p>`
+    : `<p class="muted">${esc(wt(L, 'no_data'))}</p>`;
+  let snaps = '';
+  if (tr.summary_json) {
+    const s = JSON.parse(tr.summary_json);
+    const keys = (['d1', 'd3', 'd7', 'd14', 'final'] as const).filter((k) => s[k]);
+    snaps = `<h3>${esc(wt(L, 'snap'))}</h3><table><tr><th></th>${MLABEL.map((m) => `<th>${esc(wt(L, m))}</th>`).join('')}</tr>${keys
+      .map((k) => `<tr><td>${esc(wt(L, k))} <span class="muted" style="font-size:12px">${ts(s[k].at)}</span></td><td>${n(s[k].plays)}</td><td>${n(s[k].likes)}</td><td>${n(s[k].comments)}</td><td>${n(s[k].shares)}</td></tr>`)
+      .join('')}</table>`;
+  }
+  const can = canOp(u, tr, o.bd ?? null);
+  const back = encodeURIComponent(o.back);
+  const canExtend = can && !tr.extended_at && tr.cycle_days < MAX_DAYS && start + MAX_DAYS * DAY > t;
+  const acts = can
+    ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">${
+        canExtend ? `<form method="post" action="/videos/${tr.id}/extend?back=${back}" onsubmit="return confirm(${esc(JSON.stringify(wt(L, 'extend_confirm')))})"><button>${esc(wt(L, 'extend'))}</button></form>` : ''
+      }${active ? `<form method="post" action="/videos/${tr.id}/stop?back=${back}" onsubmit="return confirm(${esc(JSON.stringify(wt(L, 'stop_confirm')))})"><button class="ghost">${esc(wt(L, 'stop'))}</button></form>` : ''}</div>`
+    : '';
+  const link = (tr.collect_url ?? tr.url).replace(/#.*$/, '');
+  return `<div class="card">${o.title === false ? '' : `<h3 style="margin-top:0">${esc(wt(L, 'title'))}</h3>`}
+<p><b>@${esc(tr.account ?? '?')}</b> · <a href="${esc(link)}" target="_blank" rel="noopener">${esc(tr.video_id ?? '')} ↗</a> ${pills}</p>
+<p class="muted" style="font-size:13px">${esc(wt(L, 'cycle'))}：${ts(start)} → ${esc(when)}${tr.last_sample_at ? ` · ${esc(wt(L, 'last_obs'))} ${ts(tr.last_sample_at)}` : ''}${tr.last_error ? ` · <span class="bad">${esc(tr.last_error)}</span>` : ''}</p>
+${kpis}${charts}${snaps}${acts}</div>`;
 }
+
+/** 合作页 / 成片页用：按视频或合作找到追踪再出卡片 */
+export async function watchCardFor(env: Env, L: Lang, u: SessionUser, where: { collabId?: number; videoId?: string | null }, back: string, bd?: number | null) {
+  const tr = where.collabId
+    ? await env.DB.prepare('SELECT * FROM video_tracks WHERE collab_id = ? ORDER BY id DESC LIMIT 1').bind(where.collabId).first<WatchTrack>()
+    : where.videoId
+      ? await env.DB.prepare('SELECT * FROM video_tracks WHERE video_id = ? ORDER BY id LIMIT 1').bind(where.videoId).first<WatchTrack>()
+      : null;
+  return tr ? watchCard(env, L, u, tr, { back, bd }) : '';
+}
+
+type Row = WatchTrack & { bd_user_id: number | null; quote_minor: number | null; collab_purpose: string | null; creator_level: number | null; follower_count: number | null; category_ids: string | null };
+
+function rangeOf(q: Record<string, string>) {
+  const t = now();
+  const r = ['cycle', '24h', '3d', '7d', 'custom'].includes(q.range ?? '') ? q.range : 'cycle';
+  if (r === 'custom' && q.from) {
+    const a = Date.parse(`${q.from}T00:00:00+07:00`) / 1000;
+    const b = q.to ? Date.parse(`${q.to}T23:59:59+07:00`) / 1000 : t;
+    if (Number.isFinite(a) && Number.isFinite(b) && b > a) return { r, t0: a, t1: b };
+  }
+  if (r === '24h') return { r, t0: t - DAY, t1: t };
+  if (r === '3d') return { r, t0: t - 3 * DAY, t1: t };
+  if (r === '7d') return { r, t0: t - 7 * DAY, t1: t };
+  return { r: 'cycle', t0: 0, t1: t };
+}
+
+async function categoryNames(env: Env) {
+  const m = new Map<string, string>();
+  const rs = (await env.DB.prepare(`SELECT body FROM api_cache WHERE key LIKE 'categories:%'`).all<{ body: string }>()).results;
+  for (const r of rs) {
+    try {
+      for (const c of JSON.parse(r.body) as Array<{ id: string; name: string; children?: Array<{ id: string; name: string }> }>) {
+        m.set(String(c.id), c.name);
+        for (const x of c.children ?? []) m.set(String(x.id), x.name);
+      }
+    } catch {}
+  }
+  return m;
+}
+
+export const videos = new Hono<{ Bindings: Env; Variables: any }>();
+videos.use('*', async (c, next) => {
+  if (!c.get('user')) return c.redirect('/login');
+  await next();
+});
+const safeBack = (v: string | undefined, d = '/videos') => (v && /^\/[\w/?=&%.\-#]*$/.test(v) && !v.startsWith('//') ? v : d);
+function back(c: any, path: string, msg: string, err = false) {
+  const [p, hash] = path.split('#');
+  return c.redirect(`${p}${p.includes('?') ? '&' : '?'}m=${encodeURIComponent(msg)}${err ? '&err=1' : ''}${hash ? `#${hash}` : ''}`);
+}
+
+videos.get('/', async (c) => {
+  const u = c.get('user') as SessionUser;
+  const L = c.get('lang') as Lang;
+  const q = c.req.query() as Record<string, string>;
+  const kinds = [seesOwn(u) && 'own', seesKol(u) && 'kol'].filter(Boolean) as Kind[];
+  if (!kinds.length) return c.html(page(u, L, '/videos', wt(L, 'title'), `<div class="card">${esc(wt(L, 'no_perm'))}</div>`), 403);
+  const kind = (kinds.includes(q.kind as Kind) ? q.kind : kinds.length === 1 ? kinds[0] : 'all') as Kind | 'all';
+  const { r: range, t0, t1 } = rangeOf(q);
+  const t = now();
+
+  const where: string[] = ['t.kind IS NOT NULL'];
+  const args: unknown[] = [];
+  if (kind !== 'all') {
+    where.push('t.kind = ?');
+    args.push(kind);
+  } else if (kinds.length === 1) {
+    where.push('t.kind = ?');
+    args.push(kinds[0]);
+  }
+  if (!seesAllCollabs(u)) {
+    where.push(`(t.kind <> 'kol' OR c.bd_user_id = ?)`);
+    args.push(u.id);
+  }
+  if (q.shop) {
+    where.push('t.shop_id = ?');
+    args.push(Number(q.shop));
+  }
+  if (q.acct) {
+    where.push('t.account = ?');
+    args.push(q.acct.toLowerCase());
+  }
+  if (kind === 'kol') {
+    if (q.lvl) {
+      where.push('cr.creator_level = ?');
+      args.push(Number(q.lvl));
+    }
+    const fb = ['0', '1', '2', '3'].indexOf(q.fb ?? '');
+    if (fb >= 0) {
+      const lim = [0, 10_000, 100_000, 500_000, Number.MAX_SAFE_INTEGER];
+      where.push('cr.follower_count >= ? AND cr.follower_count < ?');
+      args.push(lim[fb], lim[fb + 1]);
+    }
+    if (q.cat && /^\d{1,20}$/.test(q.cat)) {
+      where.push('cr.category_ids LIKE ?');
+      args.push(`%"${q.cat}"%`);
+    }
+    if (q.mode === 'paid') where.push('c.quote_minor > 0');
+    if (q.mode === 'sample') where.push('c.id IS NOT NULL AND IFNULL(c.quote_minor, 0) = 0');
+    if (q.purpose === 'seeding' || q.purpose === 'sales') {
+      where.push('c.purpose = ?');
+      args.push(q.purpose);
+    }
+    if (q.purpose === 'none') where.push('c.purpose IS NULL');
+  }
+  if (q.state === 'active') {
+    where.push('t.paused = 0 AND t.ended_at IS NULL AND t.track_until > ?');
+    args.push(t);
+  } else if (q.state === 'ended') {
+    where.push('(t.paused = 1 OR t.ended_at IS NOT NULL OR t.track_until <= ?)');
+    args.push(t);
+  } else if (q.state === 'hot') where.push('t.extended_at IS NOT NULL');
+  if (range !== 'cycle') {
+    // 只列在这段时间里处于采集周期内的视频
+    where.push('t.cycle_start <= ? AND t.track_until >= ?');
+    args.push(t1, t0);
+  }
+  const all = (
+    await c.env.DB.prepare(
+      `SELECT t.*, c.bd_user_id, c.quote_minor, c.purpose AS collab_purpose, cr.creator_level, cr.follower_count, cr.category_ids
+         FROM video_tracks t
+         LEFT JOIN kol_collabs c ON c.id = t.collab_id
+         LEFT JOIN creators cr ON cr.id = COALESCE(c.creator_id, (SELECT x.id FROM creators x WHERE x.handle = t.account))
+        WHERE ${where.join(' AND ')} ORDER BY t.cycle_start DESC LIMIT 500`,
+    )
+      .bind(...args)
+      .all<Row>()
+  ).results.filter((r) => r.shop_id == null || inShopScope(u.shop_scope, r.shop_id));
+
+  // 最新有效值、时段首末有效值（算增量）
+  const latest = new Map<number, Sample>();
+  const firstIn = new Map<number, Sample>();
+  const lastIn = new Map<number, Sample>();
+  const ids = all.map((r) => r.id);
+  const valid = `views IS NOT NULL AND (status IS NULL OR status = 'ok')`;
+  for (let i = 0; i < ids.length; i += 80) {
+    const part = ids.slice(i, i + 80);
+    const qm = part.map(() => '?').join(',');
+    const pick = async (extra: string, dir: 'ASC' | 'DESC', bind: unknown[], into: Map<number, Sample>) => {
+      const rs = (
+        await c.env.DB.prepare(
+          `SELECT * FROM (SELECT track_id, at, views, likes, comments, shares, status, ROW_NUMBER() OVER (PARTITION BY track_id ORDER BY at ${dir}) AS rn
+             FROM video_samples WHERE track_id IN (${qm}) AND ${valid}${extra}) WHERE rn = 1`,
+        )
+          .bind(...part, ...bind)
+          .all<Sample & { track_id: number }>()
+      ).results;
+      for (const x of rs) into.set(x.track_id, x);
+    };
+    await pick('', 'DESC', [], latest);
+    if (range !== 'cycle') {
+      await pick(' AND at BETWEEN ? AND ?', 'ASC', [t0, t1], firstIn);
+      await pick(' AND at BETWEEN ? AND ?', 'DESC', [t0, t1], lastIn);
+    }
+  }
+  const gainOf = (id: number) => {
+    if (range === 'cycle') return latest.get(id) ? { ...latest.get(id)! } : undefined; // 整个周期：从 0 起算 = 最新累计值
+    const a = firstIn.get(id);
+    const b = lastIn.get(id);
+    if (!a || !b) return undefined;
+    return { at: b.at, views: (b.views ?? 0) - (a.views ?? 0), likes: (b.likes ?? 0) - (a.likes ?? 0), comments: (b.comments ?? 0) - (a.comments ?? 0), shares: (b.shares ?? 0) - (a.shares ?? 0), status: 'ok' };
+  };
+  const sum = [0, 0, 0, 0];
+  const qs = new URLSearchParams(Object.entries(q).filter(([k, v]) => v && !['video', 'm', 'err', 'frag'].includes(k)));
+  const rowsHtml = all
+    .map((r) => {
+      const l = latest.get(r.id);
+      const g = gainOf(r.id);
+      if (g) METRICS.forEach((m, i) => (sum[i] += g[m] ?? 0));
+      const active = isActive(r, t);
+      const st = active ? `<span class="pill ok">${esc(wt(L, 'day_of', { d: dayOf(r, t), n: r.cycle_days }))}</span>` : `<span class="pill">${esc(wt(L, 's_ended'))}</span>`;
+      const href = `/videos?${qs.toString()}${qs.toString() ? '&' : ''}video=${r.id}#card`;
+      const sel = String(r.id) === q.video ? ' style="background:#eef4ff"' : '';
+      return `<tr${sel}><td><a href="${href}">@${esc(r.account ?? '?')}</a> <span class="muted" style="font-size:12px">${esc((r.video_id ?? '').slice(-6))}</span></td>
+<td>${esc(wt(L, r.kind === 'own' ? 'own_s' : 'kol_s'))}${r.origin === 'manual' ? ` <span class="muted" style="font-size:12px">${esc(wt(L, 'origin_manual'))}</span>` : ''}</td>
+<td>${st}${r.extended_at ? ' 🔥' : ''}${!r.collect_url && active ? ` <span class="pill bad">${esc(wt(L, 's_wait'))}</span>` : ''}</td>
+${METRICS.map((m) => `<td>${n(l?.[m])}</td>`).join('')}${range === 'cycle' ? '' : METRICS.map((m) => `<td>${plus(g?.[m])}</td>`).join('')}
+<td class="muted" style="font-size:12px">${l ? ts(l.at) : '—'}</td></tr>`;
+    })
+    .join('');
+  const gh = range === 'cycle' ? '' : MLABEL.map((m) => `<th>${esc(wt(L, 'gain'))} · ${esc(wt(L, m))}</th>`).join('');
+  const table = all.length
+    ? `<div style="overflow-x:auto"><table><tr><th>${esc(wt(L, 'video'))}</th><th></th><th>${esc(wt(L, 'cycle'))}</th>${MLABEL.map((m) => `<th>${esc(wt(L, m))}</th>`).join('')}${gh}<th>${esc(wt(L, 'last_obs'))}</th></tr>${rowsHtml}
+<tr><td><b>${esc(wt(L, 'total'))}</b> ${esc(wt(L, 'count', { n: all.length }))}</td><td></td><td></td>${range === 'cycle' ? sum.map((v) => `<td><b>${n(v)}</b></td>`).join('') : `${METRICS.map(() => '<td></td>').join('')}${sum.map((v) => `<td><b>${plus(v)}</b></td>`).join('')}`}<td></td></tr></table></div>`
+    : `<p class="muted">${esc(wt(L, 'none'))}</p>`;
+
+  // 选中的视频
+  let card = '';
+  if (q.video && /^\d+$/.test(q.video)) {
+    const tr = all.find((r) => String(r.id) === q.video);
+    if (tr) card = `<div id="card">${await watchCard(c.env, L, u, tr, { back: `/videos?${qs.toString()}${qs.toString() ? '&' : ''}video=${tr.id}`, t0: range === 'cycle' ? undefined : t0, t1: range === 'cycle' ? undefined : t1, bd: tr.bd_user_id, title: false })}</div>`;
+  }
+  const lastOk = await c.env.DB.prepare(`SELECT finished_at FROM video_monitor_runs WHERE status = 'ok' ORDER BY id DESC LIMIT 1`).first<{ finished_at: number }>();
+  const status = `<p class="muted" style="font-size:12px">${esc(wt(L, 'last_sync'))}：<b>${lastOk ? ts(lastOk.finished_at) : '—'}</b> · ${esc(wt(L, 'cron', { t: ts(nextQuarter()) }))}</p>`;
+  const live = `<div id="vm-live">${status}${card}<div class="card">${table}</div></div>`;
+  if (q.frag === '1') return c.html(live);
+
+  // 板块 + 筛选
+  const tabs = (['all', 'own', 'kol'] as const)
+    .filter((k) => k === 'all' ? kinds.length > 1 : kinds.includes(k))
+    .map((k) => `<a href="/videos?kind=${k}" class="pill" style="${k === kind ? 'background:#e8effc;color:var(--accent);font-weight:600' : ''}">${esc(wt(L, k))}</a>`)
+    .join(' ');
+  const shops = (await c.env.DB.prepare(`SELECT id, name FROM shops ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
+  const accts = (await c.env.DB.prepare(`SELECT DISTINCT account FROM video_tracks WHERE kind = ? AND account IS NOT NULL ORDER BY account`).bind(kind === 'kol' ? 'kol' : 'own').all<{ account: string }>()).results;
+  let extra = '';
+  if (kind === 'own') {
+    extra = `<label>${esc(wt(L, 'shop'))}<select name="shop"><option value="">${esc(wt(L, 'any'))}</option>${shops.map((s) => opt(String(s.id), q.shop ?? '', s.name)).join('')}</select></label>
+<label>${esc(wt(L, 'account'))}<select name="acct"><option value="">${esc(wt(L, 'any'))}</option>${accts.map((a) => opt(a.account, q.acct ?? '', '@' + a.account)).join('')}</select></label>`;
+  } else if (kind === 'kol') {
+    const lv = (await c.env.DB.prepare(`SELECT DISTINCT creator_level AS v FROM creators WHERE creator_level IS NOT NULL ORDER BY v`).all<{ v: number }>()).results;
+    const catIds = new Set<string>();
+    for (const x of (await c.env.DB.prepare(`SELECT DISTINCT category_ids FROM creators WHERE category_ids IS NOT NULL AND (id IN (SELECT creator_id FROM kol_collabs) OR handle IN (SELECT account FROM video_tracks WHERE kind = 'kol'))`).all<{ category_ids: string }>()).results) {
+      try {
+        for (const id of JSON.parse(x.category_ids)) catIds.add(String(id));
+      } catch {}
+    }
+    const names = await categoryNames(c.env);
+    extra = `<label>${esc(wt(L, 'account'))}<select name="acct"><option value="">${esc(wt(L, 'any'))}</option>${accts.map((a) => opt(a.account, q.acct ?? '', '@' + a.account)).join('')}</select></label>
+<label>${esc(wt(L, 'level'))}<select name="lvl"><option value="">${esc(wt(L, 'any'))}</option>${lv.map((x) => opt(String(x.v), q.lvl ?? '', `Lv ${x.v}`)).join('')}</select></label>
+<label>${esc(wt(L, 'fans'))}<select name="fb"><option value="">${esc(wt(L, 'any'))}</option>${(['fb0', 'fb1', 'fb2', 'fb3'] as const).map((k, i) => opt(String(i), q.fb ?? '', wt(L, k))).join('')}</select></label>
+<label>${esc(wt(L, 'category'))}<select name="cat"><option value="">${esc(wt(L, 'any'))}</option>${[...catIds].map((id) => opt(id, q.cat ?? '', names.get(id) ?? id)).join('')}</select></label>
+<label>${esc(wt(L, 'mode'))}<select name="mode"><option value="">${esc(wt(L, 'any'))}</option>${opt('paid', q.mode ?? '', wt(L, 'paid'))}${opt('sample', q.mode ?? '', wt(L, 'sample'))}</select></label>
+<label>${esc(wt(L, 'purpose'))}<select name="purpose"><option value="">${esc(wt(L, 'any'))}</option>${opt('seeding', q.purpose ?? '', wt(L, 'seeding'))}${opt('sales', q.purpose ?? '', wt(L, 'sales'))}${opt('none', q.purpose ?? '', wt(L, 'unset'))}</select></label>`;
+  }
+  const form = `<div class="card"><div style="margin-bottom:8px">${tabs}</div><form class="inline" method="get" action="/videos"><input type="hidden" name="kind" value="${esc(kind)}">${extra}
+<label>${esc(wt(L, 'state'))}<select name="state"><option value="">${esc(wt(L, 'any'))}</option>${opt('active', q.state ?? '', wt(L, 's_active'))}${opt('ended', q.state ?? '', wt(L, 's_ended'))}${opt('hot', q.state ?? '', wt(L, 's_hot'))}</select></label>
+<label>${esc(wt(L, 'range'))}<select name="range">${opt('cycle', range, wt(L, 'r_cycle'))}${opt('24h', range, wt(L, 'r24'))}${opt('3d', range, wt(L, 'r3'))}${opt('7d', range, wt(L, 'r7'))}${opt('custom', range, `${wt(L, 'from')}…${wt(L, 'to')}`)}</select></label>
+<label>${esc(wt(L, 'from'))}<input type="date" name="from" value="${esc(q.from ?? '')}"></label><label>${esc(wt(L, 'to'))}<input type="date" name="to" value="${esc(q.to ?? '')}"></label>
+<button>${esc(wt(L, 'filter'))}</button></form><p class="muted" style="font-size:12px;margin-bottom:0">${esc(wt(L, 'rule', { b: BASE_DAYS, m: MAX_DAYS }))}</p></div>`;
+  const addKinds = kinds;
+  const addBox = `<div class="card"><h3>${esc(wt(L, 'add_title'))}</h3><form method="post" action="/videos/add" style="display:grid;gap:8px">
+<div class="inline"><label><select name="kind">${addKinds.map((k) => opt(k, kind === 'all' ? addKinds[0] : kind, wt(L, k === 'own' ? 'own_s' : 'kol_s'))).join('')}</select></label>
+<label>${esc(wt(L, 'shop'))}<select name="shop">${shops.map((s) => opt(String(s.id), q.shop ?? String(shops[0]?.id ?? ''), s.name)).join('')}</select></label></div>
+<textarea name="links" rows="2" required placeholder="https://www.tiktok.com/@xxx/video/123…  https://vt.tiktok.com/…" style="width:100%;font-size:13px"></textarea>
+<div><button>${esc(wt(L, 'add'))}</button> <span class="muted" style="font-size:12px">${esc(wt(L, 'add_hint'))}</span></div></form></div>`;
+  const refresh = `<script>setInterval(function(){var u=new URL(location.href);u.searchParams.set('frag','1');u.hash='';fetch(u).then(function(r){return r.ok?r.text():null}).then(function(h){if(h)document.getElementById('vm-live').outerHTML=h})},60000)</script>`;
+  const adminBox = u.role === 'admin' ? await adminPanel(c.env, L) : '';
+  return c.html(page(u, L, '/videos', wt(L, 'title'), `<h1>${esc(wt(L, 'title'))}</h1>${form}${live}${addBox}${adminBox}${refresh}`, q.m ? { msg: q.m, err: q.err === '1' } : undefined));
+});
+
+async function loadOp(c: any) {
+  const u = c.get('user') as SessionUser;
+  const tr = await c.env.DB.prepare('SELECT t.*, c.bd_user_id FROM video_tracks t LEFT JOIN kol_collabs c ON c.id = t.collab_id WHERE t.id = ?')
+    .bind(Number(c.req.param('id')))
+    .first();
+  if (!tr || !canOp(u, tr, tr.bd_user_id) || (tr.shop_id != null && !inShopScope(u.shop_scope, tr.shop_id))) return null;
+  return { u, tr: tr as WatchTrack & { bd_user_id: number | null } };
+}
+
+videos.post('/:id{[0-9]+}/extend', async (c) => {
+  const L = c.get('lang') as Lang;
+  const to = safeBack(c.req.query('back'));
+  const x = await loadOp(c);
+  if (!x) return back(c, to, wt(L, 'no_perm'), true);
+  try {
+    // 达人合作的走 markPotential 同款逻辑（延长 + 通知）；这里统一用 extendTrack，通知在 tracking.markPotential 里
+    const { markPotential } = await import('../kol/tracking');
+    await markPotential(c.env, x.u, x.tr as any);
+    await audit(c.env, { actor_type: 'user', actor_id: x.u.id, action: 'video.extend', target: String(x.tr.id), shop_id: x.tr.shop_id });
+    return back(c, to, wt(L, 'extended'));
+  } catch (e) {
+    return back(c, to, String((e as Error).message), true);
+  }
+});
+
+videos.post('/:id{[0-9]+}/stop', async (c) => {
+  const L = c.get('lang') as Lang;
+  const to = safeBack(c.req.query('back'));
+  const x = await loadOp(c);
+  if (!x) return back(c, to, wt(L, 'no_perm'), true);
+  await stopTrack(c.env, x.tr);
+  await audit(c.env, { actor_type: 'user', actor_id: x.u.id, action: 'video.stop', target: String(x.tr.id), shop_id: x.tr.shop_id });
+  return back(c, to, wt(L, 'stopped'));
+});
+
+videos.post('/add', async (c) => {
+  const u = c.get('user') as SessionUser;
+  const L = c.get('lang') as Lang;
+  const f = await c.req.parseBody();
+  const kind = f.kind === 'own' ? 'own' : 'kol';
+  if (!(kind === 'own' ? seesOwn(u) : seesKol(u)) || !canOp(u, { kind }, null)) return back(c, `/videos?kind=${kind}`, wt(L, 'no_perm'), true);
+  const shopId = Number(f.shop) || null;
+  if (shopId && !inShopScope(u.shop_scope, shopId)) return back(c, `/videos?kind=${kind}`, wt(L, 'no_perm'), true);
+  let a = 0;
+  let e = 0;
+  const bad: string[] = [];
+  let noAcct = false;
+  for (const raw of [...new Set(String(f.links ?? '').split(/\s+/).filter(Boolean))].slice(0, 50)) {
+    const r = await resolveUrl(raw);
+    if (!r) {
+      bad.push(raw);
+      continue;
+    }
+    let account = r.handle;
+    if (!account && kind === 'own') account = (await c.env.DB.prepare('SELECT LOWER(username) AS a FROM own_videos WHERE video_id = ?').bind(r.videoId).first<{ a: string | null }>())?.a ?? null;
+    const w = await watchVideo(c.env, { url: r.url, kind, origin: 'manual', shopId: kind === 'own' ? shopId : null, account, userId: u.id });
+    if (w.created) a++;
+    else e++;
+    if (!w.collectable) noAcct = true;
+  }
+  await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'video.add', target: kind, after: { added: a, existed: e, bad: bad.length } });
+  return back(c, `/videos?kind=${kind}`, wt(L, 'added', { a, e, b: bad.length, x: (bad.length ? `（${bad.slice(0, 3).join(' ')}）` : '') + (noAcct ? wt(L, 'no_acct') : '') }), !a && bad.length > 0);
+});
+
+// ---------- 管理员：数据源、同步、上传 ----------
+videos.post('/settings', async (c) => {
+  const u = c.get('user') as SessionUser;
+  const L = c.get('lang') as Lang;
+  if (u.role !== 'admin') return back(c, '/videos', wt(L, 'no_perm'), true);
+  const f = await c.req.parseBody();
+  const url = String(f.url ?? '').trim();
+  if (url) {
+    if (!/^https:\/\/[\w.-]+\.[a-z]{2,}(\/[\w./-]*)?$/i.test(url)) return back(c, '/videos', 'URL 要以 https:// 开头', true);
+    await setSetting(c.env, 'monitor_source_url', url, false);
+  }
+  if (String(f.access_id ?? '').trim()) await setSetting(c.env, 'monitor_access_id', String(f.access_id).trim(), true);
+  if (String(f.access_secret ?? '').trim()) await setSetting(c.env, 'monitor_access_secret', String(f.access_secret).trim(), true);
+  await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'monitor.settings', target: 'video_monitor', after: { url: url || undefined } });
+  return back(c, '/videos', wt(L, 'saved'));
+});
+
+videos.post('/sync', async (c) => {
+  const u = c.get('user') as SessionUser;
+  const L = c.get('lang') as Lang;
+  if (u.role !== 'admin') return back(c, '/videos', wt(L, 'no_perm'), true);
+  if (!(await getSetting(c.env, 'monitor_source_url'))) return back(c, '/videos', wt(L, 'no_source'), true);
+  const r = await pullSource(c.env, 'manual');
+  if (!r) {
+    const e = await c.env.DB.prepare(`SELECT error FROM video_monitor_runs ORDER BY id DESC LIMIT 1`).first<{ error: string | null }>();
+    return back(c, '/videos', e?.error ?? 'error', true);
+  }
+  if (r.skipped) return back(c, '/videos', wt(L, 'skipped'), true);
+  return back(c, '/videos', wt(L, 'synced', { i: r.inserted, d: r.duplicates, c: r.conflicts, x: r.invalid }));
+});
+
+videos.post('/upload', async (c) => {
+  const u = c.get('user') as SessionUser;
+  const L = c.get('lang') as Lang;
+  if (u.role !== 'admin') return back(c, '/videos', wt(L, 'no_perm'), true);
+  const f = await c.req.parseBody();
+  const file = f.file as File;
+  if (!(file instanceof File) || !file.size || file.size > 50 * 1024 * 1024) return back(c, '/videos', 'CSV 文件（≤ 50MB）', true);
+  try {
+    const r = await ingest(c.env, await file.text(), 'upload', `upload:${file.name.slice(0, 80)}`);
+    if (r.skipped) return back(c, '/videos', wt(L, 'skipped'), true);
+    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'monitor.upload', target: file.name.slice(0, 80), after: r });
+    return back(c, '/videos', wt(L, 'synced', { i: r.inserted, d: r.duplicates, c: r.conflicts, x: r.invalid }));
+  } catch (e) {
+    return back(c, '/videos', String((e as Error).message ?? e), true);
+  }
+});
 
 async function adminPanel(env: Env, L: Lang) {
   const url = (await getSetting(env, 'monitor_source_url')) ?? '';
@@ -262,13 +602,13 @@ async function adminPanel(env: Env, L: Lang) {
   const verify: VerifyItem[] = lastVerify ? JSON.parse(lastVerify.verify_json) : [];
   const cnt = (o: VerifyItem['src']) => (o ? `${ts(o.at)}<br><span class="muted">${n(o.plays)} / ${n(o.likes)} / ${n(o.comments)} / ${n(o.shares)}</span>` : '—');
   return `<div class="card"><h2>${esc(wt(L, 'admin'))}</h2>
-<form method="post" action="/kol/videos/monitor/settings" style="display:grid;gap:8px">
+<form method="post" action="/videos/settings" style="display:grid;gap:8px">
 <label>${esc(wt(L, 'src_url'))}<input name="url" value="${esc(url)}" placeholder="https://dtk-feed.tobiahwork.com/history.csv" style="width:100%"></label>
 <label>${esc(wt(L, 'access_id'))} ${hasId ? `<span class="pill ok">${esc(wt(L, 'set'))}</span>` : ''}<input name="access_id" autocomplete="off" style="width:100%"></label>
 <label>${esc(wt(L, 'access_secret'))} ${hasSecret ? `<span class="pill ok">${esc(wt(L, 'set'))}</span>` : ''}<input name="access_secret" type="password" autocomplete="new-password" style="width:100%"></label>
 <div><button>${esc(wt(L, 'save'))}</button></div></form>
-<form method="post" action="/kol/videos/monitor/sync" style="margin-top:10px" class="inline"><button class="ghost">${esc(wt(L, 'sync_now'))}</button></form>
-<form method="post" action="/kol/videos/monitor/upload" enctype="multipart/form-data" class="inline" style="margin-top:10px"><label>${esc(wt(L, 'upload'))}<input type="file" name="file" accept=".csv,text/csv" required></label><button class="ghost">${esc(wt(L, 'upload').split('（')[0])}</button></form></div>
+<form method="post" action="/videos/sync" style="margin-top:10px" class="inline"><button class="ghost">${esc(wt(L, 'sync_now'))}</button></form>
+<form method="post" action="/videos/upload" enctype="multipart/form-data" class="inline" style="margin-top:10px"><label>${esc(wt(L, 'upload'))}<input type="file" name="file" accept=".csv,text/csv" required></label><button class="ghost">${esc(wt(L, 'upload').split('（')[0])}</button></form></div>
 <div class="card"><h3>${esc(wt(L, 'runs'))}</h3><div style="overflow-x:auto"><table><tr><th>#</th><th></th><th>时间</th><th>状态</th><th>CSV 行</th><th>清单内</th><th>新增</th><th>重复</th><th>冲突</th><th>无法解析</th><th>错误</th></tr>${runs
     .map(
       (r) =>
@@ -296,20 +636,3 @@ ${
   }</div>`;
 }
 
-async function listPanel(env: Env, L: Lang, tracks: { video_id: string; creator_handle: string | null; url: string; paused: number; last_at: number | null; cnt: number }[]) {
-  const list = await targets(env);
-  const byId = new Map(tracks.map((t) => [t.video_id, t]));
-  const rows = list
-    .map((url) => {
-      const vid = url.match(/\/video\/(\d+)/)![1];
-      const t = byId.get(vid);
-      return `<tr><td><a href="/kol/videos/monitor?video=${esc(vid)}&range=all">${esc(url.replace('https://www.tiktok.com/', ''))}</a> <a href="${esc(url)}" target="_blank" rel="noopener">↗</a></td>
-<td>${t?.last_at ? ts(t.last_at) : `<span class="muted">${esc(wt(L, 'no_data_yet'))}</span>`}</td><td>${n(t?.cnt ?? 0)}</td>
-<td><form method="post" action="/kol/videos/monitor/targets/${esc(vid)}/remove" onsubmit="return confirm(${esc(JSON.stringify(wt(L, 'remove_confirm')))})"><button class="ghost">${esc(wt(L, 'remove'))}</button></form></td></tr>`;
-    })
-    .join('');
-  return `<div class="card"><h3>${esc(wt(L, 'list'))} <span class="pill">${list.length} / ${MAX_TARGETS}</span></h3>
-<form method="post" action="/kol/videos/monitor/targets/add" style="display:flex;gap:8px;align-items:flex-start;margin:6px 0 4px"><textarea name="links" rows="2" required placeholder="https://www.tiktok.com/@xxx/video/123…  或  https://vt.tiktok.com/…" style="flex:1;font-size:13px"></textarea><button>${esc(wt(L, 'add'))}</button></form>
-<p class="muted" style="font-size:12px">${esc(wt(L, 'list_hint'))}</p>
-<div style="overflow-x:auto"><table><tr><th>${esc(wt(L, 'video'))}</th><th>${esc(wt(L, 'last_obs'))}</th><th>${esc(wt(L, 'points'))}</th><th></th></tr>${rows}</table></div></div>`;
-}

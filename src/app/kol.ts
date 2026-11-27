@@ -41,7 +41,8 @@ import { curveSvg, getTrack, lastHourGain, markPotential, samplesOf, setPaused, 
 import { roleNames, type Lang } from './i18n';
 import { registerOutreach } from './outreach';
 import { liveCard, registerLives } from './kol_lives';
-import { registerVideoMonitor } from './video_monitor';
+import { watchCard } from './video_monitor';
+import type { WatchTrack } from '../hub/video_watch';
 import { amountIdr, toIdrMinor, usdIdr } from '../lib/fx';
 import { k, stageName, stepLabel } from './kol_i18n';
 import { esc, money, page, ts } from './layout';
@@ -146,7 +147,7 @@ ${tab('/kol/roi', 'recover', k(L, 'recover'))}</div>`;
   if (!RECOVER_TABS.includes(on)) return main;
   const sub = [
     ['/kol/roi', 'roi'],
-    ['/kol/videos', 'videos'],
+    ['/videos?kind=kol', 'videos'],
     ['/kol/assets', 'assets'],
   ]
     .map(([h, key]) => `<a class="pill" href="${h}" style="${on === key ? 'background:#e8effc;color:var(--accent)' : ''}">${k(L, key as any)}</a>`)
@@ -157,7 +158,8 @@ ${tab('/kol/roi', 'recover', k(L, 'recover'))}</div>`;
 // 批量触达（筛选 → 批量邀约 / 私信）页面在 outreach.ts
 registerOutreach(kol, async (c) => subnav(c.get('lang'), 'outreach', await myPending(c.env, c.get('user')!)));
 registerLives(kol, { header: async (c) => subnav(c.get('lang'), 'lives', await myPending(c.env, c.get('user')!)), loadForOp: (c) => loadForOp(c), back: (c, p, m, e) => back(c, p, m, e) });
-registerVideoMonitor(kol, async (c) => subnav(c.get('lang'), 'videos', await myPending(c.env, c.get('user')!)));
+// 视频监测搬到 /videos（自营 + 达人）；旧地址跳过去
+kol.get('/videos/monitor', (c) => c.redirect('/videos?kind=kol'));
 
 // 导航上的待办数：待我审批 + 待我登记付款（主管 / 管理员）+ 我负责、轮到我做的合作
 async function myPending(env: Env, u: SessionUser) {
@@ -1707,6 +1709,20 @@ kol.post('/c/:id/request-check', async (c) => {
   }
 });
 
+kol.post('/c/:id/purpose', async (c) => {
+  const path = `/kol/c/${c.req.param('id')}#recover`;
+  try {
+    const { u, col } = await loadForOp(c);
+    const f = await c.req.parseBody();
+    const v = f.purpose === 'seeding' || f.purpose === 'sales' ? f.purpose : null;
+    await c.env.DB.prepare('UPDATE kol_collabs SET purpose = ?, updated_at = ? WHERE id = ?').bind(v, Math.floor(Date.now() / 1000), col.id).run();
+    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'kol.purpose', target: String(col.id), shop_id: col.shop_id, after: { purpose: v } });
+    return back(c, path, '已保存');
+  } catch (e) {
+    return back(c, path, (e as Error).message, true);
+  }
+});
+
 kol.post('/c/:id/adcode', async (c) => {
   const path = `/kol/c/${c.req.param('id')}#recover`;
   try {
@@ -2166,7 +2182,8 @@ for (const [act, paused] of [['pause', true], ['resume', false]] as const) {
   });
 }
 
-kol.get('/videos', async (c) => {
+kol.get('/videos', (c) => c.redirect('/videos?kind=kol'));
+kol.get('/videos-old', async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
   const nav = subnav(L, 'videos', await myPending(c.env, u));
@@ -2473,6 +2490,20 @@ ${next.kind === 'video' ? `<label>${k(L, 'ad_code')}${col.need_ad_code ? ` <span
 <table><tr><th>#</th><th>${k(L, 'publish_url')}</th><th>${k(L, 'ad_code')}</th><th>${k(L, 'status')}</th></tr>${rows}</table>${form}${recheck}</div>`;
 }
 
+async function purposeBox(L: Lang, col: any, op: boolean) {
+  const lab = { seeding: { zh: '种草', en: 'Seeding', id: 'Seeding' }, sales: { zh: '带货', en: 'Sales', id: 'Jualan' } } as const;
+  const name = (v: 'seeding' | 'sales') => lab[v][L];
+  const title = L === 'en' ? 'Purpose' : L === 'id' ? 'Tujuan' : '种草 / 带货';
+  const cur = col.purpose as 'seeding' | 'sales' | null;
+  return `<div style="margin-top:6px"><b>${title}</b>：${cur ? esc(name(cur)) : '<span class="muted">—</span>'}${
+    op
+      ? ` <form method="post" action="/kol/c/${col.id}/purpose" class="inline" style="display:inline-flex"><select name="purpose"><option value="">—</option>${(['seeding', 'sales'] as const)
+          .map((v) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${esc(name(v))}</option>`)
+          .join('')}</select><button class="ghost">${k(L, 'save')}</button></form>`
+      : ''
+  }</div>`;
+}
+
 // ---------- 回收卡：链接和广告码、曲线、投入产出、素材、问题记录、配合度评价、完成合作 ----------
 async function buildRecoverCard(env: Env, L: Lang, u: SessionUser, col: any, ds: Deliverable[], op: boolean) {
   const parts: string[] = [];
@@ -2489,7 +2520,14 @@ async function buildRecoverCard(env: Env, L: Lang, u: SessionUser, col: any, ds:
     );
   // 每条视频的曲线
   const tracks = (await env.DB.prepare('SELECT * FROM video_tracks WHERE collab_id = ? ORDER BY id').bind(col.id).all<Track>()).results;
-  for (const tr of tracks) parts.push(asSection((await trackCard(env, L, tr, op)).replace(`<h2>${k(L, 'videos')}`, `<h2>${k(L, 'videos')} · #${ds.find((d) => d.id === (tr as any).deliverable_id)?.seq ?? ''}`)));
+  for (const tr of tracks)
+    parts.push(
+      asSection(
+        `<h3 style="margin:0 0 6px">${k(L, 'videos')} · #${ds.find((d) => d.id === (tr as any).deliverable_id)?.seq ?? ''}</h3>` +
+          (await watchCard(env, L, u, tr as unknown as WatchTrack, { back: `/kol/c/${col.id}`, bd: col.bd_user_id, title: false })),
+      ),
+    );
+  parts.push(asSection(await purposeBox(L, col, op)));
   parts.push(asSection(await roiCard(env, L, col, op)));
   parts.push(asSection(await assetsCard(env, L, u, col)));
   // 问题记录

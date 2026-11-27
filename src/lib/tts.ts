@@ -196,7 +196,13 @@ export async function keepRaw(env: Env, shopId: number | null, source: string, e
   const ts = now();
   const day = new Date(ts * 1000).toISOString().slice(0, 10);
   const key = `raw/${source}/${shopId ?? 'na'}/${day}/${endpoint.replace(/[^a-z0-9]+/gi, '_')}/${ts}-${sha.slice(0, 12)}.json`;
-  await env.RAW.put(key, text, { httpMetadata: { contentType: 'application/json' } });
+  // 原始响应只是留档：R2 偶发内部错误（10001）时跳过，不能让整次同步失败（2026-11-27 Maiden Anna 联盟订单因此中断过一次）
+  try {
+    await env.RAW.put(key, text, { httpMetadata: { contentType: 'application/json' } });
+  } catch (e) {
+    console.warn('[keepRaw] R2 put failed, skipped', endpoint, String(e));
+    return;
+  }
   await env.DB.prepare('INSERT INTO raw_objects (shop_id, source, endpoint, r2_key, sha256, bytes, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .bind(shopId, source, endpoint, key, sha, text.length, ts)
     .run();

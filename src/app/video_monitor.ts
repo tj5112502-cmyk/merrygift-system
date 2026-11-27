@@ -84,6 +84,16 @@ const W = {
   shop_views: ['店铺后台播放', 'Shop analytics views', 'Tayangan (analitik toko)'],
   gmv: ['GMV', 'GMV', 'GMV'],
   orders: ['订单', 'Orders', 'Pesanan'],
+  overview: ['总览：自营 vs 达人', 'Overview: own vs creators', 'Ringkasan: sendiri vs kreator'],
+  filtered: ['筛选结果合计', 'Filtered total', 'Total hasil filter'],
+  agg_note: ['把每条视频两次采集之间的增长按{b}加总（视频进出周期不影响），{m}。时间按雅加达显示。', 'Growth between consecutive observations of each video, summed per {b}; {m}. Jakarta time.', 'Pertumbuhan dijumlah per {b}; {m}.'],
+  hour: ['小时', 'hour', 'jam'],
+  dayb: ['天', 'day', 'hari'],
+  cum: ['累计增长', 'Cumulative growth', 'Kumulatif'],
+  step: ['每{b}新增', 'New per {b}', 'Baru per {b}'],
+  m_cum: ['曲线是时段内的累计增长', 'curve shows cumulative growth in the period', 'kurva kumulatif'],
+  m_step: ['曲线是每个时间段的新增', 'curve shows new per bucket', 'kurva per periode'],
+  videos_n: ['{n} 条视频', '{n} videos', '{n} video'],
   snap: ['周期快照', 'Cycle snapshots', 'Snapshot siklus'],
   d1: ['第 1 天', 'Day 1', 'Hari 1'],
   d3: ['第 3 天', 'Day 3', 'Hari 3'],
@@ -188,6 +198,90 @@ ${lines}${fails}
 <text x="${pad.l}" y="${h - 4}" font-size="11" fill="var(--quiet)">${fmt(t0)}</text><text x="${w - pad.r}" y="${h - 4}" font-size="11" fill="var(--quiet)" text-anchor="end">${fmt(t1)}</text></svg></div>`;
 }
 
+
+type Series = { name: string; color: string; pts: Array<{ at: number; v: number }> };
+/** 多条线的累计 / 增量图（不画断点：汇总值按时间桶连续） */
+function multiChart(title: string, series: Series[], t0: number, t1: number) {
+  const w = 720;
+  const h = 200;
+  const pad = { l: 64, r: 10, t: 22, b: 22 };
+  const all = series.flatMap((x) => x.pts.map((p) => p.v));
+  if (!all.length) return `<div class="card"><b>${esc(title)}</b><p class="muted">—</p></div>`;
+  const min = Math.min(0, ...all);
+  const max = Math.max(...all, 1);
+  const x = (t: number) => pad.l + ((t - t0) / Math.max(1, t1 - t0)) * (w - pad.l - pad.r);
+  const y = (v: number) => pad.t + (1 - (v - min) / Math.max(1, max - min)) * (h - pad.t - pad.b);
+  const fmt = (t: number) => new Date((t + 7 * 3600) * 1000).toISOString().slice(5, 16).replace('T', ' ');
+  const lines = series
+    .map((sr) => (sr.pts.length > 1 ? `<polyline fill="none" stroke="${sr.color}" stroke-width="2" points="${sr.pts.map((p) => `${x(p.at).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ')}"/>` : sr.pts.map((p) => `<circle cx="${x(p.at).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="2.5" fill="${sr.color}"/>`).join('')))
+    .join('');
+  const legend = series.map((sr) => `<span style="color:${sr.color}">● ${esc(sr.name)} ${n(sr.pts.length ? sr.pts[sr.pts.length - 1].v : 0)}</span>`).join(' &nbsp; ');
+  return `<div class="card"><b>${esc(title)}</b> <span class="muted" style="font-size:12px">${legend}</span>
+<svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:${w}px;height:auto;display:block;margin-top:6px" role="img" aria-label="${esc(title)}">
+<line x1="${pad.l}" y1="${h - pad.b}" x2="${w - pad.r}" y2="${h - pad.b}" stroke="var(--line)"/>
+<text x="${pad.l - 4}" y="${pad.t + 4}" font-size="11" fill="var(--quiet)" text-anchor="end">${n(max)}</text>
+<text x="${pad.l - 4}" y="${h - pad.b}" font-size="11" fill="var(--quiet)" text-anchor="end">${n(min)}</text>
+${lines}<text x="${pad.l}" y="${h - 4}" font-size="11" fill="var(--quiet)">${fmt(t0)}</text><text x="${w - pad.r}" y="${h - 4}" font-size="11" fill="var(--quiet)" text-anchor="end">${fmt(t1)}</text></svg></div>`;
+}
+
+/**
+ * 一组视频的合计曲线：每条视频相邻两次有效采集之间的增长，归到后一次所在的时间桶，按组加总。
+ * 视频中途加入 / 到期都不会造成跳变。groupBy 为 'kind' 时分自营 / 达人两条线。
+ */
+async function aggregate(env: Env, ids: number[], t0: number, t1: number, groupBy: 'kind' | 'all') {
+  const bucket = t1 - t0 > 8 * DAY ? DAY : 3600;
+  const out = new Map<string, Map<number, number[]>>();
+  for (let i = 0; i < ids.length; i += 300) {
+    const list = ids.slice(i, i + 300).map(Number).filter(Number.isInteger).join(',');
+    if (!list) continue;
+    const rs = (
+      await env.DB.prepare(
+        `WITH v AS (SELECT s.track_id, s.at, s.views, s.likes, s.comments, s.shares,
+                           LAG(s.views) OVER w AS pv, LAG(s.likes) OVER w AS pl, LAG(s.comments) OVER w AS pc, LAG(s.shares) OVER w AS ps
+                      FROM video_samples s WHERE s.track_id IN (${list}) AND s.views IS NOT NULL AND (s.status IS NULL OR s.status = 'ok') AND s.at BETWEEN ? AND ?
+                    WINDOW w AS (PARTITION BY s.track_id ORDER BY s.at))
+         SELECT ${groupBy === 'kind' ? 't.kind' : "'all'"} AS g, ((v.at + 25200) / ?) * ? - 25200 AS b,
+                SUM(v.views - v.pv) AS gv, SUM(v.likes - v.pl) AS gl, SUM(v.comments - v.pc) AS gc, SUM(v.shares - v.ps) AS gs
+           FROM v JOIN video_tracks t ON t.id = v.track_id WHERE v.pv IS NOT NULL AND v.at BETWEEN ? AND ? GROUP BY g, b ORDER BY b`,
+      )
+        .bind(t0 - 2 * DAY, t1, bucket, bucket, t0, t1)
+        .all<{ g: string; b: number; gv: number; gl: number; gc: number; gs: number }>()
+    ).results;
+    for (const r of rs) {
+      const m = out.get(r.g) ?? new Map<number, number[]>();
+      const cur = m.get(r.b) ?? [0, 0, 0, 0];
+      [r.gv, r.gl, r.gc, r.gs].forEach((x, j) => (cur[j] += x ?? 0));
+      m.set(r.b, cur);
+      out.set(r.g, m);
+    }
+  }
+  return { bucket, groups: out };
+}
+
+async function aggCharts(env: Env, L: Lang, title: string, ids: number[], t0: number, t1: number, groupBy: 'kind' | 'all', mode: 'cum' | 'step', extra: string) {
+  const { bucket, groups } = await aggregate(env, ids, t0, t1, groupBy);
+  const names: Array<[string, string, string]> =
+    groupBy === 'kind'
+      ? [
+          ['own', wt(L, 'own_s'), 'var(--accent)'],
+          ['kol', wt(L, 'kol_s'), '#d9822b'],
+        ]
+      : [['all', wt(L, 'filtered'), 'var(--accent)']];
+  const panels = MLABEL.map((m, j) => {
+    const series: Series[] = names
+      .filter(([g]) => groupBy === 'all' || groups.has(g))
+      .map(([g, name, color]) => {
+        const pts = [...(groups.get(g) ?? new Map()).entries()].sort((a, b) => a[0] - b[0]);
+        let run = 0;
+        return { name, color, pts: pts.map(([b, v]) => ({ at: b + bucket / 2, v: mode === 'cum' ? (run += v[j]) : v[j] })) };
+      });
+    return multiChart(mode === 'cum' ? `${wt(L, m)} · ${wt(L, 'cum')}` : `${wt(L, m)} · ${wt(L, 'step', { b: wt(L, bucket === DAY ? 'dayb' : 'hour') })}`, series, t0, t1);
+  }).join('');
+  const b = wt(L, bucket === DAY ? 'dayb' : 'hour');
+  return `<div class="card"><h3 style="margin:0">${esc(title)} <span class="muted" style="font-weight:400;font-size:13px">${extra}</span></h3>
+<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr));margin-top:8px">${panels}</div>
+<p class="muted" style="font-size:12px;margin:0">${esc(wt(L, 'agg_note', { b, m: wt(L, mode === 'cum' ? 'm_cum' : 'm_step') }))}</p></div>`;
+}
 
 type Sample = { at: number; views: number | null; likes: number | null; comments: number | null; shares: number | null; status: string | null };
 const okRow = (r: Sample) => r.status == null || r.status === 'ok';
@@ -460,7 +554,34 @@ ${METRICS.map((m) => `<td>${n(l?.[m])}</td>`).join('')}${range === 'cycle' ? '' 
   }
   const lastOk = await c.env.DB.prepare(`SELECT finished_at FROM video_monitor_runs WHERE status = 'ok' ORDER BY id DESC LIMIT 1`).first<{ finished_at: number }>();
   const status = `<p class="muted" style="font-size:12px">${esc(wt(L, 'last_sync'))}：<b>${lastOk ? ts(lastOk.finished_at) : '—'}</b> · ${esc(wt(L, 'cron', { t: ts(nextQuarter()) }))}</p>`;
-  const live = `<div id="vm-live">${status}${card}<div class="card">${table}</div></div>`;
+  // 曲线：总览（所有能看的视频，自营 vs 达人）+ 筛选后合计。时段：选了就用选的，「整个周期」默认近 3 天（最长 30 天）
+  const ct1 = t;
+  const ct0 = range === 'cycle' ? t - 3 * DAY : Math.max(t0, t - 30 * DAY);
+  const mode = q.curve === 'step' ? 'step' : 'cum';
+  let overview = '';
+  if (kinds.length) {
+    const visIds = (
+      await c.env.DB.prepare(
+        `SELECT t.id, t.shop_id FROM video_tracks t LEFT JOIN kol_collabs c ON c.id = t.collab_id
+          WHERE t.kind IN (${kinds.map(() => '?').join(',')}) AND t.cycle_start <= ? AND t.track_until >= ?${seesAllCollabs(u) ? '' : ` AND (t.kind <> 'kol' OR c.bd_user_id = ?)`}`,
+      )
+        .bind(...kinds, ct1, ct0 - 2 * DAY, ...(seesAllCollabs(u) ? [] : [u.id]))
+        .all<{ id: number; shop_id: number | null }>()
+    ).results.filter((r) => r.shop_id == null || inShopScope(u.shop_scope, r.shop_id));
+    overview = await aggCharts(c.env, L, wt(L, 'overview'), visIds.map((r) => r.id), ct0, ct1, 'kind', mode, wt(L, 'videos_n', { n: visIds.length }));
+  }
+  const filteredSet = kind !== 'all' || ['shop', 'acct', 'lvl', 'fb', 'cat', 'mode', 'purpose', 'state'].some((k) => q[k]);
+  const filteredChart = filteredSet && all.length ? await aggCharts(c.env, L, wt(L, 'filtered'), all.map((r) => r.id), ct0, ct1, 'all', mode, wt(L, 'videos_n', { n: all.length })) : '';
+  const qsCurve = new URLSearchParams(Object.entries(q).filter(([k, v]) => v && !['m', 'err', 'frag', 'curve'].includes(k)));
+  const curveToggle = `<p style="margin:0 0 8px;font-size:13px">${(['cum', 'step'] as const)
+    .map((md) => {
+      const u2 = new URLSearchParams(qsCurve);
+      if (md === 'step') u2.set('curve', 'step');
+      const lab = md === 'cum' ? wt(L, 'cum') : wt(L, 'step', { b: wt(L, ct1 - ct0 > 8 * DAY ? 'dayb' : 'hour') });
+      return md === mode ? `<b>${esc(lab)}</b>` : `<a href="/videos?${u2.toString()}">${esc(lab)}</a>`;
+    })
+    .join(' · ')}</p>`;
+  const live = `<div id="vm-live">${status}${curveToggle}${overview}${filteredChart}${card}<div class="card">${table}</div></div>`;
   if (q.frag === '1') return c.html(live);
 
   // 板块 + 筛选

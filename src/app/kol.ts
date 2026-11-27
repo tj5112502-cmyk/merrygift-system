@@ -40,6 +40,7 @@ import { addIssue, closeBlockers, closeCollab, ISSUE_CATEGORIES, rate, rateAs, r
 import { curveSvg, getTrack, lastHourGain, markPotential, samplesOf, setPaused, trackForCollab, type Track } from '../kol/tracking';
 import { roleNames, type Lang } from './i18n';
 import { registerOutreach } from './outreach';
+import { liveCard, registerLives } from './kol_lives';
 import { amountIdr, toIdrMinor, usdIdr } from '../lib/fx';
 import { k, stageName, stepLabel } from './kol_i18n';
 import { esc, money, page, ts } from './layout';
@@ -138,6 +139,7 @@ ${tab('/kol', 'collabs', k(L, 'collabs'))}
 ${tab('/kol/creators', 'creators', k(L, 'creators'))}
 ${tab('/kol/samples', 'samples', k(L, 'samples'))}
 ${tab('/kol/inbox', 'inbox', k(L, 'inbox'), red(unreadCache))}
+${tab('/kol/lives', 'lives', k(L, 'creator_lives'))}
 ${tab('/kol/outreach', 'outreach', k(L, 'outreach'))}
 ${tab('/kol/roi', 'recover', k(L, 'recover'))}</div>`;
   if (!RECOVER_TABS.includes(on)) return main;
@@ -153,6 +155,7 @@ ${tab('/kol/roi', 'recover', k(L, 'recover'))}</div>`;
 
 // 批量触达（筛选 → 批量邀约 / 私信）页面在 outreach.ts
 registerOutreach(kol, async (c) => subnav(c.get('lang'), 'outreach', await myPending(c.env, c.get('user')!)));
+registerLives(kol, { header: async (c) => subnav(c.get('lang'), 'lives', await myPending(c.env, c.get('user')!)), loadForOp: (c) => loadForOp(c), back: (c, p, m, e) => back(c, p, m, e) });
 
 // 导航上的待办数：待我审批 + 待我登记付款（主管 / 管理员）+ 我负责、轮到我做的合作
 async function myPending(env: Env, u: SessionUser) {
@@ -849,8 +852,11 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
     if (!isKoc) contentCard = `<div class="card"><h2>${k(L, 'content')}</h2>${section('brief')}${col.script_rounds === 0 ? '' : section('script')}${col.draft_rounds === 0 ? '' : section('draft')}</div>`;
     const ds = await deliverablesOf(c.env, col);
     contentCard += deliverablesCard(L, col, ds, approvals, op);
+    if (col.kind === 'live') contentCard = (await liveCard(c.env, L, col, op)) + contentCard;
     if (ds.some((d) => d.status !== 'pending')) recoverCard = await buildRecoverCard(c.env, L, u, col, ds, op);
   }
+  // 合同通过、还没发邀约时就可以先排直播
+  if (col.kind === 'live' && col.stage === 'contracted') contentCard += await liveCard(c.env, L, col, op);
   let inviteCard = '';
   if (col.stage === 'contracted' && op) {
     let quotaText: string = k(L, 'quota_unknown');
@@ -1681,7 +1687,8 @@ kol.post('/c/:id/publish', async (c) => {
     const { u, col } = await loadForOp(c);
     const f = await c.req.parseBody();
     await publish(c.env, u, col, { deliverable_id: Number(f.deliverable_id) || null, url: String(f.url ?? ''), ad_code: String(f.ad_code ?? ''), matches_draft: f.matches_draft === '1', product_ok: f.product_ok === '1' });
-    return back(c, path, '已登记发布，等审核人核对；曲线追踪已开始');
+    const live = col.kind === 'live';
+    return back(c, path, live ? '已登记发布，等审核人核对' : '已登记发布，等审核人核对；曲线追踪已开始');
   } catch (e) {
     return back(c, path, (e as Error).message, true);
   }

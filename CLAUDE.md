@@ -15,6 +15,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 品牌知识库：商品资料卡、话术与脚本、爆款视频库、附件（R2 `kb/`）、版本历史、搜索 | src/app/kb.ts（路由挂在 /kb） |
 | 达人联盟所有页面和路由 | src/app/kol.ts（大文件，用 grep 定位 `kol.get('/xxx'`） |
 | 批量触达：达人广场全条件筛选 → 批量定向邀约 / 批量私信（发起人确认一次，后台排队） | 页面 src/app/outreach.ts（挂在 /kol/outreach）；逻辑 src/kol/outreach.ts |
+| 达人直播排期与验收（KOL-17/18）：每场排期、样品/加车确认、Lark 提醒、实际时长登记、订单和场数佐证 | 页面 src/app/kol_lives.ts（合作页卡片 + /kol/lives）；逻辑 src/kol/lives.ts |
 | 三语文案 | src/app/i18n.ts（通用）、kol_i18n.ts（达人）、msg_i18n.ts（提示语翻译） |
 | 达人业务规则（审批层级、权限） | src/kol/rules.ts、service.ts |
 | 达人 TikTok 接口 / 寄样 / 私信 / 合同审核 / 打分 / 每日提醒 | src/kol/tiktok.ts、samples.ts、messages.ts、review.ts、scoring.ts、reminders.ts |

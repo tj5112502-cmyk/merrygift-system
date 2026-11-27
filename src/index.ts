@@ -16,6 +16,7 @@ import { syncAllOwn } from './hub/own';
 import { translatePending } from './brain/translate';
 import { processEnrichQueue } from './kol/tiktok';
 import { runBatches } from './kol/outreach';
+import { liveReminders } from './kol/lives';
 import { kolDailyReminders } from './kol/reminders';
 import { syncAllSamples } from './kol/samples';
 import { refreshUnread } from './kol/messages';
@@ -69,6 +70,7 @@ export default {
             await syncAllOrders(env);
             await retryPendingEvents(env);
             await refreshUnread(env);
+            await liveReminders(env); // 达人直播：开播前确认样品 / 加车、播后登记时长
             await runBatches(env, 240_000); // 批量邀约 / 私信排队发送（定时任务可以跑几分钟，私信按 1.2 秒间隔发）
           })(),
         );

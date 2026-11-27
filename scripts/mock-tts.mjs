@@ -219,6 +219,8 @@ http
       return send({ code: 0, message: 'success', data: { data: { option_list: [{ option_type: 'OPTION_LANGUAGE', options: [{ id: '1', name: 'Bahasa Indonesia' }, { id: '2', name: 'English' }] }, { option_type: 'OPTION_CREATOR_LEVEL', options: [{ id: 'L3', name: 'Lv3' }] }], sorters: [{ algorithm_id: '1', name: 'related' }, { algorithm_id: '2', name: 'gmv' }] } } });
     if (url.pathname === '/product/202309/categories')
       return send({ code: 0, message: 'success', data: { categories: [{ id: '601450', parent_id: '0', local_name: 'Kecantikan & Perawatan Pribadi' }, { id: '856208', parent_id: '601450', local_name: 'Pewangi' }, { id: '700437', parent_id: '0', local_name: 'Fashion Wanita' }] } });
+    if (url.pathname === '/affiliate_seller/202608/target_collaborations/creator_promotion_details/query')
+      return send({ code: 0, message: 'success', data: { data: { product_details: [{ product_base_info: { product_id: 'p1', title: 'Gift Box Parfum' }, video_count: 0, live_count: 1 }] } } });
     if (url.pathname === '/affiliate_seller/202605/target_collaborations/conflicts/check') {
       const b = JSON.parse(body);
       const hit = b.creator_open_id_list.filter((o) => o === 'OPEN_bulk_31');

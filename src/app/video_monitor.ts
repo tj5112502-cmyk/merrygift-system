@@ -10,6 +10,7 @@ import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import { ingest, pullSource, type VerifyItem } from '../hub/video_monitor';
 import { BASE_DAYS, cycleEnd, dayOf, extendTrack, isActive, MAX_DAYS, resolveUrl, stopTrack, watchVideo, type Kind, type WatchTrack } from '../hub/video_watch';
 import { canSeeKol, seesAllCollabs } from '../kol/rules';
+import { registerVideoLark } from './video_lark';
 import type { Lang } from './i18n';
 import { esc, page, ts } from './layout';
 
@@ -63,6 +64,8 @@ const W = {
   ended_at: ['{t} 结束', 'ended {t}', 'selesai {t}'],
   origin_auto: ['自动推送', 'Auto', 'Otomatis'],
   origin_manual: ['手动加入', 'Manual', 'Manual'],
+  origin_import: ['Lark 导入', 'Lark import', 'Impor Lark'],
+  lark_import: ['从 Lark 导入达人视频', 'Import creator videos from Lark', 'Impor dari Lark'],
   total: ['合计', 'Total', 'Total'],
   count: ['{n} 条', '{n} videos', '{n} video'],
   last_sync: ['最近成功同步', 'Last successful sync', 'Sinkron terakhir'],
@@ -299,7 +302,7 @@ export async function watchCard(env: Env, L: Lang, u: SessionUser, tr: WatchTrac
   const active = isActive(tr, t);
   const pills = [
     `<span class="pill">${esc(wt(L, tr.kind === 'own' ? 'own_s' : 'kol_s'))}</span>`,
-    `<span class="pill">${esc(wt(L, tr.origin === 'manual' ? 'origin_manual' : 'origin_auto'))}</span>`,
+    `<span class="pill">${esc(wt(L, tr.origin === 'manual' ? 'origin_manual' : tr.origin === 'import' ? 'origin_import' : 'origin_auto'))}</span>`,
     active ? `<span class="pill ok">${esc(wt(L, 's_active'))} · ${esc(wt(L, 'day_of', { d: dayOf(tr, t), n: tr.cycle_days }))}</span>` : `<span class="pill">${esc(wt(L, 's_ended'))}</span>`,
     tr.extended_at ? `<span class="pill" style="background:#fdf0e1">🔥 ${esc(wt(L, 's_hot'))}</span>` : '',
     !tr.collect_url && active ? `<span class="pill bad">${esc(wt(L, 's_wait'))}</span>` : '',
@@ -405,6 +408,7 @@ videos.use('*', async (c, next) => {
   if (!c.get('user')) return c.redirect('/login');
   await next();
 });
+registerVideoLark(videos);
 const safeBack = (v: string | undefined, d = '/videos') => (v && /^\/[\w/?=&%.\-#]*$/.test(v) && !v.startsWith('//') ? v : d);
 function back(c: any, path: string, msg: string, err = false) {
   const [p, hash] = path.split('#');
@@ -534,7 +538,7 @@ videos.get('/', async (c) => {
       const href = `/videos?${qs.toString()}${qs.toString() ? '&' : ''}video=${r.id}#card`;
       const sel = String(r.id) === q.video ? ' style="background:#eef4ff"' : '';
       return `<tr${sel}><td><a href="${href}">@${esc(r.account ?? '?')}</a> <span class="muted" style="font-size:12px">${esc((r.video_id ?? '').slice(-6))}</span></td>
-<td>${esc(wt(L, r.kind === 'own' ? 'own_s' : 'kol_s'))}${r.origin === 'manual' ? ` <span class="muted" style="font-size:12px">${esc(wt(L, 'origin_manual'))}</span>` : ''}</td>
+<td>${esc(wt(L, r.kind === 'own' ? 'own_s' : 'kol_s'))}${r.origin === 'manual' || r.origin === 'import' ? ` <span class="muted" style="font-size:12px">${esc(wt(L, r.origin === 'import' ? 'origin_import' : 'origin_manual'))}</span>` : ''}</td>
 <td>${st}${r.extended_at ? ' 🔥' : ''}${!r.collect_url && active ? ` <span class="pill bad">${esc(wt(L, 's_wait'))}</span>` : ''}</td>
 ${METRICS.map((m) => `<td>${n(l?.[m])}</td>`).join('')}${range === 'cycle' ? '' : METRICS.map((m) => `<td>${plus(g?.[m])}</td>`).join('')}
 <td class="muted" style="font-size:12px">${l ? ts(l.at) : '—'}</td></tr>`;
@@ -621,7 +625,8 @@ ${METRICS.map((m) => `<td>${n(l?.[m])}</td>`).join('')}${range === 'cycle' ? '' 
 <div class="inline"><label><select name="kind">${addKinds.map((k) => opt(k, kind === 'all' ? addKinds[0] : kind, wt(L, k === 'own' ? 'own_s' : 'kol_s'))).join('')}</select></label>
 <label>${esc(wt(L, 'shop'))}<select name="shop">${shops.map((s) => opt(String(s.id), q.shop ?? String(shops[0]?.id ?? ''), s.name)).join('')}</select></label></div>
 <textarea name="links" rows="2" required placeholder="https://www.tiktok.com/@xxx/video/123…  https://vt.tiktok.com/…" style="width:100%;font-size:13px"></textarea>
-<div><button>${esc(wt(L, 'add'))}</button> <span class="muted" style="font-size:12px">${esc(wt(L, 'add_hint'))}</span></div></form></div>`;
+<div><button>${esc(wt(L, 'add'))}</button> <span class="muted" style="font-size:12px">${esc(wt(L, 'add_hint'))}</span></div></form>
+${['admin', 'supervisor'].includes(u.role) && seesKol(u) ? `<p style="margin-bottom:0"><a class="pill" href="/videos/lark">${esc(wt(L, 'lark_import'))} →</a></p>` : ''}</div>`;
   const refresh = `<script>setInterval(function(){var u=new URL(location.href);u.searchParams.set('frag','1');u.hash='';fetch(u).then(function(r){return r.ok?r.text():null}).then(function(h){if(h)document.getElementById('vm-live').outerHTML=h})},60000)</script>`;
   const adminBox = u.role === 'admin' ? await adminPanel(c.env, L) : '';
   return c.html(page(u, L, '/videos', wt(L, 'title'), `<h1>${esc(wt(L, 'title'))}</h1>${form}${live}${addBox}${adminBox}${refresh}`, q.m ? { msg: q.m, err: q.err === '1' } : undefined));

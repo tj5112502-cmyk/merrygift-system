@@ -75,7 +75,7 @@ export async function trackByVideo(env: Env, videoId: string) {
  */
 export async function watchVideo(
   env: Env,
-  o: { url: string; kind: Kind; origin: 'auto' | 'manual'; shopId?: number | null; collabId?: number | null; account?: string | null; userId?: number | null },
+  o: { url: string; kind: Kind; origin: 'auto' | 'manual' | 'import'; shopId?: number | null; collabId?: number | null; account?: string | null; userId?: number | null },
 ): Promise<{ id: number; created: boolean; collectable: boolean }> {
   const vid = videoIdOf(o.url);
   if (!vid) throw new Error('链接里找不到视频 ID');

@@ -17,7 +17,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 达人联盟所有页面和路由 | src/app/kol.ts（大文件，用 grep 定位 `kol.get('/xxx'`） |
 | 批量触达：达人广场全条件筛选 → 批量定向邀约 / 批量私信（发起人确认一次，后台排队） | 页面 src/app/outreach.ts（挂在 /kol/outreach）；逻辑 src/kol/outreach.ts |
 | 达人直播排期与验收（KOL-17/18）：每场排期、样品/加车确认、Lark 提醒、实际时长登记、订单和场数佐证 | 页面 src/app/kol_lives.ts（合作页卡片 + /kol/lives）；逻辑 src/kol/lives.ts |
-| 视频监测（/videos，自营 + 达人）：成片 / 合作贴发布链接自动加入，手动加入保留；周期 7 天、爆款手动延长一次到 14 天（系统判断规则留在 `autoHot()`）；到期停采写快照；采集器每轮从 `/v1/monitor/targets` 取清单，结果经 Cloudflare Tunnel + Access 拉 recent.csv，每 15 分钟；唯一键 视频+实际采集时间，冲突只记不覆盖；汇总表 video_stats（每视频一行）/ video_stat_days（每天一行，自营对上 own_video_days），读接口 `/v1/videos`；Chrome 插件只在采集器 45 分钟没数据时接手 | 周期规则 src/hub/video_watch.ts；汇总 src/hub/video_stats.ts；入库 src/hub/video_monitor.ts；页面和视频卡片 src/app/video_monitor.ts（watchCard 也挂在合作页、成片页）；cron `*/15` 同步、每小时 cycleMaintenance；采集端 collector/dtk-trends/（Vultr，不随 Worker 部署） |
+| 视频监测（/videos，自营 + 达人）：成片 / 合作贴发布链接自动加入，手动加入保留；周期 7 天、爆款手动延长一次到 14 天（系统判断规则留在 `autoHot()`）；到期停采写快照；采集器每轮从 `/v1/monitor/targets` 取清单，结果经 Cloudflare Tunnel + Access 拉 recent.csv，每 15 分钟；唯一键 视频+实际采集时间，冲突只记不覆盖；汇总表 video_stats（每视频一行）/ video_stat_days（每天一行，自营对上 own_video_days），读接口 `/v1/videos`；Chrome 插件只在采集器 45 分钟没数据时接手 | 周期规则 src/hub/video_watch.ts；汇总 src/hub/video_stats.ts；入库 src/hub/video_monitor.ts；页面和视频卡片 src/app/video_monitor.ts（watchCard 也挂在合作页、成片页）；从 Lark 合作表导入已发布视频 src/app/video_lark.ts（/videos/lark）；cron `*/15` 同步、每小时 cycleMaintenance；采集端 collector/dtk-trends/（Vultr，不随 Worker 部署） |
 | 三语文案 | src/app/i18n.ts（通用）、kol_i18n.ts（达人）、msg_i18n.ts（提示语翻译） |
 | 达人业务规则（审批层级、权限） | src/kol/rules.ts、service.ts |
 | 达人 TikTok 接口 / 寄样 / 私信 / 合同审核 / 打分 / 每日提醒 | src/kol/tiktok.ts、samples.ts、messages.ts、review.ts、scoring.ts、reminders.ts |

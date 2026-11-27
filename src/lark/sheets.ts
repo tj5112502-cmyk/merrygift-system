@@ -97,24 +97,26 @@ function colName(n: number): string {
   return s;
 }
 
-function cellText(v: unknown): string {
+function cellText(v: unknown, withLinks = false): string {
   if (v == null) return '';
-  if (Array.isArray(v)) return v.map(cellText).join('');
+  if (Array.isArray(v)) return v.map((x) => cellText(x, withLinks)).join('');
   if (typeof v === 'object') {
     const o = v as any;
-    return String(o.text ?? o.link ?? o.name ?? o.value ?? '');
+    const text = String(o.text ?? o.link ?? o.name ?? o.value ?? '');
+    // 超链接单元格显示的文字可能不是网址：需要链接时把网址也带上
+    return withLinks && o.link && !text.includes(o.link) ? `${text} ${o.link}` : text;
   }
   return String(v);
 }
 
 /** 读一个工作表的前 maxRows 行（默认 1000），全部转成文字 */
-export async function readTab(env: Env, token: string, tab: SheetTab, maxRows = 1000): Promise<string[][]> {
+export async function readTab(env: Env, token: string, tab: SheetTab, maxRows = 1000, withLinks = false): Promise<string[][]> {
   const rows = Math.min(tab.rows || maxRows, maxRows);
   const cols = Math.min(tab.cols || 26, 60);
   const range = encodeURIComponent(`${tab.sheet_id}!A1:${colName(cols - 1)}${rows}`);
   const d = await larkGet(env, `/sheets/v2/spreadsheets/${token}/values/${range}?valueRenderOption=ToString&dateTimeRenderOption=FormattedString`);
   const values: unknown[][] = d.valueRange?.values ?? [];
-  const out = values.map((r) => (r ?? []).map(cellText).map((x) => x.trim()));
+  const out = values.map((r) => (r ?? []).map((x) => cellText(x, withLinks)).map((x) => x.trim()));
   while (out.length && out[out.length - 1].every((x) => !x)) out.pop();
   return out;
 }

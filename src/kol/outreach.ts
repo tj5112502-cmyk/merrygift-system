@@ -1,0 +1,397 @@
+// 批量触达：达人广场全条件筛选 → 批量定向邀约 / 批量私信。
+// 规则（用户确认 2026-11-27）：发起人核对名单和内容后确认一次，整批进队列；TikTok 写接口不自动重试；
+// 发之前去掉已有同商品邀约（冲突检查）和近期已触达的达人；私信每店每天有上限（设置可调）。
+import type { Env, SessionUser } from '../env';
+import { now } from '../env';
+import { audit, getSetting } from '../lib/db';
+import { loadShopCtx, TtsError, ttsCall } from '../lib/tts';
+import type { MarketCreator } from './tiktok';
+import { openConversation, sendMessage } from './messages';
+import { KolError } from './service';
+
+export const AGE_RANGES = ['AGE_RANGE_18_24', 'AGE_RANGE_25_34', 'AGE_RANGE_35_44', 'AGE_RANGE_45_54', 'AGE_RANGE_55_AND_ABOVE'] as const;
+export const GMV_RANGES = ['GMV_RANGE_0_100', 'GMV_RANGE_100_1000', 'GMV_RANGE_1000_10000', 'GMV_RANGE_10000_AND_ABOVE'] as const;
+export const UNITS_RANGES = ['UNITS_SOLD_RANGE_0_10', 'UNITS_SOLD_RANGE_10_100', 'UNITS_SOLD_RANGE_100_1000', 'UNITS_SOLD_RANGE_1000_AND_ABOVE'] as const;
+export const COMMISSION = ['LESS_THAN_20%', 'LESS_THAN_15%', 'LESS_THAN_10%', 'LESS_THAN_5%'] as const;
+export const POST_RATE = ['OK', 'GOOD', 'BETTER'] as const;
+
+/** 页面表单里的全部筛选条件（字符串，原样留档） */
+export type Filters = Record<string, string | string[]>;
+const one = (f: Filters, k: string) => {
+  const v = f[k];
+  return (Array.isArray(v) ? v[0] : v ?? '').toString().trim();
+};
+const many = (f: Filters, k: string) => (Array.isArray(f[k]) ? (f[k] as string[]) : f[k] ? [String(f[k])] : []).map((x) => x.trim()).filter(Boolean);
+const num = (s: string) => (s !== '' && Number.isFinite(Number(s)) ? Number(s) : null);
+
+/** 表单 → 达人广场搜索请求体（只放 TikTok 支持的条件） */
+export function searchBody(f: Filters) {
+  const b: Record<string, any> = {};
+  if (one(f, 'keyword')) b.keyword = one(f, 'keyword');
+  const fd: Record<string, any> = {};
+  const ages = many(f, 'ages').filter((a) => (AGE_RANGES as readonly string[]).includes(a));
+  if (ages.length) fd.age_ranges = ages;
+  const fmin = num(one(f, 'fmin'));
+  const fmax = num(one(f, 'fmax'));
+  if (fmin != null || fmax != null) fd.count_range = { count_ge: fmin ?? 0, count_le: fmax ?? -1 };
+  const g = one(f, 'gender');
+  if (g === 'MALE' || g === 'FEMALE') fd.gender_distribution = { gender: g, percentage_ge: Math.round((num(one(f, 'gender_pct')) ?? 50) * 100) };
+  if (Object.keys(fd).length) b.follower_demographics = fd;
+  const gmv = many(f, 'gmv').filter((x) => (GMV_RANGES as readonly string[]).includes(x));
+  if (gmv.length) b.gmv_ranges = gmv;
+  const units = many(f, 'units').filter((x) => (UNITS_RANGES as readonly string[]).includes(x));
+  if (units.length) b.units_sold_ranges = units;
+  const cat = one(f, 'cat');
+  if (/^\d+$/.test(cat)) {
+    const subs = many(f, 'subcat').filter((x) => /^\d+$/.test(x));
+    b.category = [{ parent_category_id: cat, ...(subs.length ? { child_category_id_list: subs } : {}) }];
+  }
+  const cp: Record<string, string> = {};
+  const views = num(one(f, 'views'));
+  if (views != null) cp[one(f, 'views_kind') === 'shoppable' ? 'avg_shoppable_video_views' : 'avg_video_views'] = String(Math.min(100000, Math.max(0, Math.round(views))));
+  const er = num(one(f, 'er'));
+  if (er != null) cp[one(f, 'er_kind') === 'shoppable' ? 'avg_shopable_engagement_rate' : 'avg_engagement_rate'] = String(Math.min(20, Math.max(0, Math.round(er))));
+  const live = num(one(f, 'live'));
+  if (live != null) cp[one(f, 'live_kind') === 'shoppable' ? 'avg_shoppable_live_avg_viewers_ge' : 'avg_live_avg_viewers_ge'] = String(Math.min(100000, Math.max(0, Math.round(live))));
+  if (Object.keys(cp).length) b.content_performance = cp;
+  const ad: Record<string, any> = {};
+  if ((COMMISSION as readonly string[]).includes(one(f, 'commission'))) ad.avg_commission_rate = one(f, 'commission');
+  if ((POST_RATE as readonly string[]).includes(one(f, 'post_rate'))) ad.post_rate = one(f, 'post_rate');
+  if (one(f, 'agency') === 'AGENCY_MANAGED' || one(f, 'agency') === 'INDEPENDENT') ad.creator_agency_staus = one(f, 'agency');
+  if (one(f, 'fast') === '1') ad.is_fast_growing = true;
+  if (one(f, 'not_invited') === '1') ad.not_invited_l90_days = true;
+  if (Object.keys(ad).length) b.affiliate_data = ad;
+  const adv: Record<string, any> = {};
+  const content = many(f, 'content').filter((x) => x === 'VIDEO' || x === 'LIVE');
+  if (content.length) adv.content_preference_type = content;
+  const opts: any[] = [];
+  for (const [field, type] of [
+    ['lang', 'OPTION_LANGUAGE'],
+    ['vpro', 'OPTION_VERTICAL_PRO'],
+    ['clevel', 'OPTION_CREATOR_LEVEL'],
+  ] as const) {
+    const ids = many(f, field).filter((x) => /^[\w-]{1,40}$/.test(x));
+    if (ids.length) opts.push({ option_type: type, options: ids.map((id) => ({ id })) });
+  }
+  if (opts.length) adv.option_list = opts;
+  if (/^[\w-]{1,20}$/.test(one(f, 'sorter'))) adv.sorter_algorithm_id = one(f, 'sorter');
+  if (Object.keys(adv).length) b.advanced_filters = adv;
+  return b;
+}
+
+/** 系统自己再按精确数值筛一遍（TikTok 的 GMV 只有区间，这里能写「GMV ≥ 100」） */
+export function localPass(f: Filters, x: MarketCreator) {
+  const amt = (o?: { amount?: string }) => (o?.amount != null ? Number(o.amount) : null);
+  const checks: Array<[string, number | null]> = [
+    ['gmv_min', amt(x.gmv)],
+    ['vgmv_min', amt(x.video_gmv)],
+    ['lgmv_min', amt(x.live_gmv)],
+    ['avgv_min', x.avg_ec_video_view_count ?? null],
+    ['liveuv_min', x.avg_ec_live_uv ?? null],
+  ];
+  for (const [k, v] of checks) {
+    const min = num(one(f, k));
+    if (min != null && (v == null || v < min)) return false;
+  }
+  const lv = x.creator_profile?.creator_level ?? null;
+  const lmin = num(one(f, 'lvl_min'));
+  const lmax = num(one(f, 'lvl_max'));
+  if (lmin != null && (lv == null || lv < lmin)) return false;
+  if (lmax != null && (lv == null || lv > lmax)) return false;
+  if (one(f, 'no_mcn') === '1' && x.creator_profile?.creator_bind_mcn_name) return false;
+  if (one(f, 'new_only') === '1' && x.creator_profile?.has_collaborated) return false;
+  return true;
+}
+
+export async function searchPage(env: Env, shopId: number, f: Filters, pageToken?: string, searchKey?: string) {
+  const ctx = await loadShopCtx(env, shopId);
+  const body = searchBody(f);
+  if (searchKey) body.search_key = searchKey;
+  const d = await ttsCall<{ creators?: MarketCreator[]; next_page_token?: string; search_key?: string }>(env, ctx, '/affiliate_seller/202608/marketplace_creators/search', {
+    method: 'POST',
+    query: { page_size: 20, page_token: pageToken },
+    body,
+  });
+  const all = d.creators ?? [];
+  return { creators: all.filter((x) => localPass(f, x)), scanned: all.length, next: d.next_page_token || undefined, searchKey: d.search_key };
+}
+
+/** 按筛选条件翻页拉，直到凑够 max 个或扫了 maxPages 页 */
+export async function collectAll(env: Env, shopId: number, f: Filters, max: number, deadlineMs: number) {
+  const out: MarketCreator[] = [];
+  let token: string | undefined;
+  let key: string | undefined;
+  let pages = 0;
+  let scanned = 0;
+  do {
+    const r = await searchPage(env, shopId, f, token, key);
+    out.push(...r.creators);
+    scanned += r.scanned;
+    token = r.next;
+    key = r.searchKey;
+    pages++;
+  } while (token && out.length < max && pages < 40 && Date.now() < deadlineMs);
+  return { creators: out.slice(0, max), scanned, more: !!token };
+}
+
+// ---------- 字典缓存 ----------
+async function cached<T>(env: Env, key: string, ttl: number, load: () => Promise<T>): Promise<T> {
+  const r = await env.DB.prepare('SELECT body, at FROM api_cache WHERE key = ?').bind(key).first<{ body: string; at: number }>();
+  if (r && now() - r.at < ttl) return JSON.parse(r.body);
+  try {
+    const v = await load();
+    await env.DB.prepare('INSERT OR REPLACE INTO api_cache (key, body, at) VALUES (?, ?, ?)').bind(key, JSON.stringify(v), now()).run();
+    return v;
+  } catch (e) {
+    if (r) return JSON.parse(r.body); // 取新的失败就用旧的
+    throw e;
+  }
+}
+
+export interface FilterOptions {
+  langs: Array<{ id: string; name: string }>;
+  vpro: Array<{ id: string; name: string }>;
+  levels: Array<{ id: string; name: string }>;
+  sorters: Array<{ id: string; name: string }>;
+}
+export function filterOptions(env: Env, shopId: number): Promise<FilterOptions> {
+  return cached(env, `market_filters:${shopId}`, 86400, async () => {
+    const ctx = await loadShopCtx(env, shopId);
+    const d = await ttsCall<any>(env, ctx, '/affiliate_seller/202608/marketplace_creators/search/filter', {
+      method: 'POST',
+      body: { options: ['OPTION_LANGUAGE', 'OPTION_VERTICAL_PRO', 'OPTION_CREATOR_LEVEL', 'OPTION_SORTER'].map((option_type) => ({ option_type })) },
+    });
+    const data = d?.data ?? d ?? {};
+    const of = (t: string) =>
+      ((data.option_list ?? []).find((o: any) => o.option_type === t)?.options ?? []).map((o: any) => ({ id: String(o.id), name: String(o.name ?? o.id) }));
+    return { langs: of('OPTION_LANGUAGE'), vpro: of('OPTION_VERTICAL_PRO'), levels: of('OPTION_CREATOR_LEVEL'), sorters: (data.sorters ?? []).map((s: any) => ({ id: String(s.algorithm_id), name: String(s.name) })) };
+  });
+}
+
+export interface Cat {
+  id: string;
+  name: string;
+  children: Array<{ id: string; name: string }>;
+}
+export function categoryTree(env: Env, shopId: number): Promise<Cat[]> {
+  return cached(env, `categories:${shopId}`, 7 * 86400, async () => {
+    const ctx = await loadShopCtx(env, shopId);
+    const d = await ttsCall<any>(env, ctx, '/product/202309/categories', {});
+    const cats: any[] = d?.categories ?? [];
+    const top = cats.filter((c) => String(c.parent_id) === '0');
+    return top.map((t) => ({
+      id: String(t.id),
+      name: String(t.local_name ?? t.id),
+      children: cats.filter((c) => String(c.parent_id) === String(t.id)).map((c) => ({ id: String(c.id), name: String(c.local_name ?? c.id) })),
+    }));
+  });
+}
+
+// ---------- 批次 ----------
+export const canOutreach = (u: SessionUser) => ['admin', 'supervisor', 'bd'].includes(u.role);
+
+export async function addToBatch(env: Env, u: SessionUser, o: { shopId: number; batchId?: number; kind?: 'invite' | 'dm'; filters: Filters; creators: MarketCreator[] }) {
+  if (!canOutreach(u)) throw new KolError('只有管理员、电商主管和 BD 能发起批量触达');
+  let id = o.batchId;
+  if (id) {
+    const b = await env.DB.prepare('SELECT shop_id, status, created_by FROM outreach_batches WHERE id = ?').bind(id).first<{ shop_id: number; status: string; created_by: number }>();
+    if (!b || b.status !== 'draft' || b.created_by !== u.id) throw new KolError('只能往自己的草稿批次里加');
+    if (b.shop_id !== o.shopId) throw new KolError('批次和搜索用的不是同一个店铺');
+  } else {
+    const kind = o.kind === 'dm' ? 'dm' : 'invite';
+    const d = new Date((now() + 7 * 3600) * 1000).toISOString().slice(5, 16).replace('T', ' ');
+    const r = await env.DB.prepare(`INSERT INTO outreach_batches (shop_id, kind, name, filters_json, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+      .bind(o.shopId, kind, `${kind === 'dm' ? '批量私信' : '批量邀约'} ${d}`, JSON.stringify(o.filters), u.id, now())
+      .run();
+    id = Number(r.meta.last_row_id);
+  }
+  const rows = o.creators.filter((c) => c.creator_open_id && c.username);
+  for (let i = 0; i < rows.length; i += 50)
+    await env.DB.batch(
+      rows.slice(i, i + 50).map((c) =>
+        env.DB.prepare(`INSERT OR IGNORE INTO outreach_items (batch_id, open_id, handle, nickname, followers, gmv, level) VALUES (?, ?, ?, ?, ?, ?, ?)`).bind(
+          id,
+          c.creator_open_id,
+          c.username.toLowerCase(),
+          c.nickname ?? null,
+          c.follower_count ?? null,
+          c.gmv?.amount != null ? `${c.gmv.currency ?? ''} ${c.gmv.amount}` : null,
+          c.creator_profile?.creator_level ?? null,
+        ),
+      ),
+    );
+  return id!;
+}
+
+export interface InviteParams {
+  products: Array<{ id: string; rate: number }>; // rate 单位 0.01%（1000 = 10%）
+  message: string;
+  days: number;
+  free_sample: boolean;
+  sample_exempt: boolean;
+}
+export interface DmParams {
+  template: string;
+  product_card?: string;
+}
+
+/** 发送前检查：近 N 天系统已触达过的、和同商品已有邀约冲突的，标记跳过 */
+export async function precheck(env: Env, batchId: number) {
+  const b = await env.DB.prepare('SELECT * FROM outreach_batches WHERE id = ?').bind(batchId).first<any>();
+  if (!b) throw new KolError('批次不存在');
+  const days = Number((await getSetting(env, 'outreach_recent_days')) ?? 14) || 14;
+  // 先把之前检查留下的跳过恢复成待发，重新判断
+  await env.DB.prepare(`UPDATE outreach_items SET status = 'pending', reason = NULL WHERE batch_id = ? AND status = 'skipped'`).bind(batchId).run();
+  await env.DB.prepare(
+    `UPDATE outreach_items SET status = 'skipped', reason = ?2
+      WHERE batch_id = ?1 AND status = 'pending' AND open_id IN (
+        SELECT i.open_id FROM outreach_items i JOIN outreach_batches x ON x.id = i.batch_id
+         WHERE i.batch_id != ?1 AND x.kind = ?3 AND x.shop_id = ?4 AND i.status = 'sent' AND i.sent_at >= ?5)`,
+  )
+    .bind(batchId, `${days} 天内已${b.kind === 'dm' ? '私信' : '邀约'}过`, b.kind, b.shop_id, now() - days * 86400)
+    .run();
+  let conflicts = 0;
+  if (b.kind === 'invite') {
+    const p: InviteParams | null = b.params_json ? JSON.parse(b.params_json) : null;
+    if (p?.products.length) {
+      const ids = (await env.DB.prepare(`SELECT open_id FROM outreach_items WHERE batch_id = ? AND status = 'pending'`).bind(batchId).all<{ open_id: string }>()).results.map((r) => r.open_id);
+      const ctx = await loadShopCtx(env, b.shop_id);
+      const bad = new Map<string, string[]>();
+      for (let i = 0; i < ids.length; i += 50) {
+        const d = await ttsCall<any>(env, ctx, '/affiliate_seller/202605/target_collaborations/conflicts/check', {
+          method: 'POST',
+          body: { creator_open_id_list: ids.slice(i, i + 50), product_id_list: p.products.map((x) => x.id) },
+        });
+        for (const c of d?.conflict_items ?? []) bad.set(String(c.creator_open_id), [...(bad.get(String(c.creator_open_id)) ?? []), String(c.product_id)]);
+      }
+      for (const [oid, prods] of bad) {
+        await env.DB.prepare(`UPDATE outreach_items SET status = 'skipped', reason = ? WHERE batch_id = ? AND open_id = ?`)
+          .bind(`已有这些商品的定向邀约：${prods.join(', ')}`, batchId, oid)
+          .run();
+        conflicts++;
+      }
+    }
+  }
+  return { conflicts };
+}
+
+export async function confirmBatch(env: Env, u: SessionUser, batchId: number) {
+  const b = await env.DB.prepare('SELECT * FROM outreach_batches WHERE id = ?').bind(batchId).first<any>();
+  if (!b || b.created_by !== u.id || !canOutreach(u)) throw new KolError('只有发起人能确认');
+  if (b.status !== 'draft') throw new KolError('这个批次已经确认过了');
+  if (!b.params_json) throw new KolError('还没有填邀约内容 / 私信内容');
+  if (b.kind === 'invite') {
+    const p: InviteParams = JSON.parse(b.params_json);
+    if (!p.products.length) throw new KolError('请至少选一个商品并填佣金');
+    if (!(await getSetting(env, 'kol_contact'))) throw new KolError('请管理员先在「系统设置」填写邀约联系方式（WhatsApp 或邮箱）');
+  }
+  const n = await env.DB.prepare(`SELECT COUNT(*) AS n FROM outreach_items WHERE batch_id = ? AND status = 'pending'`).bind(batchId).first<{ n: number }>();
+  if (!n?.n) throw new KolError('没有要发送的达人');
+  const r = await env.DB.prepare(`UPDATE outreach_batches SET status = 'running', confirmed_by = ?, confirmed_at = ? WHERE id = ? AND status = 'draft'`).bind(u.id, now(), batchId).run();
+  if (!r.meta.changes) throw new KolError('这个批次已经确认过了');
+  await audit(env, { actor_type: 'user', actor_id: u.id, action: `kol.outreach.${b.kind}.confirm`, target: String(batchId), shop_id: b.shop_id, after: { count: n.n, params: JSON.parse(b.params_json) } });
+  return n.n;
+}
+
+const render = (tpl: string, it: { handle: string; nickname: string | null }) => tpl.replace(/\{name\}/g, it.nickname || it.handle).replace(/\{handle\}/g, `@${it.handle}`);
+
+/** 后台发送：确认后马上跑一段，之后每 10 分钟接着跑，直到发完 */
+export async function runBatches(env: Env, budgetMs = 20_000) {
+  const deadline = Date.now() + budgetMs;
+  const batches = (await env.DB.prepare(`SELECT * FROM outreach_batches WHERE status = 'running' ORDER BY id`).all<any>()).results;
+  for (const b of batches) {
+    if (Date.now() > deadline) return;
+    if (b.kind === 'invite') await runInvite(env, b, deadline);
+    else await runDm(env, b, deadline);
+    const left = await env.DB.prepare(`SELECT COUNT(*) AS n FROM outreach_items WHERE batch_id = ? AND status = 'pending'`).bind(b.id).first<{ n: number }>();
+    if (!left?.n) await env.DB.prepare(`UPDATE outreach_batches SET status = 'done', finished_at = ? WHERE id = ? AND status = 'running'`).bind(now(), b.id).run();
+  }
+}
+
+async function mark(env: Env, batchId: number, openIds: string[], status: string, reason: string | null, ref: string | null) {
+  for (let i = 0; i < openIds.length; i += 50)
+    await env.DB.batch(
+      openIds.slice(i, i + 50).map((o) =>
+        env.DB.prepare(`UPDATE outreach_items SET status = ?, reason = ?, ref_id = ?, sent_at = ? WHERE batch_id = ? AND open_id = ?`).bind(status, reason, ref, now(), batchId, o),
+      ),
+    );
+}
+
+async function runInvite(env: Env, b: any, deadline: number) {
+  const p: InviteParams = JSON.parse(b.params_json);
+  const contact = (await getSetting(env, 'kol_contact')) ?? '';
+  const ctx = await loadShopCtx(env, b.shop_id);
+  while (Date.now() < deadline) {
+    // 同一次邀约只放同一等级的达人（TikTok 按等级分配额）
+    const first = await env.DB.prepare(`SELECT level FROM outreach_items WHERE batch_id = ? AND status = 'pending' LIMIT 1`).bind(b.id).first<{ level: number | null }>();
+    if (!first) return;
+    const items = (
+      await env.DB.prepare(`SELECT open_id FROM outreach_items WHERE batch_id = ? AND status = 'pending' AND level IS ? LIMIT 50`).bind(b.id, first.level).all<{ open_id: string }>()
+    ).results.map((r) => r.open_id);
+    const body = {
+      name: `MG-batch${b.id}-${now()}`.slice(0, 50),
+      message: p.message || undefined,
+      end_time: String(now() + Math.max(1, Math.min(180, p.days)) * 86400),
+      products: p.products.map((x) => ({ id: x.id, target_commission_rate: x.rate })),
+      creator_user_open_ids: items,
+      seller_contact_info: contact.includes('@') ? { email: contact } : { whatsapp: contact },
+      free_sample_rule: { has_free_sample: p.free_sample, is_sample_approval_exempt: p.free_sample && p.sample_exempt },
+    };
+    try {
+      const d = await ttsCall<any>(env, ctx, '/affiliate_seller/202508/target_collaborations', { method: 'POST', body, retries: 0 });
+      const id = d?.target_collaboration?.id ? String(d.target_collaboration.id) : null;
+      const invalid = new Set<string>((d?.invalid_open_id_list ?? []).map(String));
+      const ok = items.filter((o) => !invalid.has(o));
+      if (id) await mark(env, b.id, ok, 'sent', null, id);
+      else await mark(env, b.id, ok, 'failed', 'TikTok 没有创建邀约（可能是商品冲突或商品无效）', null);
+      if (invalid.size) await mark(env, b.id, [...invalid], 'failed', '达人 ID 无效', null);
+      await audit(env, { actor_type: 'system', actor_id: b.confirmed_by, action: 'kol.outreach.invite.send', target: `${b.id}`, shop_id: b.shop_id, after: { target_collab_id: id, count: ok.length } });
+    } catch (e) {
+      if (e instanceof TtsError && e.isRateLimited) return; // 下次再发（这一组没发出去，不算重复）
+      const code = e instanceof TtsError ? e.code : 0;
+      const why =
+        code === 16024049 || code === 16024019
+          ? '这个等级本周邀约配额用完了，周日刷新'
+          : code === 16024021
+            ? '有达人超过粉丝数上限'
+            : code === 16024016
+              ? '有达人已绑定其他店铺'
+              : code === 16024006
+                ? '不能邀约自己的官方号'
+                : String((e as Error).message).slice(0, 200);
+      if (code === 16024049 || code === 16024019) await env.DB.prepare(`UPDATE outreach_items SET status = 'skipped', reason = ? WHERE batch_id = ? AND status = 'pending' AND level IS ?`).bind(why, b.id, first.level).run();
+      else await mark(env, b.id, items, 'failed', why, null);
+    }
+  }
+}
+
+async function runDm(env: Env, b: any, deadline: number) {
+  const p: DmParams = JSON.parse(b.params_json);
+  const cap = Number((await getSetting(env, 'outreach_dm_daily_cap')) ?? 100) || 100;
+  const dayStart = Math.floor((now() + 7 * 3600) / 86400) * 86400 - 7 * 3600;
+  const user = { id: b.confirmed_by } as SessionUser;
+  while (Date.now() < deadline) {
+    const sent = await env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM outreach_items i JOIN outreach_batches x ON x.id = i.batch_id WHERE x.kind = 'dm' AND x.shop_id = ? AND i.status = 'sent' AND i.sent_at >= ?`,
+    )
+      .bind(b.shop_id, dayStart)
+      .first<{ n: number }>();
+    if ((sent?.n ?? 0) >= cap) return; // 今天的上限到了，明天接着发
+    const it = await env.DB.prepare(`SELECT open_id, handle, nickname FROM outreach_items WHERE batch_id = ? AND status = 'pending' LIMIT 1`).bind(b.id).first<any>();
+    if (!it) return;
+    try {
+      const conv = await openConversation(env, b.shop_id, it.open_id);
+      await sendMessage(env, user, b.shop_id, conv, 'TEXT', render(p.template, it));
+      if (p.product_card) await sendMessage(env, user, b.shop_id, conv, 'PRODUCT_CARD', p.product_card).catch(() => undefined);
+      await mark(env, b.id, [it.open_id], 'sent', null, conv);
+    } catch (e) {
+      if (e instanceof TtsError && e.isRateLimited) return;
+      const code = e instanceof TtsError ? e.code : 0;
+      const why =
+        code === 16030100 ? '和这个达人的私信条数到上限了（等达人回复）' : code === 16030101 ? '店铺等级不够或账号异常，不能联系这个达人' : String((e as Error).message).slice(0, 200);
+      await mark(env, b.id, [it.open_id], code === 16030100 ? 'skipped' : 'failed', why, null);
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+}
+

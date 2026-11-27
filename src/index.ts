@@ -15,6 +15,7 @@ import { syncAllProducts } from './hub/products';
 import { syncAllOwn } from './hub/own';
 import { translatePending } from './brain/translate';
 import { processEnrichQueue } from './kol/tiktok';
+import { runBatches } from './kol/outreach';
 import { kolDailyReminders } from './kol/reminders';
 import { syncAllSamples } from './kol/samples';
 import { refreshUnread } from './kol/messages';
@@ -68,6 +69,7 @@ export default {
             await syncAllOrders(env);
             await retryPendingEvents(env);
             await refreshUnread(env);
+            await runBatches(env, 20_000); // 批量邀约 / 私信排队发送
           })(),
         );
         break;

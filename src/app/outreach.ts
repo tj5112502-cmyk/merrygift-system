@@ -1,0 +1,534 @@
+// 批量触达页面：达人广场全条件筛选 → 勾选或整批加入 → 批次里填邀约 / 私信内容 → 发送前检查 → 发起人确认一次 → 后台排队发送
+import type { Hono } from 'hono';
+import type { Env, SessionUser } from '../env';
+import { now } from '../env';
+import { audit, getSetting, inShopScope } from '../lib/db';
+import {
+  addToBatch,
+  AGE_RANGES,
+  canOutreach,
+  categoryTree,
+  collectAll,
+  COMMISSION,
+  confirmBatch,
+  filterOptions,
+  GMV_RANGES,
+  POST_RATE,
+  precheck,
+  runBatches,
+  searchPage,
+  UNITS_RANGES,
+  type DmParams,
+  type Filters,
+  type InviteParams,
+} from '../kol/outreach';
+import type { MarketCreator } from '../kol/tiktok';
+import type { Lang } from './i18n';
+import { esc, page, ts } from './layout';
+
+const O = {
+  title: ['批量触达', 'Bulk outreach', 'Jangkauan massal'],
+  search: ['筛选达人', 'Find creators', 'Cari kreator'],
+  batches: ['批次', 'Batches', 'Batch'],
+  shop: ['店铺', 'Shop', 'Toko'],
+  keyword: ['关键词（账号 / 昵称）', 'Keyword (username / nickname)', 'Kata kunci (username / nama)'],
+  sec_follow: ['粉丝', 'Followers', 'Pengikut'],
+  fmin: ['粉丝数 ≥', 'Followers ≥', 'Pengikut ≥'],
+  fmax: ['粉丝数 ≤', 'Followers ≤', 'Pengikut ≤'],
+  ages: ['粉丝年龄（多选）', 'Follower age (multi)', 'Usia pengikut (multi)'],
+  gender: ['粉丝性别', 'Follower gender', 'Gender pengikut'],
+  gender_pct: ['占比 ≥ %', 'Share ≥ %', 'Porsi ≥ %'],
+  female: ['女性', 'Female', 'Perempuan'],
+  male: ['男性', 'Male', 'Laki-laki'],
+  sec_sales: ['带货（近 30 天，TikTok 给的是美元）', 'Sales (30 days, TikTok reports USD)', 'Penjualan (30 hari, USD dari TikTok)'],
+  gmv: ['GMV 区间（TikTok 筛）', 'GMV range (TikTok filter)', 'Rentang GMV (filter TikTok)'],
+  units: ['销量区间', 'Units sold range', 'Rentang terjual'],
+  gmv_min: ['GMV ≥（精确）', 'GMV ≥ (exact)', 'GMV ≥ (pasti)'],
+  vgmv_min: ['短视频 GMV ≥', 'Video GMV ≥', 'GMV video ≥'],
+  lgmv_min: ['直播 GMV ≥', 'LIVE GMV ≥', 'GMV LIVE ≥'],
+  commission: ['平均佣金率', 'Avg commission rate', 'Rata-rata komisi'],
+  post_rate: ['收样后发布率', 'Post rate after sample', 'Rasio posting setelah sampel'],
+  sec_content: ['内容表现', 'Content performance', 'Performa konten'],
+  views: ['平均播放 ≥', 'Avg views ≥', 'Rata-rata tayangan ≥'],
+  views_all: ['全部视频', 'All videos', 'Semua video'],
+  views_shop: ['带货视频', 'Shoppable videos', 'Video belanja'],
+  avgv_min: ['带货视频平均播放 ≥（精确）', 'Avg shoppable views ≥ (exact)', 'Rata-rata tayangan belanja ≥ (pasti)'],
+  er: ['互动率 ≥ %（0–20）', 'Engagement ≥ % (0–20)', 'Engagement ≥ % (0–20)'],
+  live: ['直播平均观看 ≥', 'Avg LIVE viewers ≥', 'Rata-rata penonton LIVE ≥'],
+  liveuv_min: ['带货直播平均 UV ≥（精确）', 'Avg shoppable LIVE UV ≥ (exact)', 'Rata-rata UV LIVE belanja ≥ (pasti)'],
+  content: ['内容偏好', 'Content preference', 'Preferensi konten'],
+  video: ['短视频', 'Video', 'Video'],
+  livek: ['直播', 'LIVE', 'LIVE'],
+  sec_cat: ['类目', 'Category', 'Kategori'],
+  cat: ['一级类目', 'Category', 'Kategori'],
+  subcat: ['二级类目（多选，可不选）', 'Subcategories (optional)', 'Subkategori (opsional)'],
+  sec_profile: ['达人属性', 'Creator profile', 'Profil kreator'],
+  lvl_min: ['达人等级 ≥', 'Level ≥', 'Level ≥'],
+  lvl_max: ['达人等级 ≤', 'Level ≤', 'Level ≤'],
+  clevel: ['达人等级（TikTok 筛）', 'Creator level (TikTok filter)', 'Level kreator (filter TikTok)'],
+  lang: ['语言', 'Language', 'Bahasa'],
+  vpro: ['类目专家（Category Pro）', 'Category Pro', 'Category Pro'],
+  agency: ['是否机构', 'Agency', 'Agensi'],
+  agency_y: ['机构签约', 'Agency managed', 'Dikelola agensi'],
+  agency_n: ['独立达人', 'Independent', 'Independen'],
+  fast: ['快速成长', 'Fast growing', 'Tumbuh cepat'],
+  not_invited: ['90 天内没邀约过', 'Not invited in 90 days', 'Belum diundang 90 hari'],
+  no_mcn: ['不要 MCN 达人', 'Exclude MCN creators', 'Tanpa kreator MCN'],
+  new_only: ['没合作过的', 'Never collaborated', 'Belum pernah kerja sama'],
+  sorter: ['排序', 'Sort', 'Urutkan'],
+  any: ['不限', 'Any', 'Semua'],
+  go: ['筛选', 'Search', 'Cari'],
+  handle: ['达人', 'Creator', 'Kreator'],
+  followers: ['粉丝', 'Followers', 'Pengikut'],
+  gmv30: ['近 30 天 GMV', 'GMV 30d', 'GMV 30h'],
+  vl_gmv: ['短视频 / 直播 GMV', 'Video / LIVE GMV', 'GMV video / LIVE'],
+  avgviews: ['带货视频平均播放', 'Avg shoppable views', 'Rata-rata tayangan'],
+  level: ['等级', 'Level', 'Level'],
+  mcn: ['MCN', 'MCN', 'MCN'],
+  to: ['加入', 'Add to', 'Tambah ke'],
+  new_invite: ['新的批量邀约', 'New invite batch', 'Batch undangan baru'],
+  new_dm: ['新的批量私信', 'New DM batch', 'Batch pesan baru'],
+  add_picked: ['把勾选的加入', 'Add selected', 'Tambah yang dipilih'],
+  add_all: ['把筛选结果全部加入（系统翻页拉取）', 'Add all results (system pages through)', 'Tambah semua hasil (sistem mengambil semua halaman)'],
+  up_to: ['最多', 'Up to', 'Maks'],
+  next: ['下一页 →', 'Next page →', 'Halaman berikutnya →'],
+  scanned: ['本页 TikTok 返回 {a} 个，按精确条件留下 {b} 个', 'TikTok returned {a} on this page; {b} passed the exact filters', 'TikTok mengembalikan {a}; {b} lolos filter pasti'],
+  none: ['没有符合的达人', 'No matching creators', 'Tidak ada kreator yang cocok'],
+  sel_all: ['全选本页', 'Select page', 'Pilih halaman'],
+  b_name: ['批次', 'Batch', 'Batch'],
+  kind: ['类型', 'Type', 'Jenis'],
+  invite: ['定向邀约', 'Target invite', 'Undangan target'],
+  dm: ['私信', 'DM', 'Pesan'],
+  status: ['状态', 'Status', 'Status'],
+  count: ['达人', 'Creators', 'Kreator'],
+  progress: ['已发 / 跳过 / 失败 / 待发', 'Sent / skipped / failed / pending', 'Terkirim / lewati / gagal / antre'],
+  creator_by: ['发起人', 'By', 'Oleh'],
+  created: ['创建', 'Created', 'Dibuat'],
+  st_draft: ['草稿', 'Draft', 'Draf'],
+  st_running: ['发送中', 'Sending', 'Mengirim'],
+  st_done: ['已完成', 'Done', 'Selesai'],
+  st_cancelled: ['已停止', 'Stopped', 'Dihentikan'],
+  it_pending: ['待发', 'Pending', 'Antre'],
+  it_sent: ['已发', 'Sent', 'Terkirim'],
+  it_skipped: ['跳过', 'Skipped', 'Dilewati'],
+  it_failed: ['失败', 'Failed', 'Gagal'],
+  no_batches: ['还没有批次。先去「筛选达人」。', 'No batches yet. Start with "Find creators".', 'Belum ada batch. Mulai dari "Cari kreator".'],
+  s1: ['① 填内容', '① Content', '① Isi'],
+  s2: ['② 发送前检查', '② Pre-check', '② Pemeriksaan'],
+  s3: ['③ 核对后确认', '③ Confirm', '③ Konfirmasi'],
+  products: ['合作商品和佣金（勾选商品，填佣金 %）', 'Products and commission (tick, enter %)', 'Produk dan komisi (centang, isi %)'],
+  message: ['给达人的留言（显示在邀约里）', 'Message to creators (shown in invite)', 'Pesan untuk kreator (di undangan)'],
+  days: ['邀约有效天数', 'Invite valid days', 'Masa berlaku undangan (hari)'],
+  free_sample: ['提供免费样品', 'Offer free samples', 'Sediakan sampel gratis'],
+  sample_exempt: ['样品免审核（自动通过）', 'Auto-approve samples', 'Sampel disetujui otomatis'],
+  template: ['私信内容（{name} = 达人昵称，{handle} = @账号）', 'Message ({name} = nickname, {handle} = @username)', 'Pesan ({name} = nama, {handle} = @username)'],
+  use_tpl: ['用话术模板', 'Use template', 'Pakai template'],
+  product_card: ['附一张商品卡（可不选）', 'Attach a product card (optional)', 'Lampirkan kartu produk (opsional)'],
+  save: ['保存内容', 'Save content', 'Simpan isi'],
+  check: ['检查：去掉近期已触达、已有同商品邀约的达人', 'Check: drop recently contacted and conflicting creators', 'Periksa: buang yang baru dihubungi dan yang konflik'],
+  remove: ['移出勾选的', 'Remove selected', 'Hapus yang dipilih'],
+  confirm_note: ['确认后系统在后台排队发送，不需要一直开着页面；TikTok 写接口不自动重试。', 'After confirming, sending runs in the background; TikTok writes are not retried automatically.', 'Setelah konfirmasi, pengiriman berjalan di latar; tidak diulang otomatis.'],
+  confirm_box: ['我已核对名单和内容', 'I have checked the list and content', 'Saya sudah memeriksa daftar dan isi'],
+  confirm: ['确认发送 {n} 个', 'Confirm and send {n}', 'Konfirmasi kirim {n}'],
+  only_creator: ['只有发起人可以确认这个批次。', 'Only the person who created this batch can confirm it.', 'Hanya pembuat batch yang bisa konfirmasi.'],
+  stop: ['停止发送（没发的不再发）', 'Stop (unsent will not be sent)', 'Hentikan (yang belum tidak dikirim)'],
+  retry_failed: ['把失败的放进新草稿（要重新确认）', 'Put failed into a new draft (needs confirming)', 'Masukkan yang gagal ke draf baru (perlu konfirmasi)'],
+  dm_cap: ['私信每店每天最多 {n} 条，到上限第二天自动接着发。', 'DMs: up to {n} per shop per day; continues the next day.', 'Pesan: maks {n} per toko per hari; lanjut besok.'],
+  no_perm: ['只有管理员、电商主管和 BD 能发起批量触达。', 'Only admins, supervisors and BDs can run bulk outreach.', 'Hanya admin, supervisor dan BD.'],
+  saved: ['已保存', 'Saved', 'Tersimpan'],
+  added: ['已加入 {n} 个达人', 'Added {n} creators', '{n} kreator ditambahkan'],
+  checked: ['检查完了：{n} 个有同商品邀约冲突，近期已触达的也已标为跳过', 'Checked: {n} conflicts; recently contacted marked skipped', 'Diperiksa: {n} konflik; yang baru dihubungi dilewati'],
+  started: ['已确认，开始发送 {n} 个', 'Confirmed; sending {n}', 'Dikonfirmasi; mengirim {n}'],
+  need_pick: ['请先勾选达人', 'Select creators first', 'Pilih kreator dulu'],
+  reason: ['说明', 'Note', 'Catatan'],
+  sent_at: ['时间', 'Time', 'Waktu'],
+  filters_used: ['筛选条件', 'Filters used', 'Filter'],
+  usd: ['美元', 'USD', 'USD'],
+  hint_exact: ['「精确」条件由系统对 TikTok 返回的数值逐个判断（比如 GMV ≥ 100），其余条件交给 TikTok 筛。精确条件越严，翻的页越多。', '"Exact" conditions are checked by the system on each result (e.g. GMV ≥ 100); the rest are TikTok filters. Strict exact filters need more pages.', 'Kondisi "pasti" dicek sistem per hasil (mis. GMV ≥ 100); sisanya filter TikTok.'],
+} as const;
+const ot = (L: Lang, k: keyof typeof O, v: Record<string, string | number> = {}) =>
+  (O[k][L === 'en' ? 1 : L === 'id' ? 2 : 0] as string).replace(/\{(\w+)\}/g, (_, x) => String(v[x] ?? `{${x}}`));
+
+const back = (c: any, path: string, msg: string, err = false) => c.redirect(`${path}${path.includes('?') ? '&' : '?'}m=${encodeURIComponent(msg)}${err ? '&err=1' : ''}`);
+const flashOf = (c: any) => (c.req.query('m') ? { msg: String(c.req.query('m')), err: c.req.query('err') === '1' } : undefined);
+const opt = (v: string, cur: string | string[], label: string) => `<option value="${esc(v)}" ${(Array.isArray(cur) ? cur.includes(v) : cur === v) ? 'selected' : ''}>${esc(label)}</option>`;
+const chk = (name: string, v: string, cur: string[], label: string) => `<label style="margin-right:10px"><input type="checkbox" name="${name}" value="${esc(v)}" ${cur.includes(v) ? 'checked' : ''}> ${esc(label)}</label>`;
+const range = (s: string) => s.replace(/^(GMV|UNITS_SOLD|AGE)_RANGE_/, '').replace('_AND_ABOVE', '+').replace(/_/g, '–');
+const num = (v: unknown) => (v == null ? '—' : Number(v).toLocaleString('en-US'));
+const FILTER_KEYS = ['keyword', 'fmin', 'fmax', 'ages', 'gender', 'gender_pct', 'gmv', 'units', 'gmv_min', 'vgmv_min', 'lgmv_min', 'commission', 'post_rate', 'views', 'views_kind', 'avgv_min', 'er', 'er_kind', 'live', 'live_kind', 'liveuv_min', 'content', 'cat', 'subcat', 'lvl_min', 'lvl_max', 'clevel', 'lang', 'vpro', 'agency', 'fast', 'not_invited', 'no_mcn', 'new_only', 'sorter'];
+const MULTI = new Set(['ages', 'gmv', 'units', 'content', 'subcat', 'clevel', 'lang', 'vpro']);
+
+function readFilters(get: (k: string) => string[]): Filters {
+  const f: Filters = {};
+  for (const k of FILTER_KEYS) {
+    const v = get(k).map((x) => x.trim()).filter(Boolean);
+    if (v.length) f[k] = MULTI.has(k) ? v.slice(0, 30) : v[0].slice(0, 100);
+  }
+  return f;
+}
+const val = (f: Filters, k: string) => (Array.isArray(f[k]) ? (f[k] as string[])[0] ?? '' : (f[k] as string) ?? '');
+const vals = (f: Filters, k: string) => (Array.isArray(f[k]) ? (f[k] as string[]) : f[k] ? [f[k] as string] : []);
+function filtersQs(f: Filters) {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(f)) for (const x of Array.isArray(v) ? v : [v]) p.append(k, x);
+  return p;
+}
+
+async function shopsOf(env: Env, u: SessionUser) {
+  return (await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
+}
+
+type Header = (c: any) => Promise<string>;
+
+export function registerOutreach(kol: Hono<{ Bindings: Env; Variables: any }>, header: Header) {
+  const render = async (c: any, title: string, body: string) => c.html(page(c.get('user'), c.get('lang'), '/kol', title, `${await header(c)}${body}`, flashOf(c)));
+  const tabs = (L: Lang, on: 'search' | 'batches') =>
+    `<div class="card" style="padding:10px 14px"><b>${esc(ot(L, 'title'))}</b> · ${on === 'search' ? `<b>${esc(ot(L, 'search'))}</b>` : `<a href="/kol/outreach/search">${esc(ot(L, 'search'))}</a>`} · ${
+      on === 'batches' ? `<b>${esc(ot(L, 'batches'))}</b>` : `<a href="/kol/outreach">${esc(ot(L, 'batches'))}</a>`
+    }</div>`;
+
+  // ---------- 筛选 ----------
+  kol.get('/outreach/search', async (c) => {
+    const u = c.get('user') as SessionUser;
+    const L = c.get('lang') as Lang;
+    if (!canOutreach(u)) return render(c, ot(L, 'title'), `<div class="card">${esc(ot(L, 'no_perm'))}</div>`);
+    const shops = await shopsOf(c.env, u);
+    const shopId = Number(c.req.query('shop') ?? shops[0]?.id ?? 0);
+    if (!shops.some((s) => s.id === shopId)) return render(c, ot(L, 'title'), `<div class="card">${esc(ot(L, 'no_perm'))}</div>`);
+    const f = readFilters((k) => c.req.queries(k) ?? []);
+    let opts = { langs: [], vpro: [], levels: [], sorters: [] } as Awaited<ReturnType<typeof filterOptions>>;
+    let cats: Awaited<ReturnType<typeof categoryTree>> = [];
+    try {
+      opts = await filterOptions(c.env, shopId);
+    } catch {
+      /* 高级筛选项取不到就不显示 */
+    }
+    try {
+      cats = await categoryTree(c.env, shopId);
+    } catch {
+      /* 类目取不到就不显示 */
+    }
+    const catSel = val(f, 'cat');
+    const subs = cats.find((x) => x.id === catSel)?.children ?? [];
+    const sec = (title: string, inner: string, open = false) => `<details ${open ? 'open' : ''} style="margin:8px 0"><summary style="cursor:pointer;font-weight:600">${esc(title)}</summary><div class="inline" style="display:flex;flex-wrap:wrap;gap:10px;margin-top:8px">${inner}</div></details>`;
+    const inp = (k: string, label: string, w = 110, type = 'number') => `<label>${esc(label)}<input name="${k}" type="${type}" ${type === 'number' ? 'min="0" step="any"' : ''} value="${esc(val(f, k))}" style="width:${w}px"></label>`;
+    const sel = (k: string, label: string, options: Array<[string, string]>) =>
+      `<label>${esc(label)}<select name="${k}"><option value="">${esc(ot(L, 'any'))}</option>${options.map(([v, l]) => opt(v, val(f, k), l)).join('')}</select></label>`;
+    const multi = (k: string, label: string, options: Array<[string, string]>) => (options.length ? `<div><div class="muted" style="font-size:12px">${esc(label)}</div>${options.map(([v, l]) => chk(k, v, vals(f, k), l)).join('')}</div>` : '');
+    const form = `<div class="card"><form method="get" id="ff"><input type="hidden" name="go" value="1">
+<div class="inline" style="display:flex;flex-wrap:wrap;gap:10px"><label>${esc(ot(L, 'shop'))}<select name="shop">${shops.map((s) => opt(String(s.id), String(shopId), s.name)).join('')}</select></label>${inp('keyword', ot(L, 'keyword'), 200, 'text')}</div>
+${sec(ot(L, 'sec_follow'), `${inp('fmin', ot(L, 'fmin'))}${inp('fmax', ot(L, 'fmax'))}${multi('ages', ot(L, 'ages'), AGE_RANGES.map((a) => [a, range(a)]))}${sel('gender', ot(L, 'gender'), [['FEMALE', ot(L, 'female')], ['MALE', ot(L, 'male')]])}${inp('gender_pct', ot(L, 'gender_pct'), 80)}`, true)}
+${sec(ot(L, 'sec_sales'), `${multi('gmv', ot(L, 'gmv'), GMV_RANGES.map((g) => [g, `${range(g)} USD`]))}${multi('units', ot(L, 'units'), UNITS_RANGES.map((g) => [g, range(g)]))}${inp('gmv_min', ot(L, 'gmv_min'))}${inp('vgmv_min', ot(L, 'vgmv_min'))}${inp('lgmv_min', ot(L, 'lgmv_min'))}${sel('commission', ot(L, 'commission'), COMMISSION.map((x) => [x, x.replace('LESS_THAN_', '< ')]))}${sel('post_rate', ot(L, 'post_rate'), POST_RATE.map((x) => [x, x]))}`, true)}
+${sec(ot(L, 'sec_content'), `${sel('views_kind', ot(L, 'views'), [['all', ot(L, 'views_all')], ['shoppable', ot(L, 'views_shop')]])}${inp('views', ot(L, 'views'))}${inp('avgv_min', ot(L, 'avgv_min'))}${sel('er_kind', ot(L, 'er'), [['all', ot(L, 'views_all')], ['shoppable', ot(L, 'views_shop')]])}${inp('er', ot(L, 'er'), 70)}${sel('live_kind', ot(L, 'live'), [['all', ot(L, 'livek')], ['shoppable', ot(L, 'views_shop')]])}${inp('live', ot(L, 'live'))}${inp('liveuv_min', ot(L, 'liveuv_min'))}${multi('content', ot(L, 'content'), [['VIDEO', ot(L, 'video')], ['LIVE', ot(L, 'livek')]])}`)}
+${cats.length ? sec(ot(L, 'sec_cat'), `<label>${esc(ot(L, 'cat'))}<select name="cat" onchange="this.form.querySelectorAll('[name=subcat]').forEach(x=>x.checked=false);this.form.go.value='';this.form.submit()"><option value="">${esc(ot(L, 'any'))}</option>${cats.map((x) => opt(x.id, catSel, x.name)).join('')}</select></label>${multi('subcat', ot(L, 'subcat'), subs.map((x) => [x.id, x.name]))}`, !!catSel) : ''}
+${sec(ot(L, 'sec_profile'), `${inp('lvl_min', ot(L, 'lvl_min'), 70)}${inp('lvl_max', ot(L, 'lvl_max'), 70)}${multi('clevel', ot(L, 'clevel'), opts.levels.map((x) => [x.id, x.name]))}${multi('lang', ot(L, 'lang'), opts.langs.map((x) => [x.id, x.name]))}${multi('vpro', ot(L, 'vpro'), opts.vpro.map((x) => [x.id, x.name]))}${sel('agency', ot(L, 'agency'), [['AGENCY_MANAGED', ot(L, 'agency_y')], ['INDEPENDENT', ot(L, 'agency_n')]])}
+${chk('fast', '1', vals(f, 'fast'), ot(L, 'fast'))}${chk('not_invited', '1', vals(f, 'not_invited'), ot(L, 'not_invited'))}${chk('no_mcn', '1', vals(f, 'no_mcn'), ot(L, 'no_mcn'))}${chk('new_only', '1', vals(f, 'new_only'), ot(L, 'new_only'))}${opts.sorters.length ? sel('sorter', ot(L, 'sorter'), opts.sorters.map((x) => [x.id, x.name])) : ''}`)}
+<p class="muted" style="font-size:12px">${esc(ot(L, 'hint_exact'))}</p><button>${esc(ot(L, 'go'))}</button></form></div>`;
+
+    let results = '';
+    if (c.req.query('go') === '1') {
+      try {
+        const r = await searchPage(c.env, shopId, f, c.req.query('page') || undefined, c.req.query('sk') || undefined);
+        const drafts = (await c.env.DB.prepare(`SELECT id, name, kind FROM outreach_batches WHERE status = 'draft' AND created_by = ? AND shop_id = ? ORDER BY id DESC LIMIT 20`).bind(u.id, shopId).all<any>()).results;
+        const target = `<label>${esc(ot(L, 'to'))}<select name="target">${opt('new_invite', '', ot(L, 'new_invite'))}${opt('new_dm', '', ot(L, 'new_dm'))}${drafts.map((d) => opt(String(d.id), '', `#${d.id} ${d.name}`)).join('')}</select></label>`;
+        const fjson = esc(JSON.stringify(f));
+        const nextQs = filtersQs(f);
+        nextQs.set('shop', String(shopId));
+        nextQs.set('go', '1');
+        nextQs.set('page', r.next ?? '');
+        nextQs.set('sk', r.searchKey ?? '');
+        const rows = r.creators
+          .map((x: MarketCreator) => {
+            const data = esc(JSON.stringify({ o: x.creator_open_id, u: x.username, n: x.nickname ?? null, f: x.follower_count ?? null, g: x.gmv ?? null, l: x.creator_profile?.creator_level ?? null }));
+            return `<tr><td>${x.creator_open_id ? `<input type="checkbox" name="pick" value="${data}">` : ''}</td><td>${
+              x.avatar?.url ? `<img src="${esc(x.avatar.url)}" alt="" style="width:30px;height:30px;border-radius:50%;float:left;margin-right:8px" referrerpolicy="no-referrer">` : ''
+            }${x.creator_open_id ? `<a href="/kol/market/creator/${encodeURIComponent(x.creator_open_id)}?shop=${shopId}" target="_blank"><b>@${esc(x.username)}</b></a>` : `<b>@${esc(x.username)}</b>`}<div class="muted" style="font-size:12px">${esc(x.nickname ?? '')}</div></td>
+<td>${num(x.follower_count)}</td><td>${x.gmv ? `${esc(x.gmv.currency ?? '')} ${num(x.gmv.amount)}` : '—'}</td><td>${x.video_gmv ? num(x.video_gmv.amount) : '—'} / ${x.live_gmv ? num(x.live_gmv.amount) : '—'}</td><td>${num(x.avg_ec_video_view_count)}</td><td>${x.creator_profile?.creator_level ?? '—'}</td><td style="font-size:12px">${esc(x.creator_profile?.creator_bind_mcn_name ?? '')}</td></tr>`;
+          })
+          .join('');
+        results = `<div class="card"><p class="muted">${esc(ot(L, 'scanned', { a: r.scanned, b: r.creators.length }))}</p>
+<form method="post" action="/kol/outreach/collect" class="inline" style="margin-bottom:10px"><input type="hidden" name="shop" value="${shopId}"><input type="hidden" name="filters" value="${fjson}"><input type="hidden" name="all" value="1">${target}
+<label>${esc(ot(L, 'up_to'))}<select name="max">${[50, 100, 200].map((n) => opt(String(n), '100', String(n))).join('')}</select></label><button class="ghost">${esc(ot(L, 'add_all'))}</button></form>
+${
+  r.creators.length
+    ? `<form method="post" action="/kol/outreach/collect"><input type="hidden" name="shop" value="${shopId}"><input type="hidden" name="filters" value="${fjson}"><div style="overflow-x:auto"><table><thead><tr><th><input type="checkbox" title="${esc(ot(L, 'sel_all'))}" onclick="this.closest('table').querySelectorAll('[name=pick]').forEach(x=>x.checked=this.checked)"></th><th>${esc(ot(L, 'handle'))}</th><th>${esc(ot(L, 'followers'))}</th><th>${esc(ot(L, 'gmv30'))}</th><th>${esc(ot(L, 'vl_gmv'))}</th><th>${esc(ot(L, 'avgviews'))}</th><th>${esc(ot(L, 'level'))}</th><th>${esc(ot(L, 'mcn'))}</th></tr></thead><tbody>${rows}</tbody></table></div>
+<p class="inline">${target}<button>${esc(ot(L, 'add_picked'))}</button></p></form>`
+    : `<p class="muted">${esc(ot(L, 'none'))}</p>`
+}${r.next ? `<p><a href="/kol/outreach/search?${nextQs}">${esc(ot(L, 'next'))}</a></p>` : ''}</div>`;
+      } catch (e) {
+        results = `<div class="card bad">${esc((e as Error).message)}</div>`;
+      }
+    }
+    return render(c, ot(L, 'search'), `${tabs(L, 'search')}${form}${results}`);
+  });
+
+  kol.post('/outreach/collect', async (c) => {
+    const u = c.get('user') as SessionUser;
+    const L = c.get('lang') as Lang;
+    const b = await c.req.parseBody({ all: true });
+    const shopId = Number(b.shop);
+    const shops = await shopsOf(c.env, u);
+    if (!canOutreach(u) || !shops.some((s) => s.id === shopId)) return back(c, '/kol/outreach/search', ot(L, 'no_perm'), true);
+    let f: Filters = {};
+    try {
+      f = readFilters((k) => {
+        const v = JSON.parse(String(b.filters ?? '{}'))[k];
+        return Array.isArray(v) ? v.map(String) : v != null ? [String(v)] : [];
+      });
+    } catch {
+      f = {};
+    }
+    const target = String(b.target ?? 'new_invite');
+    const dest = /^\d+$/.test(target) ? { batchId: Number(target) } : { kind: (target === 'new_dm' ? 'dm' : 'invite') as 'dm' | 'invite' };
+    let creators: MarketCreator[] = [];
+    try {
+      if (b.all === '1') {
+        const max = [50, 100, 200].includes(Number(b.max)) ? Number(b.max) : 100;
+        creators = (await collectAll(c.env, shopId, f, max, Date.now() + 25_000)).creators;
+      } else {
+        const picks = (Array.isArray(b.pick) ? b.pick : b.pick ? [b.pick] : []).map(String);
+        if (!picks.length) return back(c, `/kol/outreach/search?${filtersQs(f)}&shop=${shopId}&go=1`, ot(L, 'need_pick'), true);
+        creators = picks
+          .map((p) => {
+            try {
+              const x = JSON.parse(p);
+              return { creator_open_id: String(x.o), username: String(x.u), nickname: x.n ?? undefined, follower_count: x.f ?? undefined, gmv: x.g ?? undefined, creator_profile: { creator_level: x.l ?? undefined } } as MarketCreator;
+            } catch {
+              return null;
+            }
+          })
+          .filter((x): x is MarketCreator => !!x && /^[\w-]{10,200}$/.test(String(x.creator_open_id)) && /^[\w.]{1,60}$/.test(x.username));
+      }
+      const id = await addToBatch(c.env, u, { shopId, ...dest, filters: f, creators });
+      return back(c, `/kol/outreach/${id}`, ot(L, 'added', { n: creators.length }));
+    } catch (e) {
+      return back(c, '/kol/outreach/search', (e as Error).message, true);
+    }
+  });
+
+  // ---------- 批次列表 ----------
+  kol.get('/outreach', async (c) => {
+    const u = c.get('user') as SessionUser;
+    const L = c.get('lang') as Lang;
+    if (!canOutreach(u)) return render(c, ot(L, 'title'), `<div class="card">${esc(ot(L, 'no_perm'))}</div>`);
+    const shops = await shopsOf(c.env, u);
+    const ids = shops.map((s) => s.id);
+    const rows = ids.length
+      ? (
+          await c.env.DB.prepare(
+            `SELECT b.*, us.display_name AS who,
+                (SELECT COUNT(*) FROM outreach_items i WHERE i.batch_id = b.id) AS n,
+                (SELECT COUNT(*) FROM outreach_items i WHERE i.batch_id = b.id AND i.status = 'sent') AS sent,
+                (SELECT COUNT(*) FROM outreach_items i WHERE i.batch_id = b.id AND i.status = 'skipped') AS skipped,
+                (SELECT COUNT(*) FROM outreach_items i WHERE i.batch_id = b.id AND i.status = 'failed') AS failed,
+                (SELECT COUNT(*) FROM outreach_items i WHERE i.batch_id = b.id AND i.status = 'pending') AS pending
+               FROM outreach_batches b JOIN users us ON us.id = b.created_by WHERE b.shop_id IN (${ids.map(() => '?').join(',')}) ORDER BY b.id DESC LIMIT 100`,
+          )
+            .bind(...ids)
+            .all<any>()
+        ).results
+      : [];
+    const body = rows.length
+      ? `<div class="card"><table><thead><tr><th>${esc(ot(L, 'b_name'))}</th><th>${esc(ot(L, 'kind'))}</th><th>${esc(ot(L, 'status'))}</th><th>${esc(ot(L, 'count'))}</th><th>${esc(ot(L, 'progress'))}</th><th>${esc(ot(L, 'creator_by'))}</th><th>${esc(ot(L, 'created'))}</th></tr></thead><tbody>${rows
+          .map(
+            (b) =>
+              `<tr><td><a href="/kol/outreach/${b.id}">#${b.id} ${esc(b.name)}</a></td><td>${esc(ot(L, b.kind === 'dm' ? 'dm' : 'invite'))}</td><td><span class="pill ${b.status === 'done' ? 'ok' : ''}">${esc(
+                ot(L, `st_${b.status}` as keyof typeof O),
+              )}</span></td><td>${b.n}</td><td>${b.sent} / ${b.skipped} / ${b.failed ? `<span class="bad">${b.failed}</span>` : 0} / ${b.pending}</td><td>${esc(b.who)}</td><td class="muted">${ts(b.created_at)}</td></tr>`,
+          )
+          .join('')}</tbody></table></div>`
+      : `<div class="card muted">${esc(ot(L, 'no_batches'))}</div>`;
+    return render(c, ot(L, 'batches'), `${tabs(L, 'batches')}${body}`);
+  });
+
+  // ---------- 批次详情 ----------
+  const loadBatch = async (c: any) => {
+    const u = c.get('user') as SessionUser;
+    const b = await c.env.DB.prepare('SELECT b.*, us.display_name AS who FROM outreach_batches b JOIN users us ON us.id = b.created_by WHERE b.id = ?').bind(Number(c.req.param('id'))).first();
+    if (!b || !inShopScope(u.shop_scope, b.shop_id) || !canOutreach(u)) return null;
+    return b as any;
+  };
+
+  kol.get('/outreach/:id{[0-9]+}', async (c) => {
+    const u = c.get('user') as SessionUser;
+    const L = c.get('lang') as Lang;
+    const b = await loadBatch(c);
+    if (!b) return render(c, ot(L, 'title'), `<div class="card">${esc(ot(L, 'no_perm'))}</div>`);
+    const mine = b.created_by === u.id;
+    const draft = b.status === 'draft';
+    const items = (await c.env.DB.prepare(`SELECT * FROM outreach_items WHERE batch_id = ? ORDER BY status = 'pending' DESC, followers DESC`).bind(b.id).all<any>()).results;
+    const cnt = (s: string) => items.filter((i) => i.status === s).length;
+    const params = b.params_json ? JSON.parse(b.params_json) : null;
+    const head = `<div class="card"><h2>#${b.id} ${esc(b.name)} <span class="pill">${esc(ot(L, b.kind === 'dm' ? 'dm' : 'invite'))}</span> <span class="pill ${b.status === 'done' ? 'ok' : ''}">${esc(ot(L, `st_${b.status}` as keyof typeof O))}</span></h2>
+<p class="muted">${esc(b.who)} · ${ts(b.created_at)}${b.confirmed_at ? ` · ✓ ${ts(b.confirmed_at)}` : ''}</p>
+<p>${esc(ot(L, 'it_sent'))} <b>${cnt('sent')}</b> · ${esc(ot(L, 'it_skipped'))} <b>${cnt('skipped')}</b> · ${esc(ot(L, 'it_failed'))} <b class="${cnt('failed') ? 'bad' : ''}">${cnt('failed')}</b> · ${esc(ot(L, 'it_pending'))} <b>${cnt('pending')}</b></p>
+${b.kind === 'dm' ? `<p class="muted" style="font-size:12px">${esc(ot(L, 'dm_cap', { n: Number((await getSetting(c.env, 'outreach_dm_daily_cap')) ?? 100) || 100 }))}</p>` : ''}
+${b.filters_json && b.filters_json !== '{}' ? `<details><summary class="muted">${esc(ot(L, 'filters_used'))}</summary><code style="font-size:12px">${esc(b.filters_json)}</code></details>` : ''}
+${b.status === 'running' && (mine || ['admin', 'supervisor'].includes(u.role)) ? `<form method="post" action="/kol/outreach/${b.id}/stop" class="inline"><button class="ghost">${esc(ot(L, 'stop'))}</button></form>` : ''}
+${!draft && cnt('failed') && mine ? `<form method="post" action="/kol/outreach/${b.id}/retry" class="inline"><button class="ghost">${esc(ot(L, 'retry_failed'))}</button></form>` : ''}</div>`;
+
+    let content = '';
+    if (draft && mine) {
+      if (b.kind === 'invite') {
+        const p: InviteParams = params ?? { products: [], message: '', days: 30, free_sample: true, sample_exempt: false };
+        const prods = (
+          await c.env.DB.prepare(`SELECT product_id, title FROM products WHERE shop_id = ? AND status = 'ACTIVATE' ORDER BY title LIMIT 200`).bind(b.shop_id).all<{ product_id: string; title: string | null }>()
+        ).results;
+        const rateOf = (id: string) => p.products.find((x) => x.id === id)?.rate;
+        content = `<div class="card"><h3>${esc(ot(L, 's1'))}</h3><form method="post" action="/kol/outreach/${b.id}/params">
+<div class="muted" style="font-size:12px">${esc(ot(L, 'products'))}</div><div style="max-height:280px;overflow:auto;border:1px solid var(--line);padding:6px;border-radius:6px">${prods
+          .map((x) => {
+            const r = rateOf(x.product_id);
+            return `<div><label><input type="checkbox" name="prod" value="${esc(x.product_id)}" ${r != null ? 'checked' : ''}> ${esc((x.title ?? x.product_id).slice(0, 80))}</label> <input name="rate_${esc(x.product_id)}" type="number" min="1" max="80" step="0.5" value="${r != null ? r / 100 : ''}" placeholder="%" style="width:70px"></div>`;
+          })
+          .join('')}</div>
+<label style="display:block;margin:8px 0">${esc(ot(L, 'message'))}<textarea name="message" rows="3" maxlength="500" style="width:100%">${esc(p.message)}</textarea></label>
+<div class="inline"><label>${esc(ot(L, 'days'))}<input name="days" type="number" min="1" max="180" value="${p.days}" style="width:80px"></label>
+<label><input type="checkbox" name="free_sample" value="1" ${p.free_sample ? 'checked' : ''}> ${esc(ot(L, 'free_sample'))}</label>
+<label><input type="checkbox" name="sample_exempt" value="1" ${p.sample_exempt ? 'checked' : ''}> ${esc(ot(L, 'sample_exempt'))}</label></div>
+<p><button>${esc(ot(L, 'save'))}</button></p></form></div>`;
+      } else {
+        const p: DmParams = params ?? { template: '' };
+        const tpl = ((await getSetting(c.env, 'kol_msg_templates')) ?? '')
+          .split('\n')
+          .map((l) => l.split('|'))
+          .filter((x) => x.length >= 2 && x[1].trim());
+        const prods = (await c.env.DB.prepare(`SELECT product_id, title FROM products WHERE shop_id = ? AND status = 'ACTIVATE' ORDER BY title LIMIT 200`).bind(b.shop_id).all<any>()).results;
+        content = `<div class="card"><h3>${esc(ot(L, 's1'))}</h3><form method="post" action="/kol/outreach/${b.id}/params">
+${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)this.form.template.value=this.value"><option value="">—</option>${tpl.map(([n, v]) => `<option value="${esc(v.trim().replace(/\\n/g, '\n'))}">${esc(n.trim())}</option>`).join('')}</select></label>` : ''}
+<label style="display:block;margin:8px 0">${esc(ot(L, 'template'))}<textarea name="template" rows="6" maxlength="2000" style="width:100%" required>${esc(p.template)}</textarea></label>
+<label>${esc(ot(L, 'product_card'))}<select name="product_card"><option value="">—</option>${prods.map((x) => opt(x.product_id, p.product_card ?? '', (x.title ?? x.product_id).slice(0, 70))).join('')}</select></label>
+<p><button>${esc(ot(L, 'save'))}</button></p></form></div>`;
+      }
+      const n = cnt('pending');
+      content += `<div class="card"><h3>${esc(ot(L, 's2'))}</h3><form method="post" action="/kol/outreach/${b.id}/check"><button class="ghost">${esc(ot(L, 'check'))}</button></form></div>
+<div class="card" style="border-color:var(--accent)"><h3>${esc(ot(L, 's3'))}</h3>${
+        params
+          ? `<p>${
+              b.kind === 'invite'
+                ? `${(params as InviteParams).products.map((x) => `${esc(x.id)} · ${x.rate / 100}%`).join('<br>')}<br>${esc((params as InviteParams).message)}`
+                : `<div style="white-space:pre-wrap;border-left:3px solid var(--line);padding-left:8px">${esc((params as DmParams).template)}</div>`
+            }</p>`
+          : ''
+      }<p class="muted" style="font-size:12px">${esc(ot(L, 'confirm_note'))}</p><form method="post" action="/kol/outreach/${b.id}/confirm"><label><input type="checkbox" name="ok" value="1" required> ${esc(ot(L, 'confirm_box'))}</label> <button ${params && n ? '' : 'disabled'}>${esc(
+        ot(L, 'confirm', { n }),
+      )}</button></form></div>`;
+    } else if (draft) content = `<div class="card muted">${esc(ot(L, 'only_creator'))}</div>`;
+
+    const list = `<div class="card"><form method="post" action="/kol/outreach/${b.id}/remove"><div style="overflow-x:auto"><table><thead><tr>${draft && mine ? `<th><input type="checkbox" onclick="this.closest('table').querySelectorAll('[name=rm]').forEach(x=>x.checked=this.checked)"></th>` : ''}<th>${esc(ot(L, 'handle'))}</th><th>${esc(ot(L, 'followers'))}</th><th>${esc(ot(L, 'gmv30'))}</th><th>${esc(ot(L, 'level'))}</th><th>${esc(ot(L, 'status'))}</th><th>${esc(ot(L, 'reason'))}</th><th>${esc(ot(L, 'sent_at'))}</th></tr></thead><tbody>${items
+      .map(
+        (i) =>
+          `<tr>${draft && mine ? `<td><input type="checkbox" name="rm" value="${esc(i.open_id)}"></td>` : ''}<td><a href="https://www.tiktok.com/@${encodeURIComponent(i.handle)}" target="_blank" rel="noopener">@${esc(i.handle)}</a><div class="muted" style="font-size:12px">${esc(i.nickname ?? '')}</div></td><td>${num(i.followers)}</td><td>${esc(i.gmv ?? '—')}</td><td>${i.level ?? '—'}</td><td><span class="pill ${i.status === 'sent' ? 'ok' : i.status === 'failed' ? 'bad' : ''}">${esc(
+            ot(L, `it_${i.status}` as keyof typeof O),
+          )}</span></td><td style="font-size:12px">${esc(i.reason ?? '')}</td><td class="muted">${i.sent_at ? ts(i.sent_at) : ''}</td></tr>`,
+      )
+      .join('')}</tbody></table></div>${draft && mine && items.length ? `<p><button class="ghost">${esc(ot(L, 'remove'))}</button></p>` : ''}</form></div>`;
+    return render(c, b.name, `${tabs(L, 'batches')}${head}${content}${list}`);
+  });
+
+  const mineDraft = async (c: any) => {
+    const b = await loadBatch(c);
+    const u = c.get('user') as SessionUser;
+    return b && b.created_by === u.id && b.status === 'draft' ? b : null;
+  };
+
+  kol.post('/outreach/:id{[0-9]+}/params', async (c) => {
+    const L = c.get('lang') as Lang;
+    const b = await mineDraft(c);
+    const path = `/kol/outreach/${c.req.param('id')}`;
+    if (!b) return back(c, path, ot(L, 'only_creator'), true);
+    const f = await c.req.parseBody({ all: true });
+    let params: InviteParams | DmParams;
+    if (b.kind === 'invite') {
+      const picked = (Array.isArray(f.prod) ? f.prod : f.prod ? [f.prod] : []).map(String).filter((x) => /^[\w-]{1,30}$/.test(x));
+      const products = picked
+        .map((id) => ({ id, rate: Math.round(Number(f[`rate_${id}`]) * 100) }))
+        .filter((x) => Number.isFinite(x.rate) && x.rate >= 100 && x.rate <= 8000)
+        .slice(0, 100);
+      if (picked.length && products.length !== picked.length) return back(c, path, '勾选的商品都要填佣金（1%–80%）', true);
+      params = {
+        products,
+        message: String(f.message ?? '').trim().slice(0, 500),
+        days: Math.max(1, Math.min(180, Number(f.days) || 30)),
+        free_sample: f.free_sample === '1',
+        sample_exempt: f.sample_exempt === '1',
+      };
+    } else {
+      const t = String(f.template ?? '').trim().slice(0, 2000);
+      if (!t) return back(c, path, '私信内容不能为空', true);
+      const pc = String(f.product_card ?? '');
+      params = { template: t, ...(/^[\w-]{1,30}$/.test(pc) ? { product_card: pc } : {}) };
+    }
+    await c.env.DB.prepare('UPDATE outreach_batches SET params_json = ? WHERE id = ?').bind(JSON.stringify(params), b.id).run();
+    return back(c, path, ot(L, 'saved'));
+  });
+
+  kol.post('/outreach/:id{[0-9]+}/remove', async (c) => {
+    const L = c.get('lang') as Lang;
+    const b = await mineDraft(c);
+    const path = `/kol/outreach/${c.req.param('id')}`;
+    if (!b) return back(c, path, ot(L, 'only_creator'), true);
+    const f = await c.req.parseBody({ all: true });
+    const ids = (Array.isArray(f.rm) ? f.rm : f.rm ? [f.rm] : []).map(String);
+    for (let i = 0; i < ids.length; i += 50)
+      await c.env.DB.batch(ids.slice(i, i + 50).map((o) => c.env.DB.prepare('DELETE FROM outreach_items WHERE batch_id = ? AND open_id = ?').bind(b.id, o)));
+    return back(c, path, ot(L, 'saved'));
+  });
+
+  kol.post('/outreach/:id{[0-9]+}/check', async (c) => {
+    const L = c.get('lang') as Lang;
+    const b = await mineDraft(c);
+    const path = `/kol/outreach/${c.req.param('id')}`;
+    if (!b) return back(c, path, ot(L, 'only_creator'), true);
+    try {
+      const r = await precheck(c.env, b.id);
+      return back(c, path, ot(L, 'checked', { n: r.conflicts }));
+    } catch (e) {
+      return back(c, path, (e as Error).message, true);
+    }
+  });
+
+  kol.post('/outreach/:id{[0-9]+}/confirm', async (c) => {
+    const u = c.get('user') as SessionUser;
+    const L = c.get('lang') as Lang;
+    const path = `/kol/outreach/${c.req.param('id')}`;
+    const f = await c.req.parseBody();
+    if (f.ok !== '1') return back(c, path, ot(L, 'confirm_box'), true);
+    try {
+      const n = await confirmBatch(c.env, u, Number(c.req.param('id')));
+      c.executionCtx.waitUntil(runBatches(c.env, 25_000));
+      return back(c, path, ot(L, 'started', { n }));
+    } catch (e) {
+      return back(c, path, (e as Error).message, true);
+    }
+  });
+
+  kol.post('/outreach/:id{[0-9]+}/stop', async (c) => {
+    const u = c.get('user') as SessionUser;
+    const L = c.get('lang') as Lang;
+    const b = await loadBatch(c);
+    const path = `/kol/outreach/${c.req.param('id')}`;
+    if (!b || !(b.created_by === u.id || ['admin', 'supervisor'].includes(u.role))) return back(c, path, ot(L, 'no_perm'), true);
+    await c.env.DB.prepare(`UPDATE outreach_batches SET status = 'cancelled', finished_at = ? WHERE id = ? AND status = 'running'`).bind(now(), b.id).run();
+    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: `kol.outreach.${b.kind}.stop`, target: String(b.id), shop_id: b.shop_id });
+    return back(c, path, ot(L, 'saved'));
+  });
+
+  kol.post('/outreach/:id{[0-9]+}/retry', async (c) => {
+    const u = c.get('user') as SessionUser;
+    const L = c.get('lang') as Lang;
+    const b = await loadBatch(c);
+    const path = `/kol/outreach/${c.req.param('id')}`;
+    if (!b || b.created_by !== u.id || b.status === 'draft') return back(c, path, ot(L, 'only_creator'), true);
+    const r = await c.env.DB.prepare(`INSERT INTO outreach_batches (shop_id, kind, name, filters_json, params_json, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .bind(b.shop_id, b.kind, `${b.name}（重试 #${b.id}）`, b.filters_json, b.params_json, u.id, now())
+      .run();
+    const nid = Number(r.meta.last_row_id);
+    await c.env.DB.prepare(
+      `INSERT INTO outreach_items (batch_id, open_id, handle, nickname, followers, gmv, level) SELECT ?, open_id, handle, nickname, followers, gmv, level FROM outreach_items WHERE batch_id = ? AND status = 'failed'`,
+    )
+      .bind(nid, b.id)
+      .run();
+    return back(c, `/kol/outreach/${nid}`, ot(L, 'saved'));
+  });
+}

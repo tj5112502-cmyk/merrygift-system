@@ -204,14 +204,35 @@ http
         { username: 'Alpha.One', nickname: 'Alpha', creator_open_id: 'OPEN_alpha', follower_count: 52000, gmv: { currency: 'USD', amount: '1530.20' }, video_gmv: { currency: 'USD', amount: '1200' }, live_gmv: { currency: 'USD', amount: '330.2' }, creator_profile: { creator_level: 3, pps_score: '4.1' } },
         { username: 'gamma_3', nickname: 'Gamma', creator_open_id: 'OPEN_gamma', follower_count: 8000, gmv: { currency: 'USD', amount: '90' }, creator_profile: { creator_level: 1 } },
       ];
-      const list = b.keyword ? all.filter((x) => x.username.toLowerCase().includes(String(b.keyword).toLowerCase())) : all;
       calls.market = (calls.market ?? 0) + 1;
+      calls.lastSearch = b;
+      // 关键词 bulk：45 个达人分 3 页，GMV 0..440 美元、等级 1..4 轮换，用来测批量
+      if (b.keyword === 'bulk') {
+        const pg = Number(q.page_token || 0);
+        const gen = Array.from({ length: 45 }, (_, i) => ({ username: `bulk_${i}`, nickname: `Bulk ${i}`, creator_open_id: `OPEN_bulk_${i}`, follower_count: 1000 * (i + 1), gmv: { currency: 'USD', amount: String(i * 10) }, video_gmv: { currency: 'USD', amount: String(i * 8) }, avg_ec_video_view_count: i * 30, creator_profile: { creator_level: (i % 4) + 1 } }));
+        return send({ code: 0, message: 'success', data: { creators: gen.slice(pg, pg + 20), search_key: 'SKB', next_page_token: pg + 20 < 45 ? String(pg + 20) : '' } });
+      }
+      const list = b.keyword ? all.filter((x) => x.username.toLowerCase().includes(String(b.keyword).toLowerCase())) : all;
       return send({ code: 0, message: 'success', data: { creators: list, search_key: 'SK1', next_page_token: '' } });
+    }
+    if (url.pathname === '/affiliate_seller/202608/marketplace_creators/search/filter')
+      return send({ code: 0, message: 'success', data: { data: { option_list: [{ option_type: 'OPTION_LANGUAGE', options: [{ id: '1', name: 'Bahasa Indonesia' }, { id: '2', name: 'English' }] }, { option_type: 'OPTION_CREATOR_LEVEL', options: [{ id: 'L3', name: 'Lv3' }] }], sorters: [{ algorithm_id: '1', name: 'related' }, { algorithm_id: '2', name: 'gmv' }] } } });
+    if (url.pathname === '/product/202309/categories')
+      return send({ code: 0, message: 'success', data: { categories: [{ id: '601450', parent_id: '0', local_name: 'Kecantikan & Perawatan Pribadi' }, { id: '856208', parent_id: '601450', local_name: 'Pewangi' }, { id: '700437', parent_id: '0', local_name: 'Fashion Wanita' }] } });
+    if (url.pathname === '/affiliate_seller/202605/target_collaborations/conflicts/check') {
+      const b = JSON.parse(body);
+      const hit = b.creator_open_id_list.filter((o) => o === 'OPEN_bulk_31');
+      return send({ code: 0, message: 'success', data: { has_conflict: hit.length > 0, conflict_items: hit.map((o) => ({ creator_open_id: o, product_id: b.product_id_list[0], existing_collaboration_id: 'X1' })) } });
     }
     if (url.pathname === '/affiliate_seller/202607/creator_outreach/quota')
       return send({ code: 0, message: 'success', data: { data: { quota_sum: '50', quota_use: String(calls.invites ?? 0), unlimited: false } } });
     if (url.pathname === '/affiliate_seller/202508/target_collaborations' && req.method === 'POST') {
       const b = JSON.parse(body);
+      calls.tc = [...(calls.tc ?? []), b];
+      if (b.creator_user_open_ids.some((o) => o.startsWith('OPEN_bulk'))) {
+        if (b.creator_user_open_ids.length > 50) return send({ code: 16024999, message: 'too many creators' });
+        return send({ code: 0, message: 'success', data: { target_collaboration: { id: 'TCB' + calls.tc.length }, invalid_open_id_list: b.creator_user_open_ids.filter((o) => o === 'OPEN_bulk_35'), target_collaboration_conflicts: [] } });
+      }
       calls.invites = (calls.invites ?? 0) + 1;
       calls.lastInvite = b;
       return send({ code: 0, message: 'success', data: { target_collaboration: { id: '7365861555575916210' }, target_collaboration_conflicts: [] } });
@@ -240,7 +261,12 @@ http
         { conversation_index: '2', message_body: { id: 'M2', type: 'PRODUCT_CARD', content: JSON.stringify({ product_id: '1729' }), sender_id: 'IM_SELLER', create_time: now() - 1800 } },
       ] } });
     if (url.pathname === '/affiliate_seller/202412/conversatons/read') { calls.read = true; return send({ code: 0, message: 'success', data: {} }); }
-    if (url.pathname === '/affiliate_seller/202508/conversations' && req.method === 'POST') return send({ code: 0, message: 'success', data: { conversation_id: 'C9', is_new: true, username: 'gamma_3', creator_im_id: 'IM_G' } });
+    if (url.pathname === '/affiliate_seller/202508/conversations' && req.method === 'POST') {
+      const b = JSON.parse(body);
+      if (String(b.creator_open_id).startsWith('OPEN_bulk')) return send({ code: 0, message: 'success', data: { conversation_id: 'CB_' + b.creator_open_id, is_new: true, username: b.creator_open_id.replace('OPEN_', ''), creator_im_id: 'IM_B' } });
+      return send({ code: 0, message: 'success', data: { conversation_id: 'C9', is_new: true, username: 'gamma_3', creator_im_id: 'IM_G' } });
+    }
+    if (url.pathname === '/affiliate_seller/202412/conversations/CB_OPEN_bulk_32/messages') return send({ code: 16030100, message: 'Shop has reached IM send message quota with this creator' });
     if (url.pathname.startsWith('/affiliate_seller/202412/conversations/') && url.pathname.endsWith('/messages')) { calls.sent = [...(calls.sent ?? []), JSON.parse(body)]; return send({ code: 0, message: 'success', data: { message_id: 'SENT' + (calls.sent.length) } }); }
     send({ code: 404, message: 'not mocked ' + url.pathname });
   })

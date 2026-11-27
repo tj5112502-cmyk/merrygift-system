@@ -39,6 +39,7 @@ import { collabRoi, type Roi } from '../kol/roi';
 import { addIssue, closeBlockers, closeCollab, ISSUE_CATEGORIES, rate, rateAs, raterRoles, ratingsOf } from '../kol/wrapup';
 import { curveSvg, getTrack, lastHourGain, markPotential, samplesOf, setPaused, trackForCollab, type Track } from '../kol/tracking';
 import { roleNames, type Lang } from './i18n';
+import { registerOutreach } from './outreach';
 import { k, stageName, stepLabel } from './kol_i18n';
 import { esc, money, page, ts } from './layout';
 
@@ -133,6 +134,7 @@ ${tab('/kol', 'collabs', k(L, 'collabs'))}
 ${tab('/kol/creators', 'creators', k(L, 'creators'))}
 ${tab('/kol/samples', 'samples', k(L, 'samples'))}
 ${tab('/kol/inbox', 'inbox', k(L, 'inbox'), red(unreadCache))}
+${tab('/kol/outreach', 'outreach', k(L, 'outreach'))}
 ${tab('/kol/roi', 'recover', k(L, 'recover'))}</div>`;
   if (!RECOVER_TABS.includes(on)) return main;
   const sub = [
@@ -144,6 +146,9 @@ ${tab('/kol/roi', 'recover', k(L, 'recover'))}</div>`;
     .join(' ');
   return `${main}<div style="margin:-6px 0 12px">${sub}</div>`;
 };
+
+// 批量触达（筛选 → 批量邀约 / 私信）页面在 outreach.ts
+registerOutreach(kol, async (c) => subnav(c.get('lang'), 'outreach', await myPending(c.env, c.get('user')!)));
 
 // 导航上的待办数：待我审批 + 待我登记付款（主管 / 管理员）+ 我负责、轮到我做的合作
 async function myPending(env: Env, u: SessionUser) {
@@ -439,7 +444,7 @@ ${rows
   .join('')}</table>`
     : `<p class="muted">${esc(k(L, 'none'))}</p>`;
   const body = `${subnav(L, 'creators', await myPending(c.env, u))}
-<div class="card"><a href="/kol/market"><b>${k(L, 'market_search')} →</b></a> <span class="muted">${k(L, 'market_hint')}</span></div>
+<div class="card"><a href="/kol/outreach/search"><b>${k(L, 'market_search')} →</b></a> <span class="muted">${k(L, 'market_hint')}</span></div>
 <div class="card"><h2>${k(L, 'add_creator')}</h2><form method="post" action="/kol/creators" class="inline">
 <label>${k(L, 'handle')}<textarea name="handles" required placeholder="@username" style="min-height:70px;width:280px"></textarea><span class="muted">${k(L, 'handle_hint')}</span></label>
 <label>${k(L, 'source')}<select name="source">${['bd', 'inbound', 'existing', 'marketplace'].map((s) => `<option value="${s}">${esc(srcName(s))}</option>`).join('')}</select></label>
@@ -925,6 +930,8 @@ async function loadForOp(c: any) {
 // ---------- 达人广场 ----------
 const GMV_RANGES = ['GMV_RANGE_0_100', 'GMV_RANGE_100_1000', 'GMV_RANGE_1000_10000', 'GMV_RANGE_10000_AND_ABOVE'];
 kol.get('/market', async (c) => {
+  // 新的筛选页条件更全，还能批量；旧链接直接转过去
+  if (c.req.query('go') !== '1') return c.redirect('/kol/outreach/search');
   const u = c.get('user')!;
   const L = c.get('lang');
   const shops = await visibleShops(c.env, u);

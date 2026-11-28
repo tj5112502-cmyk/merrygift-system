@@ -8,6 +8,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 入口、域名分流、cron 接线 | src/index.ts |
 | 页面外壳、CSS、菜单、`esc` | src/app/layout.ts |
 | 首页「今日」、订单、系统设置、店铺管理 | src/app/web.ts |
+| SKU 成本（/orders/costs）：表格逐个改或批量粘贴；成本表可粘四列「店铺ID、SKU、人民币部分、印尼盾部分」，按汇率 setting `fx_cny_idr`（默认 2800）换算，两部分分开存（sku_costs.cny_milli / idr_part_minor），改汇率自动重算；商家 SKU 比对不分大小写、忽略空格 | src/app/biz.ts（costsPage / saveCosts / fxRate / recalcFx） |
 | 履约看板（拒收口径、SKU/省份解析） | src/app/fulfillment.ts |
 | 售后工单（ORD-04）：售后待处理 / 快超时未发货 / 物流停滞 / 派送失败，每小时建单、自动关闭，派给仓库角色 | 页面 src/app/tickets.ts（/tickets）；扫描 src/hub/tickets.ts |
 | 商品管理（只读列表）、改价/改库存/上下架（发起 → 发起人确认 → TikTok） | src/app/products.ts、product_changes.ts；同步 hub/products.ts |

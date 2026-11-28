@@ -3,7 +3,7 @@
 // 取消 / 拒收 / 签收用 fulfillment.ts 的 FATE_SQL，和履约看板同一套。
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
-import { audit, inShopScope } from '../lib/db';
+import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import { parseQuote } from '../kol/quotes';
 import { FATE_SQL, normProv, sortScript } from './fulfillment';
 import type { Lang } from './i18n';
@@ -91,6 +91,11 @@ const T = {
   saved: ['已保存成本', 'Costs saved', 'Biaya disimpan'],
   not_found: ['找不到的 SKU', 'SKUs not found', 'SKU tidak ditemukan'],
   bad_cost: ['成本格式不对', 'Invalid cost', 'Biaya tidak valid'],
+  fx: ['人民币汇率（1 CNY = ? IDR）', 'CNY rate (1 CNY = ? IDR)', 'Kurs CNY (1 CNY = ? IDR)'],
+  fx_note: ['分币种导入的成本按这个汇率换算；改汇率会自动重算这些 SKU。', 'Costs imported by currency use this rate; changing it recalculates them.', 'Biaya per mata uang memakai kurs ini; mengubahnya menghitung ulang.'],
+  fx_saved: ['汇率已保存', 'Rate saved', 'Kurs disimpan'],
+  bad_fx: ['汇率请填大于 0 的数字', 'Rate must be a positive number', 'Kurs harus angka positif'],
+  bulk_fx: ['也可以从成本表复制四列（制表符分隔）：店铺ID、SKU、人民币部分、印尼盾部分', 'Or paste four tab-separated columns: shop ID, SKU, CNY part, IDR part', 'Atau tempel empat kolom (tab): ID toko, SKU, bagian CNY, bagian IDR'],
   readonly: ['只有管理员和电商主管能改成本', 'Only admin and supervisor can edit costs', 'Hanya admin dan supervisor yang bisa mengubah biaya'],
   none: ['—', '—', '—'],
   digest: ['昨日小结', 'Yesterday', 'Kemarin'],
@@ -650,7 +655,7 @@ export async function costsPage(env: Env, u: SessionUser, L: Lang) {
   const rows = (
     await env.DB.prepare(
       `SELECT i.shop_id, i.sku_id, MAX(IFNULL(i.sku_name, i.product_name)) AS name, MAX(i.product_name) AS product, MAX(i.seller_sku) AS seller_sku, COUNT(*) AS units,
-              MAX(i.sale_price_minor) AS price, MAX(i.currency) AS cur, c.cost_minor, c.updated_at
+              MAX(i.sale_price_minor) AS price, MAX(i.currency) AS cur, c.cost_minor, c.cny_milli, c.idr_part_minor, c.updated_at
          FROM order_items i JOIN orders o ON o.shop_id = i.shop_id AND o.order_id = i.order_id
          LEFT JOIN sku_costs c ON c.shop_id = i.shop_id AND c.sku_id = i.sku_id
         WHERE i.shop_id IN (${shops.map(() => '?').join(',')}) AND o.order_type = 'sale' AND o.day >= ? AND i.sku_id IS NOT NULL
@@ -660,79 +665,170 @@ export async function costsPage(env: Env, u: SessionUser, L: Lang) {
       .all<any>()
   ).results;
   const edit = canEditCosts(u);
+  const rate = await fxRate(env);
+  const split = (r: any) =>
+    r.cny_milli != null ? `<div class="muted" style="font-size:11px">¥${(r.cny_milli / 10000).toLocaleString('en-US', { maximumFractionDigits: 4 })}${r.idr_part_minor ? ` + Rp ${(r.idr_part_minor / 100).toLocaleString('en-US')}` : ''} · @${rate}</div>` : '';
   const trs = rows
     .map(
       (r) => `<tr><td>${esc(shops.find((s) => s.id === r.shop_id)?.name ?? '')}</td><td>${esc(r.name ?? '')}<div class="muted" style="font-size:12px">${esc(r.product ?? '')}</div></td>
 <td class="muted" style="font-size:12px">${esc(r.seller_sku ?? '')}<br>${esc(r.sku_id)}</td><td>${r.units}</td><td>${money(r.price, r.cur)}</td>
-<td>${edit ? `<input name="c_${r.shop_id}_${esc(r.sku_id)}" value="${r.cost_minor != null ? r.cost_minor / 100 : ''}" style="width:110px" inputmode="decimal">` : r.cost_minor != null ? money(r.cost_minor, r.cur) : '—'}${r.updated_at ? `<div class="muted" style="font-size:11px">${ts(r.updated_at)}</div>` : ''}</td></tr>`,
+<td>${edit ? `<input name="c_${r.shop_id}_${esc(r.sku_id)}" value="${r.cost_minor != null ? r.cost_minor / 100 : ''}" style="width:110px" inputmode="decimal">` : r.cost_minor != null ? money(r.cost_minor, r.cur) : '—'}${split(r)}${r.updated_at ? `<div class="muted" style="font-size:11px">${ts(r.updated_at)}</div>` : ''}</td></tr>`,
     )
     .join('');
   const table = `<div style="overflow-x:auto"><table><tr><th>${esc(bt(L, 'shop'))}</th><th>${esc(bt(L, 'sku'))}</th><th>ID</th><th>${esc(bt(L, 'units90'))}</th><th>${esc(bt(L, 'sales'))}</th><th>${esc(bt(L, 'cost'))}</th></tr>${trs || `<tr><td colspan="6" class="muted">—</td></tr>`}</table></div>`;
   return `<div class="card"><h2>${esc(bt(L, 'costs'))}</h2><p class="muted">${esc(bt(L, 'costs_note'))}</p>${
     edit
-      ? `<form method="post" action="/orders/costs">${table}<label style="display:block;margin-top:12px">${esc(bt(L, 'bulk'))}<textarea name="bulk" rows="4" style="width:100%" placeholder="1729384756001, 35000&#10;MG-21-10ML, 35k"></textarea></label><button>${esc(bt(L, 'save'))}</button></form>`
+      ? `<form class="inline" method="post" action="/orders/costs" style="margin-bottom:12px"><label>${esc(bt(L, 'fx'))}<input name="fx_rate" value="${rate}" inputmode="decimal" style="width:100px"></label><button class="ghost">${esc(bt(L, 'save'))}</button><span class="muted" style="font-size:12px">${esc(bt(L, 'fx_note'))}</span></form>
+<form method="post" action="/orders/costs">${table}<label style="display:block;margin-top:12px">${esc(bt(L, 'bulk'))}<div class="muted" style="font-size:12px">${esc(bt(L, 'bulk_fx'))}</div><textarea name="bulk" rows="4" style="width:100%" placeholder="1729384756001, 35000&#10;MG-21-10ML, 35k"></textarea></label><button>${esc(bt(L, 'save'))}</button></form>`
       : `${table}<p class="muted">${esc(bt(L, 'readonly'))}</p>`
   }</div>`;
 }
 
-/** 保存成本：表格里的输入框 + 批量粘贴（按 SKU ID 或商家 SKU 匹配）。返回提示文字 */
+/** 人民币→印尼盾汇率（setting fx_cny_idr，默认 2800）。以后接实时汇率只改这里和 recalcFx */
+export async function fxRate(env: Env) {
+  const v = Number(await getSetting(env, 'fx_cny_idr'));
+  return v > 0 ? v : 2800;
+}
+const fxCost = (cnyMilli: number | null, idrMinor: number | null, rate: number) => (idrMinor ?? 0) + Math.round(((cnyMilli ?? 0) / 10000) * rate * 100);
+// 商家 SKU 比对：不分大小写，去掉空格（含不换行空格）
+const normSku = (v: string) => v.replace(/[\s\u00a0]+/g, '').toUpperCase();
+
+/** 保存成本：表格里的输入框 + 批量粘贴（按 SKU ID 或商家 SKU 匹配）。返回提示文字
+ *  批量粘贴两种格式：
+ *  - 「SKU, 成本」：成本是印尼盾
+ *  - 制表符分隔「店铺ID  SKU  人民币部分  印尼盾部分」（从成本表复制）：按当前汇率换算后相加，两部分分开存 */
 export async function saveCosts(env: Env, u: SessionUser, L: Lang, f: Record<string, unknown>): Promise<{ msg: string; err: boolean }> {
   if (!canEditCosts(u)) return { msg: bt(L, 'readonly'), err: true };
-  const want = new Map<string, number>(); // "shop|sku" -> cost
+  type W = { c: number; cny: number | null; idr: number | null; manual?: boolean };
+  const want = new Map<string, W>(); // "shop|sku" -> cost
   const bad: string[] = [];
+  const rate = await fxRate(env);
+
+  if (f.fx_rate != null && String(f.fx_rate).trim() !== '') {
+    const r = Number(String(f.fx_rate).replace(/,/g, ''));
+    if (!(r > 0 && r < 100000)) return { msg: bt(L, 'bad_fx'), err: true };
+    if (r !== rate) {
+      await setSetting(env, 'fx_cny_idr', String(r));
+      const n = await recalcFx(env, r);
+      await audit(env, { actor_type: 'user', actor_id: u.id, action: 'fx_cny_idr.set', before: { rate }, after: { rate: r, recalculated: n } });
+      return { msg: `${bt(L, 'fx_saved')}：1 CNY = ${r} IDR · ${n} SKU`, err: false };
+    }
+    return { msg: bt(L, 'fx_saved'), err: false };
+  }
+
   for (const [k, v] of Object.entries(f)) {
     const m = k.match(/^c_(\d+)_(.+)$/);
     if (!m || typeof v !== 'string' || !v.trim()) continue;
     if (!inShopScope(u.shop_scope, Number(m[1]))) continue;
     const c = parseQuote(v);
     if (c === null) bad.push(m[2]);
-    else want.set(`${m[1]}|${m[2]}`, c);
+    else want.set(`${m[1]}|${m[2]}`, { c, cny: null, idr: null, manual: true });
   }
   const notFound: string[] = [];
-  const lines = String(f.bulk ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  for (const line of lines) {
-    const m = line.match(/^(\S+?)[\s,;\t]+(.+)$/);
-    const c = m ? parseQuote(m[2]) : null;
-    if (!m || c === null) {
-      bad.push(line.slice(0, 30));
-      continue;
+  const lines = String(f.bulk ?? '').split(/\r?\n/).filter((l) => l.trim());
+  if (lines.length) {
+    // 一次读出所有 SKU 编号和商家 SKU（商品表 + 订单明细），在内存里比对
+    const idx = new Map<string, Set<string>>(); // "shop|NORM" -> sku_ids
+    const add = (shop: number, key: string | null, sku: string) => {
+      if (!key) return;
+      const kk = `${shop}|${normSku(key)}`;
+      (idx.get(kk) ?? idx.set(kk, new Set()).get(kk)!).add(sku);
+    };
+    const all = await env.DB.batch([
+      env.DB.prepare('SELECT shop_id, sku_id, seller_sku FROM product_skus'),
+      env.DB.prepare('SELECT DISTINCT shop_id, sku_id, seller_sku FROM order_items WHERE sku_id IS NOT NULL'),
+    ]);
+    for (const r of [...all[0].results, ...all[1].results] as Array<{ shop_id: number; sku_id: string; seller_sku: string | null }>) {
+      if (!inShopScope(u.shop_scope, r.shop_id)) continue;
+      add(r.shop_id, r.sku_id, r.sku_id);
+      add(r.shop_id, r.seller_sku, r.sku_id);
     }
-    const hits = (
-      await env.DB.prepare('SELECT DISTINCT shop_id, sku_id FROM order_items WHERE sku_id = ?1 OR seller_sku = ?1').bind(m[1]).all<{ shop_id: number; sku_id: string }>()
-    ).results.filter((h) => inShopScope(u.shop_scope, h.shop_id));
-    if (!hits.length) notFound.push(m[1]);
-    for (const h of hits) want.set(`${h.shop_id}|${h.sku_id}`, c);
+    const shops = [...new Set([...idx.keys()].map((x) => Number(x.split('|')[0])))];
+    const num = (x: string | undefined) => {
+      const t = (x ?? '').replace(/[,\s]/g, '');
+      if (!t) return 0;
+      const n = Number(t);
+      return Number.isFinite(n) && n >= 0 ? n : NaN;
+    };
+    for (const raw of lines) {
+      const cols = raw.split('\t');
+      let shopIds: number[];
+      let sku: string;
+      let w: W | null;
+      if (cols.length >= 4 && /^\d+$/.test(cols[0].trim())) {
+        shopIds = [Number(cols[0].trim())];
+        sku = cols[1].trim();
+        const cny = num(cols[2]);
+        const idr = num(cols[3]);
+        w = Number.isNaN(cny) || Number.isNaN(idr) || (!cny && !idr) ? null : { cny: Math.round(cny * 10000), idr: Math.round(idr * 100), c: 0 };
+        if (w) w.c = fxCost(w.cny, w.idr, rate);
+      } else if (cols.length >= 4) {
+        continue; // 表头
+      } else {
+        const m = raw.trim().match(/^(\S+?)[,;\t ]+(.+)$/);
+        const c = m ? parseQuote(m[2]) : null;
+        shopIds = shops;
+        sku = m?.[1] ?? raw.trim();
+        w = c === null ? null : { c, cny: null, idr: null };
+      }
+      if (!w) {
+        bad.push(sku.slice(0, 30));
+        continue;
+      }
+      let hit = 0;
+      for (const sh of shopIds) for (const id of idx.get(`${sh}|${normSku(sku)}`) ?? []) {
+        want.set(`${sh}|${id}`, w);
+        hit++;
+      }
+      if (!hit) notFound.push(sku);
+    }
   }
   // 只写有变化的
   const existing = new Map(
-    (await env.DB.prepare('SELECT shop_id, sku_id, cost_minor FROM sku_costs').all<{ shop_id: number; sku_id: string; cost_minor: number }>()).results.map((r) => [
+    (await env.DB.prepare('SELECT shop_id, sku_id, cost_minor, cny_milli, idr_part_minor FROM sku_costs').all<{ shop_id: number; sku_id: string; cost_minor: number; cny_milli: number | null; idr_part_minor: number | null }>()).results.map((r) => [
       `${r.shop_id}|${r.sku_id}`,
-      r.cost_minor,
+      r,
     ]),
   );
-  const changes = [...want].filter(([k, c]) => existing.get(k) !== c);
-  if (changes.length) {
+  const changes = [...want].filter(([k, w]) => {
+    const e = existing.get(k);
+    if (w.manual && e && e.cost_minor === w.c) return false; // 表格里没改的格子，不动分币种记录
+    return !e || e.cost_minor !== w.c || e.cny_milli !== w.cny || e.idr_part_minor !== w.idr;
+  });
+  for (let i = 0; i < changes.length; i += 50) {
     await env.DB.batch(
-      changes.map(([k, c]) => {
+      changes.slice(i, i + 50).map(([k, w]) => {
         const [shop, sku] = [Number(k.split('|')[0]), k.slice(k.indexOf('|') + 1)];
         return env.DB.prepare(
-          `INSERT INTO sku_costs (shop_id, sku_id, cost_minor, updated_by, updated_at) VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT(shop_id, sku_id) DO UPDATE SET cost_minor = excluded.cost_minor, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
-        ).bind(shop, sku, c, u.id, now());
+          `INSERT INTO sku_costs (shop_id, sku_id, cost_minor, cny_milli, idr_part_minor, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(shop_id, sku_id) DO UPDATE SET cost_minor = excluded.cost_minor, cny_milli = excluded.cny_milli, idr_part_minor = excluded.idr_part_minor,
+             updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+        ).bind(shop, sku, w.c, w.cny, w.idr, u.id, now());
       }),
     );
+  }
+  if (changes.length)
     await audit(env, {
       actor_type: 'user',
       actor_id: u.id,
       action: 'sku_costs.update',
       target: `${changes.length} skus`,
-      after: Object.fromEntries(changes.map(([k, c]) => [k, { from: existing.get(k) ?? null, to: c }])),
+      after: { rate, changes: Object.fromEntries(changes.map(([k, w]) => [k, { from: existing.get(k)?.cost_minor ?? null, to: w.c, cny_milli: w.cny, idr_part_minor: w.idr }])) },
     });
-  }
   const parts = [`${bt(L, 'saved')}：${changes.length}`];
-  if (notFound.length) parts.push(`${bt(L, 'not_found')}：${notFound.slice(0, 5).join('、')}`);
-  if (bad.length) parts.push(`${bt(L, 'bad_cost')}：${bad.slice(0, 5).join('、')}`);
+  if (notFound.length) parts.push(`${bt(L, 'not_found')}（${notFound.length}）：${notFound.slice(0, 8).join('、')}`);
+  if (bad.length) parts.push(`${bt(L, 'bad_cost')}（${bad.length}）：${bad.slice(0, 8).join('、')}`);
   return { msg: parts.join('；'), err: !!(bad.length || notFound.length) && !changes.length };
+}
+
+/** 按新汇率重算所有分币种存的成本，返回改了几条 */
+export async function recalcFx(env: Env, rate: number) {
+  const r = await env.DB.prepare(
+    `UPDATE sku_costs SET cost_minor = IFNULL(idr_part_minor, 0) + CAST(ROUND(IFNULL(cny_milli, 0) * ?1 / 100.0) AS INTEGER), updated_at = ?2 WHERE cny_milli IS NOT NULL`,
+  )
+    .bind(rate, now())
+    .run();
+  return r.meta.changes ?? 0;
 }
 
 // ---------- 首页：昨日小结 + 异常预警 ----------

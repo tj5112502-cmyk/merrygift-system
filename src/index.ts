@@ -1,6 +1,7 @@
 // 入口：按域名分流
 //   api.tobiahwork.com → 数据中台（授权回调、TikTok 推送、/v1 内部接口）
 //   app.tobiahwork.com → 工作台
+import { ttsCooling } from './lib/tts';
 import { pullSource } from './hub/video_monitor';
 import { cycleMaintenance } from './hub/video_watch';
 import { Hono } from 'hono';
@@ -72,8 +73,11 @@ export default {
             await refreshExpiringTokens(env);
             await syncAllOrders(env);
             await retryPendingEvents(env);
-            await refreshUnread(env);
             await liveReminders(env); // 达人直播：开播前确认样品 / 加车、播后登记时长
+            // 下面这些共用 TikTok 应用组额度、可以晚一点：刚被限流（冷却中）就跳过这一轮，把额度让给页面上的操作
+            if (await ttsCooling(env)) return;
+            await refreshUnread(env);
+            await processEnrichQueue(env, 5); // 达人广场补全：每 10 分钟补 5 个（原来每小时一次补 30 个，集中调用容易撞限流）
             await runBatches(env, 240_000); // 批量邀约 / 私信排队发送（定时任务可以跑几分钟，私信按 1.2 秒间隔发）
           })(),
         );
@@ -84,17 +88,20 @@ export default {
       case '7 * * * *': // 每小时：联盟订单回看 3 天（佣金结算状态会变）；在途订单查物流轨迹识别派送失败；结算单
         ctx.waitUntil(
           (async () => {
-            await syncAllAffiliate(env, 3);
-            await syncAllSamples(env, false);
             await syncAllTracking(env);
+            if (!(await ttsCooling(env))) {
+              await syncAllAffiliate(env, 3);
+              await syncAllSamples(env, false);
+            }
             await syncAllFinance(env, 7); // 结算单（印尼按天出）
             await syncAllAfterSales(env); // 退货退款、取消申请（增量）
             await cycleMaintenance(env); // 视频监测：到期停采写快照、补自营账号
             await scanTickets(env); // 售后工单：建新单、关掉已解决的（放在售后和物流同步之后）
-            await syncAllProducts(env); // 商品和 SKU（价格、库存、状态）
-            await syncAllOwn(env, 2); // 自营短视频、直播（昨天、前天）
+            if (!(await ttsCooling(env))) {
+              await syncAllProducts(env); // 商品和 SKU（价格、库存、状态）
+              await syncAllOwn(env, 2); // 自营短视频、直播（昨天、前天）
+            }
             await translatePending(env, 120); // 新商品名、视频 / 直播标题翻成中文
-            await processEnrichQueue(env, 30); // 达人广场补全被限流的，慢慢补
           })(),
         );
         break;

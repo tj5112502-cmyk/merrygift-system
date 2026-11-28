@@ -593,6 +593,7 @@ web.get('/admin/system', requireAdmin, async (c) => {
 <form method="post" action="/admin/system/contract-template" enctype="multipart/form-data" class="inline"><input type="file" name="file" accept=".pdf,.docx" required><button class="ghost">上传标准模板</button></form>
 <details style="margin-top:12px"><summary>试审：粘贴一段合同文字看看 AI 会找出什么</summary><form method="post" action="/admin/system/review-trial"><textarea name="text" style="min-height:160px" placeholder="粘贴合同全文"></textarea><button class="ghost">试审</button></form></details>
 <form method="post" action="/admin/system/review-rules" style="margin-top:12px"><label>审核规则（每行一条，AI 按这些规则检查）<textarea name="rules" style="min-height:220px">${esc(rules)}</textarea></label><button class="ghost">保存审核规则</button></form></div>
+${await ttsUsageCard(c.env)}
 <div class="card"><h2>达人脚本 AI 初审</h2><p class="muted">BD 提交脚本后自动对照 brief 必提卖点、合同挂车商品检查，并按下面的规则找违规和夸大说法。结果只给审批人看，不拦流程。</p>
 <form method="post" action="/admin/system/script-rules"><label>脚本审核规则（每行一条）<textarea name="rules" style="min-height:160px">${esc(scriptRules)}</textarea></label><button class="ghost">保存</button></form></div>
 <div class="card"><h2>达人 AI 打分</h2><form method="post" action="/admin/system/scoring">
@@ -786,3 +787,29 @@ ${rows.map((r) => `<tr><td>${ts(r.at)}</td><td>${esc(r.display_name ?? r.actor_t
 <p class="muted">显示最近 300 条；完整记录长期保存在数据库。</p></div>`),
   );
 });
+
+// TikTok 接口用量：近 24 小时按接口汇总，近 1 小时单独一列；看清共用额度被谁用掉、哪里被限流
+async function ttsUsageCard(env: Env) {
+  const m = Math.floor(Date.now() / 60000);
+  const rows = (
+    await env.DB.prepare(
+      `SELECT path, SUM(calls) AS calls, SUM(limited) AS limited, SUM(CASE WHEN minute >= ? THEN calls ELSE 0 END) AS h1, SUM(CASE WHEN minute >= ? THEN limited ELSE 0 END) AS l1
+         FROM tts_usage WHERE minute >= ? GROUP BY path ORDER BY calls DESC LIMIT 25`,
+    )
+      .bind(m - 60, m - 60, m - 1440)
+      .all<{ path: string; calls: number; limited: number; h1: number; l1: number }>()
+  ).results;
+  const cool = await env.DB.prepare(`SELECT body FROM api_cache WHERE key = 'tts:cooldown'`).first<{ body: string }>();
+  const coolLeft = cool ? Number(cool.body) - Math.floor(Date.now() / 1000) : 0;
+  const peak = await env.DB.prepare(`SELECT minute, SUM(calls) AS c FROM tts_usage WHERE minute >= ? GROUP BY minute ORDER BY c DESC LIMIT 1`).bind(m - 1440).first<{ minute: number; c: number }>();
+  return `<div class="card"><h2>TikTok 接口用量</h2><p class="muted">两个店的所有功能共用 TikTok 给应用组的调用额度（超了报 36009002）。被限流时非紧急的后台同步自动暂停 2 分钟，给页面上的操作让路。${
+    coolLeft > 0 ? ` <span class="pill bad">冷却中，还剩 ${coolLeft} 秒</span>` : ''
+  }${peak ? ` 近 24 小时最忙的一分钟：${new Date((peak.minute * 60 + 7 * 3600) * 1000).toISOString().slice(11, 16)} WIB，${peak.c} 次。` : ''}</p>
+${
+  rows.length
+    ? `<div style="overflow-x:auto"><table><tr><th>接口</th><th>近 24 小时</th><th>被限流</th><th>近 1 小时</th><th>被限流</th></tr>${rows
+        .map((r) => `<tr><td style="font-size:12px">${esc(r.path)}</td><td>${r.calls}</td><td class="${r.limited ? 'bad' : ''}">${r.limited}</td><td>${r.h1}</td><td class="${r.l1 ? 'bad' : ''}">${r.l1}</td></tr>`)
+        .join('')}</table></div>`
+    : '<p class="muted">还没有记录（上线后开始计数）。</p>'
+}</div>`;
+}

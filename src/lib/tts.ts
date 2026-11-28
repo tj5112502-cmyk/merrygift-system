@@ -160,10 +160,13 @@ export async function ttsCall<T = any>(env: Env, ctx: { app: AppCreds; accessTok
       throw new TtsError(-1, `non-JSON response (HTTP ${res.status})`, undefined, res.status);
     }
     if (json.code === 0) {
+      await countUsage(env, path, ctx.shopId ?? 0, false);
       if (opts.keepRaw) await keepRaw(env, ctx.shopId ?? null, 'api', path, JSON.stringify(stripBuyerPii(json)));
       return json.data;
     }
     const err = new TtsError(json.code, json.message, json.request_id, res.status);
+    await countUsage(env, path, ctx.shopId ?? 0, err.isRateLimited);
+    if (err.isRateLimited && attempt >= retries) await startCooldown(env, 120); // 重试完还被限流：后台任务让路 2 分钟
     if (err.isRateLimited && attempt < retries) {
       // 指数退避 + 抖动
       await sleep(Math.min(8000, 500 * 2 ** attempt) + Math.random() * 300);
@@ -209,3 +212,37 @@ export async function keepRaw(env: Env, shopId: number | null, source: string, e
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// ---------- 共用额度：用量计数 + 限流冷却 ----------
+// TikTok 按「应用组」共用限流（36009002）：页面上的达人搜索和后台同步抢同一份额度。
+// 每次调用按分钟计数（看额度被谁用掉）；重试完仍被限流时设冷却，非紧急的后台任务这段时间跳过，把额度让给人在操作的页面。
+async function countUsage(env: Env, path: string, shopId: number, limited: boolean) {
+  try {
+    const p = path.replace(/\/\d{10,}/g, '/{id}').slice(0, 120);
+    await env.DB.prepare(
+      `INSERT INTO tts_usage (minute, path, shop_id, calls, limited) VALUES (?, ?, ?, 1, ?)
+       ON CONFLICT(minute, path, shop_id) DO UPDATE SET calls = calls + 1, limited = limited + excluded.limited`,
+    )
+      .bind(Math.floor(now() / 60), p, shopId, limited ? 1 : 0)
+      .run();
+  } catch {
+    /* 计数失败不影响调用 */
+  }
+}
+
+export async function startCooldown(env: Env, secs: number) {
+  try {
+    const until = now() + secs;
+    await env.DB.prepare(`INSERT INTO api_cache (key, body, at) VALUES ('tts:cooldown', ?, ?) ON CONFLICT(key) DO UPDATE SET body = MAX(CAST(body AS INTEGER), excluded.body), at = excluded.at`)
+      .bind(String(until), now())
+      .run();
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 是否在限流冷却中（后台任务用：冷却中就跳过这一轮） */
+export async function ttsCooling(env: Env) {
+  const r = await env.DB.prepare(`SELECT body FROM api_cache WHERE key = 'tts:cooldown'`).first<{ body: string }>();
+  return !!r && Number(r.body) > now();
+}

@@ -109,11 +109,18 @@ export async function searchPage(env: Env, shopId: number, f: Filters, pageToken
   const ctx = await loadShopCtx(env, shopId);
   const body = searchBody(f);
   if (searchKey) body.search_key = searchKey;
-  const d = await ttsCall<{ creators?: MarketCreator[]; next_page_token?: string; search_key?: string }>(env, ctx, '/affiliate_seller/202608/marketplace_creators/search', {
-    method: 'POST',
-    query: { page_size: 20, page_token: pageToken },
-    body,
-  });
+  // 同样的条件和页在 10 分钟内直接用缓存（来回翻页、重复点筛选不再调 TikTok）
+  const ck = `mkt:${shopId}:${await hashText(JSON.stringify({ body, pageToken: pageToken ?? '' }))}`;
+  const hit = await env.DB.prepare('SELECT body FROM api_cache WHERE key = ? AND at > ?').bind(ck, Math.floor(Date.now() / 1000) - 600).first<{ body: string }>();
+  let d: { creators?: MarketCreator[]; next_page_token?: string; search_key?: string };
+  if (hit) d = JSON.parse(hit.body);
+  else {
+    // 人在页面上等：多重试几次（指数退避，最长约 20 秒）
+    d = await ttsCall(env, ctx, '/affiliate_seller/202608/marketplace_creators/search', { method: 'POST', query: { page_size: 20, page_token: pageToken }, body, retries: 5 });
+    await env.DB.prepare('INSERT INTO api_cache (key, body, at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET body = excluded.body, at = excluded.at')
+      .bind(ck, JSON.stringify(d), Math.floor(Date.now() / 1000))
+      .run();
+  }
   const all = d.creators ?? [];
   const rate = await usdIdr(env);
   return { rate, creators: all.filter((x) => localPass(f, x, rate)), scanned: all.length, next: d.next_page_token || undefined, searchKey: d.search_key };
@@ -127,7 +134,15 @@ export async function collectAll(env: Env, shopId: number, f: Filters, max: numb
   let pages = 0;
   let scanned = 0;
   do {
-    const r = await searchPage(env, shopId, f, token, key);
+    if (pages) await new Promise((res) => setTimeout(res, 400)); // 翻页之间留点间隔，别一口气打满额度
+    let r;
+    try {
+      r = await searchPage(env, shopId, f, token, key);
+    } catch (e) {
+      // 翻到一半被限流：已经拿到的先用上
+      if (e instanceof TtsError && e.isRateLimited && out.length) return { creators: out.slice(0, max), scanned, more: true, limited: true };
+      throw e;
+    }
     out.push(...r.creators);
     scanned += r.scanned;
     token = r.next;
@@ -400,3 +415,8 @@ async function runDm(env: Env, b: any, deadline: number) {
   }
 }
 
+
+async function hashText(t: string) {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t));
+  return [...new Uint8Array(d)].slice(0, 12).map((b) => b.toString(16).padStart(2, '0')).join('');
+}

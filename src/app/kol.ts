@@ -40,6 +40,7 @@ import { addIssue, closeBlockers, closeCollab, ISSUE_CATEGORIES, rate, rateAs, r
 import { curveSvg, getTrack, lastHourGain, markPotential, samplesOf, setPaused, trackForCollab, type Track } from '../kol/tracking';
 import { roleNames, type Lang } from './i18n';
 import { registerOutreach } from './outreach';
+import { registerBoard } from './kol_board';
 import { liveCard, registerLives } from './kol_lives';
 import { watchCard } from './video_monitor';
 import { issueCount, latestCheck, runScriptPrecheck, type CheckResult } from '../kol/precheck';
@@ -139,6 +140,8 @@ const subnav = (L: Lang, on: string, pendingCount: number) => {
   const main = `<div class="card" style="padding:10px 14px;display:flex;gap:16px;flex-wrap:wrap">
 ${tab('/kol/approvals', 'approvals', k(L, 'todo'), red(pendingCount))}
 ${tab('/kol', 'collabs', k(L, 'collabs'))}
+${tab('/kol/overview', 'overview', k(L, 'board_overview'))}
+${tab('/kol/analytics', 'analytics', k(L, 'board_analytics'))}
 ${tab('/kol/creators', 'creators', k(L, 'creators'))}
 ${tab('/kol/samples', 'samples', k(L, 'samples'))}
 ${tab('/kol/inbox', 'inbox', k(L, 'inbox'), red(unreadCache))}
@@ -158,6 +161,8 @@ ${tab('/kol/roi', 'recover', k(L, 'recover'))}</div>`;
 
 // 批量触达（筛选 → 批量邀约 / 私信）页面在 outreach.ts
 registerOutreach(kol, async (c) => subnav(c.get('lang'), 'outreach', await myPending(c.env, c.get('user')!)));
+// 达人看板（合作进度总览 / 达人数据看板）在 kol_board.ts；nextStep 定义在本文件下方（函数声明会提升）
+registerBoard(kol, { nav: async (c, on) => subnav(c.get('lang'), on, await myPending(c.env, c.get('user')!)), nextStep: (L, col, a, p, v) => nextStep(L, col, a, p, v) });
 registerLives(kol, { header: async (c) => subnav(c.get('lang'), 'lives', await myPending(c.env, c.get('user')!)), loadForOp: (c) => loadForOp(c), back: (c, p, m, e) => back(c, p, m, e) });
 // 视频监测搬到 /videos（自营 + 达人）；旧地址跳过去
 kol.get('/videos/monitor', (c) => c.redirect('/videos?kind=kol'));

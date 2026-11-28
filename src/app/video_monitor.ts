@@ -389,7 +389,7 @@ function rangeOf(q: Record<string, string>) {
   return { r: 'cycle', t0: 0, t1: t };
 }
 
-async function categoryNames(env: Env) {
+export async function categoryNames(env: Env) {
   const m = new Map<string, string>();
   const rs = (await env.DB.prepare(`SELECT body FROM api_cache WHERE key LIKE 'categories:%'`).all<{ body: string }>()).results;
   for (const r of rs) {

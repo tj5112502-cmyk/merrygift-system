@@ -4,6 +4,8 @@ import type { Lang } from './i18n';
 const d = {
   creators: { zh: '达人库', en: 'Creators', id: 'Kreator' },
   collabs: { zh: '合作', en: 'Collaborations', id: 'Kolaborasi' },
+  board_overview: { zh: '合作总览', en: 'Overview', id: 'Ringkasan' },
+  board_analytics: { zh: '数据看板', en: 'Analytics', id: 'Dasbor data' },
   propose: { zh: '提报达人', en: 'Propose creators', id: 'Ajukan kreator' },
   propose_submit: { zh: '提报给主管审核', en: 'Submit for review', id: 'Ajukan untuk ditinjau' },
   import_lark: { zh: '从 Lark 报价表导入', en: 'Import from Lark sheet', id: 'Impor dari sheet Lark' },

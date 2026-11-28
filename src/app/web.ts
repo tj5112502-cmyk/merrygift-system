@@ -799,7 +799,7 @@ async function ttsUsageCard(env: Env) {
       .bind(m - 60, m - 60, m - 1440)
       .all<{ path: string; calls: number; limited: number; h1: number; l1: number }>()
   ).results;
-  const cool = await env.DB.prepare(`SELECT body FROM api_cache WHERE key = 'tts:cooldown'`).first<{ body: string }>();
+  const cool = await env.DB.prepare(`SELECT MAX(CAST(body AS INTEGER)) AS body FROM api_cache WHERE key IN ('tts:cooldown', 'tts:cooldown:mkt')`).first<{ body: string }>();
   const coolLeft = cool ? Number(cool.body) - Math.floor(Date.now() / 1000) : 0;
   const peak = await env.DB.prepare(`SELECT minute, SUM(calls) AS c FROM tts_usage WHERE minute >= ? GROUP BY minute ORDER BY c DESC LIMIT 1`).bind(m - 1440).first<{ minute: number; c: number }>();
   return `<div class="card"><h2>TikTok 接口用量</h2><p class="muted">两个店的所有功能共用 TikTok 给应用组的调用额度（超了报 36009002）。被限流时非紧急的后台同步自动暂停 2 分钟，给页面上的操作让路。${

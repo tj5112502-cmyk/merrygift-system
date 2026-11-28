@@ -270,7 +270,7 @@ ${
           // TikTok 应用组共用额度满了：已自动重试过；后台任务冷却 2 分钟让路，页面倒数后自动再试
           const T = (zh: string, en: string, id: string) => (L === 'en' ? en : L === 'id' ? id : zh);
           results = `<div class="card"><p class="bad"><b>${esc(T('TikTok 接口这会儿太忙', 'TikTok API is busy right now', 'API TikTok sedang sibuk'))}</b></p>
-<p>${esc(T('达人广场和其他同步功能共用 TikTok 给我们的调用额度，刚才被限流了（系统已自动重试 5 次）。后台同步已暂停 2 分钟给你让路，', 'The creator marketplace shares TikTok call quota with background syncs; it was rate-limited after 5 retries. Background syncs are paused for 2 minutes; ', 'Kuota API dipakai bersama sinkronisasi latar; sinkronisasi dijeda 2 menit; '))}<b id="cd">30</b> ${esc(T('秒后自动重新筛选。', 'seconds until retry.', 'detik lagi dicoba ulang.'))}</p>
+<p>${esc(T('TikTok 对达人广场搜索单独限额，刚才被限流了（系统已自动重试 5 次）。后台的达人资料补全已暂停 2 分钟让路，', 'The creator marketplace shares TikTok call quota with background syncs; it was rate-limited after 5 retries. Background syncs are paused for 2 minutes; ', 'Kuota API dipakai bersama sinkronisasi latar; sinkronisasi dijeda 2 menit; '))}<b id="cd">30</b> ${esc(T('秒后自动重新筛选。', 'seconds until retry.', 'detik lagi dicoba ulang.'))}</p>
 <p class="muted" style="font-size:12px">${esc(T('同样的条件 10 分钟内重复筛选或翻页会直接用缓存，不再占额度。', 'Same filters within 10 minutes are served from cache.', 'Filter yang sama dalam 10 menit memakai cache.'))}</p></div>
 <script>(function(){var n=30,el=document.getElementById('cd');var t=setInterval(function(){n--;el.textContent=n;if(n<=0){clearInterval(t);location.reload();}},1000);})()</script>`;
         } else results = `<div class="card bad">${esc((e as Error).message)}</div>`;

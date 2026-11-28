@@ -166,7 +166,8 @@ export async function ttsCall<T = any>(env: Env, ctx: { app: AppCreds; accessTok
     }
     const err = new TtsError(json.code, json.message, json.request_id, res.status);
     await countUsage(env, path, ctx.shopId ?? 0, err.isRateLimited);
-    if (err.isRateLimited && attempt >= retries) await startCooldown(env, 120); // 重试完还被限流：后台任务让路 2 分钟
+    // 重试完还被限流：同一类接口的后台任务让路 2 分钟。达人广场（marketplace）有自己单独的限额，只冷却它这一类，不影响其他同步
+    if (err.isRateLimited && attempt >= retries) await startCooldown(env, 120, /marketplace_creators/.test(path) ? 'mkt' : 'all');
     if (err.isRateLimited && attempt < retries) {
       // 指数退避 + 抖动
       await sleep(Math.min(8000, 500 * 2 ** attempt) + Math.random() * 300);
@@ -230,11 +231,11 @@ async function countUsage(env: Env, path: string, shopId: number, limited: boole
   }
 }
 
-export async function startCooldown(env: Env, secs: number) {
+export async function startCooldown(env: Env, secs: number, scope: 'all' | 'mkt' = 'all') {
   try {
     const until = now() + secs;
-    await env.DB.prepare(`INSERT INTO api_cache (key, body, at) VALUES ('tts:cooldown', ?, ?) ON CONFLICT(key) DO UPDATE SET body = MAX(CAST(body AS INTEGER), excluded.body), at = excluded.at`)
-      .bind(String(until), now())
+    await env.DB.prepare(`INSERT INTO api_cache (key, body, at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET body = MAX(CAST(body AS INTEGER), excluded.body), at = excluded.at`)
+      .bind(scope === 'mkt' ? 'tts:cooldown:mkt' : 'tts:cooldown', String(until), now())
       .run();
   } catch {
     /* ignore */
@@ -242,7 +243,7 @@ export async function startCooldown(env: Env, secs: number) {
 }
 
 /** 是否在限流冷却中（后台任务用：冷却中就跳过这一轮） */
-export async function ttsCooling(env: Env) {
-  const r = await env.DB.prepare(`SELECT body FROM api_cache WHERE key = 'tts:cooldown'`).first<{ body: string }>();
+export async function ttsCooling(env: Env, scope: 'all' | 'mkt' = 'all') {
+  const r = await env.DB.prepare(`SELECT MAX(CAST(body AS INTEGER)) AS body FROM api_cache WHERE key IN ('tts:cooldown', ?)`).bind(scope === 'mkt' ? 'tts:cooldown:mkt' : 'tts:cooldown').first<{ body: string }>();
   return !!r && Number(r.body) > now();
 }

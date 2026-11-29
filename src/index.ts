@@ -67,11 +67,10 @@ export default {
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
     if (env.MAINTENANCE === '1') return; // 维护中不跑定时任务（尤其令牌续期：新令牌写进旧库就丢了）
     switch (event.cron) {
-      case '*/10 * * * *': // 每 10 分钟：token 续期、订单增量、补处理推送
+      case '*/10 * * * *': // 每 10 分钟：token 续期、补处理推送（订单增量改到每小时，机主 2026-11-29 定；推送来的订单变动仍即时拉）
         ctx.waitUntil(
           (async () => {
             await refreshExpiringTokens(env);
-            await syncAllOrders(env);
             await retryPendingEvents(env);
             await liveReminders(env); // 达人直播：开播前确认样品 / 加车、播后登记时长
             // 下面这些共用 TikTok 应用组额度、可以晚一点：刚被限流（冷却中）就跳过这一轮，把额度让给页面上的操作
@@ -85,9 +84,10 @@ export default {
       case '*/15 * * * *': // 每 15 分钟：TikTok 视频监测——从 Vultr 采集器（Cloudflare Tunnel + Access）拉 history.csv 入库
         ctx.waitUntil(pullSource(env, 'cron').then(() => undefined));
         break;
-      case '7 * * * *': // 每小时：联盟订单回看 3 天（佣金结算状态会变）；在途订单查物流轨迹识别派送失败；结算单
+      case '7 * * * *': // 每小时：订单增量（按水位线，一小时一次不漏单）；联盟订单回看 3 天（佣金结算状态会变）；在途订单查物流轨迹识别派送失败；结算单
         ctx.waitUntil(
           (async () => {
+            await syncAllOrders(env); // 放最前，后面的物流轨迹、售后工单用到新订单
             await syncAllTracking(env);
             if (!(await ttsCooling(env))) {
               await syncAllAffiliate(env, 3);

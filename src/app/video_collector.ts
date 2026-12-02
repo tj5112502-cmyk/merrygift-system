@@ -1,0 +1,262 @@
+// 采集器管理（/videos/collector）：总开关（启动 / 暂停）、采集器状态、添加 / 停止 / 恢复 / 删除视频、单条视频曲线。
+// - 总开关不碰服务器：暂停时 /v1/monitor/targets 给空清单，采集器这一轮就不采；Chrome 备用插件也不接手。
+// - 采集器状态看三样：采集器最近一次来取清单（心跳，setting monitor_heartbeat）、库里最近一条新数据、工作台最近一次同步。
+//   一直没有心跳 = 采集器没在跑，或服务器上还是旧版（写死清单、不来取清单，总开关对它无效）。
+import type { Hono } from 'hono';
+import type { Env, SessionUser } from '../env';
+import { now } from '../env';
+import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
+import { dayOf, deleteTrack, isActive, monitorPaused, resumeTrack, stopTrack, type WatchTrack } from '../hub/video_watch';
+import { seesAllCollabs } from '../kol/rules';
+import type { Lang } from './i18n';
+import { esc, page, ts } from './layout';
+
+type Deps = {
+  canOp: (u: SessionUser, tr: { kind: string | null }, bd: number | null) => boolean;
+  seesOwn: (u: SessionUser) => boolean;
+  seesKol: (u: SessionUser) => boolean;
+  watchCard: (env: Env, L: Lang, u: SessionUser, tr: WatchTrack, o: { back: string; title?: boolean }) => Promise<string>;
+};
+
+const C = {
+  title: ['采集器管理', 'Collector', 'Pengelola kolektor'],
+  back_list: ['← 视频监测', '← Video monitor', '← Pemantauan video'],
+  status: ['采集状态', 'Collector status', 'Status kolektor'],
+  sw: ['采集总开关', 'Master switch', 'Sakelar utama'],
+  running: ['运行中', 'Running', 'Berjalan'],
+  paused: ['已暂停', 'Paused', 'Dijeda'],
+  start: ['启动采集', 'Start collecting', 'Mulai'],
+  pause: ['暂停采集', 'Pause collecting', 'Jeda'],
+  pause_confirm: ['暂停后采集器下一轮起不再采任何视频（周期照常走），确定？', 'Collector stops from the next round (cycles keep running). Continue?', 'Kolektor berhenti mulai putaran berikutnya. Lanjut?'],
+  sw_note: ['只有管理员能切换。暂停不会停服务器，只是给采集器一份空清单；备用插件也不接手。', 'Admins only. Pausing hands the collector an empty list; the backup plugin also stays idle.', 'Hanya admin. Jeda memberi daftar kosong ke kolektor; plugin cadangan juga diam.'],
+  health: ['整体判断', 'Overall', 'Kesimpulan'],
+  h_ok: ['正常', 'Healthy', 'Normal'],
+  h_paused: ['已暂停', 'Paused', 'Dijeda'],
+  h_nobeat: ['采集器没来取清单', 'Collector is not fetching the list', 'Kolektor tidak mengambil daftar'],
+  h_nobeat_tip: [
+    '超过 30 分钟没来取清单：采集器没在跑（定时器没开），或服务器上还是旧版脚本（写死清单，不来取清单，这里加减视频和总开关对它都无效）。',
+    'No list fetch for 30+ minutes: the collector timer is off, or the server still runs the old script with a fixed list (adding/removing videos and the switch do not reach it).',
+    'Tidak mengambil daftar 30+ menit: timer kolektor mati, atau server masih memakai skrip lama (daftar tetap).',
+  ],
+  h_stale: ['取了清单但没有新数据', 'Fetching the list but no new data', 'Mengambil daftar tapi tanpa data baru'],
+  h_stale_tip: [
+    '采集器在跑，但超过 45 分钟没有新数据进库：采集失败（TikTok 拦截、dtk 容器停了），或结果文件没发布 / 隧道不通。看下面最近同步的报错。',
+    'Collector is running but nothing new for 45+ minutes: collection failing or the result file / tunnel is not reachable. Check the sync errors below.',
+    'Kolektor berjalan tapi tidak ada data baru 45+ menit: pengambilan gagal atau file/tunnel tidak terjangkau.',
+  ],
+  h_sync: ['工作台同步出错', 'Workbench sync failing', 'Sinkronisasi gagal'],
+  beat: ['采集器最近取清单', 'Last list fetch', 'Ambil daftar terakhir'],
+  beat_n: ['给了 {n} 条', '{n} videos', '{n} video'],
+  never: ['从没来过', 'Never', 'Belum pernah'],
+  newest: ['库里最新数据', 'Newest data', 'Data terbaru'],
+  last_sync: ['最近同步', 'Last sync', 'Sinkron terakhir'],
+  rows_new: ['CSV {r} 行 · 新增 {a}', 'CSV {r} rows · {a} new', 'CSV {r} baris · {a} baru'],
+  in_list: ['在采清单', 'In the list', 'Dalam daftar'],
+  no_url: ['缺 @账号，采不了', 'Missing @handle', 'Tanpa @akun'],
+  ago: ['{m} 分钟前', '{m} min ago', '{m} mnt lalu'],
+  ago_h: ['{h} 小时前', '{h} h ago', '{h} jam lalu'],
+  add: ['添加视频', 'Add videos', 'Tambah video'],
+  add_btn: ['加入采集', 'Add', 'Tambah'],
+  add_hint: ['贴 TikTok 链接（完整链接或 vt.tiktok.com 短链），可多条，空格或换行分隔；已在清单里的不会重复加。每条采 7 天。', 'Paste TikTok links (full or vt.tiktok.com), several separated by spaces or new lines. Each is collected for 7 days.', 'Tempel tautan TikTok, beberapa dipisah spasi/baris baru. Masing-masing 7 hari.'],
+  own: ['自营', 'Own', 'Sendiri'],
+  kol: ['达人', 'Creator', 'Kreator'],
+  shop: ['店铺', 'Shop', 'Toko'],
+  list: ['视频清单', 'Videos', 'Daftar video'],
+  f_active: ['采集中', 'Collecting', 'Dikumpulkan'],
+  f_stopped: ['已停止 / 已结束', 'Stopped / ended', 'Berhenti / selesai'],
+  f_all: ['全部', 'All', 'Semua'],
+  video: ['视频', 'Video', 'Video'],
+  type: ['类型', 'Type', 'Jenis'],
+  cycle: ['周期', 'Cycle', 'Siklus'],
+  day_of: ['第 {d} / {n} 天', 'Day {d}/{n}', 'Hari {d}/{n}'],
+  ended: ['已结束', 'Ended', 'Selesai'],
+  stopped: ['已停止', 'Stopped', 'Dihentikan'],
+  plays: ['播放', 'Plays', 'Tayangan'],
+  last: ['最新采集', 'Last sample', 'Sampel terakhir'],
+  lag: ['滞后', 'Lagging', 'Tertinggal'],
+  ops: ['操作', 'Actions', 'Aksi'],
+  curve: ['曲线', 'Curve', 'Kurva'],
+  stop: ['停止', 'Stop', 'Hentikan'],
+  stop_confirm: ['停止后采集器不再采这条，已采数据保留（周期内可以恢复）。确定？', 'Stop collecting this video? Data is kept; you can resume within the cycle.', 'Hentikan video ini? Data tetap; bisa dilanjutkan dalam siklus.'],
+  resume: ['恢复', 'Resume', 'Lanjutkan'],
+  del: ['删除', 'Delete', 'Hapus'],
+  del_confirm: ['删除后这条视频的全部采集记录、曲线、汇总都会清掉，不能恢复。确定删除？', 'This deletes all samples, curves and summaries of this video permanently. Delete?', 'Semua data video ini dihapus permanen. Hapus?'],
+  empty: ['没有视频', 'No videos', 'Tidak ada video'],
+  pick: ['点清单里的「曲线」看单条视频的播放量曲线', 'Click “Curve” to see a video’s play curve', 'Klik “Kurva” untuk melihat kurva video'],
+  no_perm: ['没有权限', 'No permission', 'Tidak ada izin'],
+  sw_on: ['采集已启动，采集器下一轮（最多 15 分钟）开始采', 'Collecting resumed from the next round (≤15 min)', 'Dimulai pada putaran berikutnya (≤15 mnt)'],
+  sw_off: ['采集已暂停，采集器下一轮起不再采', 'Collecting paused from the next round', 'Dijeda mulai putaran berikutnya'],
+  done_stop: ['已停止采集这条视频', 'Stopped', 'Dihentikan'],
+  done_resume: ['已恢复采集', 'Resumed', 'Dilanjutkan'],
+  cant_resume: ['原周期已过，不能恢复；要重新采请删除后再加入（新的 7 天）', 'Cycle is over; delete and re-add to collect a new 7 days', 'Siklus berakhir; hapus lalu tambah lagi'],
+  done_del: ['已删除', 'Deleted', 'Dihapus'],
+  more: ['只显示最近 {n} 条', 'Showing latest {n}', 'Menampilkan {n} terbaru'],
+} as const;
+type CKey = keyof typeof C;
+const ct = (L: Lang, k: CKey, v: Record<string, string | number> = {}) =>
+  (C[k][L === 'en' ? 1 : L === 'id' ? 2 : 0] as string).replace(/\{(\w+)\}/g, (_, x) => String(v[x] ?? ''));
+const n = (v: number | null | undefined) => (v == null ? '—' : Number(v).toLocaleString('en-US'));
+const BEAT_STALE = 30 * 60;
+const DATA_STALE = 45 * 60;
+
+function ago(L: Lang, at: number | null | undefined) {
+  if (!at) return ct(L, 'never');
+  const m = Math.max(0, Math.round((now() - at) / 60));
+  return m < 120 ? ct(L, 'ago', { m }) : ct(L, 'ago_h', { h: Math.round(m / 60) });
+}
+
+export function registerCollector(videos: Hono<{ Bindings: Env; Variables: any }>, d: Deps) {
+  const backTo = (c: any, msg: string, err = false, extra = '', hash = '') =>
+    c.redirect(`/videos/collector?${extra}${extra ? '&' : ''}m=${encodeURIComponent(msg)}${err ? '&err=1' : ''}${hash}`);
+
+  videos.get('/collector', async (c) => {
+    const u = c.get('user') as SessionUser;
+    const L = c.get('lang') as Lang;
+    const q = c.req.query() as Record<string, string>;
+    const kinds = [d.seesOwn(u) && 'own', d.seesKol(u) && 'kol'].filter(Boolean) as string[];
+    if (!kinds.length) return c.html(page(u, L, '/videos', ct(L, 'title'), `<div class="card">${esc(ct(L, 'no_perm'))}</div>`), 403);
+    const t = now();
+
+    // ---- 状态 ----
+    const paused = await monitorPaused(c.env);
+    let beat: { at: number; n: number; paused?: boolean } | null = null;
+    try {
+      beat = JSON.parse((await getSetting(c.env, 'monitor_heartbeat')) ?? 'null');
+    } catch {}
+    const [newest, run, inList, noUrl] = await c.env.DB.batch([
+      c.env.DB.prepare(`SELECT MAX(at) AS at FROM video_samples WHERE origin = 'monitor'`),
+      c.env.DB.prepare(`SELECT * FROM video_monitor_runs ORDER BY id DESC LIMIT 1`),
+      c.env.DB.prepare(`SELECT COUNT(*) AS n FROM video_tracks WHERE paused = 0 AND ended_at IS NULL AND track_until > ? AND collect_url IS NOT NULL`).bind(t),
+      c.env.DB.prepare(`SELECT COUNT(*) AS n FROM video_tracks WHERE paused = 0 AND ended_at IS NULL AND track_until > ? AND collect_url IS NULL`).bind(t),
+    ]);
+    const newestAt = (newest.results[0] as any)?.at as number | null;
+    const lastRun = run.results[0] as any;
+    const listN = (inList.results[0] as any).n as number;
+    const noUrlN = (noUrl.results[0] as any).n as number;
+    let health: { k: CKey; bad: boolean; tip?: CKey };
+    if (paused) health = { k: 'h_paused', bad: false };
+    else if (!beat || t - beat.at > BEAT_STALE) health = { k: 'h_nobeat', bad: true, tip: 'h_nobeat_tip' };
+    else if (listN && (!newestAt || t - newestAt > DATA_STALE)) health = { k: 'h_stale', bad: true, tip: 'h_stale_tip' };
+    else if (lastRun?.status === 'error') health = { k: 'h_sync', bad: true };
+    else health = { k: 'h_ok', bad: false };
+    const isAdmin = u.role === 'admin';
+    const kpi = (label: string, v: string, sub = '', bad = false) =>
+      `<div class="card kpi" style="margin:0"><div class="l">${esc(label)}</div><div class="v${bad ? ' bad' : ''}" style="font-size:18px">${v}</div>${sub ? `<div class="muted" style="font-size:12px">${sub}</div>` : ''}</div>`;
+    const statusCard = `<div class="card"><h2>${esc(ct(L, 'status'))} <span class="pill ${health.bad ? 'bad' : paused ? '' : 'ok'}">${esc(ct(L, health.k))}</span></h2>
+${health.tip ? `<p class="bad" style="font-size:13px">${esc(ct(L, health.tip))}</p>` : ''}
+<div class="grid" style="margin-bottom:12px">
+${kpi(ct(L, 'sw'), esc(ct(L, paused ? 'paused' : 'running')), '', paused)}
+${kpi(ct(L, 'beat'), esc(ago(L, beat?.at)), beat ? `${ts(beat.at)} · ${esc(ct(L, 'beat_n', { n: beat.n }))}` : '', !paused && (!beat || t - beat.at > BEAT_STALE))}
+${kpi(ct(L, 'newest'), esc(ago(L, newestAt)), newestAt ? ts(newestAt) : '', !paused && listN > 0 && (!newestAt || t - newestAt > DATA_STALE))}
+${kpi(ct(L, 'last_sync'), lastRun ? `${esc(ago(L, lastRun.finished_at ?? lastRun.started_at))} <span class="pill ${lastRun.status === 'ok' ? 'ok' : 'bad'}">${esc(lastRun.status)}</span>` : '—', lastRun ? (lastRun.error ? `<span class="bad">${esc(String(lastRun.error).slice(0, 120))}</span>` : esc(ct(L, 'rows_new', { r: n(lastRun.rows_read), a: n(lastRun.inserted) }))) : '', lastRun?.status === 'error')}
+${kpi(ct(L, 'in_list'), n(listN), noUrlN ? `<span class="bad">${esc(ct(L, 'no_url'))} ${noUrlN}</span>` : '')}
+</div>
+${isAdmin ? `<form method="post" action="/videos/collector/switch"${paused ? '' : ` onsubmit="return confirm(${esc(JSON.stringify(ct(L, 'pause_confirm')))})"`}><input type="hidden" name="on" value="${paused ? '1' : '0'}"><button${paused ? '' : ' class="ghost"'}>${esc(ct(L, paused ? 'start' : 'pause'))}</button> <span class="muted" style="font-size:12px">${esc(ct(L, 'sw_note'))}</span></form>` : `<p class="muted" style="font-size:12px;margin:0">${esc(ct(L, 'sw_note'))}</p>`}
+</div>`;
+
+    // ---- 添加 ----
+    const shops = (await c.env.DB.prepare(`SELECT id, name FROM shops ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
+    const addCard = `<div class="card"><h2>${esc(ct(L, 'add'))}</h2><form method="post" action="/videos/add" style="display:grid;gap:8px"><input type="hidden" name="back" value="/videos/collector">
+<div class="inline"><label>${esc(ct(L, 'type'))}<select name="kind">${kinds.map((k) => `<option value="${k}">${esc(ct(L, k as CKey))}</option>`).join('')}</select></label>
+<label>${esc(ct(L, 'shop'))}<select name="shop">${shops.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label></div>
+<textarea name="links" rows="2" required placeholder="https://www.tiktok.com/@xxx/video/123…  https://vt.tiktok.com/…" style="width:100%;font-size:13px"></textarea>
+<div><button>${esc(ct(L, 'add_btn'))}</button> <span class="muted" style="font-size:12px">${esc(ct(L, 'add_hint'))}</span></div></form></div>`;
+
+    // ---- 清单 ----
+    const f = ['active', 'stopped', 'all'].includes(q.f ?? '') ? q.f! : 'active';
+    const where: string[] = ['t.kind IN (' + kinds.map(() => '?').join(',') + ')'];
+    const args: unknown[] = [...kinds];
+    if (f === 'active') {
+      where.push('t.paused = 0 AND t.ended_at IS NULL AND t.track_until > ?');
+      args.push(t);
+    } else if (f === 'stopped') {
+      where.push('(t.paused = 1 OR t.ended_at IS NOT NULL OR t.track_until <= ?)');
+      args.push(t);
+    }
+    if (!seesAllCollabs(u)) {
+      where.push(`(t.kind <> 'kol' OR c.bd_user_id = ?)`);
+      args.push(u.id);
+    }
+    const LIMIT = 300;
+    const rows = (
+      await c.env.DB.prepare(
+        `SELECT t.*, c.bd_user_id, s.plays FROM video_tracks t LEFT JOIN kol_collabs c ON c.id = t.collab_id LEFT JOIN video_stats s ON s.track_id = t.id
+          WHERE ${where.join(' AND ')} ORDER BY (t.paused = 0 AND t.ended_at IS NULL AND t.track_until > ${t}) DESC, IFNULL(t.cycle_start, t.started_at) DESC LIMIT ${LIMIT}`,
+      )
+        .bind(...args)
+        .all<WatchTrack & { bd_user_id: number | null; plays: number | null }>()
+    ).results.filter((r) => r.shop_id == null || inShopScope(u.shop_scope, r.shop_id));
+    const sel = Number(q.v) || 0;
+    const tabs = (['active', 'stopped', 'all'] as const)
+      .map((x) => `<a class="pill" href="/videos/collector?f=${x}" style="${x === f ? 'background:#e8effc;color:var(--accent)' : ''}">${esc(ct(L, ('f_' + x) as CKey))}</a>`)
+      .join(' ');
+    const tr = (r: (typeof rows)[number]) => {
+      const active = isActive(r, t);
+      const can = d.canOp(u, r, r.bd_user_id);
+      const lagging = active && !paused && (!r.last_sample_at || t - r.last_sample_at > DATA_STALE);
+      const cyc = active ? ct(L, 'day_of', { d: dayOf(r, t), n: r.cycle_days }) : r.paused ? ct(L, 'stopped') : ct(L, 'ended');
+      const link = (r.collect_url ?? r.url).replace(/#.*$/, '');
+      const resumable = !active && r.paused === 1 && (r.cycle_start ?? r.started_at) + r.cycle_days * 86400 > t;
+      const btn = (path: string, label: string, confirmText?: string, ghost = true) =>
+        `<form method="post" action="/videos/collector/${r.id}/${path}" style="display:inline"${confirmText ? ` onsubmit="return confirm(${esc(JSON.stringify(confirmText))})"` : ''}><input type="hidden" name="f" value="${esc(f)}"><button${ghost ? ' class="ghost"' : ''} style="padding:2px 8px;font-size:12px">${esc(label)}</button></form>`;
+      return `<tr${r.id === sel ? ' style="background:#e8effc"' : ''}><td><b>@${esc(r.account ?? '?')}</b> <a href="${esc(link)}" target="_blank" rel="noopener" class="muted" style="font-size:12px">${esc(r.video_id ?? '')} ↗</a>${r.collect_url ? '' : ` <span class="pill bad">${esc(ct(L, 'no_url'))}</span>`}</td>
+<td>${esc(ct(L, r.kind === 'own' ? 'own' : 'kol'))}</td><td>${active ? `<span class="pill ok">${esc(cyc)}</span>` : `<span class="pill">${esc(cyc)}</span>`}</td><td>${n(r.plays)}</td>
+<td${lagging ? ' class="bad"' : ''}>${r.last_sample_at ? ts(r.last_sample_at) : '—'}${lagging ? ` · ${esc(ct(L, 'lag'))}` : ''}</td>
+<td style="white-space:nowrap"><a class="pill" href="/videos/collector?f=${esc(f)}&v=${r.id}#curve">${esc(ct(L, 'curve'))}</a> ${
+        can ? `${active ? btn('stop', ct(L, 'stop'), ct(L, 'stop_confirm')) : ''}${resumable ? btn('resume', ct(L, 'resume'), undefined, false) : ''} ${btn('delete', ct(L, 'del'), ct(L, 'del_confirm'))}` : ''
+      }</td></tr>`;
+    };
+    const listCard = `<div class="card"><h2>${esc(ct(L, 'list'))} <span class="muted" style="font-weight:400">${rows.length}</span></h2><div style="margin-bottom:10px">${tabs}</div>
+${rows.length ? `<div style="overflow:auto"><table><tr><th>${esc(ct(L, 'video'))}</th><th>${esc(ct(L, 'type'))}</th><th>${esc(ct(L, 'cycle'))}</th><th>${esc(ct(L, 'plays'))}</th><th>${esc(ct(L, 'last'))}</th><th>${esc(ct(L, 'ops'))}</th></tr>${rows.map(tr).join('')}</table></div>` : `<p class="muted">${esc(ct(L, 'empty'))}</p>`}
+${rows.length >= LIMIT ? `<p class="muted">${esc(ct(L, 'more', { n: LIMIT }))}</p>` : ''}</div>`;
+
+    // ---- 单条曲线 ----
+    let curve = `<div class="card" id="curve"><p class="muted" style="margin:0">${esc(ct(L, 'pick'))}</p></div>`;
+    const pick = rows.find((r) => r.id === sel);
+    if (pick) curve = `<div id="curve">${await d.watchCard(c.env, L, u, pick, { back: `/videos/collector?f=${f}&v=${pick.id}` })}</div>`;
+
+    const body = `<p><a href="/videos">${esc(ct(L, 'back_list'))}</a></p><h1>${esc(ct(L, 'title'))}</h1>${statusCard}${addCard}${curve}${listCard}`;
+    return c.html(page(u, L, '/videos', ct(L, 'title'), body, q.m ? { msg: q.m, err: q.err === '1' } : undefined));
+  });
+
+  // 总开关（管理员）
+  videos.post('/collector/switch', async (c) => {
+    const u = c.get('user') as SessionUser;
+    const L = c.get('lang') as Lang;
+    if (u.role !== 'admin') return backTo(c, ct(L, 'no_perm'), true);
+    const on = String((await c.req.parseBody()).on) === '1';
+    const before = await monitorPaused(c.env);
+    await setSetting(c.env, 'monitor_paused', on ? '0' : '1');
+    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: on ? 'monitor.start' : 'monitor.pause', target: 'video_monitor', before: { paused: before }, after: { paused: !on } });
+    return backTo(c, ct(L, on ? 'sw_on' : 'sw_off'));
+  });
+
+  // 单条：停止 / 恢复 / 删除
+  for (const op of ['stop', 'resume', 'delete'] as const) {
+    videos.post(`/collector/:id{[0-9]+}/${op}`, async (c) => {
+      const u = c.get('user') as SessionUser;
+      const L = c.get('lang') as Lang;
+      const f = String((await c.req.parseBody()).f ?? 'active').replace(/[^a-z]/g, '');
+      const tr = await c.env.DB.prepare('SELECT t.*, c.bd_user_id FROM video_tracks t LEFT JOIN kol_collabs c ON c.id = t.collab_id WHERE t.id = ?')
+        .bind(Number(c.req.param('id')))
+        .first<WatchTrack & { bd_user_id: number | null }>();
+      if (!tr || !d.canOp(u, tr, tr.bd_user_id) || (tr.shop_id != null && !inShopScope(u.shop_scope, tr.shop_id))) return backTo(c, ct(L, 'no_perm'), true, `f=${f}`);
+      if (op === 'stop') {
+        await stopTrack(c.env, tr);
+      } else if (op === 'resume') {
+        if (!(await resumeTrack(c.env, tr))) return backTo(c, ct(L, 'cant_resume'), true, `f=${f}`);
+      } else {
+        await deleteTrack(c.env, tr);
+      }
+      await audit(c.env, {
+        actor_type: 'user',
+        actor_id: u.id,
+        action: `video.${op}`,
+        target: String(tr.id),
+        shop_id: tr.shop_id,
+        before: op === 'delete' ? { video_id: tr.video_id, account: tr.account, kind: tr.kind, collab_id: tr.collab_id, cycle_start: tr.cycle_start } : undefined,
+      });
+      return backTo(c, ct(L, op === 'stop' ? 'done_stop' : op === 'resume' ? 'done_resume' : 'done_del'), false, `f=${f}${op === 'delete' ? '' : `&v=${tr.id}`}`, op === 'delete' ? '' : '#curve');
+    });
+  }
+}

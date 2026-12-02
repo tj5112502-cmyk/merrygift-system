@@ -5,6 +5,7 @@
 // - 一个视频（video_id）只有一条追踪；同一视频再次推送不重开周期。
 import type { Env } from '../env';
 import { now } from '../env';
+import { getSetting } from '../lib/db';
 import { refreshRecentStats, refreshStats } from './video_stats';
 
 export const BASE_DAYS = 7;
@@ -127,6 +128,32 @@ export async function stopTrack(env: Env, tr: WatchTrack) {
   await env.DB.prepare('UPDATE video_tracks SET paused = 1, track_until = MIN(track_until, ?) WHERE id = ?').bind(t, tr.id).run();
   await finalizeOne(env, tr.id);
   await refreshStats(env, [tr.id]);
+}
+
+/** 恢复一条手动停掉的视频：只能在原周期内恢复（周期按开始时间算，不重新计 7 天） */
+export async function resumeTrack(env: Env, tr: WatchTrack) {
+  const until = cycleEnd(tr);
+  if (until <= now()) return false;
+  await env.DB.prepare('UPDATE video_tracks SET paused = 0, ended_at = NULL, track_until = ? WHERE id = ?').bind(until, tr.id).run();
+  await refreshStats(env, [tr.id]);
+  return true;
+}
+
+/** 删除一条视频：追踪、采集记录、冲突记录、汇总一起删（不可恢复）；以后再加入就是新的 7 天周期 */
+export async function deleteTrack(env: Env, tr: WatchTrack) {
+  const stmts = [
+    env.DB.prepare('DELETE FROM video_samples WHERE track_id = ?').bind(tr.id),
+    env.DB.prepare('DELETE FROM video_monitor_conflicts WHERE track_id = ?').bind(tr.id),
+    env.DB.prepare('DELETE FROM video_stats WHERE track_id = ?').bind(tr.id),
+  ];
+  if (tr.video_id) stmts.push(env.DB.prepare('DELETE FROM video_stat_days WHERE video_id = ? AND NOT EXISTS (SELECT 1 FROM video_tracks WHERE video_id = ? AND id <> ?)').bind(tr.video_id, tr.video_id, tr.id));
+  stmts.push(env.DB.prepare('DELETE FROM video_tracks WHERE id = ?').bind(tr.id));
+  await env.DB.batch(stmts);
+}
+
+/** 采集总开关：暂停时给采集器的清单是空的（新版采集器每轮先取清单，取到空清单就不采） */
+export async function monitorPaused(env: Env) {
+  return (await getSetting(env, 'monitor_paused')) === '1';
 }
 
 /** 采集器要采的：周期内、没停、有标准链接 */

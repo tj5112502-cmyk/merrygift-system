@@ -4,7 +4,7 @@
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { alert } from '../ops/alerts';
-import { BASE_DAYS, extendTrack, MAX_DAYS, resolveUrl, watchVideo, type WatchTrack } from '../hub/video_watch';
+import { BASE_DAYS, extendTrack, MAX_DAYS, monitorPaused, resolveUrl, watchVideo, type WatchTrack } from '../hub/video_watch';
 
 export const TRACK_DAYS = BASE_DAYS;
 export const POTENTIAL_DAYS = MAX_DAYS;
@@ -78,6 +78,7 @@ export async function setPaused(env: Env, tr: Track, paused: boolean) {
 
 /** 给插件：现在该采哪些（追踪期内、没暂停、距上次采样 ≥10 分钟） */
 export async function dueTracks(env: Env, shopIds: number[] | '*') {
+  if (await monitorPaused(env)) return []; // 采集总开关暂停时，备用插件也不接手
   const t = now();
   const scope = shopIds === '*' ? '' : ` AND (shop_id IS NULL OR shop_id IN (${shopIds.map(() => '?').join(',')}))`;
   return (

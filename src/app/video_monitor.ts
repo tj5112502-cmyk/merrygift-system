@@ -11,11 +11,13 @@ import { ingest, pullSource, type VerifyItem } from '../hub/video_monitor';
 import { BASE_DAYS, cycleEnd, dayOf, extendTrack, isActive, MAX_DAYS, resolveUrl, stopTrack, watchVideo, type Kind, type WatchTrack } from '../hub/video_watch';
 import { canSeeKol, seesAllCollabs } from '../kol/rules';
 import { registerVideoLark } from './video_lark';
+import { registerCollector } from './video_collector';
 import type { Lang } from './i18n';
 import { esc, page, ts } from './layout';
 
 const W = {
   title: ['视频监测', 'Video monitor', 'Pemantauan video'],
+  collector: ['采集器管理', 'Collector', 'Kolektor'],
   all: ['全部', 'All', 'Semua'],
   own: ['自营视频', 'Own videos', 'Video sendiri'],
   kol: ['达人视频', 'Creator videos', 'Video kreator'],
@@ -409,6 +411,8 @@ videos.use('*', async (c, next) => {
   await next();
 });
 registerVideoLark(videos);
+// 采集器管理页 /videos/collector（总开关、状态、加减视频、单条曲线）
+registerCollector(videos, { canOp: (u, tr, bd) => canOp(u, tr, bd), seesOwn: (u) => seesOwn(u), seesKol: (u) => seesKol(u), watchCard: (env, L, u, tr, o) => watchCard(env, L, u, tr, o) });
 const safeBack = (v: string | undefined, d = '/videos') => (v && /^\/[\w/?=&%.\-#]*$/.test(v) && !v.startsWith('//') ? v : d);
 function back(c: any, path: string, msg: string, err = false) {
   const [p, hash] = path.split('#');
@@ -629,7 +633,7 @@ ${METRICS.map((m) => `<td>${n(l?.[m])}</td>`).join('')}${range === 'cycle' ? '' 
 ${['admin', 'supervisor'].includes(u.role) && seesKol(u) ? `<p style="margin-bottom:0"><a class="pill" href="/videos/lark">${esc(wt(L, 'lark_import'))} →</a></p>` : ''}</div>`;
   const refresh = `<script>setInterval(function(){var u=new URL(location.href);u.searchParams.set('frag','1');u.hash='';fetch(u).then(function(r){return r.ok?r.text():null}).then(function(h){if(h)document.getElementById('vm-live').outerHTML=h})},60000)</script>`;
   const adminBox = u.role === 'admin' ? await adminPanel(c.env, L) : '';
-  return c.html(page(u, L, '/videos', wt(L, 'title'), `<h1>${esc(wt(L, 'title'))}</h1>${form}${live}${addBox}${adminBox}${refresh}`, q.m ? { msg: q.m, err: q.err === '1' } : undefined));
+  return c.html(page(u, L, '/videos', wt(L, 'title'), `<h1>${esc(wt(L, 'title'))} <a class="pill" href="/videos/collector" style="font-size:13px;vertical-align:middle">${esc(wt(L, 'collector'))} →</a></h1>${form}${live}${addBox}${adminBox}${refresh}`, q.m ? { msg: q.m, err: q.err === '1' } : undefined));
 });
 
 async function loadOp(c: any) {
@@ -672,9 +676,10 @@ videos.post('/add', async (c) => {
   const L = c.get('lang') as Lang;
   const f = await c.req.parseBody();
   const kind = f.kind === 'own' ? 'own' : 'kol';
-  if (!(kind === 'own' ? seesOwn(u) : seesKol(u)) || !canOp(u, { kind }, null)) return back(c, `/videos?kind=${kind}`, wt(L, 'no_perm'), true);
+  const to = safeBack(typeof f.back === 'string' ? f.back : undefined, `/videos?kind=${kind}`);
+  if (!(kind === 'own' ? seesOwn(u) : seesKol(u)) || !canOp(u, { kind }, null)) return back(c, to, wt(L, 'no_perm'), true);
   const shopId = Number(f.shop) || null;
-  if (shopId && !inShopScope(u.shop_scope, shopId)) return back(c, `/videos?kind=${kind}`, wt(L, 'no_perm'), true);
+  if (shopId && !inShopScope(u.shop_scope, shopId)) return back(c, to, wt(L, 'no_perm'), true);
   let a = 0;
   let e = 0;
   const bad: string[] = [];
@@ -693,7 +698,7 @@ videos.post('/add', async (c) => {
     if (!w.collectable) noAcct = true;
   }
   await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'video.add', target: kind, after: { added: a, existed: e, bad: bad.length } });
-  return back(c, `/videos?kind=${kind}`, wt(L, 'added', { a, e, b: bad.length, x: (bad.length ? `（${bad.slice(0, 3).join(' ')}）` : '') + (noAcct ? wt(L, 'no_acct') : '') }), !a && bad.length > 0);
+  return back(c, to, wt(L, 'added', { a, e, b: bad.length, x: (bad.length ? `（${bad.slice(0, 3).join(' ')}）` : '') + (noAcct ? wt(L, 'no_acct') : '') }), !a && bad.length > 0);
 });
 
 // ---------- 管理员：数据源、同步、上传 ----------

@@ -167,10 +167,11 @@ export const bt = (L: Lang, key: K) => T[key][L === 'en' ? 1 : L === 'id' ? 2 : 
 export const canSeeBiz = (u: SessionUser) => ['admin', 'supervisor', 'brand_manager'].includes(u.role);
 export const canEditCosts = (u: SessionUser) => ['admin', 'supervisor'].includes(u.role);
 
-export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'costs' | 'daily' | 'funnel') {
+export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'costs' | 'daily' | 'funnel' | 'insights') {
   const items: Array<[string, string, string]> = [];
   if (canSeeBiz(u)) items.push(['biz', '/orders', bt(L, 'biz')]);
   if (canSeeBiz(u)) items.push(['daily', '/orders/daily', bt(L, 'daily')]);
+  if (canSeeBiz(u)) items.push(['insights', '/orders/insights', it(L, 'in_title')]);
   if (canSeeBiz(u)) items.push(['funnel', '/orders/funnel', it(L, 'fn_title')]);
   items.push(['list', '/orders/list', bt(L, 'list')]);
   if (canSeeBiz(u)) items.push(['costs', '/orders/costs', bt(L, 'costs')]);
@@ -373,7 +374,6 @@ export interface ShopProfit {
   kol: number;
   profit: number;
   currency: string | null;
-  qms?: string; // 每条查询在 D1 里的执行耗时（排查用）
 }
 
 /** 一家店一个时间段的利润（按下单日期归属） */
@@ -452,7 +452,6 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
     kol: kolFee,
     profit: settled + estimated + rejectEst + adjustments - Number(cg.cogs ?? 0) - kolFee,
     currency: b.cur ?? 'IDR',
-    qms: [base, ratio, adj, cogs, kol, rejAvg].map((r) => Math.round(Number((r.meta as any)?.duration ?? 0))).join('/'),
   };
 }
 
@@ -614,23 +613,45 @@ ${prow(bt(L, 'p_ratio'), (p) => (p.shopId ? (p.ratio === null ? '—' : `${(p.ra
 ${prow(bt(L, 'p_rej_avg'), (p) => (p.shopId ? (p.rejectAvg === null ? '—' : `${money(Math.round(p.rejectAvg / 100) * 100, p.currency)}（${p.rejectSample}）`) : ''))}
 </table></div>${notes.join('')}<p class="muted" style="font-size:12px">${esc(bt(L, 'p_note'))}</p></div>`;
 
-  // 2026-12-04 补充：收入与扣费构成、达人订单质量、取消后重下单、岛屿取消率、样品单
+  const timing = `<!-- base ${baseMs}ms profit ${Date.now() - tProfit}ms -->`;
+  return `${timing}${filter}${kpis}${trend}${profitCard}${afterSalesCard}${sources}${products}${regionsCard}<p class="muted">${esc(it(L, 'more_link'))} <a href="/orders/insights?shop=${shopId}&from=${P.from}&to=${P.to}">${esc(it(L, 'in_title'))} →</a></p>${sortScript}`;
+}
+
+/** 经营分析（/orders/insights）：收入与扣费构成、达人订单质量、取消后重下单、岛屿取消率、样品单。单独一页，避免和经营主页一起读太多数据（D1 每 10 秒读取量有上限） */
+export async function insightsPage(env: Env, u: SessionUser, L: Lang, q: Record<string, string | undefined>) {
+  const shops = (await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) =>
+    inShopScope(u.shop_scope, s.id),
+  );
+  const shopId = Number(q.shop ?? 0);
+  const shopIds = shopId && shops.some((s) => s.id === shopId) ? [shopId] : shops.map((s) => s.id);
+  const P = periodOf(q);
+  const filter = `<div class="card"><h2>${esc(it(L, 'in_title'))}</h2><form class="inline" method="get" action="/orders/insights">
+<label>${esc(bt(L, 'shop'))}<select name="shop"><option value="0">${esc(bt(L, 'all'))}</option>${shops
+    .map((s) => `<option value="${s.id}" ${s.id === shopId ? 'selected' : ''}>${esc(s.name)}</option>`)
+    .join('')}</select></label>
+<label>${esc(bt(L, 'period'))}<input type="date" name="from" value="${P.from}"></label><label>&nbsp;<input type="date" name="to" value="${P.to}"></label>
+<button class="ghost">OK</button> <a href="/orders/insights?shop=${shopId}&p=7">${esc(bt(L, 'd7'))}</a> · <a href="/orders/insights?shop=${shopId}&p=30">${esc(bt(L, 'd30'))}</a></form></div>`;
+  if (!shopIds.length) return filter;
+  const g = await cached(env, `gmv:${shopIds.join('.')}:${P.from}:${P.to}`, async () =>
+    (await env.DB.prepare(`SELECT IFNULL(SUM(IFNULL(o.total_minor, 0)), 0) AS gmv, MAX(o.currency) AS cur FROM orders o WHERE o.shop_id IN (${shopIds.map(() => '?').join(',')}) AND ${SALE} AND o.day BETWEEN ? AND ?`)
+      .bind(...shopIds, P.from, P.to)
+      .first<{ gmv: number; cur: string | null }>()) ?? { gmv: 0, cur: 'IDR' },
+  );
+  const cur = g.cur ?? 'IDR';
   const rh = [6, 24, 48, 72].includes(Number(q.rh)) ? Number(q.rh) : 24;
   const keep = `<input type="hidden" name="shop" value="${shopId}"><input type="hidden" name="from" value="${P.from}"><input type="hidden" name="to" value="${P.to}">`;
-  // 每块单独兜底：某一块查询出错只在那一块显示错误，不影响整页
+  // 每块单独兜底、依次查、结果各自缓存 10 分钟
   const safe = (name: string, p: Promise<string>, t0 = Date.now()) =>
     p.then((h) => `<!-- ${name} ${Date.now() - t0}ms -->${h}`).catch((e) => {
-      console.error('[biz]', name, e);
+      console.error('[insights]', name, e);
       return `<div class="card"><h2>${esc(name)}</h2><p class="bad" style="font-size:13px">${esc(String(e).slice(0, 300))}</p></div>`;
     });
-  // 依次查（不并发），减轻 D1 瞬时压力；结果各自缓存 10 分钟
-  const fee = await safe('fee', feeCard(env, L, shopIds, P.from, P.to, curCy));
-  const cq = await safe('creator', creatorQualityCard(env, L, shopIds, P.from, P.to, a.gmv, curCy));
-  const ro = await safe('reorder', reorderCard(env, L, shopIds, P.from, P.to, rh, curCy, keep));
+  const fee = await safe('fee', feeCard(env, L, shopIds, P.from, P.to, cur));
+  const cq = await safe('creator', creatorQualityCard(env, L, shopIds, P.from, P.to, g.gmv, cur));
+  const ro = await safe('reorder', reorderCard(env, L, shopIds, P.from, P.to, rh, cur, keep));
   const isl = await safe('island', islandCard(env, L, shopIds, P.from, P.to));
-  const smp = await safe('sample', sampleCard(env, L, shopIds, P.from, P.to, curCy));
-  const timing = `<!-- base ${baseMs}ms profit ${Date.now() - tProfit}ms q ${profits.map((p) => p.qms).join(' ; ')} -->`;
-  return `${timing}${filter}${kpis}${trend}${profitCard}${fee}${afterSalesCard}${ro}${sources}${products}${smp}${cq}${isl}${regionsCard}${sortScript}`;
+  const smp = await safe('sample', sampleCard(env, L, shopIds, P.from, P.to, cur));
+  return `${filter}${fee}${cq}${ro}${isl}${smp}${sortScript}`;
 }
 
 // ---------- SKU 成本 ----------

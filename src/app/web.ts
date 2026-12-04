@@ -28,7 +28,7 @@ import { cancelChange, changePage, changesPage, confirmChange, createChange, edi
 import { roleNames, t, type Lang } from './i18n';
 import { kol } from './kol';
 import { fulfillmentSection, sortScript } from './fulfillment';
-import { bizPage, bizSubnav, bt, canSeeBiz, costsPage, dailyReportPage, financeCheckPage, homeDigest, saveCosts } from './biz';
+import { bizPage, bizSubnav, bt, canSeeBiz, costsPage, dailyReportPage, financeCheckPage, homeDigest, insightsPage, saveCosts } from './biz';
 import { funnelPage, it } from './biz_insights';
 import { esc, money, page, ts } from './layout';
 
@@ -305,6 +305,12 @@ web.post('/products/edit/:shop/:pid', requireUser, async (c) => {
   return c.redirect(`/products/edit/${shop}/${encodeURIComponent(pid)}?m=${encodeURIComponent(r.msg ?? '')}&err=1`);
 });
 
+web.get('/orders/insights', requireUser, async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  if (!canSeeBiz(u)) return c.redirect('/orders/list');
+  return c.html(page(u, L, '/orders', it(L, 'in_title'), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'insights')}${await insightsPage(c.env, u, L, c.req.query())}`));
+});
 web.get('/orders/funnel', requireUser, async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');

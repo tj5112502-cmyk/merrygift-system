@@ -6,6 +6,8 @@ import type { Lang } from './i18n';
 import { esc, money } from './layout';
 
 const D = {
+  in_title: ['经营分析', 'Business analysis', 'Analisis bisnis'],
+  more_link: ['收入与扣费构成、达人订单质量、取消后重下单、岛屿取消率、样品单在', 'Fee breakdown, creator order quality, re-orders, islands and samples are on', 'Rincian biaya, kualitas pesanan kreator, pesan ulang, pulau, sampel ada di'],
   fee_title: ['收入与扣费构成', 'Revenue and fee breakdown', 'Rincian pendapatan & potongan'],
   fee_note: [
     '按本期已结算订单的结算明细汇总：每组金额用结算单给的合计，下面灰色是其中的明细项（明细之间可能互相包含，不能再相加）。占比的分母是这些订单的 GMV，正负号照结算单（扣费为负）。如有「未拆分差额」，说明还有结算单没归到四组里的项目。',
@@ -321,7 +323,7 @@ export async function reorderCard(env: Env, L: Lang, shopIds: number[], from: st
     .reverse()
     .map((h) => `<tr>${td(new Date((h.old_t + 7 * 3600) * 1000).toISOString().slice(0, 16).replace('T', ' '), h.old_t)}${td(esc(h.old_id), h.old_id)}${td(esc(h.new_id), h.new_id)}${td(h.gap.toFixed(1), h.gap)}${td(money(h.gmv, cur), h.gmv)}</tr>`);
   return `<div class="card" id="reorder"><h2>${esc(it(L, 'ro_title'))}</h2>
-<form class="inline" method="get" action="/orders#reorder">${keep}<label>${esc(it(L, 'ro_window'))}<select name="rh" onchange="this.form.submit()">${sel}</select></label></form>
+<form class="inline" method="get" action="/orders/insights#reorder">${keep}<label>${esc(it(L, 'ro_window'))}<select name="rh" onchange="this.form.submit()">${sel}</select></label></form>
 <div class="grid" style="margin:12px 0"><div class="card kpi"><div class="l">${esc(it(L, 'ro_cancel'))}</div><div class="v">${num(n)}</div></div>
 <div class="card kpi"><div class="l">${esc(it(L, 'ro_hit'))}</div><div class="v">${num(hits.length)}</div><div class="muted" style="font-size:12px">${pct(hits.length, n)}</div></div>
 <div class="card kpi"><div class="l">${esc(it(L, 'ro_gmv'))}</div><div class="v">${money(gmv, cur)}</div></div></div>

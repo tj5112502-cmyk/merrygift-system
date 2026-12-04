@@ -66,6 +66,7 @@ const T = {
   checked_at: { zh: '上次查询', en: 'Checked', id: 'Dicek' },
   stg_none: { zh: '还没查轨迹', en: 'Not tracked yet', id: 'Belum dilacak' },
   stg_pickup: { zh: '待揽收 / 已交快递', en: 'Awaiting / handed to carrier', id: 'Menunggu / diserahkan' },
+  stg_picked: { zh: '快递已揽收（首个网点，还没出发）', en: 'Picked up (first facility, not departed)', id: 'Sudah dipickup (belum berangkat)' },
   stg_transit: { zh: '运输中（分拨 / 干线）', en: 'In transit (hubs)', id: 'Dalam perjalanan (hub)' },
   stg_station: { zh: '已到目的站', en: 'At destination station', id: 'Di stasiun tujuan' },
   stg_out: { zh: '派送中', en: 'Out for delivery', id: 'Sedang diantar' },
@@ -534,7 +535,7 @@ async function buyersTab(env: Env, L: Lang, rows: Row[], filtered: Row[]) {
 }
 
 // 物流节点（TikTok Logistics action_code）归到几个阶段，只用于展示；拒收口径仍以 FAILED_DELIVERY_CODES / fate() 为准
-const STAGE_ORDER: K[] = ['stg_none', 'stg_pickup', 'stg_transit', 'stg_station', 'stg_out', 'stg_delay', 'stg_return', 'stg_signed', 'stg_other'];
+const STAGE_ORDER: K[] = ['stg_none', 'stg_pickup', 'stg_picked', 'stg_transit', 'stg_station', 'stg_out', 'stg_delay', 'stg_return', 'stg_signed', 'stg_other'];
 function stageOf(code: number | null): K {
   if (code == null) return 'stg_none';
   if (code === 50101) return 'stg_signed';
@@ -542,6 +543,7 @@ function stageOf(code: number | null): K {
   if (code === 40201 || code === 40501) return 'stg_out';
   if (code === 40101 || code === 40301) return 'stg_station';
   if ([41201, 41301, 41401, 41501, 42001].includes(code)) return 'stg_delay';
+  if (code === 30901 || code === 30902 || code === 36201) return 'stg_picked';
   if (code >= 30000 && code < 40000) return 'stg_transit';
   if (code >= 10000 && code < 30000) return 'stg_pickup';
   return 'stg_other';

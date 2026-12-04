@@ -48,6 +48,31 @@ const T = {
   tab_batch: { zh: '发货批次', en: 'Shipping batches', id: 'Batch pengiriman' },
   tab_cod: { zh: 'COD 地区', en: 'COD regions', id: 'Wilayah COD' },
   tab_channel: { zh: '渠道 / 达人', en: 'Channel / creator', id: 'Kanal / kreator' },
+  tab_track: { zh: '物流进度', en: 'Tracking', id: 'Pelacakan' },
+  track_note: {
+    zh: '只看「配送未完结」的订单（已揽收、没签收、没拒收、没取消）。节点取系统最近一次查到的物流轨迹：揽收满 24 小时后才开始查，之后每 6 小时查一次，所以刚发出的单会显示「还没查轨迹」。停留 = 现在距离最新节点的时间。',
+    en: 'Open orders only (picked up, not delivered, rejected or cancelled). Stage = latest tracking event the system has read; tracking starts 24h after pickup and refreshes every 6h, so fresh parcels show "not tracked yet". Idle = time since the latest event.',
+    id: 'Hanya pesanan yang masih berjalan. Tahap = event pelacakan terbaru yang dibaca sistem; pelacakan mulai 24 jam setelah pickup dan diperbarui tiap 6 jam. Diam = waktu sejak event terakhir.',
+  },
+  by_stage: { zh: '按最新物流节点', en: 'By latest tracking stage', id: 'Per tahap pelacakan terakhir' },
+  stage_list: { zh: '配送中订单明细（停留最久的在前）', en: 'Open orders (longest idle first)', id: 'Pesanan berjalan (diam terlama dulu)' },
+  stage: { zh: '物流阶段', en: 'Stage', id: 'Tahap' },
+  share: { zh: '占比', en: 'Share', id: 'Porsi' },
+  oldest: { zh: '最久停留', en: 'Longest idle', id: 'Diam terlama' },
+  order_day: { zh: '下单日', en: 'Order date', id: 'Tgl pesan' },
+  picked_at: { zh: '揽收时间', en: 'Picked up', id: 'Pickup' },
+  last_event: { zh: '最新节点时间', en: 'Latest event', id: 'Event terakhir' },
+  idle: { zh: '停留', en: 'Idle', id: 'Diam' },
+  checked_at: { zh: '上次查询', en: 'Checked', id: 'Dicek' },
+  stg_none: { zh: '还没查轨迹', en: 'Not tracked yet', id: 'Belum dilacak' },
+  stg_pickup: { zh: '待揽收 / 已交快递', en: 'Awaiting / handed to carrier', id: 'Menunggu / diserahkan' },
+  stg_transit: { zh: '运输中（分拨 / 干线）', en: 'In transit (hubs)', id: 'Dalam perjalanan (hub)' },
+  stg_station: { zh: '已到目的站', en: 'At destination station', id: 'Di stasiun tujuan' },
+  stg_out: { zh: '派送中', en: 'Out for delivery', id: 'Sedang diantar' },
+  stg_delay: { zh: '派送延迟 / 改期 / 待自提', en: 'Delayed / rescheduled / pickup point', id: 'Tertunda / dijadwal ulang / titik ambil' },
+  stg_return: { zh: '退回中', en: 'Returning', id: 'Dikembalikan' },
+  stg_signed: { zh: '轨迹已签收（订单状态待同步）', en: 'Signed in tracking (status pending)', id: 'Diterima di pelacakan' },
+  stg_other: { zh: '其他节点', en: 'Other', id: 'Lainnya' },
   tab_buyers: { zh: '拒收与多单买家', en: 'Rejections & repeat buyers', id: 'Penolakan & pembeli berulang' },
   rej_list: { zh: '拒收订单明细', en: 'Rejected orders', id: 'Daftar pesanan ditolak' },
   multi_list: { zh: '多单买家（本期下单 ≥ 2 单）', en: 'Repeat buyers (2+ orders in range)', id: 'Pembeli berulang (≥ 2 pesanan di periode)' },
@@ -128,6 +153,9 @@ interface Row {
   day: string | null;
   ship_day: string | null;
   skus: string | null; // sku_name 用 \x1f 拼接
+  last_track_code: number | null;
+  last_track_at: number | null;
+  tracked_at: number | null;
 }
 
 const SHIPPED_STATUS = new Set(['IN_TRANSIT', 'DELIVERED', 'COMPLETED']);
@@ -294,7 +322,7 @@ export async function fulfillmentSection(env: Env, u: SessionUser, L: Lang, q: R
   const all = (
     await env.DB.prepare(
       `SELECT o.order_id, o.shop_id, o.status, o.total_minor, o.currency, o.order_type, o.is_cod, o.region_l1, o.creator_username, o.content_id,
-              o.collection_time, o.buyer_hash, o.delivery_failed_at, o.cancel_reason, o.cancel_initiator, o.create_time, o.day, o.ship_day,
+              o.collection_time, o.buyer_hash, o.delivery_failed_at, o.cancel_reason, o.cancel_initiator, o.create_time, o.day, o.ship_day, o.last_track_code, o.last_track_at, o.tracked_at,
               (SELECT GROUP_CONCAT(IFNULL(i.sku_name, ''), char(31)) FROM order_items i WHERE i.shop_id = o.shop_id AND i.order_id = o.order_id) AS skus
          FROM orders o WHERE o.shop_id IN (${shopIds.map(() => '?').join(',')}) AND o.day BETWEEN ? AND ?`,
     )
@@ -359,7 +387,7 @@ ${card('open', open, tr(L, 'open_def'))}</div>`;
 
   const opt = (v: string, cur: string | undefined, label: string) => `<option value="${esc(v)}" ${v === (cur ?? '') ? 'selected' : ''}>${esc(label)}</option>`;
   const sorted = (s: Set<string>) => [...s].sort((a, b) => a.localeCompare(b));
-  const tab = ['overview', 'sku', 'batch', 'cod', 'channel', 'reason', 'buyers'].includes(q.tab ?? '') ? q.tab! : 'overview';
+  const tab = ['overview', 'sku', 'batch', 'cod', 'channel', 'reason', 'buyers', 'track'].includes(q.tab ?? '') ? q.tab! : 'overview';
   const base = new URLSearchParams(Object.entries({ from, to, shop: q.shop ?? '', cap: q.cap ?? '', style: q.style ?? '', pay: q.pay ?? '', prov: q.prov ?? '', dup: q.dup ?? '' }).filter(([, v]) => v));
   const tabLink = (t: string, label: K) => {
     const p = new URLSearchParams(base);
@@ -395,6 +423,8 @@ ${shops.length > 1 ? `<label>${tr(L, 'shop')}<select name="shop">${opt('', q.sho
     body =
       table(L, tr(L, 'by_reason'), groupBy(hit, (r) => `${r.cancel_reason || tr(L, 'no_reason')}${r.cancel_initiator ? ` · ${r.cancel_initiator}` : ''}`)) +
       table(L, tr(L, 'by_basis'), groupBy(rows.filter((r) => fate(r).rejected), (r) => tr(L, r.delivery_failed_at != null ? 'basis_track' : 'basis_reason')));
+  } else if (tab === 'track') {
+    body = trackTab(L, rows);
   } else if (tab === 'buyers') {
     body = await buyersTab(env, L, rows, filtered);
   } else if (tab === 'cod') {
@@ -406,7 +436,7 @@ ${shops.length > 1 ? `<label>${tr(L, 'shop')}<select name="shop">${opt('', q.sho
   }
 
   return `<div class="card" id="ful"><h2>${tr(L, 'title')}</h2>${filters}${cards}
-<div style="border-bottom:1px solid var(--line);margin-bottom:8px;display:flex;flex-wrap:wrap">${tabLink('overview', 'tab_overview')}${tabLink('sku', 'tab_sku')}${tabLink('batch', 'tab_batch')}${tabLink('cod', 'tab_cod')}${tabLink('channel', 'tab_channel')}${tabLink('reason', 'tab_reason')}${tabLink('buyers', 'tab_buyers')}</div>
+<div style="border-bottom:1px solid var(--line);margin-bottom:8px;display:flex;flex-wrap:wrap">${tabLink('overview', 'tab_overview')}${tabLink('sku', 'tab_sku')}${tabLink('batch', 'tab_batch')}${tabLink('cod', 'tab_cod')}${tabLink('channel', 'tab_channel')}${tabLink('reason', 'tab_reason')}${tabLink('track', 'tab_track')}${tabLink('buyers', 'tab_buyers')}</div>
 <p class="muted">${tr(L, 'note')} ${tr(L, 'rows_note')}</p>${body}</div>${sortScript}`;
 }
 
@@ -501,4 +531,60 @@ async function buyersTab(env: Env, L: Lang, rows: Row[], filtered: Row[]) {
   return `<p class="muted">${esc(tr(L, 'buyers_note'))}</p>
 <h3 style="margin:18px 0 8px">${esc(tr(L, 'rej_list'))} · ${rejected.length}</h3>${rejTable}
 <h3 style="margin:18px 0 8px">${esc(tr(L, 'multi_list'))} · ${multi.length}</h3>${multiTable}`;
+}
+
+// 物流节点（TikTok Logistics action_code）归到几个阶段，只用于展示；拒收口径仍以 FAILED_DELIVERY_CODES / fate() 为准
+const STAGE_ORDER: K[] = ['stg_none', 'stg_pickup', 'stg_transit', 'stg_station', 'stg_out', 'stg_delay', 'stg_return', 'stg_signed', 'stg_other'];
+function stageOf(code: number | null): K {
+  if (code == null) return 'stg_none';
+  if (code === 50101) return 'stg_signed';
+  if ((code >= 70000 && code < 90000) || code === 60201) return 'stg_return';
+  if (code === 40201 || code === 40501) return 'stg_out';
+  if (code === 40101 || code === 40301) return 'stg_station';
+  if ([41201, 41301, 41401, 41501, 42001].includes(code)) return 'stg_delay';
+  if (code >= 30000 && code < 40000) return 'stg_transit';
+  if (code >= 10000 && code < 30000) return 'stg_pickup';
+  return 'stg_other';
+}
+const hours = (s: number) => (s >= 86400 ? `${(s / 86400).toFixed(1)} d` : `${Math.round(s / 3600)} h`);
+
+function trackTab(L: Lang, rows: Row[]) {
+  const open = rows.filter((r) => {
+    const f = fate(r);
+    return f.shipped && !f.delivered && !f.rejected && !f.postCancel;
+  });
+  if (!open.length) return `<p class="muted">${esc(tr(L, 'track_note'))}</p><p class="muted">—</p>`;
+  const t = now();
+  const idleOf = (r: Row) => (r.last_track_at ? t - r.last_track_at : r.collection_time ? t - r.collection_time : 0);
+  const groups = new Map<K, Row[]>();
+  for (const r of open) {
+    const k = stageOf(r.last_track_code);
+    groups.set(k, [...(groups.get(k) ?? []), r]);
+  }
+  const th = (ks: K[]) => `<thead><tr>${ks.map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(tr(L, h))} ↕</th>`).join('')}</tr></thead>`;
+  const sv = (html: string, v: string | number) => `<td data-v="${esc(v)}">${html}</td>`;
+  const stageRows = STAGE_ORDER.filter((k) => groups.has(k))
+    .map((k, i) => {
+      const list = groups.get(k)!;
+      const oldest = Math.max(...list.map(idleOf));
+      return `<tr>${sv(esc(tr(L, k)), i)}${sv(String(list.length), list.length)}${sv(pct(list.length, open.length), list.length / open.length)}${sv(hours(oldest), oldest)}</tr>`;
+    })
+    .join('');
+  const detail = [...open]
+    .sort((a, b) => idleOf(b) - idleOf(a))
+    .map((r) => {
+      const k = stageOf(r.last_track_code);
+      const idle = idleOf(r);
+      return `<tr>${sv(esc(r.order_id), r.order_id)}${sv(esc(r.day ?? '—'), r.day ?? '')}${sv(wib(r.collection_time), r.collection_time ?? 0)}${sv(
+        `<span class="${k === 'stg_delay' || k === 'stg_return' ? 'pill bad' : k === 'stg_out' || k === 'stg_signed' ? 'pill ok' : 'pill'}">${esc(tr(L, k))}</span>${r.last_track_code ? ` <span class="muted">${r.last_track_code}</span>` : ''}`,
+        STAGE_ORDER.indexOf(k),
+      )}${sv(wib(r.last_track_at), r.last_track_at ?? 0)}${sv(`<span class="${idle > 3 * 86400 ? 'bad' : ''}">${hours(idle)}</span>`, idle)}${sv(esc(r.region_l1 ?? '—'), r.region_l1 ?? '')}${sv(
+        esc(String(r.skus ?? '').split('\x1f').filter(Boolean).join(' · ')),
+        r.skus ?? '',
+      )}${sv(wib(r.tracked_at), r.tracked_at ?? 0)}</tr>`;
+    })
+    .join('');
+  return `<p class="muted">${esc(tr(L, 'track_note'))}</p>
+<h3 style="margin:18px 0 8px">${esc(tr(L, 'by_stage'))} · ${open.length}</h3><div style="overflow-x:auto"><table class="sortable">${th(['stage', 'orders', 'share', 'oldest'])}<tbody>${stageRows}</tbody></table></div>
+<h3 style="margin:18px 0 8px">${esc(tr(L, 'stage_list'))}</h3><div style="overflow-x:auto"><table class="sortable">${th(['order_id', 'order_day', 'picked_at', 'stage', 'last_event', 'idle', 'prov', 'sku', 'checked_at'])}<tbody>${detail}</tbody></table></div>`;
 }

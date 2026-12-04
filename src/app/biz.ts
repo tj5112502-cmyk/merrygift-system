@@ -614,13 +614,12 @@ ${prow(bt(L, 'p_rej_avg'), (p) => (p.shopId ? (p.rejectAvg === null ? '—' : `$
       console.error('[biz]', name, e);
       return `<div class="card"><h2>${esc(name)}</h2><p class="bad" style="font-size:13px">${esc(String(e).slice(0, 300))}</p></div>`;
     });
-  const [fee, cq, ro, isl, smp] = await Promise.all([
-    safe('fee', feeCard(env, L, shopIds, P.from, P.to, curCy)),
-    safe('creator', creatorQualityCard(env, L, shopIds, P.from, P.to, a.gmv, curCy)),
-    safe('reorder', reorderCard(env, L, shopIds, P.from, P.to, rh, curCy, keep)),
-    safe('island', islandCard(env, L, shopIds, P.from, P.to)),
-    safe('sample', sampleCard(env, L, shopIds, P.from, P.to, curCy)),
-  ]);
+  // 依次查（不并发），减轻 D1 瞬时压力；结果各自缓存 10 分钟
+  const fee = await safe('fee', feeCard(env, L, shopIds, P.from, P.to, curCy));
+  const cq = await safe('creator', creatorQualityCard(env, L, shopIds, P.from, P.to, a.gmv, curCy));
+  const ro = await safe('reorder', reorderCard(env, L, shopIds, P.from, P.to, rh, curCy, keep));
+  const isl = await safe('island', islandCard(env, L, shopIds, P.from, P.to));
+  const smp = await safe('sample', sampleCard(env, L, shopIds, P.from, P.to, curCy));
   return `${filter}${kpis}${trend}${profitCard}${fee}${afterSalesCard}${ro}${sources}${products}${smp}${cq}${isl}${regionsCard}${sortScript}`;
 }
 

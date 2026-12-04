@@ -53,8 +53,9 @@ const D = {
   ro_gap: ['间隔（小时）', 'Gap (h)', 'Jarak (jam)'],
   // 岛屿
   is_title: ['岛屿取消率', 'Cancellation rate by island', 'Tingkat batal per pulau'],
-  is_note: ['总取消 = 发货前取消 + 发货后取消；拒收单独列。按省份归到岛屿；订单少于 20 的不参与排名。', 'Total cancel = pre-ship + post-ship; rejection listed separately. Islands with < 20 orders are not ranked.', 'Total batal = sebelum + setelah kirim; penolakan terpisah. Pulau < 20 pesanan tidak diperingkat.'],
+  is_note: ['总取消 = 发货前取消 + 发货后取消；拒收单独列。按省份归到岛屿；订单少于 20 的不参与排名。很多取消单在付款前就取消了，TikTok 不给地址，单列一行，不算进任何岛屿。', 'Total cancel = pre-ship + post-ship; rejection listed separately. Islands with < 20 orders are not ranked.', 'Total batal = sebelum + setelah kirim; penolakan terpisah. Pulau < 20 pesanan tidak diperingkat.'],
   island: ['岛屿', 'Island', 'Pulau'],
+  no_region: ['没有地址（多为未付款就取消）', 'No address (mostly cancelled before payment)', 'Tanpa alamat (umumnya batal sebelum bayar)'],
   total_cancel: ['总取消率', 'Total cancel rate', 'Total tingkat batal'],
   top3: ['取消最高 3 个', 'Top 3 by cancel rate', '3 tertinggi'],
   // 样品
@@ -118,6 +119,22 @@ function table(head: string[], rows: string[], sortable = true) {
     .join('')}</tr></thead><tbody>${rows.join('') || `<tr><td colspan="${head.length}" class="muted">—</td></tr>`}</tbody></table></div>`;
 }
 const ph = (ids: number[]) => ids.map(() => '?').join(',');
+
+/** 查询结果缓存 10 分钟（存 api_cache）：这些分析每次要扫几千单，刷新页面不重复算，避免 D1 过载 */
+async function cached<T>(env: Env, key: string, fn: () => Promise<T>, ttl = 600): Promise<T> {
+  const k = `biz:${key}`;
+  const hit = await env.DB.prepare('SELECT body, at FROM api_cache WHERE key = ?').bind(k).first<{ body: string; at: number }>();
+  const t = Math.floor(Date.now() / 1000);
+  if (hit && t - hit.at < ttl) {
+    try {
+      return JSON.parse(hit.body) as T;
+    } catch {}
+  }
+  const v = await fn();
+  await env.DB.prepare('INSERT OR REPLACE INTO api_cache (key, body, at) VALUES (?, ?, ?)').bind(k, JSON.stringify(v), t).run();
+  return v;
+}
+const ck = (name: string, shopIds: number[], ...rest: Array<string | number>) => [name, shopIds.join('.'), ...rest].join(':');
 const SALE = `o.order_type = 'sale'`;
 const REFUND_DONE = `(a.kind = 'return' AND (a.status LIKE '%COMPLETE%' OR a.status LIKE '%SUCCESS%'))`;
 
@@ -171,7 +188,7 @@ function feeLabel(L: Lang, k: string) {
 }
 
 export async function feeCard(env: Env, L: Lang, shopIds: number[], from: string, to: string, cur: string) {
-  const [items, base] = await env.DB.batch([
+  const [items, base] = await cached(env, ck('fee', shopIds, from, to), async () => (await env.DB.batch([
     env.DB.prepare(
       `WITH po AS (SELECT o.shop_id, o.order_id FROM orders o WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ?)
        SELECT j.key AS k, SUM(j.value) AS v FROM fin_transactions t JOIN po ON po.shop_id = t.shop_id AND po.order_id = t.order_id, json_each(t.amounts_json) j
@@ -184,7 +201,7 @@ export async function feeCard(env: Env, L: Lang, shopIds: number[], from: string
               (SELECT COUNT(*) FROM po) AS all_n
          FROM po JOIN st ON st.shop_id = po.shop_id AND st.order_id = po.order_id`,
     ).bind(...shopIds, from, to),
-  ]);
+  ])).map((r) => ({ results: r.results })));
   const b = (base.results[0] ?? {}) as any;
   const all = items.results as Array<{ k: string; v: number }>;
   const val = (k: string) => all.find((r) => r.k === k)?.v;
@@ -222,20 +239,25 @@ ${Number(b.missing) ? `<p class="muted" style="font-size:12px">${esc(it(L, 'fee_
 
 // ================= 达人订单质量 =================
 export async function creatorQualityCard(env: Env, L: Lang, shopIds: number[], from: string, to: string, totalGmv: number, cur: string) {
-  const rows = (
-    await env.DB.prepare(
-      `WITH o2 AS (SELECT o.*, ${FATE_SQL.preCancel} AS f_pre, ${FATE_SQL.rejected} AS f_rej, ${FATE_SQL.postCancel} AS f_post,
-                          EXISTS (SELECT 1 FROM after_sales a WHERE a.shop_id = o.shop_id AND a.order_id = o.order_id AND ${REFUND_DONE}) AS f_ret
-                     FROM orders o WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ? AND o.creator_username IS NOT NULL)
-       SELECT LOWER(creator_username) AS handle, COUNT(*) AS n, SUM(IFNULL(total_minor, 0)) AS gmv,
-              SUM(f_pre) AS pre, SUM(f_rej) AS rej, SUM(f_post) AS post, SUM(CASE WHEN f_pre = 0 AND f_rej = 0 AND f_post = 0 THEN f_ret ELSE 0 END) AS ret,
-              (SELECT SUM(COALESCE(a.act_paid_commission_minor, a.est_paid_commission_minor, 0)) FROM affiliate_orders a
-                WHERE a.shop_id IN (${ph(shopIds)}) AND LOWER(a.creator_username) = LOWER(o2.creator_username) AND a.day BETWEEN ? AND ?) AS commission
-         FROM o2 GROUP BY LOWER(creator_username) ORDER BY gmv DESC LIMIT 30`,
-    )
-      .bind(...shopIds, from, to, ...shopIds, from, to)
-      .all<{ handle: string; n: number; gmv: number; pre: number; rej: number; post: number; ret: number; commission: number | null }>()
-  ).results;
+  type CR = { handle: string; n: number; gmv: number; pre: number; rej: number; post: number; ret: number; commission: number | null };
+  const rows = await cached(env, ck('creator', shopIds, from, to), async () =>
+    (
+      await env.DB.prepare(
+        `WITH po AS (SELECT o.shop_id, o.order_id, LOWER(o.creator_username) AS h, IFNULL(o.total_minor, 0) AS g,
+                            ${FATE_SQL.preCancel} AS f_pre, ${FATE_SQL.rejected} AS f_rej, ${FATE_SQL.postCancel} AS f_post
+                       FROM orders o WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ? AND o.creator_username IS NOT NULL),
+              rt AS (SELECT DISTINCT a.shop_id, a.order_id FROM after_sales a JOIN po ON po.shop_id = a.shop_id AND po.order_id = a.order_id WHERE ${REFUND_DONE}),
+              cm AS (SELECT LOWER(a.creator_username) AS h, SUM(COALESCE(a.act_paid_commission_minor, a.est_paid_commission_minor, 0)) AS c
+                       FROM affiliate_orders a WHERE a.shop_id IN (${ph(shopIds)}) AND a.day BETWEEN ? AND ? AND a.creator_username IS NOT NULL GROUP BY 1)
+         SELECT po.h AS handle, COUNT(*) AS n, SUM(po.g) AS gmv, SUM(po.f_pre) AS pre, SUM(po.f_rej) AS rej, SUM(po.f_post) AS post,
+                SUM(CASE WHEN po.f_pre = 0 AND po.f_rej = 0 AND po.f_post = 0 AND rt.order_id IS NOT NULL THEN 1 ELSE 0 END) AS ret, MAX(cm.c) AS commission
+           FROM po LEFT JOIN rt ON rt.shop_id = po.shop_id AND rt.order_id = po.order_id LEFT JOIN cm ON cm.h = po.h
+          GROUP BY po.h ORDER BY gmv DESC LIMIT 30`,
+      )
+        .bind(...shopIds, from, to, ...shopIds, from, to)
+        .all<CR>()
+    ).results,
+  );
   const collab = new Map<string, number>();
   if (rows.length) {
     const rs = (
@@ -262,7 +284,7 @@ ${rate(r.pre, r.n, 0.2)}${rate(r.rej, r.n, 0.1)}${rate(r.post, r.n, 0.1)}${rate(
 
 // ================= 疑似取消后重下单 =================
 export async function reorderCard(env: Env, L: Lang, shopIds: number[], from: string, to: string, hours: number, cur: string, keep: string) {
-  const [base, pairs] = await env.DB.batch([
+  const [base, pairs] = await cached(env, ck('reorder', shopIds, from, to, hours), async () => (await env.DB.batch([
     env.DB.prepare(`SELECT COUNT(*) AS n FROM orders o WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ? AND IFNULL(o.status, '') = 'CANCELLED' AND o.buyer_hash IS NOT NULL`).bind(
       ...shopIds,
       from,
@@ -278,7 +300,7 @@ export async function reorderCard(env: Env, L: Lang, shopIds: number[], from: st
                        WHERE a.shop_id = c.shop_id AND a.order_id = c.order_id)
         ORDER BY c.create_time, n.create_time LIMIT 2000`,
     ).bind(...shopIds, from, to, hours * 3600),
-  ]);
+  ])).map((r) => ({ results: r.results })));
   // 按时间先后配对：每个取消单配最早的一个新单，每个新单只配一次
   const usedNew = new Set<string>();
   const usedOld = new Set<string>();
@@ -331,17 +353,17 @@ export function islandOf(prov: string | null) {
   return null;
 }
 export async function islandCard(env: Env, L: Lang, shopIds: number[], from: string, to: string) {
-  const rows = (
+  const rows = await cached(env, ck('island', shopIds, from, to), async () => (
     await env.DB.prepare(
       `SELECT o.region_l1 AS prov, COUNT(*) AS n, SUM(${FATE_SQL.preCancel}) AS pre, SUM(${FATE_SQL.postCancel}) AS post, SUM(${FATE_SQL.rejected}) AS rej
          FROM orders o WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ? GROUP BY o.region_l1`,
     )
       .bind(...shopIds, from, to)
       .all<{ prov: string | null; n: number; pre: number; post: number; rej: number }>()
-  ).results;
+  ).results);
   const m = new Map<string, { n: number; pre: number; post: number; rej: number }>();
   for (const r of rows) {
-    const isl = islandOf(normProv(r.prov)) ?? '—';
+    const isl = islandOf(normProv(r.prov)) ?? it(L, 'no_region');
     const a = m.get(isl) ?? { n: 0, pre: 0, post: 0, rej: 0 };
     a.n += r.n;
     a.pre += r.pre;
@@ -350,7 +372,7 @@ export async function islandCard(env: Env, L: Lang, shopIds: number[], from: str
     m.set(isl, a);
   }
   const list = [...m].map(([isl, a]) => ({ isl, ...a, cancel: a.n ? (a.pre + a.post) / a.n : 0 }));
-  const top = new Set(list.filter((x) => x.isl !== '—' && x.n >= 20).sort((x, y) => y.cancel - x.cancel).slice(0, 3).map((x) => x.isl));
+  const top = new Set(list.filter((x) => x.isl !== it(L, 'no_region') && x.n >= 20).sort((x, y) => y.cancel - x.cancel).slice(0, 3).map((x) => x.isl));
   const trs = list
     .sort((x, y) => y.n - x.n)
     .map(
@@ -367,19 +389,19 @@ const monday = (day: string) => {
   return new Date(d.getTime() - wd * 86400_000).toISOString().slice(0, 10);
 };
 export async function sampleCard(env: Env, L: Lang, shopIds: number[], from: string, to: string, cur: string) {
-  const [conf, zero] = await env.DB.batch([
+  const [conf, zero] = await cached(env, ck('sample', shopIds, from, to), async () => (await env.DB.batch([
     env.DB.prepare(
-      `SELECT o.day, COUNT(DISTINCT o.shop_id || '|' || o.order_id) AS n, COUNT(i.line_id) AS units, IFNULL(SUM(c.cost_minor), 0) AS cost, SUM(i.line_id IS NOT NULL AND c.cost_minor IS NULL) AS nocost
-         FROM orders o LEFT JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id LEFT JOIN sku_costs c ON c.shop_id = i.shop_id AND c.sku_id = i.sku_id
-        WHERE o.shop_id IN (${ph(shopIds)}) AND o.day BETWEEN ? AND ?
-          AND EXISTS (SELECT 1 FROM kol_samples s WHERE s.shop_id = o.shop_id AND s.order_id = o.order_id)
-        GROUP BY o.day`,
+      `WITH so AS (SELECT DISTINCT o.shop_id, o.order_id, o.day FROM kol_samples s JOIN orders o ON o.shop_id = s.shop_id AND o.order_id = s.order_id
+                    WHERE s.shop_id IN (${ph(shopIds)}) AND s.order_id IS NOT NULL AND o.day BETWEEN ? AND ?)
+       SELECT so.day, COUNT(DISTINCT so.shop_id || '|' || so.order_id) AS n, COUNT(i.line_id) AS units, IFNULL(SUM(c.cost_minor), 0) AS cost, SUM(i.line_id IS NOT NULL AND c.cost_minor IS NULL) AS nocost
+         FROM so LEFT JOIN order_items i ON i.shop_id = so.shop_id AND i.order_id = so.order_id LEFT JOIN sku_costs c ON c.shop_id = i.shop_id AND c.sku_id = i.sku_id
+        GROUP BY so.day`,
     ).bind(...shopIds, from, to),
     env.DB.prepare(
       `SELECT o.day, COUNT(*) AS n FROM orders o WHERE o.shop_id IN (${ph(shopIds)}) AND o.day BETWEEN ? AND ? AND o.order_type = 'zero'
           AND NOT EXISTS (SELECT 1 FROM kol_samples s WHERE s.shop_id = o.shop_id AND s.order_id = o.order_id) GROUP BY o.day`,
     ).bind(...shopIds, from, to),
-  ]);
+  ])).map((r) => ({ results: r.results })));
   const wk = new Map<string, { n: number; units: number; cost: number; nocost: number; zero: number }>();
   const get = (d: string) => wk.get(monday(d)) ?? wk.set(monday(d), { n: 0, units: 0, cost: 0, nocost: 0, zero: 0 }).get(monday(d))!;
   for (const r of conf.results as any[]) {
@@ -415,7 +437,7 @@ ${latest ? `<span class="muted">${esc(it(L, 'fn_latest'))} ${esc(latest)}</span>
 <details style="margin-top:8px"><summary class="muted">${esc(it(L, 'fn_note').slice(0, 14))}…</summary><p class="muted">${esc(it(L, 'fn_note'))}</p></details></div>`;
   if (!latest) return `${filter}<div class="card"><p class="muted" style="margin:0">${esc(it(L, 'fn_wait'))}</p></div>`;
   const ch = (c: string, f: string) => `IFNULL(SUM(json_extract(p.channels_json, '$.${c}.${f}')), 0)`;
-  const [tot, prods] = await env.DB.batch([
+  const [tot, prods] = await cached(env, ck('funnel', shopIds, from, to), async () => (await env.DB.batch([
     env.DB.prepare(
       `SELECT SUM(impressions) AS imp, SUM(page_views) AS pv, SUM(visitors) AS vis, SUM(orders) AS ord, SUM(units) AS units, SUM(gmv_minor) AS gmv,
               ${['VIDEO', 'PRODUCT_CARD', 'LIVE'].map((c) => ['impressions', 'page_views', 'visitors', 'units', 'gmv'].map((f) => `${ch(c, f)} AS ${c}_${f}`).join(', ')).join(', ')}
@@ -428,7 +450,7 @@ ${latest ? `<span class="muted">${esc(it(L, 'fn_latest'))} ${esc(latest)}</span>
         WHERE p.shop_id IN (${ph(shopIds)}) AND p.day BETWEEN ? AND ? GROUP BY p.shop_id, p.product_id HAVING SUM(p.impressions) > 0 OR SUM(p.orders) > 0
         ORDER BY gmv DESC, imp DESC LIMIT 200`,
     ).bind(...shopIds, from, to),
-  ]);
+  ])).map((r) => ({ results: r.results })));
   const t = (tot.results[0] ?? {}) as any;
   const cur = 'IDR';
   const kpi = (label: string, v: string, sub = '') => `<div class="card kpi"><div class="l">${esc(label)}</div><div class="v">${v}</div>${sub ? `<div class="muted" style="font-size:12px">${sub}</div>` : ''}</div>`;

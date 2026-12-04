@@ -55,9 +55,9 @@ const D = {
   ro_gap: ['间隔（小时）', 'Gap (h)', 'Jarak (jam)'],
   // 岛屿
   is_title: ['岛屿取消率', 'Cancellation rate by island', 'Tingkat batal per pulau'],
-  is_note: ['总取消 = 发货前取消 + 发货后取消；拒收单独列。按省份归到岛屿；订单少于 20 的不参与排名。很多取消单在付款前就取消了，TikTok 不给地址，单列一行，不算进任何岛屿。', 'Total cancel = pre-ship + post-ship; rejection listed separately. Islands with < 20 orders are not ranked.', 'Total batal = sebelum + setelah kirim; penolakan terpisah. Pulau < 20 pesanan tidak diperingkat.'],
+  is_note: ['总取消 = 发货前取消 + 发货后取消；拒收单独列。按省份归到岛屿；订单少于 20 的不参与排名。没有省份信息的订单单列一行，不算进任何岛屿。', 'Total cancel = pre-ship + post-ship; rejection listed separately. Islands with < 20 orders are not ranked.', 'Total batal = sebelum + setelah kirim; penolakan terpisah. Pulau < 20 pesanan tidak diperingkat.'],
   island: ['岛屿', 'Island', 'Pulau'],
-  no_region: ['没有地址（多为未付款就取消）', 'No address (mostly cancelled before payment)', 'Tanpa alamat (umumnya batal sebelum bayar)'],
+  no_region: ['没有省份信息', 'No province data', 'Tanpa data provinsi'],
   total_cancel: ['总取消率', 'Total cancel rate', 'Total tingkat batal'],
   top3: ['取消最高 3 个', 'Top 3 by cancel rate', '3 tertinggi'],
   // 样品
@@ -420,7 +420,7 @@ export async function sampleCard(env: Env, L: Lang, shopIds: number[], from: str
   const weeks = [...wk].sort((a, b) => b[0].localeCompare(a[0]));
   const tot = weeks.reduce((s, [, w]) => ({ n: s.n + w.n, units: s.units + w.units, cost: s.cost + w.cost, nocost: s.nocost + w.nocost, zero: s.zero + w.zero }), { n: 0, units: 0, cost: 0, nocost: 0, zero: 0 });
   const row = (label: string, w: typeof tot, strong = false) =>
-    `<tr><td>${strong ? `<b>${esc(label)}</b>` : esc(label)}</td><td>${num(w.n)}</td><td>${num(w.units)}</td><td>${money(w.cost, cur)}</td><td${w.nocost ? ' class="bad"' : ''}>${num(w.nocost)}</td><td class="muted">${num(w.zero)}</td></tr>`;
+    `<tr><td>${strong ? `<b>${esc(label)}</b>` : esc(label)}</td><td>${num(w.n)}</td><td>${num(w.units)}</td><td>${money(Math.round(w.cost / 100) * 100, cur)}</td><td${w.nocost ? ' class="bad"' : ''}>${num(w.nocost)}</td><td class="muted">${num(w.zero)}</td></tr>`;
   return `<div class="card"><h2>${esc(it(L, 'sp_title'))}</h2><div style="overflow-x:auto"><table><tr><th>${esc(it(L, 'week'))}</th><th>${esc(it(L, 'sp_orders'))}</th><th>${esc(it(L, 'sp_units'))}</th><th>${esc(it(L, 'sp_cost'))}</th><th>${esc(it(L, 'sp_nocost'))}</th><th>${esc(it(L, 'sp_zero'))}</th></tr>
 ${weeks.map(([w, v]) => row(w, v)).join('')}${weeks.length > 1 ? row(it(L, 'total'), tot, true) : ''}${weeks.length ? '' : `<tr><td colspan="6" class="muted">—</td></tr>`}</table></div>
 <p class="muted" style="font-size:12px">${esc(it(L, 'sp_note'))}</p></div>`;

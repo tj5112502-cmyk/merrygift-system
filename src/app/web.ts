@@ -752,7 +752,11 @@ web.get('/admin/diag/region', requireAdmin, async (c) => {
     `SELECT shop_id, order_id, status, day, source, collection_time IS NOT NULL AS shipped, delivery_failed_at IS NOT NULL AS failed
        FROM orders WHERE order_type = 'sale' AND region_l1 IS NULL AND day >= date('now', '-30 days') ORDER BY create_time DESC LIMIT 12`,
   ).all();
-  return c.json({ by: by.results, sample: sample.results });
+  const shipped = await c.env.DB.prepare(
+    `SELECT shop_id, day, COUNT(*) AS n, SUM(delivery_failed_at IS NOT NULL) AS failed, MIN(order_id) AS one_id, MIN(synced_at) AS first_sync
+       FROM orders WHERE order_type = 'sale' AND region_l1 IS NULL AND collection_time IS NOT NULL AND day >= date('now', '-60 days') GROUP BY 1, 2 ORDER BY 1, 2`,
+  ).all();
+  return c.json({ by: by.results, sample: sample.results, shipped: shipped.results });
 });
 
 // ---------- 接口密钥（给其他模块用，只显示一次） ----------

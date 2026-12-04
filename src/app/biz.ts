@@ -470,6 +470,7 @@ export async function bizPage(env: Env, u: SessionUser, L: Lang, q: Record<strin
 <span class="muted">${esc(bt(L, 'vs_prev'))}：${P.prevFrom} ~ ${P.prevTo}</span></form></div>`;
   if (!shopIds.length) return filter;
 
+  const tBase = Date.now();
   const [cur, prev, srcCur, srcPrev, skus, skusPrev, regions, rfCur, rfPrev, as] = await Promise.all([
     dailyAgg(env, shopIds, P.from, P.to),
     dailyAgg(env, shopIds, P.prevFrom, P.prevTo),
@@ -482,6 +483,7 @@ export async function bizPage(env: Env, u: SessionUser, L: Lang, q: Record<strin
     refundTotal(env, shopIds, P.prevFrom, P.prevTo),
     afterSalesAgg(env, shopIds, P.from, P.to),
   ]);
+  const baseMs = Date.now() - tBase;
   const a = sumDays(cur);
   const b = sumDays(prev);
   const curCy = a.cur ?? b.cur ?? 'IDR';
@@ -568,6 +570,7 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
   )}<p><a href="/?from=${P.from}&to=${P.to}${shopId ? `&shop=${shopId}` : ''}">${esc(bt(L, 'ful_link'))}</a></p></div>`;
 
   // 利润（按店铺）
+  const tProfit = Date.now();
   const profits = await Promise.all(shopIds.map((id) => profitOf(env, id, P.from, P.to)));
   const finRuns = await env.DB.batch(
     shopIds.map((id) => env.DB.prepare(`SELECT status, error, finished_at FROM sync_runs WHERE shop_id = ? AND resource = 'finance' ORDER BY id DESC LIMIT 1`).bind(id)),
@@ -609,8 +612,8 @@ ${prow(bt(L, 'p_rej_avg'), (p) => (p.shopId ? (p.rejectAvg === null ? '—' : `$
   const rh = [6, 24, 48, 72].includes(Number(q.rh)) ? Number(q.rh) : 24;
   const keep = `<input type="hidden" name="shop" value="${shopId}"><input type="hidden" name="from" value="${P.from}"><input type="hidden" name="to" value="${P.to}">`;
   // 每块单独兜底：某一块查询出错只在那一块显示错误，不影响整页
-  const safe = (name: string, p: Promise<string>) =>
-    p.catch((e) => {
+  const safe = (name: string, p: Promise<string>, t0 = Date.now()) =>
+    p.then((h) => `<!-- ${name} ${Date.now() - t0}ms -->${h}`).catch((e) => {
       console.error('[biz]', name, e);
       return `<div class="card"><h2>${esc(name)}</h2><p class="bad" style="font-size:13px">${esc(String(e).slice(0, 300))}</p></div>`;
     });
@@ -620,7 +623,8 @@ ${prow(bt(L, 'p_rej_avg'), (p) => (p.shopId ? (p.rejectAvg === null ? '—' : `$
   const ro = await safe('reorder', reorderCard(env, L, shopIds, P.from, P.to, rh, curCy, keep));
   const isl = await safe('island', islandCard(env, L, shopIds, P.from, P.to));
   const smp = await safe('sample', sampleCard(env, L, shopIds, P.from, P.to, curCy));
-  return `${filter}${kpis}${trend}${profitCard}${fee}${afterSalesCard}${ro}${sources}${products}${smp}${cq}${isl}${regionsCard}${sortScript}`;
+  const timing = `<!-- base ${baseMs}ms profit ${Date.now() - tProfit}ms -->`;
+  return `${timing}${filter}${kpis}${trend}${profitCard}${fee}${afterSalesCard}${ro}${sources}${products}${smp}${cq}${isl}${regionsCard}${sortScript}`;
 }
 
 // ---------- SKU 成本 ----------

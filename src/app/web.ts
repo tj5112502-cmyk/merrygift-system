@@ -741,12 +741,26 @@ web.post('/admin/system/route', requireAdmin, async (c) => {
   return c.redirect('/admin/system?m=' + encodeURIComponent('已修改'));
 });
 
+// 管理员诊断：订单缺省份的分布（只返回计数和订单号，不含买家信息）
+web.get('/admin/diag/region', requireAdmin, async (c) => {
+  const by = await c.env.DB.prepare(
+    `SELECT shop_id, IFNULL(status, '') AS status, region_l1 IS NULL AS missing, COUNT(*) AS n,
+            SUM(synced_at - create_time < 86400) AS synced_within_1d, MIN(day) AS first_day, MAX(day) AS last_day
+       FROM orders WHERE order_type = 'sale' AND day >= date('now', '-30 days') GROUP BY 1, 2, 3 ORDER BY 1, 4 DESC`,
+  ).all();
+  const sample = await c.env.DB.prepare(
+    `SELECT shop_id, order_id, status, day, source, collection_time IS NOT NULL AS shipped, delivery_failed_at IS NOT NULL AS failed
+       FROM orders WHERE order_type = 'sale' AND region_l1 IS NULL AND day >= date('now', '-30 days') ORDER BY create_time DESC LIMIT 12`,
+  ).all();
+  return c.json({ by: by.results, sample: sample.results });
+});
+
 // ---------- 接口密钥（给其他模块用，只显示一次） ----------
 // 管理员只读探查：只允许 GET /analytics/* 和单个商品详情，用来确认接口字段（不改任何数据）
 web.get('/admin/probe', requireAdmin, async (c) => {
   const q = c.req.query();
   const path = String(q.path ?? '');
-  if (!/^\/analytics\/\d{6}\/[a-z_\/0-9]+$/.test(path) && !/^\/product\/202309\/products\/\d+$/.test(path) && path !== '/affiliate_seller/202607/creator_outreach/quota') return c.json({ error: 'only GET /analytics/* or a product detail allowed' }, 400);
+  if (!/^\/analytics\/\d{6}\/[a-z_\/0-9]+$/.test(path) && !/^\/product\/202309\/products\/\d+$/.test(path) && path !== '/affiliate_seller/202607/creator_outreach/quota' && path !== '/order/202309/orders' && !/^\/fulfillment\/202309\/orders\/\d+\/tracking$/.test(path)) return c.json({ error: 'only GET /analytics/* or a product detail allowed' }, 400);
   const query: Record<string, string> = {};
   for (const [k, v] of Object.entries(q)) if (k !== 'path' && k !== 'shop') query[k] = String(v);
   try {

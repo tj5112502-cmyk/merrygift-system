@@ -608,12 +608,18 @@ ${prow(bt(L, 'p_rej_avg'), (p) => (p.shopId ? (p.rejectAvg === null ? '—' : `$
   // 2026-12-04 补充：收入与扣费构成、达人订单质量、取消后重下单、岛屿取消率、样品单
   const rh = [6, 24, 48, 72].includes(Number(q.rh)) ? Number(q.rh) : 24;
   const keep = `<input type="hidden" name="shop" value="${shopId}"><input type="hidden" name="from" value="${P.from}"><input type="hidden" name="to" value="${P.to}">`;
+  // 每块单独兜底：某一块查询出错只在那一块显示错误，不影响整页
+  const safe = (name: string, p: Promise<string>) =>
+    p.catch((e) => {
+      console.error('[biz]', name, e);
+      return `<div class="card"><h2>${esc(name)}</h2><p class="bad" style="font-size:13px">${esc(String(e).slice(0, 300))}</p></div>`;
+    });
   const [fee, cq, ro, isl, smp] = await Promise.all([
-    feeCard(env, L, shopIds, P.from, P.to, curCy),
-    creatorQualityCard(env, L, shopIds, P.from, P.to, a.gmv, curCy),
-    reorderCard(env, L, shopIds, P.from, P.to, rh, curCy, keep),
-    islandCard(env, L, shopIds, P.from, P.to),
-    sampleCard(env, L, shopIds, P.from, P.to, curCy),
+    safe('fee', feeCard(env, L, shopIds, P.from, P.to, curCy)),
+    safe('creator', creatorQualityCard(env, L, shopIds, P.from, P.to, a.gmv, curCy)),
+    safe('reorder', reorderCard(env, L, shopIds, P.from, P.to, rh, curCy, keep)),
+    safe('island', islandCard(env, L, shopIds, P.from, P.to)),
+    safe('sample', sampleCard(env, L, shopIds, P.from, P.to, curCy)),
   ]);
   return `${filter}${kpis}${trend}${profitCard}${fee}${afterSalesCard}${ro}${sources}${products}${smp}${cq}${isl}${regionsCard}${sortScript}`;
 }

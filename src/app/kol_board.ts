@@ -339,19 +339,19 @@ ${seesAllCollabs(u) ? `<label>BD<select name="bd"><option value="">${esc(bt(L, '
     const stageCard = `<div class="card"><h2>${esc(bt(L, 'stages'))} <span class="muted" style="font-weight:400">${filtered.length}</span></h2>
 <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px">${stageCounts
       .map(
-        (x) => `<a href="${focusLink('stage:' + x.s)}" style="display:block;color:inherit;border:1px solid ${focus === 'stage:' + x.s ? 'var(--accent)' : 'var(--line)'};border-radius:6px;padding:8px 10px">
+        (x) => `<a href="${focusLink('stage:' + x.s)}" style="display:block;color:inherit;border:1px solid ${focus === 'stage:' + x.s ? 'var(--accent)' : 'var(--line)'};border-radius:var(--r-thumb);padding:8px 10px">
 <div class="muted" style="font-size:12px">${esc(stageName(L, x.s))}</div><div style="font-size:18px;font-weight:600">${x.n}</div>${bar(pct(x.n, filtered.length))}</a>`,
       )
       .join('')}</div></div>`;
 
     const parallel = `<div class="grid" style="margin-bottom:16px"><div class="card" style="margin:0"><h2>${esc(bt(L, 'parallel'))}</h2><table>${tracks
       .map(
-        (x) => `<tr${focus === 'track:' + x.t ? ' style="background:#e8effc"' : ''}><td><a href="${focusLink('track:' + x.t)}">${esc(bt(L, ('t_' + x.t) as BKey))}</a><div class="muted" style="font-size:12px">${esc(bt(L, 'waiting_rounds'))}</div></td><td style="text-align:right;font-size:18px;font-weight:600">${x.n}</td></tr>`,
+        (x) => `<tr${focus === 'track:' + x.t ? ' style="background:var(--sel)"' : ''}><td><a href="${focusLink('track:' + x.t)}">${esc(bt(L, ('t_' + x.t) as BKey))}</a><div class="muted" style="font-size:12px">${esc(bt(L, 'waiting_rounds'))}</div></td><td style="text-align:right;font-size:18px;font-weight:600">${x.n}</td></tr>`,
       )
       .join('')}</table></div>
 <div class="card" style="margin:0"><h2>${esc(bt(L, 'roles'))}</h2><table>${roles
       .map(
-        (r) => `<tr${focus === 'role:' + r.role ? ' style="background:#e8effc"' : ''}><td><a href="${focusLink('role:' + r.role)}">${esc(roleLabel(r.role))}</a><div class="muted" style="font-size:12px">${esc(bt(L, 'n_tasks', { n: r.tasks }))}</div></td><td style="text-align:right;font-size:18px;font-weight:600">${r.rounds}</td></tr>`,
+        (r) => `<tr${focus === 'role:' + r.role ? ' style="background:var(--sel)"' : ''}><td><a href="${focusLink('role:' + r.role)}">${esc(roleLabel(r.role))}</a><div class="muted" style="font-size:12px">${esc(bt(L, 'n_tasks', { n: r.tasks }))}</div></td><td style="text-align:right;font-size:18px;font-weight:600">${r.rounds}</td></tr>`,
       )
       .join('')}</table></div></div>`;
 
@@ -578,7 +578,7 @@ ${canEdit ? `<form class="inline" method="post" action="/kol/analytics/budget">$
       return `/kol/analytics?${p.toString()}`;
     };
     const segTabs = ['direction', 'tier', 'type', 'bd']
-      .map((s) => `<a class="pill" href="${segLink(s)}" style="${s === seg ? 'background:#e8effc;color:var(--accent)' : ''}">${esc(bt(L, (s === 'type' ? 'type' : s === 'bd' ? 'bd' : s) as BKey))}</a>`)
+      .map((s) => `<a class="pill" href="${segLink(s)}" style="${s === seg ? 'background:var(--sel);color:var(--accent)' : ''}">${esc(bt(L, (s === 'type' ? 'type' : s === 'bd' ? 'bd' : s) as BKey))}</a>`)
       .join(' ');
     const maxV = Math.max(1, ...glist.map((g) => g.vids.length));
     const maxG = Math.max(1, ...glist.map((g) => sumOf(g.vids, 'net').value ?? 0));

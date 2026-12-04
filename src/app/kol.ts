@@ -136,7 +136,7 @@ const RECOVER_TABS = ['roi', 'videos', 'assets'];
 const subnav = (L: Lang, on: string, pendingCount: number) => {
   const tab = (href: string, key: string, label: string, extra = '') =>
     `<a href="${href}" ${on === key || (key === 'recover' && RECOVER_TABS.includes(on)) || (key === 'collabs' && on === 'quotes') ? 'style="font-weight:600"' : ''}>${label}${extra}</a>`;
-  const red = (n: number) => (n ? ` <span class="pill" style="background:#fde8e8">${n}</span>` : '');
+  const red = (n: number) => (n ? ` <span class="pill" style="background:var(--bad-bg)">${n}</span>` : '');
   const main = `<div class="card" style="padding:10px 14px;display:flex;gap:16px;flex-wrap:wrap">
 ${tab('/kol/approvals', 'approvals', k(L, 'todo'), red(pendingCount))}
 ${tab('/kol', 'collabs', k(L, 'collabs'))}
@@ -154,7 +154,7 @@ ${tab('/kol/roi', 'recover', k(L, 'recover'))}</div>`;
     ['/videos?kind=kol', 'videos'],
     ['/kol/assets', 'assets'],
   ]
-    .map(([h, key]) => `<a class="pill" href="${h}" style="${on === key ? 'background:#e8effc;color:var(--accent)' : ''}">${k(L, key as any)}</a>`)
+    .map(([h, key]) => `<a class="pill" href="${h}" style="${on === key ? 'background:var(--sel);color:var(--accent)' : ''}">${k(L, key as any)}</a>`)
     .join(' ');
   return `${main}<div style="margin:-6px 0 12px">${sub}</div>`;
 };
@@ -198,11 +198,11 @@ async function myPending(env: Env, u: SessionUser) {
 const MY_COLLABS_SQL = `(k.bd_user_id = ?1 OR (k.bd_user_id IS NULL AND EXISTS (SELECT 1 FROM users me WHERE me.id = ?1 AND me.role IN ('admin','supervisor'))))`;
 
 // ---------- AI 打分展示 ----------
-const recColor: Record<string, string> = { recommend: '#e3f5e8', consider: '#fff4e0', skip: '#fde8e8' };
+const recColor: Record<string, string> = { recommend: 'var(--ok-bg)', consider: 'var(--heat-bg)', skip: 'var(--bad-bg)' };
 function scorePill(L: Lang, sc: { total: number | null; detail: ScoreDetail } | undefined) {
   if (!sc) return '';
   const rec = sc.detail?.recommendation ?? '';
-  return `<span class="pill" style="background:${recColor[rec] ?? '#eef0f3'}" title="${esc(L === 'id' ? sc.detail?.summary_id ?? '' : sc.detail?.summary_zh ?? '')}">${sc.total ?? '—'}${rec ? ` · ${esc(k(L, ('rec_' + rec) as any))}` : ''}</span>`;
+  return `<span class="pill" style="background:${recColor[rec] ?? 'var(--track)'}" title="${esc(L === 'id' ? sc.detail?.summary_id ?? '' : sc.detail?.summary_zh ?? '')}">${sc.total ?? '—'}${rec ? ` · ${esc(k(L, ('rec_' + rec) as any))}` : ''}</span>`;
 }
 function scoreCard(L: Lang, sc: { total: number | null; detail: ScoreDetail; created_at: number } | undefined, action: string) {
   const d = sc?.detail;
@@ -250,7 +250,7 @@ kol.get('/', async (c) => {
   ).results;
   const cnt = new Map(counts.map((x) => [x.stage, x.n]));
   const filters = [['active', k(L, 'filter_active')], ['all', k(L, 'filter_all')], ...STAGES.map((s) => [s, stageName(L, s)])]
-    .map(([v, label]) => `<a href="/kol?stage=${v}" class="pill" style="${v === stage ? 'background:#e8effc;color:var(--accent)' : ''}">${esc(label)}${cnt.get(v) ? ` ${cnt.get(v)}` : ''}</a>`)
+    .map(([v, label]) => `<a href="/kol?stage=${v}" class="pill" style="${v === stage ? 'background:var(--sel);color:var(--accent)' : ''}">${esc(label)}${cnt.get(v) ? ` ${cnt.get(v)}` : ''}</a>`)
     .join(' ');
   const drafts = rows.filter((r) => r.stage === 'draft' && canOperate(u, r.bd_user_id));
   const table = rows.length
@@ -746,13 +746,13 @@ kol.get('/c/:id', async (c) => {
           const pl = a.step === 'sample' ? plans.find((p) => p.id === a.ref_id) : null;
           const detail =
             a.step === 'publish'
-              ? `<div class="card" style="background:#fafbfc">${dv ? `${k(L, 'deliverable')} #${dv.seq} · ` : ''}<a href="${esc(dv?.publish_url ?? col.publish_url ?? '')}" target="_blank" rel="noopener">${esc(dv?.publish_url ?? col.publish_url ?? '')}</a><br>${k(L, 'ad_code')}：${(dv?.ad_code ?? col.ad_code) ? esc(dv?.ad_code ?? col.ad_code) : `<span class="${col.need_ad_code ? 'bad' : 'muted'}">${k(L, 'none')}${col.need_ad_code ? ` · ${k(L, 'need_ad_code')}` : ''}</span>`}<br><span class="muted">${k(L, 'publish_check_items')}</span></div>`
+              ? `<div class="card" style="background:var(--hover)">${dv ? `${k(L, 'deliverable')} #${dv.seq} · ` : ''}<a href="${esc(dv?.publish_url ?? col.publish_url ?? '')}" target="_blank" rel="noopener">${esc(dv?.publish_url ?? col.publish_url ?? '')}</a><br>${k(L, 'ad_code')}：${(dv?.ad_code ?? col.ad_code) ? esc(dv?.ad_code ?? col.ad_code) : `<span class="${col.need_ad_code ? 'bad' : 'muted'}">${k(L, 'none')}${col.need_ad_code ? ` · ${k(L, 'need_ad_code')}` : ''}</span>`}<br><span class="muted">${k(L, 'publish_check_items')}</span></div>`
               : pl
-                ? `<div class="card" style="background:#fafbfc;white-space:pre-wrap">${esc(pl.items)}${pl.note ? `<div class="muted">${esc(pl.note)}</div>` : ''}</div>`
+                ? `<div class="card" style="background:var(--hover);white-space:pre-wrap">${esc(pl.items)}${pl.note ? `<div class="muted">${esc(pl.note)}</div>` : ''}</div>`
                 : a.step === 'change'
-                ? `<div class="card" style="background:#fafbfc">${k(L, 'see_change_below')}</div>`
+                ? `<div class="card" style="background:var(--hover)">${k(L, 'see_change_below')}</div>`
                 : '';
-          return `${ver ? `<div class="card" style="background:#fafbfc">${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" class="inline" style="margin-bottom:8px"><b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
+          return `${ver ? `<div class="card" style="background:var(--hover)">${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" class="inline" style="margin-bottom:8px"><b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
 <span class="muted">（${esc(roleNames[a.role]?.[L] ?? a.role)}）</span><input name="comment" placeholder="${esc(k(L, 'comment'))}" style="min-width:260px">
 <button name="decision" value="approve">${k(L, 'approve')}</button><button name="decision" value="reject" class="ghost">${k(L, 'reject')}</button></form>`;
         })
@@ -848,7 +848,7 @@ ${payments
   let reviewCard = '';
   if (['negotiating', 'contract_review', 'contracted'].includes(col.stage) && col.contract_key) {
     const sevName = (x: string) => k(L, (`sev_${x}` as any));
-    const sevColor: Record<string, string> = { high: '#fde8e8', medium: '#fff4e0', low: '#eef0f3' };
+    const sevColor: Record<string, string> = { high: 'var(--bad-bg)', medium: 'var(--heat-bg)', low: 'var(--track)' };
     let result = '';
     if (review?.status === 'done' && review.parsed) {
       const pr: ReviewResult = review.parsed;
@@ -859,7 +859,7 @@ ${
   issues.length
     ? `<table><tr><th>${k(L, 'severity')}</th><th>${k(L, 'problem')}</th><th>${k(L, 'suggestion')}</th></tr>${issues
         .map(
-          (i) => `<tr><td><span class="pill" style="background:${sevColor[i.severity] ?? '#eef0f3'}">${esc(sevName(i.severity))}</span><div class="muted">${esc(i.category ?? '')}</div></td>
+          (i) => `<tr><td><span class="pill" style="background:${sevColor[i.severity] ?? 'var(--track)'}">${esc(sevName(i.severity))}</span><div class="muted">${esc(i.category ?? '')}</div></td>
 <td>${i.clause ? `<div class="muted" style="font-style:italic">“${esc(i.clause)}”</div>` : ''}${esc(i.problem_zh ?? '')}<div class="muted">${esc(i.problem_id ?? '')}</div></td>
 <td>${esc(i.suggestion_zh ?? '')}<div class="muted">${esc(i.suggestion_id ?? '')}</div></td></tr>`,
         )
@@ -1192,7 +1192,7 @@ kol.get('/samples', async (c) => {
   const tabs = Object.keys(SAMPLE_TABS)
     .map((key) => {
       const n = tabCount(key);
-      return `<a href="/kol/samples?tab=${key}" class="pill" style="${key === tab ? 'background:#e8effc;color:var(--accent)' : ''}">${k(L, SAMPLE_TABS[key].label as any)}${n ? ` ${n}` : ''}</a>`;
+      return `<a href="/kol/samples?tab=${key}" class="pill" style="${key === tab ? 'background:var(--sel);color:var(--accent)' : ''}">${k(L, SAMPLE_TABS[key].label as any)}${n ? ` ${n}` : ''}</a>`;
     })
     .join(' ');
   const names = await userNames(c.env);
@@ -1391,7 +1391,7 @@ kol.get('/inbox', async (c) => {
               return `<tr><td style="width:44px">${x.avatar ? `<img src="${esc(x.avatar)}" alt="" style="width:36px;height:36px;border-radius:50%" referrerpolicy="no-referrer">` : ''}</td>
 <td><a href="/kol/inbox/${shopId}/${encodeURIComponent(x.id)}"><b>@${esc(x.username ?? '')}</b></a> <a href="https://www.tiktok.com/@${encodeURIComponent(x.username ?? '')}" target="_blank" rel="noopener">↗</a>
 ${cr ? `<div class="muted">${k(L, 'in_library')}${cr.owner_user_id ? ` · ${esc(names.get(cr.owner_user_id) ?? '')}` : ''}</div>` : ''}</td>
-<td>${x.unread_count ? `<span class="pill" style="background:#fde8e8">${k(L, 'unread')} ${x.unread_count}</span>` : ''}</td></tr>`;
+<td>${x.unread_count ? `<span class="pill" style="background:var(--bad-bg)">${k(L, 'unread')} ${x.unread_count}</span>` : ''}</td></tr>`;
             })
             .join('')}</table>${r.next ? `<p><a href="/kol/inbox?${nextQs}">${k(L, 'more')} →</a></p>` : ''}`
         : `<p class="muted">${k(L, 'none')}</p>`;
@@ -1400,9 +1400,9 @@ ${cr ? `<div class="muted">${k(L, 'in_library')}${cr.owner_user_id ? ` · ${esc(
     }
   }
   const tabs = (['UNREPLIED', 'UNREAD', 'ALL'] as const)
-    .map((st) => `<a class="pill" href="/kol/inbox?shop=${shopId}&status=${st}" style="${st === status ? 'background:#e8effc;color:var(--accent)' : ''}">${k(L, st === 'UNREAD' ? 'unread' : st === 'UNREPLIED' ? 'unreplied' : 'all_conv')}</a>`)
+    .map((st) => `<a class="pill" href="/kol/inbox?shop=${shopId}&status=${st}" style="${st === status ? 'background:var(--sel);color:var(--accent)' : ''}">${k(L, st === 'UNREAD' ? 'unread' : st === 'UNREPLIED' ? 'unreplied' : 'all_conv')}</a>`)
     .join(' ');
-  const shopSel = shops.length > 1 ? shops.map((s) => `<a class="pill" href="/kol/inbox?shop=${s.id}&status=${status}" style="${s.id === shopId ? 'background:#e8effc;color:var(--accent)' : ''}">${esc(s.name)}</a>`).join(' ') + ' · ' : '';
+  const shopSel = shops.length > 1 ? shops.map((s) => `<a class="pill" href="/kol/inbox?shop=${s.id}&status=${status}" style="${s.id === shopId ? 'background:var(--sel);color:var(--accent)' : ''}">${esc(s.name)}</a>`).join(' ') + ' · ' : '';
   return c.html(page(u, L, '/kol', k(L, 'inbox'), `${subnav(L, 'inbox', await myPending(c.env, u))}<div class="card"><div style="line-height:2;margin-bottom:8px">${shopSel}${tabs} <a class="pill" href="/kol/inbox/triage?shop=${shopId}">${k(L, 'triage')}</a></div>${listHtml}</div>`, flashOf(c)));
 });
 
@@ -1497,11 +1497,11 @@ kol.get('/inbox/triage', async (c) => {
   rows.sort((a, b) => a.rank - b.rank || b.wait - a.wait);
   const dur = (sec: number) => (sec >= 86400 ? `${Math.floor(sec / 86400)} 天` : sec >= 3600 ? `${Math.floor(sec / 3600)} 小时` : `${Math.max(1, Math.floor(sec / 60))} 分钟`);
   const counts = TAG_ORDER.map((t) => [t, rows.filter((r) => r.tags.includes(t)).length] as const).filter(([, n]) => n);
-  const shopSel = shops.map((s) => `<a class="pill" href="/kol/inbox/triage?shop=${s.id}" style="${s.id === shopId ? 'background:#e8effc;color:var(--accent)' : ''}">${esc(s.name)}</a>`).join(' ');
+  const shopSel = shops.map((s) => `<a class="pill" href="/kol/inbox/triage?shop=${s.id}" style="${s.id === shopId ? 'background:var(--sel);color:var(--accent)' : ''}">${esc(s.name)}</a>`).join(' ');
   const table = rows.length
     ? `<table><tr><th>${k(L, 'triage_tag')}</th><th>${k(L, 'handle')}</th><th>${k(L, 'triage_last')}</th><th>${k(L, 'triage_wait')}</th></tr>${rows
         .map(
-          (r) => `<tr><td>${r.tags.map((t) => `<span class="pill"${t === 'complaint' ? ' style="background:#fde8e8"' : ''}>${k(L, ('tag_' + t) as any)}</span>`).join(' ')}</td>
+          (r) => `<tr><td>${r.tags.map((t) => `<span class="pill"${t === 'complaint' ? ' style="background:var(--bad-bg)"' : ''}>${k(L, ('tag_' + t) as any)}</span>`).join(' ')}</td>
 <td><b>@${esc(r.h)}</b> <a href="https://www.tiktok.com/@${encodeURIComponent(r.h)}" target="_blank" rel="noopener">↗</a>${r.cr ? `<div class="muted">${k(L, 'in_library')}${r.cr.owner_user_id ? ` · ${esc(names.get(r.cr.owner_user_id) ?? '')}` : ''}</div>` : ''}</td>
 <td style="max-width:520px">${esc(r.text.slice(0, 280)) || '<span class="muted">—</span>'}${r.n > 1 ? ` <span class="muted">(${r.n})</span>` : ''}<div><a href="/kol/inbox/${shopId}/${encodeURIComponent(r.id)}">${k(L, 'reply_open')}</a></div></td>
 <td${r.wait > 86400 ? ' class="bad"' : ''}>${dur(r.wait)}</td></tr>`,
@@ -1514,7 +1514,7 @@ kol.get('/inbox/triage', async (c) => {
       L,
       '/kol',
       k(L, 'triage'),
-      `${nav}<div class="card"><div style="line-height:2;margin-bottom:8px">${shopSel} · ${(['UNREPLIED', 'UNREAD', 'ALL'] as const).map((st) => `<a class="pill" href="/kol/inbox?shop=${shopId}&status=${st}">${k(L, st === 'UNREAD' ? 'unread' : st === 'UNREPLIED' ? 'unreplied' : 'all_conv')}</a>`).join(' ')} <span class="pill" style="background:#e8effc;color:var(--accent)">${k(L, 'triage')}</span></div><p class="muted">${k(L, 'triage_hint')}</p>
+      `${nav}<div class="card"><div style="line-height:2;margin-bottom:8px">${shopSel} · ${(['UNREPLIED', 'UNREAD', 'ALL'] as const).map((st) => `<a class="pill" href="/kol/inbox?shop=${shopId}&status=${st}">${k(L, st === 'UNREAD' ? 'unread' : st === 'UNREPLIED' ? 'unreplied' : 'all_conv')}</a>`).join(' ')} <span class="pill" style="background:var(--sel);color:var(--accent)">${k(L, 'triage')}</span></div><p class="muted">${k(L, 'triage_hint')}</p>
 ${err ? `<div class="flash err">${esc(err)}</div>` : ''}<p>${counts.map(([t, n]) => `<span class="pill">${k(L, ('tag_' + t) as any)} ${n}</span>`).join(' ')}</p>${table}${nextPage ? `<p><a href="/kol/inbox/triage?shop=${shopId}&page=${encodeURIComponent(nextPage)}">${k(L, 'more')} →</a></p>` : ''}</div>`,
     ),
   );
@@ -1548,7 +1548,7 @@ kol.get('/inbox/:shop/:id', async (c) => {
   const bubbles = msgs
     .map((m) => {
       const mine = !m.from_creator;
-      return `<div style="display:flex;justify-content:${mine ? 'flex-end' : 'flex-start'};margin:6px 0"><div style="max-width:72%;padding:8px 12px;border-radius:12px;background:${mine ? '#e8effc' : '#f3f4f6'}">
+      return `<div style="display:flex;justify-content:${mine ? 'flex-end' : 'flex-start'};margin:6px 0"><div style="max-width:72%;padding:8px 12px;border-radius:12px;background:${mine ? 'var(--sel)' : '#f3f4f6'}">
 ${renderMsg(m.type, m.content)}<div class="muted" style="font-size:11px;margin-top:2px">${mine ? esc(m.sent_by ? names.get(m.sent_by) ?? k(L, 'from_us') : k(L, 'from_us')) : k(L, 'from_creator')} · ${ts(m.create_time)}</div></div></div>`;
     })
     .join('');
@@ -2070,7 +2070,7 @@ kol.get('/quotes', async (c) => {
   if (!sheets.length) return wrap(`<div class="card">${esc(k(L, 'quotes_none'))}</div>`);
   const si = Math.min(Math.max(0, Number(c.req.query('s') ?? 0) || 0), sheets.length - 1);
   const sheetSel = sheets
-    .map((s, i) => `<a class="pill" href="/kol/quotes?s=${i}" style="${i === si ? 'background:#e8effc;color:var(--accent)' : ''}">${esc(s.name)}</a>`)
+    .map((s, i) => `<a class="pill" href="/kol/quotes?s=${i}" style="${i === si ? 'background:var(--sel);color:var(--accent)' : ''}">${esc(s.name)}</a>`)
     .join(' ');
   try {
     const { token, sheetId } = await resolveSheet(c.env, sheets[si].url);
@@ -2119,7 +2119,7 @@ ${m.mode === 'koc' ? `<label>${k(L, 'q_approval_col')}<select name="ac">${colOpt
 <input type="hidden" name="hrow" value="${m.headerRow}"><input type="hidden" name="hc" value="${m.handleCol}"><input type="hidden" name="qc" value="${m.quoteCol}"><input type="hidden" name="nc" value="${m.noteCol ?? ''}">
 <input type="hidden" name="bc" value="${m.bdCol ?? ''}"><input type="hidden" name="lc" value="${m.linkCol ?? ''}">
 <input type="hidden" name="mode" value="${m.mode}"><input type="hidden" name="ac" value="${m.approvalCol ?? ''}"><input type="hidden" name="spc" value="${m.sampleCol ?? ''}">
-<p>${[...counts].map(([st, n]) => `<span class="pill"${['ok', 'change', 'new', 'new_collab', 'new_koc'].includes(st) ? ' style="background:#e8f5ec"' : ''}>${k(L, ('qs_' + st) as any)} ${n}</span>`).join(' ')}</p>
+<p>${[...counts].map(([st, n]) => `<span class="pill"${['ok', 'change', 'new', 'new_collab', 'new_koc'].includes(st) ? ' style="background:var(--ok-bg)"' : ''}>${k(L, ('qs_' + st) as any)} ${n}</span>`).join(' ')}</p>
 <div style="overflow:auto;max-height:60vh"><table><tr><th></th><th>#</th><th>${k(L, 'handle')}</th><th>${m.mode === 'koc' ? 'APPROVAL' : k(L, 'quote')}</th><th>${k(L, 'q_current')}</th><th>${k(L, 'status')}</th></tr>
 ${pv
   .filter((p) => p.status !== 'empty' && p.status !== 'no_handle' && p.status !== 'not_approved')

@@ -45,10 +45,11 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 - 仓库角色：users.role 存 'ops'、role_ext 存 'warehouse'（D1 不能重建被外键引用的 users 表），读用户角色一律 `COALESCE(role_ext, role)`。
 
 ## 写法约定
-- 服务端拼 HTML（Hono），不引前端框架；所有输出用 `esc()`；样式用 layout.ts 里已有的 class（card / grid / kpi / pill / muted / bad / ok / ghost / form.inline），不要内联新颜色。
+- 服务端拼 HTML（Hono），不引前端框架；所有输出用 `esc()`；样式用 layout.ts 里已有的 class（card / grid / kpi / pill / pill.ok / pill.bad / muted / bad / ok / ghost / form.inline / bar），不要内联新颜色，需要颜色用 token 变量。
 - 界面文案三语（zh / en / id），新字符串加进对应 i18n 字典。
 - 提示用 `back(c, path, msg)` 跳转 + flash。
 - 时间存 unix 秒（`now()`），金额存最小单位（×100）。
+- **页面设计一律用 Apple 风格（机主 2026-12-04 定，现有页面和以后的页面都按这个）**：做页面先读 `.claude/skills/apple-liquid-glass`（tokens、组件、自检清单），颜色 / 圆角 / 阴影只用 layout.ts 里照搬的 token（`--bg --surface --text --text-2 --hairline --accent --bad --ok --sel --track --r-* --sh-*`），同类内容放一块白面板加细分隔线、不堆小卡片、颜色只做强调；上线前用 `.claude/skills/apple-design` 按 Apple HIG 审一遍（对比度、44pt 触控、层级、反馈）。来源见 `.claude/skills/SOURCES.md`。
 - 界面设计决策见 `.interface-design/system.md`；改页面时沿用，新决策补进去。
 
 ## 常用命令

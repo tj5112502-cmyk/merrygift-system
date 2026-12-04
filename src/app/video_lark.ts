@@ -114,7 +114,7 @@ export function registerVideoLark(videos: Hono<{ Bindings: Env; Variables: any }
       const head = d.rows[d.headerRow - 1] ?? [];
       const width = Math.max(0, ...d.rows.map((r) => r.length));
       const colOpts = (sel: number | null) => Array.from({ length: width }, (_, i) => `<option value="${i}" ${sel === i ? 'selected' : ''}>${colLetter(i)} · ${esc((head[i] ?? '').slice(0, 20))}</option>`).join('');
-      const sheetSel = d.sheets.map((s, i) => `<a class="pill" href="/videos/lark?s=${i}" style="${i === d.si ? 'background:#e8effc;color:var(--accent)' : ''}">${esc(s.name)}</a>`).join(' ');
+      const sheetSel = d.sheets.map((s, i) => `<a class="pill" href="/videos/lark?s=${i}" style="${i === d.si ? 'background:var(--sel);color:var(--accent)' : ''}">${esc(s.name)}</a>`).join(' ');
       const tabSel = d.tabs.map((t) => `<a href="/videos/lark?s=${d.si}&tab=${encodeURIComponent(t.sheet_id)}" ${t.sheet_id === d.tab.sheet_id ? 'style="font-weight:600"' : ''}>${esc(t.title)}</a>`).join(' · ');
       const its = await items(c.env, d.rows, d.headerRow, d.hc, d.lc);
       const cnt = (s: Item['status']) => its.filter((x) => x.status === s).length;

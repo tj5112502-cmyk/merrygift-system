@@ -188,7 +188,7 @@ ${isAdmin ? `<form method="post" action="/videos/collector/switch"${paused ? '' 
     ).results.filter((r) => r.shop_id == null || inShopScope(u.shop_scope, r.shop_id));
     const sel = Number(q.v) || 0;
     const tabs = (['active', 'stopped', 'all'] as const)
-      .map((x) => `<a class="pill" href="/videos/collector?f=${x}" style="${x === f ? 'background:#e8effc;color:var(--accent)' : ''}">${esc(ct(L, ('f_' + x) as CKey))}</a>`)
+      .map((x) => `<a class="pill" href="/videos/collector?f=${x}" style="${x === f ? 'background:var(--sel);color:var(--accent)' : ''}">${esc(ct(L, ('f_' + x) as CKey))}</a>`)
       .join(' ');
     const tr = (r: (typeof rows)[number]) => {
       const active = isActive(r, t);
@@ -199,7 +199,7 @@ ${isAdmin ? `<form method="post" action="/videos/collector/switch"${paused ? '' 
       const resumable = !active && r.paused === 1 && (r.cycle_start ?? r.started_at) + r.cycle_days * 86400 > t;
       const btn = (path: string, label: string, confirmText?: string, ghost = true) =>
         `<form method="post" action="/videos/collector/${r.id}/${path}" style="display:inline"${confirmText ? ` onsubmit="return confirm(${esc(JSON.stringify(confirmText))})"` : ''}><input type="hidden" name="f" value="${esc(f)}"><button${ghost ? ' class="ghost"' : ''} style="padding:2px 8px;font-size:12px">${esc(label)}</button></form>`;
-      return `<tr${r.id === sel ? ' style="background:#e8effc"' : ''}><td><b>@${esc(r.account ?? '?')}</b> <a href="${esc(link)}" target="_blank" rel="noopener" class="muted" style="font-size:12px">${esc(r.video_id ?? '')} ↗</a>${r.collect_url ? '' : ` <span class="pill bad">${esc(ct(L, 'no_url'))}</span>`}</td>
+      return `<tr${r.id === sel ? ' style="background:var(--sel)"' : ''}><td><b>@${esc(r.account ?? '?')}</b> <a href="${esc(link)}" target="_blank" rel="noopener" class="muted" style="font-size:12px">${esc(r.video_id ?? '')} ↗</a>${r.collect_url ? '' : ` <span class="pill bad">${esc(ct(L, 'no_url'))}</span>`}</td>
 <td>${esc(ct(L, r.kind === 'own' ? 'own' : 'kol'))}</td><td>${active ? `<span class="pill ok">${esc(cyc)}</span>` : `<span class="pill">${esc(cyc)}</span>`}</td><td>${n(r.plays)}</td>
 <td${lagging ? ' class="bad"' : ''}>${r.last_sample_at ? ts(r.last_sample_at) : '—'}${lagging ? ` · ${esc(ct(L, 'lag'))}` : ''}</td>
 <td style="white-space:nowrap"><a class="pill" href="/videos/collector?f=${esc(f)}&v=${r.id}#curve">${esc(ct(L, 'curve'))}</a> ${

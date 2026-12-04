@@ -1,4 +1,15 @@
-# Design System · MerryGift 工作台
+# 界面设计系统
+
+> **2026-12-04 起整体改用 Apple Liquid Glass**（`.claude/skills/apple-liquid-glass`，审查用 `.claude/skills/apple-design`）。下面早期记录里的具体颜色（#e8effc 选中底、#eef0f3 进度条底等）已全部换成 token：选中 `var(--sel)`、轨道 `var(--track)`、警示底 `var(--bad-bg)`、成功底 `var(--ok-bg)`、热度底 `var(--heat-bg)`、浅底 `var(--hover)`。布局规则（先筛选、再 KPI、再明细）仍然有效。
+
+## Apple 化后的全局规则
+- 地色 `#f5f5f7`，内容放白面板（圆角 18、两层柔和阴影、无边框）；面板里再套面板用浅底 + 细线，不再加阴影。
+- 顶栏玻璃（只有它用 backdrop-filter），滚动后才出现细分隔线；当前菜单是黑色胶囊。
+- KPI 一行自动合成一块面板（`.grid:has(>.card.kpi)`），格子之间细线分隔，数字等宽、负字距。
+- 按钮胶囊形：主按钮蓝底白字，次按钮（`.ghost`）白底细边；输入框圆角 12、聚焦蓝色光圈。
+- 表格：细线分行、悬停浅底、表头用 text-2 灰（保证对比度）。手机上按钮 / 输入框至少 44 高。
+- 状态色只用 `.bad` / `.ok` / `.pill.bad` / `.pill.ok`，其他一律灰阶。
+
 
 现状记录（取自 src/app/layout.ts），改页面时沿用；新的设计决定补到最后的表里。
 

@@ -306,7 +306,7 @@ export async function watchCard(env: Env, L: Lang, u: SessionUser, tr: WatchTrac
     `<span class="pill">${esc(wt(L, tr.kind === 'own' ? 'own_s' : 'kol_s'))}</span>`,
     `<span class="pill">${esc(wt(L, tr.origin === 'manual' ? 'origin_manual' : tr.origin === 'import' ? 'origin_import' : 'origin_auto'))}</span>`,
     active ? `<span class="pill ok">${esc(wt(L, 's_active'))} · ${esc(wt(L, 'day_of', { d: dayOf(tr, t), n: tr.cycle_days }))}</span>` : `<span class="pill">${esc(wt(L, 's_ended'))}</span>`,
-    tr.extended_at ? `<span class="pill" style="background:#fdf0e1">🔥 ${esc(wt(L, 's_hot'))}</span>` : '',
+    tr.extended_at ? `<span class="pill" style="background:var(--heat-bg)">🔥 ${esc(wt(L, 's_hot'))}</span>` : '',
     !tr.collect_url && active ? `<span class="pill bad">${esc(wt(L, 's_wait'))}</span>` : '',
   ].join(' ');
   const when = active ? wt(L, 'until', { t: ts(tr.track_until) }) : wt(L, 'ended_at', { t: ts(tr.ended_at ?? tr.track_until) });
@@ -540,7 +540,7 @@ videos.get('/', async (c) => {
       const active = isActive(r, t);
       const st = active ? `<span class="pill ok">${esc(wt(L, 'day_of', { d: dayOf(r, t), n: r.cycle_days }))}</span>` : `<span class="pill">${esc(wt(L, 's_ended'))}</span>`;
       const href = `/videos?${qs.toString()}${qs.toString() ? '&' : ''}video=${r.id}#card`;
-      const sel = String(r.id) === q.video ? ' style="background:#eef4ff"' : '';
+      const sel = String(r.id) === q.video ? ' style="background:var(--sel)"' : '';
       return `<tr${sel}><td><a href="${href}">@${esc(r.account ?? '?')}</a> <span class="muted" style="font-size:12px">${esc((r.video_id ?? '').slice(-6))}</span></td>
 <td>${esc(wt(L, r.kind === 'own' ? 'own_s' : 'kol_s'))}${r.origin === 'manual' || r.origin === 'import' ? ` <span class="muted" style="font-size:12px">${esc(wt(L, r.origin === 'import' ? 'origin_import' : 'origin_manual'))}</span>` : ''}</td>
 <td>${st}${r.extended_at ? ' 🔥' : ''}${!r.collect_url && active ? ` <span class="pill bad">${esc(wt(L, 's_wait'))}</span>` : ''}</td>
@@ -595,7 +595,7 @@ ${METRICS.map((m) => `<td>${n(l?.[m])}</td>`).join('')}${range === 'cycle' ? '' 
   // 板块 + 筛选
   const tabs = (['all', 'own', 'kol'] as const)
     .filter((k) => k === 'all' ? kinds.length > 1 : kinds.includes(k))
-    .map((k) => `<a href="/videos?kind=${k}" class="pill" style="${k === kind ? 'background:#e8effc;color:var(--accent);font-weight:600' : ''}">${esc(wt(L, k))}</a>`)
+    .map((k) => `<a href="/videos?kind=${k}" class="pill" style="${k === kind ? 'background:var(--sel);color:var(--accent);font-weight:600' : ''}">${esc(wt(L, k))}</a>`)
     .join(' ');
   const shops = (await c.env.DB.prepare(`SELECT id, name FROM shops ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
   const accts = (await c.env.DB.prepare(`SELECT DISTINCT account FROM video_tracks WHERE kind = ? AND account IS NOT NULL ORDER BY account`).bind(kind === 'kol' ? 'kol' : 'own').all<{ account: string }>()).results;

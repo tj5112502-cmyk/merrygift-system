@@ -6,7 +6,7 @@ import { now } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import { parseQuote } from '../kol/quotes';
 import { FATE_SQL, normProv, sortScript } from './fulfillment';
-import { creatorQualityCard, feeCard, funnelPage, islandCard, it, reorderCard, sampleCard } from './biz_insights';
+import { cached, creatorQualityCard, feeCard, funnelPage, islandCard, it, reorderCard, sampleCard } from './biz_insights';
 import type { Lang } from './i18n';
 import { esc, money, ts } from './layout';
 
@@ -395,8 +395,9 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
     // 预估比例：近 60 天已签收且已结算订单的 到账 / GMV
     DB.prepare(
       `WITH so AS (SELECT o.order_id, IFNULL(o.total_minor, 0) AS gmv FROM orders o
-                    WHERE o.shop_id = ?1 AND ${SALE} AND o.day >= ?2 AND ${FATE_SQL.delivered})
-       SELECT SUM(so.gmv) AS gmv, SUM(x.s) AS s FROM so JOIN (SELECT order_id, SUM(settlement_minor) AS s FROM fin_transactions WHERE shop_id = ?1 GROUP BY order_id) x ON x.order_id = so.order_id`,
+                    WHERE o.shop_id = ?1 AND ${SALE} AND o.day >= ?2 AND ${FATE_SQL.delivered}),
+            x AS (SELECT t.order_id, SUM(t.settlement_minor) AS s FROM so JOIN fin_transactions t ON t.shop_id = ?1 AND t.order_id = so.order_id GROUP BY t.order_id)
+       SELECT SUM(so.gmv) AS gmv, SUM(x.s) AS s FROM so JOIN x ON x.order_id = so.order_id`,
     ).bind(shopId, ratioFrom),
     // 不挂订单的结算调整（按结算单日期）
     DB.prepare(
@@ -418,7 +419,8 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
     // 拒收 / 发货后取消的订单平台实际扣多少（近 60 天已结算的这类订单，每单平均到账，通常是负数 = 运费扣款）
     DB.prepare(
       `WITH ro AS (SELECT o.order_id FROM orders o WHERE o.shop_id = ?1 AND ${SALE} AND o.day >= ?2 AND (${FATE_SQL.rejected} OR ${FATE_SQL.postCancel}))
-       SELECT COUNT(*) AS n, AVG(x.s) AS avg FROM ro JOIN (SELECT order_id, SUM(settlement_minor) AS s FROM fin_transactions WHERE shop_id = ?1 GROUP BY order_id) x ON x.order_id = ro.order_id`,
+       , x AS (SELECT t.order_id, SUM(t.settlement_minor) AS s FROM ro JOIN fin_transactions t ON t.shop_id = ?1 AND t.order_id = ro.order_id GROUP BY t.order_id)
+       SELECT COUNT(*) AS n, AVG(x.s) AS avg FROM ro JOIN x ON x.order_id = ro.order_id`,
     ).bind(shopId, ratioFrom),
   ]);
   const b = (base.results[0] ?? {}) as any;
@@ -571,7 +573,9 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
 
   // 利润（按店铺）
   const tProfit = Date.now();
-  const profits = await Promise.all(shopIds.map((id) => profitOf(env, id, P.from, P.to)));
+  // 利润每店依次算，结果缓存 10 分钟（每次要扫本期全部订单和结算明细）
+  const profits: ShopProfit[] = [];
+  for (const id of shopIds) profits.push(await cached(env, `profit:${id}:${P.from}:${P.to}`, () => profitOf(env, id, P.from, P.to)));
   const finRuns = await env.DB.batch(
     shopIds.map((id) => env.DB.prepare(`SELECT status, error, finished_at FROM sync_runs WHERE shop_id = ? AND resource = 'finance' ORDER BY id DESC LIMIT 1`).bind(id)),
   );

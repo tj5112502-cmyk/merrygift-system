@@ -48,6 +48,32 @@ const T = {
   tab_batch: { zh: '发货批次', en: 'Shipping batches', id: 'Batch pengiriman' },
   tab_cod: { zh: 'COD 地区', en: 'COD regions', id: 'Wilayah COD' },
   tab_channel: { zh: '渠道 / 达人', en: 'Channel / creator', id: 'Kanal / kreator' },
+  tab_buyers: { zh: '拒收与多单买家', en: 'Rejections & repeat buyers', id: 'Penolakan & pembeli berulang' },
+  rej_list: { zh: '拒收订单明细', en: 'Rejected orders', id: 'Daftar pesanan ditolak' },
+  multi_list: { zh: '多单买家（本期下单 ≥ 2 单）', en: 'Repeat buyers (2+ orders in range)', id: 'Pembeli berulang (≥ 2 pesanan di periode)' },
+  buyers_note: {
+    zh: '系统不存买家姓名、电话、地址，买家编号是加密 ID 的前 8 位，同一个编号 = 同一个买家。要看姓名，拿 Order ID 去 Seller Center 搜。多单买家按筛选条件统计，不受「重复订单」选项影响；「历史」= 该买家在本店全部订单（不限日期和款式）。',
+    en: 'Buyer names, phones and addresses are not stored. Buyer code = first 8 characters of the hashed ID; same code = same buyer. Search the Order ID in Seller Center to see the name. Repeat buyers follow the filters but ignore the duplicates option; "history" = all of this buyer\'s orders in the shop (any date or variant).',
+    id: 'Nama, telepon, dan alamat pembeli tidak disimpan. Kode pembeli = 8 karakter pertama ID terenkripsi; kode sama = pembeli sama. Cari Order ID di Seller Center untuk melihat nama. Pembeli berulang mengikuti filter tapi tidak terpengaruh opsi ganda; "riwayat" = semua pesanan pembeli ini di toko (semua tanggal dan varian).',
+  },
+  order_id: { zh: 'Order ID', en: 'Order ID', id: 'Order ID' },
+  ordered_at: { zh: '下单时间', en: 'Ordered at', id: 'Waktu pesan' },
+  buyer: { zh: '买家编号', en: 'Buyer code', id: 'Kode pembeli' },
+  sku: { zh: 'SKU', en: 'SKU', id: 'SKU' },
+  amount: { zh: '金额', en: 'Amount', id: 'Jumlah' },
+  basis: { zh: '判定依据', en: 'Basis', id: 'Dasar' },
+  in_range: { zh: '本期订单 / 拒收', en: 'Orders / rejected in range', id: 'Pesanan / ditolak periode ini' },
+  history: { zh: '历史订单 / 拒收', en: 'History orders / rejected', id: 'Riwayat pesanan / ditolak' },
+  status: { zh: '状态', en: 'Status', id: 'Status' },
+  days_n: { zh: '下单天数', en: 'Order days', id: 'Hari pesan' },
+  order_ids: { zh: '订单', en: 'Orders', id: 'Pesanan' },
+  no_buyer: { zh: '（无买家 ID）', en: '(no buyer ID)', id: '(tanpa ID pembeli)' },
+  st_reject: { zh: '拒收', en: 'Rejected', id: 'Ditolak' },
+  st_post: { zh: '发货后取消', en: 'Post-ship cancel', id: 'Batal stlh kirim' },
+  st_pre: { zh: '发货前取消', en: 'Pre-ship cancel', id: 'Batal sblm kirim' },
+  st_sign: { zh: '签收', en: 'Delivered', id: 'Diterima' },
+  st_open: { zh: '配送中', en: 'In delivery', id: 'Dalam pengiriman' },
+  st_wait: { zh: '未发货', en: 'Not shipped', id: 'Belum dikirim' },
   note: {
     zh: '拒收率、签收率的分母是本组全部订单；取消率的分母也是本组全部订单。未完结的订单不能当作拒收；新老批次要分开比较。',
     en: 'Rejection, delivery and cancellation rates use all orders in the group as the denominator. Open orders are not counted as rejected; compare old and new batches separately.',
@@ -300,6 +326,7 @@ export async function fulfillmentSection(env: Env, u: SessionUser, L: Lang, q: R
   if (q.pay === 'noncod') rows = rows.filter((r) => r.is_cod !== 1);
   if (q.prov) rows = rows.filter((r) => r.region_l1 === q.prov);
 
+  const filtered = rows; // 去重前的筛选结果，多单买家用它
   // 疑似重复：同一买家同一天下了不止一单
   const seen = new Map<string, number>();
   for (const r of rows) if (r.buyer_hash) seen.set(`${r.buyer_hash}|${r.day}`, (seen.get(`${r.buyer_hash}|${r.day}`) ?? 0) + 1);
@@ -332,7 +359,7 @@ ${card('open', open, tr(L, 'open_def'))}</div>`;
 
   const opt = (v: string, cur: string | undefined, label: string) => `<option value="${esc(v)}" ${v === (cur ?? '') ? 'selected' : ''}>${esc(label)}</option>`;
   const sorted = (s: Set<string>) => [...s].sort((a, b) => a.localeCompare(b));
-  const tab = ['overview', 'sku', 'batch', 'cod', 'channel', 'reason'].includes(q.tab ?? '') ? q.tab! : 'overview';
+  const tab = ['overview', 'sku', 'batch', 'cod', 'channel', 'reason', 'buyers'].includes(q.tab ?? '') ? q.tab! : 'overview';
   const base = new URLSearchParams(Object.entries({ from, to, shop: q.shop ?? '', cap: q.cap ?? '', style: q.style ?? '', pay: q.pay ?? '', prov: q.prov ?? '', dup: q.dup ?? '' }).filter(([, v]) => v));
   const tabLink = (t: string, label: K) => {
     const p = new URLSearchParams(base);
@@ -368,6 +395,8 @@ ${shops.length > 1 ? `<label>${tr(L, 'shop')}<select name="shop">${opt('', q.sho
     body =
       table(L, tr(L, 'by_reason'), groupBy(hit, (r) => `${r.cancel_reason || tr(L, 'no_reason')}${r.cancel_initiator ? ` · ${r.cancel_initiator}` : ''}`)) +
       table(L, tr(L, 'by_basis'), groupBy(rows.filter((r) => fate(r).rejected), (r) => tr(L, r.delivery_failed_at != null ? 'basis_track' : 'basis_reason')));
+  } else if (tab === 'buyers') {
+    body = await buyersTab(env, L, rows, filtered);
   } else if (tab === 'cod') {
     body = table(L, tr(L, 'by_prov'), groupBy(rows.filter((r) => r.is_cod === 1), (r) => r.region_l1 ?? tr(L, 'unknown')));
   } else {
@@ -377,6 +406,99 @@ ${shops.length > 1 ? `<label>${tr(L, 'shop')}<select name="shop">${opt('', q.sho
   }
 
   return `<div class="card" id="ful"><h2>${tr(L, 'title')}</h2>${filters}${cards}
-<div style="border-bottom:1px solid var(--line);margin-bottom:8px;display:flex;flex-wrap:wrap">${tabLink('overview', 'tab_overview')}${tabLink('sku', 'tab_sku')}${tabLink('batch', 'tab_batch')}${tabLink('cod', 'tab_cod')}${tabLink('channel', 'tab_channel')}${tabLink('reason', 'tab_reason')}</div>
+<div style="border-bottom:1px solid var(--line);margin-bottom:8px;display:flex;flex-wrap:wrap">${tabLink('overview', 'tab_overview')}${tabLink('sku', 'tab_sku')}${tabLink('batch', 'tab_batch')}${tabLink('cod', 'tab_cod')}${tabLink('channel', 'tab_channel')}${tabLink('reason', 'tab_reason')}${tabLink('buyers', 'tab_buyers')}</div>
 <p class="muted">${tr(L, 'note')} ${tr(L, 'rows_note')}</p>${body}</div>${sortScript}`;
+}
+
+const buyerCode = (h: string | null) => (h ? h.slice(0, 8).toUpperCase() : '');
+const wib = (t: number | null) => (t ? new Date((t + 7 * 3600) * 1000).toISOString().slice(0, 16).replace('T', ' ') : '—');
+function stateKey(r: Row): K {
+  const f = fate(r);
+  if (f.delivered) return 'st_sign';
+  if (f.rejected) return 'st_reject';
+  if (f.postCancel) return 'st_post';
+  if (f.preCancel) return 'st_pre';
+  return f.shipped ? 'st_open' : 'st_wait';
+}
+const statePill = (L: Lang, r: Row) => {
+  const k = stateKey(r);
+  const cls = k === 'st_reject' || k === 'st_post' ? 'pill bad' : k === 'st_sign' ? 'pill ok' : 'pill';
+  return `<span class="${cls}">${esc(tr(L, k))}</span>`;
+};
+
+// 拒收与多单买家：拒收订单逐单列出（带买家编号和该买家的历史），再列本期下单 ≥ 2 单的买家
+async function buyersTab(env: Env, L: Lang, rows: Row[], filtered: Row[]) {
+  const rejected = rows.filter((r) => fate(r).rejected).sort((a, b) => (b.create_time ?? 0) - (a.create_time ?? 0));
+  const byBuyer = new Map<string, Row[]>();
+  for (const r of filtered) if (r.buyer_hash) byBuyer.set(`${r.shop_id}|${r.buyer_hash}`, [...(byBuyer.get(`${r.shop_id}|${r.buyer_hash}`) ?? []), r]);
+  const multi = [...byBuyer.values()].filter((list) => list.length > 1).sort((a, b) => b.length - a.length);
+
+  // 历史：这些买家在本店的全部销售订单（不限日期、款式）。D1 每条语句最多 100 个参数，分批查
+  const want = new Map<number, Set<string>>();
+  for (const r of [...rejected, ...multi.flat()]) if (r.buyer_hash) (want.get(r.shop_id) ?? want.set(r.shop_id, new Set()).get(r.shop_id)!).add(r.buyer_hash);
+  const hist = new Map<string, { n: number; rej: number }>();
+  for (const [shop, set] of want) {
+    const hs = [...set];
+    for (let i = 0; i < hs.length; i += 90) {
+      const part = hs.slice(i, i + 90);
+      const res = await env.DB.prepare(
+        `SELECT o.buyer_hash AS h, COUNT(*) AS n, SUM(CASE WHEN ${FATE_SQL.rejected} THEN 1 ELSE 0 END) AS rej
+           FROM orders o WHERE o.shop_id = ? AND o.order_type = 'sale' AND o.buyer_hash IN (${part.map(() => '?').join(',')}) GROUP BY o.buyer_hash`,
+      )
+        .bind(shop, ...part)
+        .all<{ h: string; n: number; rej: number }>();
+      for (const x of res.results) hist.set(`${shop}|${x.h}`, { n: x.n, rej: x.rej ?? 0 });
+    }
+  }
+  const histCell = (r: Row) => {
+    const h = r.buyer_hash ? hist.get(`${r.shop_id}|${r.buyer_hash}`) : undefined;
+    return h ? `${h.n} / <span class="${h.rej > 1 ? 'bad' : ''}">${h.rej}</span>` : '—';
+  };
+  const sv = (html: string, v: string | number) => `<td data-v="${esc(v)}">${html}</td>`;
+  const th = (ks: K[]) => `<thead><tr>${ks.map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(tr(L, h))} ↕</th>`).join('')}</tr></thead>`;
+
+  const rejRows = rejected
+    .map((r) => {
+      const mine = r.buyer_hash ? byBuyer.get(`${r.shop_id}|${r.buyer_hash}`) ?? [r] : [r];
+      const mineRej = mine.filter((x) => fate(x).rejected).length;
+      return `<tr>${sv(`<span style="font-variant-numeric:tabular-nums">${esc(r.order_id)}</span>`, r.order_id)}${sv(wib(r.create_time), r.create_time ?? 0)}${sv(
+        r.buyer_hash ? `<b>${esc(buyerCode(r.buyer_hash))}</b>` : `<span class="muted">${esc(tr(L, 'no_buyer'))}</span>`,
+        buyerCode(r.buyer_hash),
+      )}${sv(esc(r.region_l1 ?? '—'), r.region_l1 ?? '')}${sv(esc(String(r.skus ?? '').split('\x1f').filter(Boolean).join(' · ')), r.skus ?? '')}${sv(
+        money(r.total_minor ?? 0, r.currency),
+        r.total_minor ?? 0,
+      )}${sv(esc(tr(L, r.delivery_failed_at != null ? 'basis_track' : 'basis_reason')), r.delivery_failed_at != null ? 0 : 1)}${sv(
+        `${mine.length} / ${mineRej}${mine.length > 1 ? ' <span class="pill bad">×' + mine.length + '</span>' : ''}`,
+        mine.length,
+      )}${sv(histCell(r), r.buyer_hash ? hist.get(`${r.shop_id}|${r.buyer_hash}`)?.n ?? 0 : 0)}</tr>`;
+    })
+    .join('');
+  const rejTable = rejected.length
+    ? `<div style="overflow-x:auto"><table class="sortable">${th(['order_id', 'ordered_at', 'buyer', 'prov', 'sku', 'amount', 'basis', 'in_range', 'history'])}<tbody>${rejRows}</tbody></table></div>`
+    : `<p class="muted">—</p>`;
+
+  const multiRows = multi
+    .map((list) => {
+      list.sort((a, b) => (a.create_time ?? 0) - (b.create_time ?? 0));
+      const r0 = list[0];
+      const f = list.map(fate);
+      const rej = f.filter((x) => x.rejected).length;
+      const sign = f.filter((x) => x.delivered).length;
+      const cancel = f.filter((x) => x.preCancel || x.postCancel).length;
+      const gmv = list.reduce((s, r) => s + (r.total_minor ?? 0), 0);
+      const days = new Set(list.map((r) => r.day)).size;
+      const orders = list.map((r) => `<div style="white-space:nowrap">${esc(r.order_id)} ${statePill(L, r)}</div>`).join('');
+      return `<tr>${sv(`<b>${esc(buyerCode(r0.buyer_hash))}</b>`, buyerCode(r0.buyer_hash))}${sv(String(list.length), list.length)}${sv(String(days), days)}${sv(
+        rej ? `<span class="bad">${rej}</span>` : '0',
+        rej,
+      )}${sv(String(sign), sign)}${sv(String(cancel), cancel)}${sv(esc(r0.region_l1 ?? '—'), r0.region_l1 ?? '')}${sv(money(gmv, r0.currency), gmv)}${sv(histCell(r0), hist.get(`${r0.shop_id}|${r0.buyer_hash}`)?.n ?? 0)}${sv(orders, list.length)}</tr>`;
+    })
+    .join('');
+  const multiTable = multi.length
+    ? `<div style="overflow-x:auto"><table class="sortable">${th(['buyer', 'orders', 'days_n', 'reject', 'sign', 'cancel', 'prov', 'gmv', 'history', 'order_ids'])}<tbody>${multiRows}</tbody></table></div>`
+    : `<p class="muted">—</p>`;
+
+  return `<p class="muted">${esc(tr(L, 'buyers_note'))}</p>
+<h3 style="margin:18px 0 8px">${esc(tr(L, 'rej_list'))} · ${rejected.length}</h3>${rejTable}
+<h3 style="margin:18px 0 8px">${esc(tr(L, 'multi_list'))} · ${multi.length}</h3>${multiTable}`;
 }

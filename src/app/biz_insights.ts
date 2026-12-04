@@ -55,9 +55,11 @@ const D = {
   ro_gap: ['间隔（小时）', 'Gap (h)', 'Jarak (jam)'],
   // 岛屿
   is_title: ['岛屿取消率', 'Cancellation rate by island', 'Tingkat batal per pulau'],
-  is_note: ['总取消 = 发货前取消 + 发货后取消；拒收单独列。按省份归到岛屿；订单少于 20 的不参与排名。没有省份信息的订单单列一行，不算进任何岛屿。', 'Total cancel = pre-ship + post-ship; rejection listed separately. Islands with < 20 orders are not ranked.', 'Total batal = sebelum + setelah kirim; penolakan terpisah. Pulau < 20 pesanan tidak diperingkat.'],
+  is_note: ['总取消 = 发货前取消 + 发货后取消；拒收单独列。按省份归到岛屿；订单少于 20 的不参与排名。TikTok 对取消单不再给地址：未发货就取消的无法知道省份，单列；已发货的历史拒收单系统按物流轨迹里派送失败的城市补省份（每小时一批）。', 'Total cancel = pre-ship + post-ship; rejection listed separately. Islands with < 20 orders are not ranked.', 'Total batal = sebelum + setelah kirim; penolakan terpisah. Pulau < 20 pesanan tidak diperingkat.'],
   island: ['岛屿', 'Island', 'Pulau'],
-  no_region: ['没有省份信息', 'No province data', 'Tanpa data provinsi'],
+  no_region: ['省份无法归岛', 'Province not mapped', 'Provinsi tak terpetakan'],
+  no_region_shipped: ['已发货·缺省份（正在从物流轨迹补）', 'Shipped, no province (filling from tracking)', 'Terkirim, tanpa provinsi (diisi dari pelacakan)'],
+  no_region_unshipped: ['未发货·无地址（未付款或已取消，平台不给地址）', 'Not shipped, no address (unpaid or cancelled)', 'Belum dikirim, tanpa alamat (belum bayar / batal)'],
   total_cancel: ['总取消率', 'Total cancel rate', 'Total tingkat batal'],
   top3: ['取消最高 3 个', 'Top 3 by cancel rate', '3 tertinggi'],
   // 样品
@@ -358,17 +360,18 @@ export function islandOf(prov: string | null) {
   return null;
 }
 export async function islandCard(env: Env, L: Lang, shopIds: number[], from: string, to: string) {
-  const rows = await cached(env, ck('island', shopIds, from, to), async () => (
+  const rows = await cached(env, ck('island2', shopIds, from, to), async () => (
     await env.DB.prepare(
-      `SELECT o.region_l1 AS prov, COUNT(*) AS n, SUM(${FATE_SQL.preCancel}) AS pre, SUM(${FATE_SQL.postCancel}) AS post, SUM(${FATE_SQL.rejected}) AS rej
-         FROM orders o WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ? GROUP BY o.region_l1`,
+      `SELECT o.region_l1 AS prov, CASE WHEN o.region_l1 IS NULL THEN ${FATE_SQL.shipped} ELSE 0 END AS shipped, COUNT(*) AS n,
+              SUM(${FATE_SQL.preCancel}) AS pre, SUM(${FATE_SQL.postCancel}) AS post, SUM(${FATE_SQL.rejected}) AS rej
+         FROM orders o WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ? GROUP BY 1, 2`,
     )
       .bind(...shopIds, from, to)
-      .all<{ prov: string | null; n: number; pre: number; post: number; rej: number }>()
+      .all<{ prov: string | null; shipped: number; n: number; pre: number; post: number; rej: number }>()
   ).results);
   const m = new Map<string, { n: number; pre: number; post: number; rej: number }>();
   for (const r of rows) {
-    const isl = islandOf(normProv(r.prov)) ?? it(L, 'no_region');
+    const isl = r.prov ? islandOf(normProv(r.prov)) ?? it(L, 'no_region') : it(L, r.shipped ? 'no_region_shipped' : 'no_region_unshipped');
     const a = m.get(isl) ?? { n: 0, pre: 0, post: 0, rej: 0 };
     a.n += r.n;
     a.pre += r.pre;
@@ -377,7 +380,7 @@ export async function islandCard(env: Env, L: Lang, shopIds: number[], from: str
     m.set(isl, a);
   }
   const list = [...m].map(([isl, a]) => ({ isl, ...a, cancel: a.n ? (a.pre + a.post) / a.n : 0 }));
-  const top = new Set(list.filter((x) => x.isl !== it(L, 'no_region') && x.n >= 20).sort((x, y) => y.cancel - x.cancel).slice(0, 3).map((x) => x.isl));
+  const top = new Set(list.filter((x) => ![it(L, 'no_region'), it(L, 'no_region_shipped'), it(L, 'no_region_unshipped')].includes(x.isl) && x.n >= 20).sort((x, y) => y.cancel - x.cancel).slice(0, 3).map((x) => x.isl));
   const trs = list
     .sort((x, y) => y.n - x.n)
     .map(

@@ -16,6 +16,7 @@ import { syncAllFinance } from './hub/finance';
 import { syncAllAfterSales } from './hub/aftersales';
 import { syncAllProducts } from './hub/products';
 import { syncAllProductPerf } from './hub/product_perf';
+import { fillAllRegions } from './hub/region_fill';
 import { syncAllOwn } from './hub/own';
 import { translatePending } from './brain/translate';
 import { processEnrichQueue } from './kol/tiktok';
@@ -102,6 +103,7 @@ export default {
               await syncAllProducts(env); // 商品和 SKU（价格、库存、状态）
               await syncAllOwn(env, 2); // 自营短视频、直播（昨天、前天）
               await syncAllProductPerf(env); // 商品流量（按商品按天，每店每小时最多 120 次）
+              await fillAllRegions(env); // 历史拒收单补省份（物流轨迹里的城市 → 省，每店每小时最多 150 单，补完就不再调用）
             }
             await translatePending(env, 120); // 新商品名、视频 / 直播标题翻成中文
           })(),

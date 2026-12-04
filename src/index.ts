@@ -15,6 +15,7 @@ import { receiveWebhook, retryPendingEvents } from './hub/webhooks';
 import { syncAllFinance } from './hub/finance';
 import { syncAllAfterSales } from './hub/aftersales';
 import { syncAllProducts } from './hub/products';
+import { syncAllProductPerf } from './hub/product_perf';
 import { syncAllOwn } from './hub/own';
 import { translatePending } from './brain/translate';
 import { processEnrichQueue } from './kol/tiktok';
@@ -100,6 +101,7 @@ export default {
             if (!(await ttsCooling(env))) {
               await syncAllProducts(env); // 商品和 SKU（价格、库存、状态）
               await syncAllOwn(env, 2); // 自营短视频、直播（昨天、前天）
+              await syncAllProductPerf(env); // 商品流量（按商品按天，每店每小时最多 120 次）
             }
             await translatePending(env, 120); // 新商品名、视频 / 直播标题翻成中文
           })(),

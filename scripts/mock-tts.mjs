@@ -99,6 +99,19 @@ http
         { id: 'ST1', statement_time: d0, currency: 'IDR', settlement_amount: '235000', revenue_amount: '300000', fee_amount: '-45000', shipping_cost_amount: '-15000', adjustment_amount: '-5000', payment_status: 'PROCESSING' },
       ] } });
     }
+    // 商品流量（数据分析）：清单 + 单商品明细
+    if (url.pathname === '/analytics/202509/shop_products/performance') {
+      const y = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+      return send({ code: 0, message: 'success', data: { latest_available_date: y, next_page_token: '', total_count: 2, products: [{ id: 'P1', overall_performance: { orders: 5 } }, { id: 'P2', overall_performance: { orders: 1 } }] } });
+    }
+    const pm = url.pathname.match(/^\/analytics\/202405\/shop_products\/([^/]+)\/performance$/);
+    if (pm) {
+      const k = pm[1] === 'P1' ? 3 : 1;
+      const b = (v, l, c) => [{ type: 'LIVE', amount: l }, { type: 'VIDEO', amount: v }, { type: 'PRODUCT_CARD', amount: c }];
+      return send({ code: 0, message: 'success', data: { performance: { intervals: [{ start_date: q.start_date_ge, end_date: q.end_date_lt, impressions: 9000 * k, page_views: 300 * k, avg_page_visitors: 250 * k, orders: 5 * k, units_sold: 6 * k,
+        gmv: { amount: String(500000 * k), currency: 'IDR' }, impression_breakdowns: b(6000 * k, 100, 2900 * k), page_view_breakdowns: b(200 * k, 5, 95 * k), avg_page_visitor_breakdowns: b(170 * k, 4, 76 * k),
+        unit_sold_breakdowns: b(5 * k, 0, k), gmv_breakdowns: [{ type: 'LIVE', amount: '0' }, { type: 'VIDEO', amount: String(400000 * k) }, { type: 'PRODUCT_CARD', amount: String(100000 * k) }] }] } } });
+    }
     if (url.pathname === '/finance/202309/statements/ST1/statement_transactions') {
       const tx = (id, order, rev, fee, ship, pc, ac) => ({ id, type: 'ORDER', order_id: order, currency: 'IDR', order_create_time: now() - 3 * 86400,
         settlement_amount: String(rev + fee + ship), revenue_amount: String(rev), fee_amount: String(fee), shipping_cost_amount: String(ship), adjustment_amount: '0',

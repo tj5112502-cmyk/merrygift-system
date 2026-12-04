@@ -1,0 +1,472 @@
+// 经营分析补充（2026-12-04，参考 Maiden Anna 本机经营看板 v2.1.0，口径一律用本系统的 FATE_SQL）：
+// 收入与扣费构成、达人订单质量、取消后重下单、岛屿取消率、样品单、商品流量漏斗（/orders/funnel）
+import type { Env } from '../env';
+import { FATE_SQL, normProv } from './fulfillment';
+import type { Lang } from './i18n';
+import { esc, money } from './layout';
+
+const D = {
+  fee_title: ['收入与扣费构成', 'Revenue and fee breakdown', 'Rincian pendapatan & potongan'],
+  fee_note: [
+    '按本期已结算订单的结算明细汇总：每组金额用结算单给的合计，下面灰色是其中的明细项（明细之间可能互相包含，不能再相加）。占比的分母是这些订单的 GMV，正负号照结算单（扣费为负）。如有「未拆分差额」，说明还有结算单没归到四组里的项目。',
+    'Itemised from settlement details of settled orders in this period; ratios use those orders’ GMV. Signs follow the statement (fees negative). The last row is the gap to total payout.',
+    'Dirinci dari detail penyelesaian pesanan yang sudah diselesaikan; rasio memakai GMV pesanan tersebut. Tanda mengikuti laporan (potongan negatif).',
+  ],
+  fee_wait: ['结算明细在补拉中（近 90 天，每小时分批），补完后这里会拆开显示。', 'Settlement details are being re-fetched (last 90 days, hourly batches).', 'Detail penyelesaian sedang diambil ulang (90 hari, bertahap per jam).'],
+  g_revenue: ['收入', 'Revenue', 'Pendapatan'],
+  g_fee: ['平台扣费', 'Platform fees', 'Biaya platform'],
+  g_ship: ['运费', 'Shipping', 'Ongkir'],
+  g_adj: ['调整', 'Adjustments', 'Penyesuaian'],
+  g_other: ['其他', 'Other', 'Lainnya'],
+  item: ['项目', 'Item', 'Item'],
+  amount: ['金额', 'Amount', 'Jumlah'],
+  of_gmv: ['占 GMV', 'of GMV', 'dari GMV'],
+  payout: ['到账合计', 'Total payout', 'Total diterima'],
+  gap: ['未拆分差额', 'Unitemised gap', 'Selisih belum dirinci'],
+  settled_gmv: ['已结算订单 GMV', 'GMV of settled orders', 'GMV pesanan terselesaikan'],
+  settled_n: ['已结算订单', 'Settled orders', 'Pesanan terselesaikan'],
+  // 达人订单质量
+  cq_title: ['达人带货与订单质量（前 30）', 'Creator sales and order quality (top 30)', 'Penjualan & kualitas pesanan kreator (30)'],
+  cq_note: [
+    '口径同经营看板：发货前取消、拒收（派送失败）、发货后取消（途中退回）、退货（已完成退款）。有效订单 = 全部 − 以上四类。一单只算一类，签收优先。',
+    'Same definitions as the dashboard: pre-ship cancel, rejection (failed delivery), post-ship cancel (returned in transit), returns (refund completed). Valid = all − these four.',
+    'Definisi sama: batal sebelum kirim, ditolak, batal setelah kirim, retur (refund selesai). Valid = semua − keempatnya.',
+  ],
+  pre: ['发货前取消', 'Pre-ship cancel', 'Batal sebelum kirim'],
+  rej: ['拒收', 'Rejected', 'Ditolak'],
+  post: ['发货后取消', 'Post-ship cancel', 'Batal setelah kirim'],
+  ret: ['退货', 'Returned', 'Retur'],
+  valid: ['有效订单', 'Valid orders', 'Pesanan valid'],
+  // 重下单
+  ro_title: ['疑似取消后重下单', 'Likely re-orders after cancellation', 'Kemungkinan pesan ulang setelah batal'],
+  ro_note: [
+    '同一店铺、同一买家（匿名编号）取消后在设定小时内又下了至少一个相同 SKU、且没取消没拒收的新单。按时间先后配对，每个新单只配一次。只是线索，不代表一定成交。',
+    'Same shop and anonymous buyer placed a new order with at least one same SKU within the window, not cancelled or rejected. Each new order is matched once. A lead, not a confirmed sale.',
+    'Pembeli anonim yang sama memesan lagi minimal satu SKU sama dalam jendela waktu, tidak batal/ditolak. Hanya petunjuk.',
+  ],
+  ro_window: ['窗口（小时）', 'Window (hours)', 'Jendela (jam)'],
+  ro_cancel: ['本期取消单（有买家编号）', 'Cancelled orders (with buyer ID)', 'Pesanan batal (ada ID pembeli)'],
+  ro_hit: ['其中重下单', 'Re-ordered', 'Dipesan ulang'],
+  ro_gmv: ['重下单金额', 'Re-order GMV', 'GMV pesan ulang'],
+  ro_old: ['取消单', 'Cancelled order', 'Pesanan batal'],
+  ro_new: ['新单', 'New order', 'Pesanan baru'],
+  ro_gap: ['间隔（小时）', 'Gap (h)', 'Jarak (jam)'],
+  // 岛屿
+  is_title: ['岛屿取消率', 'Cancellation rate by island', 'Tingkat batal per pulau'],
+  is_note: ['总取消 = 发货前取消 + 发货后取消；拒收单独列。按省份归到岛屿；订单少于 20 的不参与排名。', 'Total cancel = pre-ship + post-ship; rejection listed separately. Islands with < 20 orders are not ranked.', 'Total batal = sebelum + setelah kirim; penolakan terpisah. Pulau < 20 pesanan tidak diperingkat.'],
+  island: ['岛屿', 'Island', 'Pulau'],
+  total_cancel: ['总取消率', 'Total cancel rate', 'Total tingkat batal'],
+  top3: ['取消最高 3 个', 'Top 3 by cancel rate', '3 tertinggi'],
+  // 样品
+  sp_title: ['样品单（按周）', 'Sample orders (weekly)', 'Pesanan sampel (mingguan)'],
+  sp_note: [
+    '已确认样品 = 寄样记录里有订单号的订单（TikTok 免费样品申请 + 主动寄样），不按金额猜。零金额但没在寄样记录里的单列「待确认」。周一为一周开始；样品成本按 SKU 成本表，没填成本的件数单列。样品单不计入销售订单。',
+    'Confirmed samples = orders listed in sample records (TikTok sample requests + manual samples); not inferred from price. Zero-amount orders not in sample records are “unconfirmed”. Weeks start Monday; cost uses SKU costs.',
+    'Sampel terkonfirmasi = pesanan yang tercatat di catatan sampel; tidak ditebak dari harga. Minggu mulai Senin; biaya dari tabel biaya SKU.',
+  ],
+  week: ['周（周一起）', 'Week (from Mon)', 'Minggu (mulai Senin)'],
+  sp_orders: ['已确认样品单', 'Confirmed sample orders', 'Pesanan sampel'],
+  sp_units: ['件数', 'Units', 'Unit'],
+  sp_cost: ['样品成本', 'Sample cost', 'Biaya sampel'],
+  sp_nocost: ['未填成本件数', 'Units without cost', 'Unit tanpa biaya'],
+  sp_zero: ['零金额待确认', 'Zero-amount, unconfirmed', 'Nol, belum dikonfirmasi'],
+  total: ['合计', 'Total', 'Total'],
+  orders: ['订单', 'Orders', 'Pesanan'],
+  gmv: ['GMV', 'GMV', 'GMV'],
+  share: ['占比', 'Share', 'Porsi'],
+  commission: ['佣金', 'Commission', 'Komisi'],
+  creator: ['达人', 'Creator', 'Kreator'],
+  in_system: ['系统内合作', 'Collab in system', 'Kolaborasi di sistem'],
+  reject_note: ['', '', ''],
+  none: ['—', '—', '—'],
+  // 漏斗
+  fn_title: ['商品流量漏斗', 'Product traffic funnel', 'Corong trafik produk'],
+  fn_note: [
+    '数据来自 TikTok 店铺数据分析，按商品按天，约晚 1 天。访客是每天去重后相加，跨天同一人会重复算。TikTok 接口不提供加购，所以漏斗是 曝光 → 浏览 → 下单。点击率 = 浏览 ÷ 曝光；转化率 = 订单 ÷ 访客。',
+    'From TikTok shop analytics, per product per day, about 1 day late. Visitors are summed daily uniques. The API has no add-to-cart, so the funnel is impressions → page views → orders. CTR = views ÷ impressions; conversion = orders ÷ visitors.',
+    'Dari analitik toko TikTok, per produk per hari, terlambat ±1 hari. API tidak menyediakan tambah ke keranjang: corong = tayangan → kunjungan → pesanan.',
+  ],
+  fn_wait: ['商品流量正在首次补拉（最近 7 天，每小时每店约 120 个商品），稍后再看。', 'Product traffic is being back-filled (last 7 days, ~120 products per shop per hour).', 'Trafik produk sedang diisi (7 hari terakhir, ±120 produk per toko per jam).'],
+  fn_latest: ['数据最新到', 'Data up to', 'Data hingga'],
+  impressions: ['曝光', 'Impressions', 'Tayangan'],
+  page_views: ['浏览', 'Page views', 'Kunjungan halaman'],
+  visitors: ['访客', 'Visitors', 'Pengunjung'],
+  ctr: ['点击率', 'CTR', 'CTR'],
+  cvr: ['转化率', 'Conversion', 'Konversi'],
+  units: ['件数', 'Units', 'Unit'],
+  channel: ['渠道', 'Channel', 'Kanal'],
+  ch_VIDEO: ['短视频', 'Short video', 'Video pendek'],
+  ch_PRODUCT_CARD: ['商品卡', 'Product card', 'Kartu produk'],
+  ch_LIVE: ['直播', 'Live', 'Live'],
+  product: ['商品', 'Product', 'Produk'],
+  video_share: ['短视频曝光占比', 'Video share of impressions', 'Porsi tayangan video'],
+  per_k: ['千次曝光 GMV', 'GMV per 1k impressions', 'GMV per 1rb tayangan'],
+  shop: ['店铺', 'Shop', 'Toko'],
+  period: ['时间段', 'Period', 'Periode'],
+  all: ['全部', 'All', 'Semua'],
+  units_per_visitor: ['件数 / 访客', 'Units / visitor', 'Unit / pengunjung'],
+} as const;
+type DK = keyof typeof D;
+export const it = (L: Lang, k: DK) => D[k][L === 'en' ? 1 : L === 'id' ? 2 : 0] as string;
+
+const pct = (n: number, d: number) => (d ? `${((n / d) * 100).toFixed(1)}%` : '—');
+const num = (n: number | null | undefined) => (n == null ? '—' : Math.round(n).toLocaleString('en-US'));
+const td = (html: string, v: string | number) => `<td data-v="${esc(v)}">${html}</td>`;
+function table(head: string[], rows: string[], sortable = true) {
+  return `<div style="overflow-x:auto"><table${sortable ? ' class="sortable"' : ''}><thead><tr>${head
+    .map((h, i) => `<th data-i="${i}" style="${sortable ? 'cursor:pointer;' : ''}white-space:nowrap">${esc(h)}${sortable ? ' ↕' : ''}</th>`)
+    .join('')}</tr></thead><tbody>${rows.join('') || `<tr><td colspan="${head.length}" class="muted">—</td></tr>`}</tbody></table></div>`;
+}
+const ph = (ids: number[]) => ids.map(() => '?').join(',');
+const SALE = `o.order_type = 'sale'`;
+const REFUND_DONE = `(a.kind = 'return' AND (a.status LIKE '%COMPLETE%' OR a.status LIKE '%SUCCESS%'))`;
+
+// ================= 收入与扣费构成 =================
+// 已知字段的中文名；没列到的显示字段名（去掉 _amount）
+const FEE_LABEL: Record<string, [string, string, string]> = {
+  subtotal_before_discount_amount: ['商品原价小计', 'Subtotal before discounts', 'Subtotal sebelum diskon'],
+  subtotal_after_seller_discounts_amount: ['商家优惠后小计', 'Subtotal after seller discounts', 'Subtotal setelah diskon penjual'],
+  seller_discount_amount: ['商家优惠', 'Seller discounts', 'Diskon penjual'],
+  seller_discount_refund_amount: ['商家优惠退回', 'Seller discount refund', 'Pengembalian diskon penjual'],
+  refund_subtotal_before_discount_amount: ['退款（原价）', 'Refunds (before discounts)', 'Refund (sebelum diskon)'],
+  refund_subtotal_after_seller_discounts_amount: ['退款（商家优惠后）', 'Refunds (after seller discounts)', 'Refund (setelah diskon)'],
+  cod_service_fee_amount: ['货到付款服务费', 'COD service fee', 'Biaya layanan COD'],
+  platform_commission_amount: ['平台佣金', 'Platform commission', 'Komisi platform'],
+  referral_fee_amount: ['推荐费', 'Referral fee', 'Biaya referral'],
+  transaction_fee_amount: ['交易手续费', 'Transaction fee', 'Biaya transaksi'],
+  affiliate_commission_amount: ['达人佣金', 'Creator commission', 'Komisi kreator'],
+  affiliate_partner_commission_amount: ['联盟机构佣金', 'Affiliate partner commission', 'Komisi mitra afiliasi'],
+  affiliate_ads_commission_amount: ['达人广告佣金', 'Creator ads commission', 'Komisi iklan kreator'],
+  sfp_service_fee_amount: ['包邮计划服务费', 'Free-shipping program fee', 'Biaya program gratis ongkir'],
+  voucher_xtra_service_fee_amount: ['Voucher Xtra 服务费', 'Voucher Xtra service fee', 'Biaya layanan Voucher Xtra'],
+  flash_sales_service_fee_amount: ['秒杀服务费', 'Flash sale service fee', 'Biaya flash sale'],
+  live_specials_fee_amount: ['直播特惠服务费', 'LIVE Specials fee', 'Biaya LIVE Specials'],
+  bonus_cashback_service_fee_amount: ['返现服务费', 'Cashback service fee', 'Biaya layanan cashback'],
+  dynamic_commission_amount: ['动态佣金', 'Dynamic commission', 'Komisi dinamis'],
+  mall_service_fee_amount: ['商城服务费', 'Mall service fee', 'Biaya layanan Mall'],
+  vat_amount: ['增值税', 'VAT', 'PPN'],
+  actual_shipping_fee_amount: ['实际运费', 'Actual shipping fee', 'Ongkir aktual'],
+  customer_paid_shipping_fee_amount: ['买家付的运费', 'Shipping paid by buyer', 'Ongkir dibayar pembeli'],
+  platform_shipping_fee_discount_amount: ['平台运费补贴', 'Platform shipping discount', 'Subsidi ongkir platform'],
+  shipping_fee_subsidy_amount: ['运费补贴', 'Shipping subsidy', 'Subsidi ongkir'],
+  return_shipping_fee_amount: ['退货运费', 'Return shipping fee', 'Ongkir retur'],
+  replacement_shipping_fee_amount: ['补发运费', 'Replacement shipping fee', 'Ongkir pengganti'],
+  shipping_insurance_fee_amount: ['运费险', 'Shipping insurance', 'Asuransi pengiriman'],
+  failed_delivery_subsidy_amount: ['派送失败补贴', 'Failed delivery subsidy', 'Subsidi gagal kirim'],
+};
+// 合计类字段：不当作单独项目（避免和明细重复算）
+const TOTAL_KEYS = new Set(['settlement_amount', 'revenue_amount', 'fee_amount', 'fee_tax_amount', 'shipping_cost_amount', 'shipping_fee_amount', 'adjustment_amount', 'total_amount', 'net_sales_amount', 'gross_sales_amount']);
+const leaf = (k: string) => k.slice(k.lastIndexOf('.') + 1);
+function groupOf(k: string): 'revenue' | 'fee' | 'ship' | 'adj' {
+  const l = k.toLowerCase();
+  if (/shipping/.test(l)) return 'ship';
+  if (/adjust/.test(l)) return 'adj';
+  if (/commission|_fee|fee_|tax|vat|pph/.test(l)) return 'fee';
+  return 'revenue';
+}
+function feeLabel(L: Lang, k: string) {
+  const f = FEE_LABEL[leaf(k)];
+  if (f) return f[L === 'en' ? 1 : L === 'id' ? 2 : 0];
+  return leaf(k).replace(/_amount$/, '').replace(/_/g, ' ');
+}
+
+export async function feeCard(env: Env, L: Lang, shopIds: number[], from: string, to: string, cur: string) {
+  const [items, base] = await env.DB.batch([
+    env.DB.prepare(
+      `WITH po AS (SELECT o.shop_id, o.order_id FROM orders o WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ?)
+       SELECT j.key AS k, SUM(j.value) AS v FROM fin_transactions t JOIN po ON po.shop_id = t.shop_id AND po.order_id = t.order_id, json_each(t.amounts_json) j
+        WHERE t.amounts_json IS NOT NULL GROUP BY j.key`,
+    ).bind(...shopIds, from, to),
+    env.DB.prepare(
+      `WITH po AS (SELECT o.shop_id, o.order_id, IFNULL(o.total_minor, 0) AS gmv FROM orders o WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ?),
+            st AS (SELECT t.shop_id, t.order_id, SUM(t.settlement_minor) AS s, MIN(t.amounts_json IS NOT NULL) AS has FROM fin_transactions t JOIN po ON po.shop_id = t.shop_id AND po.order_id = t.order_id GROUP BY t.shop_id, t.order_id)
+       SELECT COUNT(*) AS n, IFNULL(SUM(po.gmv), 0) AS gmv, IFNULL(SUM(st.s), 0) AS payout, IFNULL(SUM(CASE WHEN st.has = 1 THEN 0 ELSE 1 END), 0) AS missing,
+              (SELECT COUNT(*) FROM po) AS all_n
+         FROM po JOIN st ON st.shop_id = po.shop_id AND st.order_id = po.order_id`,
+    ).bind(...shopIds, from, to),
+  ]);
+  const b = (base.results[0] ?? {}) as any;
+  const all = items.results as Array<{ k: string; v: number }>;
+  const val = (k: string) => all.find((r) => r.k === k)?.v;
+  const rows = all.filter((r) => !TOTAL_KEYS.has(leaf(r.k)) && r.v);
+  const head = `<h2>${esc(it(L, 'fee_title'))}</h2><p class="muted" style="font-size:13px;margin-top:-4px">${esc(it(L, 'settled_n'))} ${num(b.n)} / ${num(b.all_n)} · ${esc(it(L, 'settled_gmv'))} ${money(Number(b.gmv) || 0, cur)}</p>`;
+  if (!all.length) return `<div class="card">${head}<p class="muted">${esc(it(L, 'fee_wait'))}</p></div>`;
+  const gmv = Number(b.gmv) || 0;
+  // 每组的合计优先用结算单给的合计字段；没有才把明细加起来。明细只做「其中」展示，不再相加，避免原价 / 优惠 / 优惠后小计这类互相包含的字段重复算
+  const groups: Array<['revenue' | 'fee' | 'ship' | 'adj', DK, string[]]> = [
+    ['revenue', 'g_revenue', ['revenue_amount']],
+    ['fee', 'g_fee', ['fee_tax_amount', 'fee_amount']],
+    ['ship', 'g_ship', ['shipping_cost_amount', 'shipping_fee_amount']],
+    ['adj', 'g_adj', ['adjustment_amount']],
+  ];
+  let itemised = 0;
+  const body = groups
+    .map(([g, label, totalKeys]) => {
+      const rs = rows.filter((r) => groupOf(r.k) === g).sort((x, y) => Math.abs(y.v) - Math.abs(x.v));
+      const official = totalKeys.map(val).find((v) => v != null);
+      const sum = official ?? rs.reduce((n, r) => n + r.v, 0);
+      if (!rs.length && !sum) return '';
+      itemised += sum;
+      return `<tr><td><b>${esc(it(L, label))}</b></td><td><b${sum < 0 ? ' class="bad"' : ''}>${money(sum, cur)}</b></td><td><b>${pct(sum, gmv)}</b></td></tr>${rs
+        .map((r) => `<tr><td style="padding-left:24px" class="muted">${esc(feeLabel(L, r.k))}</td><td>${money(r.v, cur)}</td><td class="muted">${pct(r.v, gmv)}</td></tr>`)
+        .join('')}`;
+    })
+    .join('');
+  const payout = Number(b.payout) || 0;
+  const gap = payout - itemised;
+  return `<div class="card">${head}<div style="overflow-x:auto"><table><tr><th>${esc(it(L, 'item'))}</th><th>${esc(it(L, 'amount'))}</th><th>${esc(it(L, 'of_gmv'))}</th></tr>${body}
+<tr><td><b>${esc(it(L, 'payout'))}</b></td><td><b>${money(payout, cur)}</b></td><td><b>${pct(payout, gmv)}</b></td></tr>
+${Math.abs(gap) >= 100 ? `<tr><td class="muted">${esc(it(L, 'gap'))}</td><td class="muted">${money(gap, cur)}</td><td class="muted">${pct(gap, gmv)}</td></tr>` : ''}</table></div>
+${Number(b.missing) ? `<p class="muted" style="font-size:12px">${esc(it(L, 'fee_wait'))}</p>` : ''}<p class="muted" style="font-size:12px">${esc(it(L, 'fee_note'))}</p></div>`;
+}
+
+// ================= 达人订单质量 =================
+export async function creatorQualityCard(env: Env, L: Lang, shopIds: number[], from: string, to: string, totalGmv: number, cur: string) {
+  const rows = (
+    await env.DB.prepare(
+      `WITH o2 AS (SELECT o.*, ${FATE_SQL.preCancel} AS f_pre, ${FATE_SQL.rejected} AS f_rej, ${FATE_SQL.postCancel} AS f_post,
+                          EXISTS (SELECT 1 FROM after_sales a WHERE a.shop_id = o.shop_id AND a.order_id = o.order_id AND ${REFUND_DONE}) AS f_ret
+                     FROM orders o WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ? AND o.creator_username IS NOT NULL)
+       SELECT LOWER(creator_username) AS handle, COUNT(*) AS n, SUM(IFNULL(total_minor, 0)) AS gmv,
+              SUM(f_pre) AS pre, SUM(f_rej) AS rej, SUM(f_post) AS post, SUM(CASE WHEN f_pre = 0 AND f_rej = 0 AND f_post = 0 THEN f_ret ELSE 0 END) AS ret,
+              (SELECT SUM(COALESCE(a.act_paid_commission_minor, a.est_paid_commission_minor, 0)) FROM affiliate_orders a
+                WHERE a.shop_id IN (${ph(shopIds)}) AND LOWER(a.creator_username) = LOWER(o2.creator_username) AND a.day BETWEEN ? AND ?) AS commission
+         FROM o2 GROUP BY LOWER(creator_username) ORDER BY gmv DESC LIMIT 30`,
+    )
+      .bind(...shopIds, from, to, ...shopIds, from, to)
+      .all<{ handle: string; n: number; gmv: number; pre: number; rej: number; post: number; ret: number; commission: number | null }>()
+  ).results;
+  const collab = new Map<string, number>();
+  if (rows.length) {
+    const rs = (
+      await env.DB.prepare(
+        `SELECT LOWER(cr.handle) AS h, MAX(k.id) AS id FROM creators cr JOIN kol_collabs k ON k.creator_id = cr.id WHERE LOWER(cr.handle) IN (${rows.map(() => '?').join(',')}) AND k.stage != 'cancelled' GROUP BY LOWER(cr.handle)`,
+      )
+        .bind(...rows.map((r) => r.handle))
+        .all<{ h: string; id: number }>()
+    ).results;
+    for (const r of rs) collab.set(r.h, r.id);
+  }
+  const rate = (a: number, n: number, warn: number) => td(`<span${n >= 10 && a / n >= warn ? ' class="bad"' : ''}>${pct(a, n)}</span>`, n ? a / n : 0);
+  const trs = rows.map((r) => {
+    const valid = r.n - r.pre - r.rej - r.post - r.ret;
+    const k = collab.get(r.handle);
+    return `<tr>${td(`@${esc(r.handle)}`, r.handle)}${td(String(r.n), r.n)}${td(money(r.gmv, cur), r.gmv)}${td(pct(r.gmv, totalGmv), totalGmv ? r.gmv / totalGmv : 0)}${td(money(r.commission ?? 0, cur), r.commission ?? 0)}
+${rate(r.pre, r.n, 0.2)}${rate(r.rej, r.n, 0.1)}${rate(r.post, r.n, 0.1)}${rate(r.ret, r.n, 0.1)}${td(`<b>${pct(valid, r.n)}</b>`, r.n ? valid / r.n : 0)}${td(k ? `<a href="/kol/c/${k}">#${k}</a>` : '', k ?? 0)}</tr>`;
+  });
+  return `<div class="card"><h2>${esc(it(L, 'cq_title'))}</h2>${table(
+    [it(L, 'creator'), it(L, 'orders'), it(L, 'gmv'), it(L, 'share'), it(L, 'commission'), it(L, 'pre'), it(L, 'rej'), it(L, 'post'), it(L, 'ret'), it(L, 'valid'), it(L, 'in_system')],
+    trs,
+  )}<p class="muted" style="font-size:12px">${esc(it(L, 'cq_note'))}</p></div>`;
+}
+
+// ================= 疑似取消后重下单 =================
+export async function reorderCard(env: Env, L: Lang, shopIds: number[], from: string, to: string, hours: number, cur: string, keep: string) {
+  const [base, pairs] = await env.DB.batch([
+    env.DB.prepare(`SELECT COUNT(*) AS n FROM orders o WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ? AND IFNULL(o.status, '') = 'CANCELLED' AND o.buyer_hash IS NOT NULL`).bind(
+      ...shopIds,
+      from,
+      to,
+    ),
+    env.DB.prepare(
+      `WITH c AS (SELECT o.shop_id, o.order_id, o.buyer_hash, o.create_time FROM orders o
+                   WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ? AND IFNULL(o.status, '') = 'CANCELLED' AND o.buyer_hash IS NOT NULL)
+       SELECT c.shop_id, c.order_id AS old_id, c.create_time AS old_t, n.order_id AS new_id, n.create_time AS new_t, IFNULL(n.total_minor, 0) AS gmv
+         FROM c JOIN orders n ON n.shop_id = c.shop_id AND n.buyer_hash = c.buyer_hash AND n.create_time > c.create_time AND n.create_time <= c.create_time + ?
+        WHERE n.order_type = 'sale' AND IFNULL(n.status, '') != 'CANCELLED' AND n.delivery_failed_at IS NULL
+          AND EXISTS (SELECT 1 FROM order_items a JOIN order_items b ON b.shop_id = n.shop_id AND b.order_id = n.order_id AND b.sku_id = a.sku_id
+                       WHERE a.shop_id = c.shop_id AND a.order_id = c.order_id)
+        ORDER BY c.create_time, n.create_time LIMIT 2000`,
+    ).bind(...shopIds, from, to, hours * 3600),
+  ]);
+  // 按时间先后配对：每个取消单配最早的一个新单，每个新单只配一次
+  const usedNew = new Set<string>();
+  const usedOld = new Set<string>();
+  const hits: Array<{ old_id: string; new_id: string; gap: number; gmv: number; old_t: number }> = [];
+  for (const p of pairs.results as any[]) {
+    const ko = `${p.shop_id}|${p.old_id}`;
+    const kn = `${p.shop_id}|${p.new_id}`;
+    if (usedOld.has(ko) || usedNew.has(kn)) continue;
+    usedOld.add(ko);
+    usedNew.add(kn);
+    hits.push({ old_id: p.old_id, new_id: p.new_id, gap: (p.new_t - p.old_t) / 3600, gmv: p.gmv, old_t: p.old_t });
+  }
+  const n = Number((base.results[0] as any)?.n) || 0;
+  const gmv = hits.reduce((s, h) => s + h.gmv, 0);
+  const sel = [6, 24, 48, 72].map((h) => `<option value="${h}"${h === hours ? ' selected' : ''}>${h}</option>`).join('');
+  const trs = hits
+    .slice(-50)
+    .reverse()
+    .map((h) => `<tr>${td(new Date((h.old_t + 7 * 3600) * 1000).toISOString().slice(0, 16).replace('T', ' '), h.old_t)}${td(esc(h.old_id), h.old_id)}${td(esc(h.new_id), h.new_id)}${td(h.gap.toFixed(1), h.gap)}${td(money(h.gmv, cur), h.gmv)}</tr>`);
+  return `<div class="card" id="reorder"><h2>${esc(it(L, 'ro_title'))}</h2>
+<form class="inline" method="get" action="/orders#reorder">${keep}<label>${esc(it(L, 'ro_window'))}<select name="rh" onchange="this.form.submit()">${sel}</select></label></form>
+<div class="grid" style="margin:12px 0"><div class="card kpi"><div class="l">${esc(it(L, 'ro_cancel'))}</div><div class="v">${num(n)}</div></div>
+<div class="card kpi"><div class="l">${esc(it(L, 'ro_hit'))}</div><div class="v">${num(hits.length)}</div><div class="muted" style="font-size:12px">${pct(hits.length, n)}</div></div>
+<div class="card kpi"><div class="l">${esc(it(L, 'ro_gmv'))}</div><div class="v">${money(gmv, cur)}</div></div></div>
+${hits.length ? `<details><summary class="muted">${esc(it(L, 'ro_old'))} → ${esc(it(L, 'ro_new'))}（${Math.min(50, hits.length)}）</summary>${table(['', it(L, 'ro_old'), it(L, 'ro_new'), it(L, 'ro_gap'), it(L, 'gmv')], trs)}</details>` : ''}
+<p class="muted" style="font-size:12px">${esc(it(L, 'ro_note'))}</p></div>`;
+}
+
+// ================= 岛屿取消率 =================
+const ISLAND: Array<[string, string[]]> = [
+  ['Jawa', ['DKI Jakarta', 'Jakarta', 'Jawa Barat', 'Jawa Tengah', 'Jawa Timur', 'Banten', 'DI Yogyakarta', 'Yogyakarta']],
+  ['Sumatera', ['Aceh', 'Sumatera Utara', 'Sumatera Barat', 'Riau', 'Kepulauan Riau', 'Jambi', 'Sumatera Selatan', 'Kepulauan Bangka Belitung', 'Bangka Belitung', 'Bengkulu', 'Lampung']],
+  ['Kalimantan', ['Kalimantan Barat', 'Kalimantan Tengah', 'Kalimantan Selatan', 'Kalimantan Timur', 'Kalimantan Utara']],
+  ['Sulawesi', ['Sulawesi Utara', 'Sulawesi Tengah', 'Sulawesi Selatan', 'Sulawesi Tenggara', 'Sulawesi Barat', 'Gorontalo']],
+  ['Bali & Nusa Tenggara', ['Bali', 'Nusa Tenggara Barat', 'Nusa Tenggara Timur', 'NTB', 'NTT']],
+  ['Maluku', ['Maluku', 'Maluku Utara']],
+  ['Papua', ['Papua', 'Papua Barat', 'Papua Selatan', 'Papua Tengah', 'Papua Pegunungan', 'Papua Barat Daya']],
+];
+export function islandOf(prov: string | null) {
+  if (!prov) return null;
+  const p = prov.toLowerCase();
+  for (const [isl, ps] of ISLAND) if (ps.some((x) => x.toLowerCase() === p)) return isl;
+  if (/jawa|jakarta|banten|yogya/.test(p)) return 'Jawa';
+  if (/sumatera|sumatra|aceh|riau|jambi|lampung|bengkulu|bangka/.test(p)) return 'Sumatera';
+  if (/kalimantan/.test(p)) return 'Kalimantan';
+  if (/sulawesi|gorontalo/.test(p)) return 'Sulawesi';
+  if (/bali|nusa tenggara/.test(p)) return 'Bali & Nusa Tenggara';
+  if (/maluku/.test(p)) return 'Maluku';
+  if (/papua/.test(p)) return 'Papua';
+  return null;
+}
+export async function islandCard(env: Env, L: Lang, shopIds: number[], from: string, to: string) {
+  const rows = (
+    await env.DB.prepare(
+      `SELECT o.region_l1 AS prov, COUNT(*) AS n, SUM(${FATE_SQL.preCancel}) AS pre, SUM(${FATE_SQL.postCancel}) AS post, SUM(${FATE_SQL.rejected}) AS rej
+         FROM orders o WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ? GROUP BY o.region_l1`,
+    )
+      .bind(...shopIds, from, to)
+      .all<{ prov: string | null; n: number; pre: number; post: number; rej: number }>()
+  ).results;
+  const m = new Map<string, { n: number; pre: number; post: number; rej: number }>();
+  for (const r of rows) {
+    const isl = islandOf(normProv(r.prov)) ?? '—';
+    const a = m.get(isl) ?? { n: 0, pre: 0, post: 0, rej: 0 };
+    a.n += r.n;
+    a.pre += r.pre;
+    a.post += r.post;
+    a.rej += r.rej;
+    m.set(isl, a);
+  }
+  const list = [...m].map(([isl, a]) => ({ isl, ...a, cancel: a.n ? (a.pre + a.post) / a.n : 0 }));
+  const top = new Set(list.filter((x) => x.isl !== '—' && x.n >= 20).sort((x, y) => y.cancel - x.cancel).slice(0, 3).map((x) => x.isl));
+  const trs = list
+    .sort((x, y) => y.n - x.n)
+    .map(
+      (x) =>
+        `<tr>${td(`${esc(x.isl)}${top.has(x.isl) ? ` <span class="pill bad">${esc(it(L, 'top3'))}</span>` : ''}`, x.isl)}${td(num(x.n), x.n)}${td(`<b${top.has(x.isl) ? ' class="bad"' : ''}>${pct(x.pre + x.post, x.n)}</b>`, x.cancel)}${td(pct(x.pre, x.n), x.n ? x.pre / x.n : 0)}${td(pct(x.post, x.n), x.n ? x.post / x.n : 0)}${td(pct(x.rej, x.n), x.n ? x.rej / x.n : 0)}</tr>`,
+    );
+  return `<div class="card"><h2>${esc(it(L, 'is_title'))}</h2>${table([it(L, 'island'), it(L, 'orders'), it(L, 'total_cancel'), it(L, 'pre'), it(L, 'post'), it(L, 'rej')], trs)}<p class="muted" style="font-size:12px">${esc(it(L, 'is_note'))}</p></div>`;
+}
+
+// ================= 样品单（按周） =================
+const monday = (day: string) => {
+  const d = new Date(`${day}T00:00:00Z`);
+  const wd = (d.getUTCDay() + 6) % 7;
+  return new Date(d.getTime() - wd * 86400_000).toISOString().slice(0, 10);
+};
+export async function sampleCard(env: Env, L: Lang, shopIds: number[], from: string, to: string, cur: string) {
+  const [conf, zero] = await env.DB.batch([
+    env.DB.prepare(
+      `SELECT o.day, COUNT(DISTINCT o.shop_id || '|' || o.order_id) AS n, COUNT(i.line_id) AS units, IFNULL(SUM(c.cost_minor), 0) AS cost, SUM(i.line_id IS NOT NULL AND c.cost_minor IS NULL) AS nocost
+         FROM orders o LEFT JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id LEFT JOIN sku_costs c ON c.shop_id = i.shop_id AND c.sku_id = i.sku_id
+        WHERE o.shop_id IN (${ph(shopIds)}) AND o.day BETWEEN ? AND ?
+          AND EXISTS (SELECT 1 FROM kol_samples s WHERE s.shop_id = o.shop_id AND s.order_id = o.order_id)
+        GROUP BY o.day`,
+    ).bind(...shopIds, from, to),
+    env.DB.prepare(
+      `SELECT o.day, COUNT(*) AS n FROM orders o WHERE o.shop_id IN (${ph(shopIds)}) AND o.day BETWEEN ? AND ? AND o.order_type = 'zero'
+          AND NOT EXISTS (SELECT 1 FROM kol_samples s WHERE s.shop_id = o.shop_id AND s.order_id = o.order_id) GROUP BY o.day`,
+    ).bind(...shopIds, from, to),
+  ]);
+  const wk = new Map<string, { n: number; units: number; cost: number; nocost: number; zero: number }>();
+  const get = (d: string) => wk.get(monday(d)) ?? wk.set(monday(d), { n: 0, units: 0, cost: 0, nocost: 0, zero: 0 }).get(monday(d))!;
+  for (const r of conf.results as any[]) {
+    const w = get(r.day);
+    w.n += r.n;
+    w.units += r.units;
+    w.cost += r.cost;
+    w.nocost += r.nocost;
+  }
+  for (const r of zero.results as any[]) get(r.day).zero += r.n;
+  const weeks = [...wk].sort((a, b) => b[0].localeCompare(a[0]));
+  const tot = weeks.reduce((s, [, w]) => ({ n: s.n + w.n, units: s.units + w.units, cost: s.cost + w.cost, nocost: s.nocost + w.nocost, zero: s.zero + w.zero }), { n: 0, units: 0, cost: 0, nocost: 0, zero: 0 });
+  const row = (label: string, w: typeof tot, strong = false) =>
+    `<tr><td>${strong ? `<b>${esc(label)}</b>` : esc(label)}</td><td>${num(w.n)}</td><td>${num(w.units)}</td><td>${money(w.cost, cur)}</td><td${w.nocost ? ' class="bad"' : ''}>${num(w.nocost)}</td><td class="muted">${num(w.zero)}</td></tr>`;
+  return `<div class="card"><h2>${esc(it(L, 'sp_title'))}</h2><div style="overflow-x:auto"><table><tr><th>${esc(it(L, 'week'))}</th><th>${esc(it(L, 'sp_orders'))}</th><th>${esc(it(L, 'sp_units'))}</th><th>${esc(it(L, 'sp_cost'))}</th><th>${esc(it(L, 'sp_nocost'))}</th><th>${esc(it(L, 'sp_zero'))}</th></tr>
+${weeks.map(([w, v]) => row(w, v)).join('')}${weeks.length > 1 ? row(it(L, 'total'), tot, true) : ''}${weeks.length ? '' : `<tr><td colspan="6" class="muted">—</td></tr>`}</table></div>
+<p class="muted" style="font-size:12px">${esc(it(L, 'sp_note'))}</p></div>`;
+}
+
+// ================= 商品流量漏斗（/orders/funnel） =================
+export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; name: string }>, q: Record<string, string | undefined>) {
+  const shopId = Number(q.shop ?? 0);
+  const shopIds = shopId && shops.some((s) => s.id === shopId) ? [shopId] : shops.map((s) => s.id);
+  if (!shopIds.length) return '';
+  const latest = (await env.DB.prepare(`SELECT MAX(day) AS d FROM product_perf_days WHERE shop_id IN (${ph(shopIds)})`).bind(...shopIds).first<{ d: string | null }>())?.d ?? null;
+  const isDay = (v?: string) => /^\d{4}-\d{2}-\d{2}$/.test(v ?? '');
+  const to = isDay(q.to) ? q.to! : latest ?? new Date().toISOString().slice(0, 10);
+  const from = isDay(q.from) ? q.from! : new Date(Date.parse(`${to}T00:00:00Z`) - 6 * 86400_000).toISOString().slice(0, 10);
+  const filter = `<div class="card"><h2>${esc(it(L, 'fn_title'))}</h2><form class="inline" method="get" action="/orders/funnel">
+<label>${esc(it(L, 'shop'))}<select name="shop"><option value="0">${esc(it(L, 'all'))}</option>${shops.map((s) => `<option value="${s.id}"${s.id === shopId ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+<label>${esc(it(L, 'period'))}<input type="date" name="from" value="${from}"></label><label>&nbsp;<input type="date" name="to" value="${to}"></label><button class="ghost">OK</button>
+${latest ? `<span class="muted">${esc(it(L, 'fn_latest'))} ${esc(latest)}</span>` : ''}</form>
+<details style="margin-top:8px"><summary class="muted">${esc(it(L, 'fn_note').slice(0, 14))}…</summary><p class="muted">${esc(it(L, 'fn_note'))}</p></details></div>`;
+  if (!latest) return `${filter}<div class="card"><p class="muted" style="margin:0">${esc(it(L, 'fn_wait'))}</p></div>`;
+  const ch = (c: string, f: string) => `IFNULL(SUM(json_extract(p.channels_json, '$.${c}.${f}')), 0)`;
+  const [tot, prods] = await env.DB.batch([
+    env.DB.prepare(
+      `SELECT SUM(impressions) AS imp, SUM(page_views) AS pv, SUM(visitors) AS vis, SUM(orders) AS ord, SUM(units) AS units, SUM(gmv_minor) AS gmv,
+              ${['VIDEO', 'PRODUCT_CARD', 'LIVE'].map((c) => ['impressions', 'page_views', 'visitors', 'units', 'gmv'].map((f) => `${ch(c, f)} AS ${c}_${f}`).join(', ')).join(', ')}
+         FROM product_perf_days p WHERE p.shop_id IN (${ph(shopIds)}) AND p.day BETWEEN ? AND ?`,
+    ).bind(...shopIds, from, to),
+    env.DB.prepare(
+      `SELECT p.shop_id, p.product_id, MAX(pr.title) AS title, SUM(p.impressions) AS imp, SUM(p.page_views) AS pv, SUM(p.visitors) AS vis, SUM(p.orders) AS ord, SUM(p.units) AS units,
+              SUM(p.gmv_minor) AS gmv, ${ch('VIDEO', 'impressions')} AS vimp
+         FROM product_perf_days p LEFT JOIN products pr ON pr.shop_id = p.shop_id AND pr.product_id = p.product_id
+        WHERE p.shop_id IN (${ph(shopIds)}) AND p.day BETWEEN ? AND ? GROUP BY p.shop_id, p.product_id HAVING SUM(p.impressions) > 0 OR SUM(p.orders) > 0
+        ORDER BY gmv DESC, imp DESC LIMIT 200`,
+    ).bind(...shopIds, from, to),
+  ]);
+  const t = (tot.results[0] ?? {}) as any;
+  const cur = 'IDR';
+  const kpi = (label: string, v: string, sub = '') => `<div class="card kpi"><div class="l">${esc(label)}</div><div class="v">${v}</div>${sub ? `<div class="muted" style="font-size:12px">${sub}</div>` : ''}</div>`;
+  const kpis = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">${kpi(it(L, 'impressions'), num(t.imp))}${kpi(it(L, 'page_views'), num(t.pv), `${esc(it(L, 'ctr'))} ${pct(t.pv, t.imp)}`)}${kpi(it(L, 'visitors'), num(t.vis))}${kpi(it(L, 'orders'), num(t.ord), `${esc(it(L, 'cvr'))} ${pct(t.ord, t.vis)}`)}${kpi(it(L, 'units'), num(t.units))}${kpi(it(L, 'gmv'), num((Number(t.gmv) || 0) / 100), cur)}</div>`;
+  // 漏斗条：曝光 → 浏览 → 访客 → 订单（宽度按对数缩放，悬殊太大时也看得见）
+  const steps: Array<[string, number]> = [
+    [it(L, 'impressions'), Number(t.imp) || 0],
+    [it(L, 'page_views'), Number(t.pv) || 0],
+    [it(L, 'visitors'), Number(t.vis) || 0],
+    [it(L, 'orders'), Number(t.ord) || 0],
+  ];
+  const maxLog = Math.log10(Math.max(10, steps[0][1]));
+  const funnel = `<div class="card"><table>${steps
+    .map(
+      ([label, v], i) =>
+        `<tr><td style="width:18%">${esc(label)}</td><td><div class="bar" style="height:10px"><i style="width:${v ? Math.max(2, (Math.log10(Math.max(1, v)) / maxLog) * 100).toFixed(1) : 0}%"></i></div></td><td style="width:14%;text-align:right"><b>${num(v)}</b></td><td style="width:14%" class="muted">${i ? pct(v, steps[i - 1][1]) : ''}</td></tr>`,
+    )
+    .join('')}</table></div>`;
+  const chRows = ['VIDEO', 'PRODUCT_CARD', 'LIVE'].map((c) => {
+    const imp = Number(t[`${c}_impressions`]) || 0;
+    const pv = Number(t[`${c}_page_views`]) || 0;
+    const vis = Number(t[`${c}_visitors`]) || 0;
+    const units = Number(t[`${c}_units`]) || 0;
+    const gmv = Number(t[`${c}_gmv`]) || 0;
+    return `<tr>${td(esc(it(L, `ch_${c}` as DK)), c)}${td(num(imp), imp)}${td(pct(imp, Number(t.imp)), imp)}${td(num(pv), pv)}${td(pct(pv, imp), imp ? pv / imp : 0)}${td(num(vis), vis)}${td(num(units), units)}${td(pct(units, vis), vis ? units / vis : 0)}${td(money(gmv, cur), gmv)}${td(pct(gmv, Number(t.gmv)), gmv)}</tr>`;
+  });
+  const channels = `<div class="card"><h2>${esc(it(L, 'channel'))}</h2>${table(
+    [it(L, 'channel'), it(L, 'impressions'), it(L, 'share'), it(L, 'page_views'), it(L, 'ctr'), it(L, 'visitors'), it(L, 'units'), it(L, 'units_per_visitor'), it(L, 'gmv'), it(L, 'share')],
+    chRows,
+  )}</div>`;
+  const shopName = new Map(shops.map((s) => [s.id, s.name]));
+  const pRows = (prods.results as any[]).map(
+    (p) =>
+      `<tr>${td(`${esc(p.title ?? p.product_id)}<div class="muted" style="font-size:12px">${shopIds.length > 1 ? `${esc(shopName.get(p.shop_id) ?? '')} · ` : ''}${esc(p.product_id)}</div>`, p.title ?? p.product_id)}${td(num(p.imp), p.imp)}${td(num(p.pv), p.pv)}${td(pct(p.pv, p.imp), p.imp ? p.pv / p.imp : 0)}${td(num(p.vis), p.vis)}${td(num(p.ord), p.ord)}${td(pct(p.ord, p.vis), p.vis ? p.ord / p.vis : 0)}${td(num(p.units), p.units)}${td(money(p.gmv, cur), p.gmv)}${td(p.imp ? money(Math.round((p.gmv / p.imp) * 1000 / 100) * 100, cur) : '—', p.imp ? p.gmv / p.imp : 0)}${td(pct(p.vimp, p.imp), p.imp ? p.vimp / p.imp : 0)}</tr>`,
+  );
+  const products = `<div class="card"><h2>${esc(it(L, 'product'))} <span class="muted" style="font-weight:400">${pRows.length}</span></h2>${table(
+    [it(L, 'product'), it(L, 'impressions'), it(L, 'page_views'), it(L, 'ctr'), it(L, 'visitors'), it(L, 'orders'), it(L, 'cvr'), it(L, 'units'), it(L, 'gmv'), it(L, 'per_k'), it(L, 'video_share')],
+    pRows,
+  )}</div>`;
+  return `${filter}${kpis}${funnel}${channels}${products}`;
+}

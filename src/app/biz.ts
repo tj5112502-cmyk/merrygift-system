@@ -6,6 +6,7 @@ import { now } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import { parseQuote } from '../kol/quotes';
 import { FATE_SQL, normProv, sortScript } from './fulfillment';
+import { creatorQualityCard, feeCard, funnelPage, islandCard, it, reorderCard, sampleCard } from './biz_insights';
 import type { Lang } from './i18n';
 import { esc, money, ts } from './layout';
 
@@ -166,10 +167,11 @@ export const bt = (L: Lang, key: K) => T[key][L === 'en' ? 1 : L === 'id' ? 2 : 
 export const canSeeBiz = (u: SessionUser) => ['admin', 'supervisor', 'brand_manager'].includes(u.role);
 export const canEditCosts = (u: SessionUser) => ['admin', 'supervisor'].includes(u.role);
 
-export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'costs' | 'daily') {
+export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'costs' | 'daily' | 'funnel') {
   const items: Array<[string, string, string]> = [];
   if (canSeeBiz(u)) items.push(['biz', '/orders', bt(L, 'biz')]);
   if (canSeeBiz(u)) items.push(['daily', '/orders/daily', bt(L, 'daily')]);
+  if (canSeeBiz(u)) items.push(['funnel', '/orders/funnel', it(L, 'fn_title')]);
   items.push(['list', '/orders/list', bt(L, 'list')]);
   if (canSeeBiz(u)) items.push(['costs', '/orders/costs', bt(L, 'costs')]);
   return `<div class="card">${items.map(([k, href, label]) => (k === active ? `<b>${esc(label)}</b>` : `<a href="${href}">${esc(label)}</a>`)).join(' · ')}</div>`;
@@ -330,22 +332,6 @@ async function skuAgg(env: Env, shopIds: number[], from: string, to: string) {
   ).results;
 }
 
-async function creatorAgg(env: Env, shopIds: number[], from: string, to: string) {
-  const ph = shopIds.map(() => '?').join(',');
-  return (
-    await env.DB.prepare(
-      `SELECT LOWER(o.creator_username) AS handle, COUNT(*) AS n, SUM(IFNULL(o.total_minor, 0)) AS gmv, MAX(o.currency) AS cur,
-              SUM(${FATE_SQL.rejected}) AS rejected,
-              (SELECT SUM(COALESCE(a.act_paid_commission_minor, a.est_paid_commission_minor, 0)) FROM affiliate_orders a
-                WHERE a.shop_id IN (${ph}) AND LOWER(a.creator_username) = LOWER(o.creator_username) AND a.day BETWEEN ? AND ?) AS commission
-         FROM orders o WHERE o.shop_id IN (${ph}) AND ${SALE} AND o.day BETWEEN ? AND ? AND o.creator_username IS NOT NULL
-        GROUP BY LOWER(o.creator_username) ORDER BY gmv DESC LIMIT 30`,
-    )
-      .bind(...shopIds, from, to, ...shopIds, from, to)
-      .all<{ handle: string; n: number; gmv: number; cur: string | null; rejected: number; commission: number | null }>()
-  ).results;
-}
-
 async function regionAgg(env: Env, shopIds: number[], from: string, to: string) {
   const ph = shopIds.map(() => '?').join(',');
   const rows = (
@@ -484,14 +470,13 @@ export async function bizPage(env: Env, u: SessionUser, L: Lang, q: Record<strin
 <span class="muted">${esc(bt(L, 'vs_prev'))}：${P.prevFrom} ~ ${P.prevTo}</span></form></div>`;
   if (!shopIds.length) return filter;
 
-  const [cur, prev, srcCur, srcPrev, skus, skusPrev, creators, regions, rfCur, rfPrev, as] = await Promise.all([
+  const [cur, prev, srcCur, srcPrev, skus, skusPrev, regions, rfCur, rfPrev, as] = await Promise.all([
     dailyAgg(env, shopIds, P.from, P.to),
     dailyAgg(env, shopIds, P.prevFrom, P.prevTo),
     sourceAgg(env, shopIds, P.from, P.to),
     sourceAgg(env, shopIds, P.prevFrom, P.prevTo),
     skuAgg(env, shopIds, P.from, P.to),
     skuAgg(env, shopIds, P.prevFrom, P.prevTo),
-    creatorAgg(env, shopIds, P.from, P.to),
     regionAgg(env, shopIds, P.from, P.to),
     refundTotal(env, shopIds, P.from, P.to),
     refundTotal(env, shopIds, P.prevFrom, P.prevTo),
@@ -548,30 +533,6 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
   const products = `<div class="card"><h2>${esc(bt(L, 'products'))}</h2>${sortTable(
     [bt(L, 'sku'), bt(L, 'units'), bt(L, 'sales'), bt(L, 'cancel_rate'), bt(L, 'reject_rate'), bt(L, 'post_cancel_rate'), bt(L, 'returned_units'), bt(L, 'units_prev'), bt(L, 'change')],
     skuRows,
-    '—',
-  )}</div>`;
-
-  // 达人：标出系统里的合作
-  const handles = creators.map((c) => c.handle);
-  const collabByHandle = new Map<string, { id: number; stage: string }>();
-  if (handles.length) {
-    const rs = (
-      await env.DB.prepare(
-        `SELECT cr.handle, k.id, k.stage FROM creators cr JOIN kol_collabs k ON k.creator_id = cr.id
-          WHERE cr.handle IN (${handles.map(() => '?').join(',')}) AND k.stage != 'cancelled' ORDER BY k.id`,
-      )
-        .bind(...handles)
-        .all<{ handle: string; id: number; stage: string }>()
-    ).results;
-    for (const r of rs) collabByHandle.set(r.handle, { id: r.id, stage: r.stage });
-  }
-  const crRows = creators.map((c) => {
-    const k = collabByHandle.get(c.handle);
-    return `<tr>${td(`@${esc(c.handle)}`, c.handle)}${td(String(c.n), c.n)}${td(money(c.gmv, c.cur ?? curCy), c.gmv)}${td(pct(c.gmv, a.gmv), a.gmv ? c.gmv / a.gmv : 0)}${td(money(c.commission ?? 0, curCy), c.commission ?? 0)}${td(pct(c.rejected, c.n), c.n ? c.rejected / c.n : 0)}${td(k ? `<a href="/kol/c/${k.id}">#${k.id}</a> <span class="pill">${esc(k.stage)}</span>` : '', k ? 1 : 0)}</tr>`;
-  });
-  const creatorsCard = `<div class="card"><h2>${esc(bt(L, 'creators'))}</h2>${sortTable(
-    [bt(L, 'creator'), bt(L, 'orders'), bt(L, 'gmv'), bt(L, 'share'), bt(L, 'commission'), bt(L, 'reject_rate'), bt(L, 'in_system')],
-    crRows,
     '—',
   )}</div>`;
 
@@ -644,7 +605,17 @@ ${prow(bt(L, 'p_ratio'), (p) => (p.shopId ? (p.ratio === null ? '—' : `${(p.ra
 ${prow(bt(L, 'p_rej_avg'), (p) => (p.shopId ? (p.rejectAvg === null ? '—' : `${money(Math.round(p.rejectAvg / 100) * 100, p.currency)}（${p.rejectSample}）`) : ''))}
 </table></div>${notes.join('')}<p class="muted" style="font-size:12px">${esc(bt(L, 'p_note'))}</p></div>`;
 
-  return `${filter}${kpis}${trend}${profitCard}${afterSalesCard}${sources}${products}${creatorsCard}${regionsCard}${sortScript}`;
+  // 2026-12-04 补充：收入与扣费构成、达人订单质量、取消后重下单、岛屿取消率、样品单
+  const rh = [6, 24, 48, 72].includes(Number(q.rh)) ? Number(q.rh) : 24;
+  const keep = `<input type="hidden" name="shop" value="${shopId}"><input type="hidden" name="from" value="${P.from}"><input type="hidden" name="to" value="${P.to}">`;
+  const [fee, cq, ro, isl, smp] = await Promise.all([
+    feeCard(env, L, shopIds, P.from, P.to, curCy),
+    creatorQualityCard(env, L, shopIds, P.from, P.to, a.gmv, curCy),
+    reorderCard(env, L, shopIds, P.from, P.to, rh, curCy, keep),
+    islandCard(env, L, shopIds, P.from, P.to),
+    sampleCard(env, L, shopIds, P.from, P.to, curCy),
+  ]);
+  return `${filter}${kpis}${trend}${profitCard}${fee}${afterSalesCard}${ro}${sources}${products}${smp}${cq}${isl}${regionsCard}${sortScript}`;
 }
 
 // ---------- SKU 成本 ----------

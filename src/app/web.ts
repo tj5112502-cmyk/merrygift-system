@@ -27,8 +27,9 @@ import { lowStock, productsPage, pt } from './products';
 import { cancelChange, changePage, changesPage, confirmChange, createChange, editPage, pc } from './product_changes';
 import { roleNames, t, type Lang } from './i18n';
 import { kol } from './kol';
-import { fulfillmentSection } from './fulfillment';
+import { fulfillmentSection, sortScript } from './fulfillment';
 import { bizPage, bizSubnav, bt, canSeeBiz, costsPage, dailyReportPage, financeCheckPage, homeDigest, saveCosts } from './biz';
+import { funnelPage, it } from './biz_insights';
 import { esc, money, page, ts } from './layout';
 
 type Vars = { user: SessionUser | null; lang: Lang };
@@ -304,6 +305,13 @@ web.post('/products/edit/:shop/:pid', requireUser, async (c) => {
   return c.redirect(`/products/edit/${shop}/${encodeURIComponent(pid)}?m=${encodeURIComponent(r.msg ?? '')}&err=1`);
 });
 
+web.get('/orders/funnel', requireUser, async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  if (!canSeeBiz(u)) return c.redirect('/orders/list');
+  const shops = (await c.env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
+  return c.html(page(u, L, '/orders', it(L, 'fn_title'), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'funnel')}${await funnelPage(c.env, L, shops, c.req.query())}${sortScript}`));
+});
 web.get('/orders/daily', requireUser, async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');

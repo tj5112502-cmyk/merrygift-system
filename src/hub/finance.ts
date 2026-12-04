@@ -38,6 +38,23 @@ export function parseStatement(s: any) {
   };
 }
 
+/** 交易里所有金额字段（*_amount，含嵌套），键用字段名；同名字段出现在不同分组时加上分组名。只留数字，不留任何文字信息 */
+export function amountsOf(x: any): Record<string, number> {
+  const out: Record<string, number> = {};
+  const walk = (o: any, parent: string) => {
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return;
+    for (const [k, v] of Object.entries(o)) {
+      if (v && typeof v === 'object' && !Array.isArray(v)) walk(v, k);
+      else if (/_amount$/.test(k) && v !== '' && v !== null && Number.isFinite(Number(v))) {
+        const key = k in out ? `${parent}.${k}` : k;
+        out[key] = toMinor(v as string | number) ?? 0;
+      }
+    }
+  };
+  walk(x, '');
+  return out;
+}
+
 export function parseTransaction(x: any) {
   return {
     id: String(pick(x, 'id', 'transaction_id')),
@@ -53,6 +70,7 @@ export function parseTransaction(x: any) {
     affiliateCommission: amt(x, 'affiliate_commission_amount'),
     transactionFee: amt(x, 'transaction_fee_amount'),
     orderCreateTime: Number(pick(x, 'order_create_time')) || null,
+    amounts: JSON.stringify(amountsOf(x)),
   };
 }
 
@@ -109,14 +127,15 @@ export async function syncFinance(env: Env, shopId: number, lookbackDays = 7, bu
         const stmts = list.map(parseTransaction).filter((x) => x.id).map((x) =>
           env.DB.prepare(
             `INSERT INTO fin_transactions (shop_id, tx_id, statement_id, type, order_id, currency, settlement_minor, revenue_minor, fee_minor, shipping_minor, adjustment_minor,
-                platform_commission_minor, affiliate_commission_minor, transaction_fee_minor, order_create_time, synced_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                platform_commission_minor, affiliate_commission_minor, transaction_fee_minor, order_create_time, amounts_json, synced_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(shop_id, tx_id) DO UPDATE SET settlement_minor = excluded.settlement_minor, revenue_minor = excluded.revenue_minor,
-                fee_minor = excluded.fee_minor, shipping_minor = excluded.shipping_minor, adjustment_minor = excluded.adjustment_minor, synced_at = excluded.synced_at
-             WHERE fin_transactions.settlement_minor IS NOT excluded.settlement_minor`,
+                fee_minor = excluded.fee_minor, shipping_minor = excluded.shipping_minor, adjustment_minor = excluded.adjustment_minor,
+                amounts_json = excluded.amounts_json, synced_at = excluded.synced_at
+             WHERE fin_transactions.settlement_minor IS NOT excluded.settlement_minor OR fin_transactions.amounts_json IS NOT excluded.amounts_json`,
           ).bind(
             shopId, x.id, st.statement_id, x.type, x.orderId, x.currency, x.settlement, x.revenue, x.fee, x.shipping, x.adjustment,
-            x.platformCommission, x.affiliateCommission, x.transactionFee, x.orderCreateTime, now(),
+            x.platformCommission, x.affiliateCommission, x.transactionFee, x.orderCreateTime, x.amounts, now(),
           ),
         );
         for (let i = 0; i < stmts.length; i += 80) await env.DB.batch(stmts.slice(i, i + 80));

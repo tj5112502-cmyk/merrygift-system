@@ -373,6 +373,7 @@ export interface ShopProfit {
   kol: number;
   profit: number;
   currency: string | null;
+  qms?: string; // 每条查询在 D1 里的执行耗时（排查用）
 }
 
 /** 一家店一个时间段的利润（按下单日期归属） */
@@ -451,6 +452,7 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
     kol: kolFee,
     profit: settled + estimated + rejectEst + adjustments - Number(cg.cogs ?? 0) - kolFee,
     currency: b.cur ?? 'IDR',
+    qms: [base, ratio, adj, cogs, kol, rejAvg].map((r) => Math.round(Number((r.meta as any)?.duration ?? 0))).join('/'),
   };
 }
 
@@ -627,7 +629,7 @@ ${prow(bt(L, 'p_rej_avg'), (p) => (p.shopId ? (p.rejectAvg === null ? '—' : `$
   const ro = await safe('reorder', reorderCard(env, L, shopIds, P.from, P.to, rh, curCy, keep));
   const isl = await safe('island', islandCard(env, L, shopIds, P.from, P.to));
   const smp = await safe('sample', sampleCard(env, L, shopIds, P.from, P.to, curCy));
-  const timing = `<!-- base ${baseMs}ms profit ${Date.now() - tProfit}ms -->`;
+  const timing = `<!-- base ${baseMs}ms profit ${Date.now() - tProfit}ms q ${profits.map((p) => p.qms).join(' ; ')} -->`;
   return `${timing}${filter}${kpis}${trend}${profitCard}${fee}${afterSalesCard}${ro}${sources}${products}${smp}${cq}${isl}${regionsCard}${sortScript}`;
 }
 

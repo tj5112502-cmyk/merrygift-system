@@ -939,23 +939,26 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
     inviteCard = `<div class="card"><b>${k(L, 'target_collab')}</b>：${esc(col.target_collab_id)} · ${ts(col.invited_at)}</div>`;
   }
 
+  // 右栏：审批记录、进度记录做成紧凑列表（原来是整宽表格）
   const approvalHistory = approvals.length
-    ? `<div class="card"><h2>${k(L, 'approvers')}</h2><table><tr><th>${k(L, 'step')}</th><th>${k(L, 'role')}</th><th>${k(L, 'status')}</th><th>${k(L, 'comment')}</th><th></th></tr>
-${approvals
-  .map(
-    (a) => `<tr><td>${esc(stepLabel(L, a.step))}</td><td>${esc(roleNames[a.role]?.[L] ?? a.role)}</td><td>${esc(k(L, a.status))}</td><td>${esc(a.comment ?? '')}</td>
-<td class="muted">${esc(names.get(a.decided_by) ?? '')} ${a.decided_at ? ts(a.decided_at) : ts(a.created_at)}</td></tr>`,
-  )
-  .join('')}</table></div>`
+    ? `<div class="card"><h3>${k(L, 'approvers')}</h3>${approvals
+        .map(
+          (a) => `<div class="li"><div><b>${esc(stepLabel(L, a.step))}</b> <span class="muted">${esc(roleNames[a.role]?.[L] ?? a.role)}</span> <span class="pill${a.status === 'approved' ? ' ok' : a.status === 'rejected' ? ' bad' : ''}">${esc(k(L, a.status))}</span></div>${a.comment ? `<div>${esc(a.comment)}</div>` : ''}<div class="muted" style="font-size:12px">${esc(names.get(a.decided_by) ?? '')} ${a.decided_at ? ts(a.decided_at) : ts(a.created_at)}</div></div>`,
+        )
+        .join('')}</div>`
     : '';
 
-  const timeline = `<div class="card"><h2>${k(L, 'timeline')}</h2><table>${events
-    .map((e) => {
-      let text = e.text ?? '';
-      if (e.kind === 'stage') text = text.replace(/^(\w+) → (\w+)/, (_m: string, a: string, b: string) => `${stageName(L, a)} → ${stageName(L, b)}`);
-      return `<tr><td class="muted" style="white-space:nowrap">${ts(e.at)}</td><td>${esc(names.get(e.user_id) ?? k(L, 'system'))}</td><td>${esc(text)}</td></tr>`;
-    })
-    .join('')}</table></div>`;
+  const evHtml = (e: any) => {
+    let text = e.text ?? '';
+    if (e.kind === 'stage') text = text.replace(/^(\w+) → (\w+)/, (_m: string, a: string, b: string) => `${stageName(L, a)} → ${stageName(L, b)}`);
+    return `<div class="li"><div>${esc(text)}</div><div class="muted" style="font-size:12px">${esc(names.get(e.user_id) ?? k(L, 'system'))} · ${ts(e.at)}</div></div>`;
+  };
+  const SHOW_EV = 5;
+  const timeline = events.length
+    ? `<div class="card"><h3>${k(L, 'timeline')}</h3>${events.slice(0, SHOW_EV).map(evHtml).join('')}${
+        events.length > SHOW_EV ? `<details><summary class="muted" style="font-size:13px;padding:6px 0">${esc(k(L, 'older_n').replace('{n}', String(events.length - SHOW_EV)))}</summary>${events.slice(SHOW_EV).map(evHtml).join('')}</details>` : ''
+      }</div>`
+    : '';
 
   const ended = ['accepted', 'closed', 'cancelled', 'rejected'].includes(col.stage);
   const changeList = changes.length
@@ -979,15 +982,18 @@ ${col.stage === 'negotiating' ? '' : `<label>${k(L, 'new_quote')}<input name="qu
         : '';
 
 
-  const head = `<div class="card"><h1><a href="https://www.tiktok.com/@${encodeURIComponent(cr.handle)}" target="_blank" rel="noopener" style="color:inherit">@${esc(cr.handle)} ↗</a>${cr.open_id ? ` <a href="/kol/market/creator/${encodeURIComponent(cr.open_id)}?shop=${col.shop_id}" style="font-size:14px;font-weight:400">${k(L, 'creator_detail')}</a> <form method="post" action="/kol/inbox/open" style="display:inline"><input type="hidden" name="shop_id" value="${col.shop_id}"><input type="hidden" name="open_id" value="${esc(cr.open_id)}"><button class="ghost" style="padding:2px 10px;font-size:13px">${k(L, 'message_creator')}</button></form>` : ''} <span class="pill">${esc(stageName(L, col.stage))}</span></h1>
-<div class="grid"><div><div class="muted">${k(L, 'shop')}</div>${esc(shop?.name ?? '')}</div><div><div class="muted">${k(L, 'kind')}</div>${k(L, col.kind === 'live' ? 'kind_live' : 'kind_video')}</div>
-<div><div class="muted">${k(L, 'owner')}</div>${esc(names.get(col.bd_user_id ?? 0) ?? '—')}</div><div><div class="muted">${k(L, 'followers')}</div>${cr.follower_count?.toLocaleString(numLocale()) ?? '—'}</div>
-<div><div class="muted">${k(L, 'gmv30')}</div>${money(toIdrMinor(cr.gmv_minor, cr.gmv_currency, fxRate), 'IDR')}</div><div><div class="muted">${k(L, 'quote')}</div>${money(col.quote_minor, col.currency)}</div></div>
+  // 标题行（整宽）+ 右栏概况
+  const head = `<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 16px"><h1 style="margin:0"><a href="https://www.tiktok.com/@${encodeURIComponent(cr.handle)}" target="_blank" rel="noopener" style="color:inherit">@${esc(cr.handle)} ↗</a></h1><span class="pill">${esc(stageName(L, col.stage))}</span>${cr.open_id ? `<a href="/kol/market/creator/${encodeURIComponent(cr.open_id)}?shop=${col.shop_id}" style="font-size:14px">${k(L, 'creator_detail')}</a><form method="post" action="/kol/inbox/open" style="display:inline"><input type="hidden" name="shop_id" value="${col.shop_id}"><input type="hidden" name="open_id" value="${esc(cr.open_id)}"><button class="ghost" style="min-height:32px;padding:4px 14px;font-size:13px">${k(L, 'message_creator')}</button></form>` : ''}</div>`;
+  const dl = (label: string, v: string) => `<div class="kv"><span class="muted">${label}</span><span>${v}</span></div>`;
+  const summary = `<div class="card"><h3>${k(L, 'summary')}</h3>${dl(k(L, 'shop'), esc(shop?.name ?? ''))}${dl(k(L, 'kind'), k(L, col.kind === 'live' ? 'kind_live' : 'kind_video'))}${dl(k(L, 'owner'), esc(names.get(col.bd_user_id ?? 0) ?? '—'))}${dl(k(L, 'followers'), cr.follower_count?.toLocaleString(numLocale()) ?? '—')}${dl(k(L, 'gmv30'), money(toIdrMinor(cr.gmv_minor, cr.gmv_currency, fxRate), 'IDR'))}${dl(k(L, 'quote'), money(col.quote_minor, col.currency))}${col.delivery_date ? dl(k(L, 'delivery_date'), esc(col.delivery_date)) : ''}
 ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" style="margin-top:10px"><input type="hidden" name="ids" value="${col.id}"><button>${k(L, 'submit_list')}</button></form>` : ''}</div>`;
 
   const sc = (await latestScores(c.env, [col.creator_id])).get(col.creator_id);
   const scoreBox = ['draft', 'list_review', 'negotiating', 'contract_review'].includes(col.stage) || sc ? scoreCard(L, sc, `/kol/c/${col.id}/score`) : '';
-  return c.html(page(u, L, '/kol', `@${cr.handle}`, `${subnav(L, '', await myPending(c.env, u))}${head}${nextStepBanner(L, col, approvals, payments, versions)}${approveBox}${scoreBox}${contractCard}${reviewCard}${payCard}${inviteCard}${samplePlanCard}${contentCard}${recoverCard}${approvalHistory}${timeline}${cancelBox}`, flashOf(c)));
+  // 两栏：左边是要做的事（待审批、合同、付款、内容、回收），右边固定看概况、合同要点（只读时）、打分、审批和进度记录
+  const main = `${nextStepBanner(L, col, approvals, payments, versions)}${approveBox}${fieldsEditable ? contractCard : ''}${reviewCard}${payCard}${inviteCard}${samplePlanCard}${contentCard}${recoverCard}${cancelBox}`;
+  const aside = `${summary}${fieldsEditable ? '' : contractCard}${scoreBox}${approvalHistory}${timeline}`;
+  return c.html(page(u, L, '/kol', `@${cr.handle}`, `${subnav(L, '', await myPending(c.env, u))}${head}<div class="split"><div class="split-main">${main}</div><aside class="split-aside">${aside}</aside></div>`, flashOf(c)));
 });
 
 async function loadForOp(c: any) {

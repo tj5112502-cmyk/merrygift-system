@@ -5,7 +5,7 @@ import { now } from '../env';
 import { audit, inShopScope } from '../lib/db';
 import { TICKET_KINDS } from '../hub/tickets';
 import type { Lang } from './i18n';
-import { esc, money, page, ts } from './layout';
+import { esc, money, page, subnav, ts } from './layout';
 
 const T = {
   title: ['售后工单', 'After-sales tickets', 'Tiket purnajual'],
@@ -40,6 +40,14 @@ const T = {
   saved: ['已保存', 'Saved', 'Tersimpan'],
   need_note: ['请写处理说明', 'Please describe what was done', 'Isi catatan'],
   unassigned: ['未指派', 'Unassigned', 'Belum ditugaskan'],
+  late_by: ['超时 {d}', 'Overdue {d}', 'Telat {d}'],
+  left: ['还剩 {d}', '{d} left', 'Sisa {d}'],
+  u_d: ['{n} 天', '{n}d', '{n} hr'],
+  u_h: ['{n} 小时', '{n}h', '{n} jam'],
+  u_m: ['{n} 分钟', '{n}m', '{n} mnt'],
+  handle: ['完成 / 改派', 'Finish / reassign', 'Selesai / alihkan'],
+  all_kinds: ['全部类型', 'All types', 'Semua jenis'],
+  all_shops: ['全部店铺', 'All shops', 'Semua toko'],
   hint: [
     '每小时自动检查：退款 / 退货 / 取消申请等商家处理、离最晚发货不到 12 小时、在途 4 天没有新轨迹、派送失败。前三类条件消失会自动关闭；派送失败跟进完手动关闭。新工单派给仓库账号（未完成最少的），没有仓库账号派给电商主管。',
     'Checked hourly: after-sales needing seller action, under 12 h to the ship-by time, no tracking update for 4 days in transit, failed delivery. The first three close automatically; failed delivery is closed by hand. New tickets go to the warehouse account with the fewest open tickets, or to a supervisor.',
@@ -64,6 +72,13 @@ const back = (c: any, msg: string, err = false) => {
   const path = ref.includes('/tickets') ? new URL(ref).pathname + new URL(ref).search.replace(/[?&](m|err)=[^&]*/g, '') : '/tickets';
   return c.redirect(`${path}${path.includes('?') ? '&' : '?'}m=${encodeURIComponent(msg)}${err ? '&err=1' : ''}`);
 };
+// 期限显示成「超时 1 天 3 小时」/「还剩 5 小时」，完整时间放在悬停提示里
+function rel(L: Lang, sec: number) {
+  const a = Math.abs(sec);
+  const d = Math.floor(a / 86400), h = Math.floor((a % 86400) / 3600), m = Math.max(1, Math.floor((a % 3600) / 60));
+  const f = (k: 'u_d' | 'u_h' | 'u_m', n: number) => tt(L, k).replace('{n}', String(n));
+  return d ? `${f('u_d', d)}${h ? ` ${f('u_h', h)}` : ''}` : h ? f('u_h', h) : f('u_m', m);
+}
 const opt = (v: string, cur: string, label: string) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
 
 tickets.get('/', async (c) => {
@@ -101,30 +116,52 @@ tickets.get('/', async (c) => {
     ? (await c.env.DB.prepare(`SELECT id, display_name, COALESCE(role_ext, role) AS role FROM users WHERE active = 1 AND (role_ext = 'warehouse' OR role IN ('ops', 'supervisor', 'admin')) ORDER BY role_ext IS NULL, display_name`).all<any>()).results
     : [];
   const t0 = now();
-  const filters = `<div class="card"><p>${TICKET_KINDS.map((k) => `<span class="pill">${esc(tt(L, `k_${k}` as keyof typeof T))} ${counts.find((x) => x.kind === k)?.n ?? 0}</span>`).join(' ')}</p><form class="inline">
-<label>${esc(tt(L, 'status'))}<select name="state">${opt('todo', state, tt(L, 'todo'))}${opt('closed', state, tt(L, 'closed'))}${opt('all', state, tt(L, 'all'))}</select></label>
-<label>${esc(tt(L, 'kind'))}<select name="kind">${opt('', kind, tt(L, 'all'))}${TICKET_KINDS.map((k) => opt(k, kind, tt(L, `k_${k}` as keyof typeof T))).join('')}</select></label>
-<label>${esc(tt(L, 'shop'))}<select name="shop">${opt('0', String(shopId), tt(L, 'all'))}${shops.map((s) => opt(String(s.id), String(shopId), s.name)).join('')}</select></label>
-<label><select name="mine">${opt('0', mine ? '1' : '0', tt(L, 'all'))}${opt('1', mine ? '1' : '0', tt(L, 'mine'))}</select></label><button class="ghost">OK</button></form></div>`;
+  // 筛选：类型标签可点（带未完成数）、状态 / 我的 用页签、店铺下拉
+  const link = (over: Record<string, string>) => {
+    const p = new URLSearchParams();
+    const cur: Record<string, string> = { state: state === 'todo' ? '' : state, kind, shop: shopId ? String(shopId) : '', mine: q.mine ?? '' };
+    for (const [k, v] of Object.entries({ ...cur, ...over })) if (v) p.set(k, v);
+    return `/tickets${p.size ? `?${p}` : ''}`;
+  };
+  const kindPills = [`<a class="pill${!kind ? ' on' : ''}" href="${link({ kind: '' })}">${esc(tt(L, 'all_kinds'))}</a>`, ...TICKET_KINDS.map((k) => {
+    const n = counts.find((x) => x.kind === k)?.n ?? 0;
+    return `<a class="pill${k === kind ? ' on' : ''}" href="${link({ kind: k })}">${esc(tt(L, `k_${k}` as keyof typeof T))} ${n}</a>`;
+  })].join(' ');
+  const filters = `${subnav(
+    [
+      { href: link({ state: '' }), label: tt(L, 'todo'), on: state === 'todo' },
+      { href: link({ state: 'closed' }), label: tt(L, 'closed'), on: state === 'closed' },
+      { href: link({ state: 'all' }), label: tt(L, 'all'), on: state === 'all' },
+    ],
+    2,
+  )}<div class="card" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+<div style="flex:1;min-width:260px;line-height:2.2">${kindPills}</div>
+<a class="pill${mine ? ' on' : ''}" href="${link({ mine: mine ? '0' : '1' })}">${esc(tt(L, 'mine'))}</a>
+${shops.length > 1 ? `<form method="get" class="inline" style="margin:0">${state !== 'todo' ? `<input type="hidden" name="state" value="${esc(state)}">` : ''}${kind ? `<input type="hidden" name="kind" value="${esc(kind)}">` : ''}<input type="hidden" name="mine" value="${mine ? '1' : '0'}"><select name="shop" aria-label="${esc(tt(L, 'shop'))}" onchange="this.form.submit()">${opt('0', String(shopId), tt(L, 'all_shops'))}${shops.map((x) => opt(String(x.id), String(shopId), x.name)).join('')}</select><noscript><button class="ghost">OK</button></noscript></form>` : ''}</div>`;
   const body = rows.length
     ? `<div class="card"><div style="overflow-x:auto"><table><thead><tr><th>${esc(tt(L, 'kind'))}</th><th>${esc(tt(L, 'order'))}</th><th>${esc(tt(L, 'detail'))}</th><th>${esc(tt(L, 'due'))}</th><th>${esc(tt(L, 'assignee'))}</th><th>${esc(tt(L, 'status'))}</th></tr></thead><tbody>${rows
         .map((r) => {
           const active = r.status === 'open' || r.status === 'doing';
           const mineRow = r.assignee === u.id || canManage(u);
           const late = active && r.due_at && r.due_at < t0;
-          const acts = active && mineRow
-            ? `${r.status === 'open' ? `<form method="post" action="/tickets/${r.id}/take" class="inline"><button class="ghost" style="font-size:12px">${esc(tt(L, 'take'))}</button></form>` : ''}
-<form method="post" action="/tickets/${r.id}/done" class="inline" style="margin-top:4px"><input name="note" placeholder="${esc(tt(L, 'note'))}" style="width:150px" required><button class="ghost" style="font-size:12px">${esc(tt(L, 'finish'))}</button></form>`
+          // 每行只露一个主按钮；完成 / 改派 收进「完成 / 改派」，点开再填
+          const take = active && mineRow && r.status === 'open' ? `<form method="post" action="/tickets/${r.id}/take" style="margin:6px 0 0"><button style="min-height:32px;padding:4px 14px;font-size:12.5px">${esc(tt(L, 'take'))}</button></form>` : '';
+          const more = active && (mineRow || canManage(u))
+            ? `<details style="margin-top:6px"><summary style="font-size:12.5px;color:var(--accent-link)">${esc(tt(L, 'handle'))}</summary><div style="display:grid;gap:6px;margin-top:6px;min-width:200px">${
+                mineRow ? `<form method="post" action="/tickets/${r.id}/done" style="display:flex;gap:6px"><input name="note" placeholder="${esc(tt(L, 'note'))}" aria-label="${esc(tt(L, 'note'))}" required style="flex:1;min-width:0"><button class="ghost" style="min-height:32px;padding:4px 12px;font-size:12.5px">${esc(tt(L, 'finish'))}</button></form>` : ''
+              }${
+                canManage(u) ? `<form method="post" action="/tickets/${r.id}/assign" style="display:flex;gap:6px"><select name="user" aria-label="${esc(tt(L, 'assignee'))}" style="flex:1;min-width:0">${people.map((p) => opt(String(p.id), String(r.assignee ?? ''), `${p.display_name}${p.role === 'warehouse' ? ' · 仓库' : ''}`)).join('')}</select><button class="ghost" style="min-height:32px;padding:4px 12px;font-size:12.5px">${esc(tt(L, 'reassign'))}</button></form>` : ''
+              }</div></details>`
             : '';
-          const reassign = active && canManage(u)
-            ? `<form method="post" action="/tickets/${r.id}/assign" class="inline" style="margin-top:4px"><select name="user">${people.map((p) => opt(String(p.id), String(r.assignee ?? ''), `${p.display_name}${p.role === 'warehouse' ? ' · 仓库' : ''}`)).join('')}</select><button class="ghost" style="font-size:12px">${esc(tt(L, 'reassign'))}</button></form>`
-            : '';
-          return `<tr><td><span class="pill ${r.kind === 'failed' || late ? 'bad' : ''}">${esc(tt(L, `k_${r.kind}` as keyof typeof T))}</span><div class="muted" style="font-size:12px">${esc(r.shop_name)}</div></td>
+          const due = r.due_at
+            ? `<span title="${esc(ts(r.due_at))}" class="${late ? 'bad' : active ? '' : 'muted'}" style="white-space:nowrap">${active ? esc(tt(L, late ? 'late_by' : 'left').replace('{d}', rel(L, r.due_at - t0))) : esc(ts(r.due_at).slice(5, 16))}</span>`
+            : '—';
+          return `<tr><td><span class="pill ${r.kind === 'failed' || late ? 'bad' : ''}" style="white-space:nowrap">${esc(tt(L, `k_${r.kind}` as keyof typeof T))}</span><div class="muted" style="font-size:12px">${esc(r.shop_name)}</div></td>
 <td><a href="https://seller-id.tiktok.com/order/detail?order_no=${encodeURIComponent(r.order_id)}" target="_blank" rel="noopener" title="${esc(tt(L, 'open_sc'))}">${esc(r.order_id)}</a><div class="muted" style="font-size:12px">${esc(r.order_status ?? '')}${r.total_minor != null ? ` · ${money(r.total_minor, r.currency ?? 'IDR')}` : ''}${r.is_cod ? ' · COD' : ''}${r.region_l1 ? ` · ${esc(r.region_l1)}` : ''}</div></td>
 <td style="font-size:13px">${esc(r.detail ?? '')}${r.note ? `<div class="muted">✎ ${esc(r.note)}</div>` : ''}</td>
-<td class="${late ? 'bad' : ''}">${r.due_at ? ts(r.due_at) : '—'}${late ? `<div>${esc(tt(L, 'overdue'))}</div>` : ''}</td>
-<td>${esc(r.who ?? tt(L, 'unassigned'))}${reassign}</td>
-<td>${esc(tt(L, `s_${r.status}` as keyof typeof T))}<div class="muted" style="font-size:12px">${ts(r.created_at)}</div>${acts}</td></tr>`;
+<td>${due}</td>
+<td>${esc(r.who ?? tt(L, 'unassigned'))}</td>
+<td style="min-width:150px">${esc(tt(L, `s_${r.status}` as keyof typeof T))}<div class="muted" style="font-size:12px;white-space:nowrap" title="${esc(tt(L, 'created'))} ${esc(ts(r.created_at))}">${esc(ts(r.created_at).slice(5))}</div>${take}${more}</td></tr>`;
         })
         .join('')}</tbody></table></div><p class="muted" style="font-size:12px">${esc(tt(L, 'hint'))}</p></div>`
     : `<div class="card muted">${esc(tt(L, 'none'))}<p style="font-size:12px">${esc(tt(L, 'hint'))}</p></div>`;

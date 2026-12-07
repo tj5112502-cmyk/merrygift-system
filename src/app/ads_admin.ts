@@ -9,6 +9,7 @@ import { ADS_AUTH, adsExchange, adsGet } from '../lib/tads';
 import { adsAdvertisers, syncAds } from '../hub/ads';
 import type { Lang } from './i18n';
 import { esc, ts } from './layout';
+import { adminNav } from './admin_nav';
 
 const CALLBACK = 'https://app.tobiahwork.com/admin/ads/callback';
 const PROBE_OK = /^\/(oauth2\/advertiser\/get|advertiser\/info|gmv_max\/(store\/list|campaign\/get|info|report\/get)|report\/integrated\/get|campaign\/get)\/$/;
@@ -44,7 +45,7 @@ export function registerAds(web: Hono<{ Bindings: Env; Variables: { user: Sessio
       ).all<{ source: string; kind: string; cost: number; rev: number | null }>()
     ).results;
     const idr = (m: number | null) => (m == null ? '—' : `IDR ${Math.round(m / 100).toLocaleString(numLocale())}`);
-    const body = `<h1>广告 API 连接</h1>
+    const body = `<h1>${L === 'en' ? 'Settings' : L === 'id' ? 'Pengaturan' : '设置'}</h1>${adminNav(L, 'ads')}
 <div class="card"><h2>状态</h2><p>${connected ? '<span class="pill ok">已连接</span>' : '<span class="pill">未连接</span>'} 广告账户：${advs.length ? advs.map(esc).join('、') : '—'}</p>
 ${last ? `<p class="muted">上次同步 ${ts(last.at)} · ${last.stores} 个 GMV Max 店铺 · ${last.rows} 行</p>${last.errors.length ? `<p class="bad" style="font-size:12px">${last.errors.slice(0, 8).map(esc).join('<br>')}</p>` : ''}` : ''}
 ${week.length ? `<table><thead><tr><th>近 7 天</th><th>消耗</th><th>GMV Max 收入</th><th>ROI</th></tr></thead><tbody>${week

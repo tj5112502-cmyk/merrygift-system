@@ -99,8 +99,21 @@ a.chip:hover{text-decoration:none;background:rgba(0,113,227,0.14)}a.chip::after{
 details.alert{padding:10px 14px;border-radius:var(--r-thumb);background:var(--bad-bg);margin-bottom:16px;font-size:13.5px}
 details.alert>summary{color:var(--bad);font-weight:550}details.alert>div{margin-top:8px;color:var(--text-body);font-size:12.5px;max-height:240px;overflow:auto}
 .empty{padding:14px 0;color:var(--text-2);font-size:13px;text-align:center}
+.adm{display:grid;grid-template-columns:190px minmax(0,1fr);gap:20px;align-items:start}
+.toc{position:sticky;top:72px;display:flex;flex-direction:column;gap:1px;max-height:calc(100vh - 90px);overflow:auto;padding-bottom:12px}
+.toc a{padding:6px 10px;border-radius:var(--r-chip);color:var(--text-2);font-size:13px;line-height:1.35}.toc a:hover{text-decoration:none;background:rgba(0,0,0,0.04);color:var(--text)}
+.toc a.on{background:var(--surface);color:var(--text);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,0.06)}
+.toc-g{font-size:11.5px;font-weight:600;color:var(--text-2);margin:12px 10px 4px}.toc-g:first-child{margin-top:0}
+@media(max-width:900px){.adm{grid-template-columns:minmax(0,1fr)}.toc{position:static;flex-direction:row;flex-wrap:wrap;max-height:none}.toc-g{display:none}}
+.split{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:20px;align-items:start}
+.split-aside{position:sticky;top:72px;max-height:calc(100vh - 88px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.split-aside .card{padding:16px 18px}.split-aside h2,.split-aside h3{font-size:15.5px;margin-bottom:6px}.split-aside table{font-size:13px}.split-aside th,.split-aside td{padding:6px 4px}
+.split-main>.card:first-child{margin-top:0}
+.kv{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid var(--hairline);font-size:13.5px}.kv:last-of-type{border-bottom:none}.kv>span:last-child{text-align:right;font-weight:550;font-variant-numeric:tabular-nums}
+.li{padding:8px 0;border-bottom:1px solid var(--hairline);font-size:13px;line-height:1.5}.li:last-child{border-bottom:none}details>.li:first-of-type{border-top:1px solid var(--hairline)}
+@media(max-width:1000px){.split{grid-template-columns:minmax(0,1fr)}.split-aside{position:static;max-height:none}}
 .note{color:var(--text-2);font-size:12px;margin:10px 0 0}
-@media(max-width:680px){button,input,select{min-height:44px}.seg{flex-wrap:nowrap;overflow-x:auto;max-width:100%;scrollbar-width:none;-webkit-overflow-scrolling:touch}.seg::-webkit-scrollbar{display:none}.seg a{min-height:40px}.seg.sub a,a.chip,a.pill{min-height:36px;display:inline-flex;align-items:center}.fgrid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}main{padding:16px 14px 40px}header{padding:0 14px}th,td{padding:7px 6px;font-size:13px}.right{width:100%;padding-bottom:6px}}
+@media(max-width:680px){button,input,select{min-height:44px}main label{min-width:0;max-width:100%}main .card>table,.split-aside table{display:block;overflow-x:auto}.seg{flex-wrap:nowrap;overflow-x:auto;max-width:100%;scrollbar-width:none;-webkit-overflow-scrolling:touch}.seg::-webkit-scrollbar{display:none}.seg a{min-height:40px}.seg.sub a,a.chip,a.pill{min-height:36px;display:inline-flex;align-items:center}.fgrid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}main{padding:16px 14px 40px}header{padding:0 14px}th,td{padding:7px 6px;font-size:13px}.right{width:100%;padding-bottom:6px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 @media(prefers-reduced-transparency:reduce){header{background:var(--bg);backdrop-filter:none;-webkit-backdrop-filter:none}}
 `;
@@ -137,7 +150,7 @@ export function page(user: SessionUser | null, lang: Lang, active: string, title
 <a class="skip" href="#main">${esc(t(lang, 'skip_main'))}</a>
 <header><span class="brand">${esc(t(lang, 'app_name'))}</span><nav>${nav}</nav>
 <span class="right">${langs}${user ? ` · ${esc(user.display_name)} · <a href="/logout">${esc(t(lang, 'logout'))}</a>` : ''}</span></header>
-<main id="main" tabindex="-1">${flash ? `<div class="flash ${flash.err ? 'err' : ''}" role="status" aria-live="polite">${esc(trMsg(lang, flash.msg))}</div>` : ''}${body}</main><script>(function(){var h=document.querySelector('header');if(!h)return;var f=function(){h.classList.toggle('scrolled',scrollY>8)};addEventListener('scroll',f,{passive:true});f();document.querySelectorAll('.seg a.on').forEach(function(a){var n=a.parentNode;if(n.scrollWidth>n.clientWidth)n.scrollLeft=a.offsetLeft-n.clientWidth/2+a.offsetWidth/2})})()</script></body></html>`;
+<main id="main" tabindex="-1">${flash ? `<div class="flash ${flash.err ? 'err' : ''}" role="status" aria-live="polite">${esc(trMsg(lang, flash.msg))}</div>` : ''}${body}</main><script>(function(){var h=document.querySelector('header');if(!h)return;var f=function(){h.classList.toggle('scrolled',scrollY>8)};addEventListener('scroll',f,{passive:true});f();var tl=document.querySelectorAll('.toc a');if(tl.length&&'IntersectionObserver' in window){var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){tl.forEach(function(a){a.classList.toggle('on',a.getAttribute('href')==='#'+e.target.id)})}})},{rootMargin:'-80px 0px -70% 0px'});tl.forEach(function(a){var t=document.querySelector(a.getAttribute('href'));if(t)io.observe(t)})}document.querySelectorAll('.seg a.on').forEach(function(a){var n=a.parentNode;if(n.scrollWidth>n.clientWidth)n.scrollLeft=a.offsetLeft-n.clientWidth/2+a.offsetWidth/2})})()</script></body></html>`;
 }
 
 /** 子菜单：一级（level 1）放页面顶，二级（2）放一级下面；badge>0 显示红色数字 */

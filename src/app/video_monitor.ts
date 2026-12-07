@@ -478,13 +478,15 @@ videos.get('/', async (c) => {
     }
     if (q.purpose === 'none') where.push('c.purpose IS NULL');
   }
-  if (q.state === 'active') {
+  // 默认只看采集中的（已结束的全是历史行，收进「已结束」页签）
+  const state = ['active', 'ended', 'hot', 'all'].includes(q.state ?? '') ? q.state! : q.state === '' ? 'all' : 'active';
+  if (state === 'active') {
     where.push('t.paused = 0 AND t.ended_at IS NULL AND t.track_until > ?');
     args.push(t);
-  } else if (q.state === 'ended') {
+  } else if (state === 'ended') {
     where.push('(t.paused = 1 OR t.ended_at IS NOT NULL OR t.track_until <= ?)');
     args.push(t);
-  } else if (q.state === 'hot') where.push('t.extended_at IS NOT NULL');
+  } else if (state === 'hot') where.push('t.extended_at IS NOT NULL');
   if (range !== 'cycle') {
     // 只列在这段时间里处于采集周期内的视频
     where.push('t.cycle_start <= ? AND t.track_until >= ?');
@@ -595,7 +597,16 @@ ${METRICS.map((m) => `<td>${n(l?.[m])}</td>`).join('')}${range === 'cycle' ? '' 
     }),
     2,
   );
-  const live = `<div id="vm-live">${status}${curveToggle}${overview}${filteredChart}${card}<div class="card">${table}</div></div>`;
+  const qsState = new URLSearchParams(Object.entries(q).filter(([k, v]) => v && !['m', 'err', 'frag', 'state', 'video'].includes(k)));
+  const stateTabs = subnav(
+    (['active', 'hot', 'ended', 'all'] as const).map((st) => {
+      const u2 = new URLSearchParams(qsState);
+      if (st !== 'active') u2.set('state', st);
+      return { href: `/videos${u2.size ? `?${u2}` : ''}`, label: wt(L, st === 'all' ? 'all' : st === 'active' ? 's_active' : st === 'ended' ? 's_ended' : 's_hot'), on: st === state };
+    }),
+    2,
+  );
+  const live = `<div id="vm-live">${status}${curveToggle}${overview}${filteredChart}${card}${stateTabs}<div class="card">${table}</div></div>`;
   if (q.frag === '1') return c.html(live);
 
   // 板块 + 筛选
@@ -626,7 +637,7 @@ ${METRICS.map((m) => `<td>${n(l?.[m])}</td>`).join('')}${range === 'cycle' ? '' 
 <label>${esc(wt(L, 'purpose'))}<select name="purpose"><option value="">${esc(wt(L, 'any'))}</option>${opt('seeding', q.purpose ?? '', wt(L, 'seeding'))}${opt('sales', q.purpose ?? '', wt(L, 'sales'))}${opt('none', q.purpose ?? '', wt(L, 'unset'))}</select></label>`;
   }
   const form = `<div class="card"><div style="margin-bottom:8px">${tabs}</div><form class="inline" method="get" action="/videos"><input type="hidden" name="kind" value="${esc(kind)}">${extra}
-<label>${esc(wt(L, 'state'))}<select name="state"><option value="">${esc(wt(L, 'any'))}</option>${opt('active', q.state ?? '', wt(L, 's_active'))}${opt('ended', q.state ?? '', wt(L, 's_ended'))}${opt('hot', q.state ?? '', wt(L, 's_hot'))}</select></label>
+<input type="hidden" name="state" value="${esc(state)}">
 <label>${esc(wt(L, 'range'))}<select name="range">${opt('cycle', range, wt(L, 'r_cycle'))}${opt('24h', range, wt(L, 'r24'))}${opt('3d', range, wt(L, 'r3'))}${opt('7d', range, wt(L, 'r7'))}${opt('custom', range, `${wt(L, 'from')}…${wt(L, 'to')}`)}</select></label>
 <label>${esc(wt(L, 'from'))}<input type="date" name="from" value="${esc(q.from ?? '')}"></label><label>${esc(wt(L, 'to'))}<input type="date" name="to" value="${esc(q.to ?? '')}"></label>
 <button>${esc(wt(L, 'filter'))}</button></form><p class="muted" style="font-size:12px;margin-bottom:0">${esc(wt(L, 'rule', { b: BASE_DAYS, m: MAX_DAYS }))}</p></div>`;

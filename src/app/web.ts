@@ -30,6 +30,7 @@ import { roleNames, t, type Lang } from './i18n';
 import { kol } from './kol';
 import { runWithLang } from '../lib/fmt';
 import { bigUpload } from './bigupload';
+import { adminNav, withToc } from './admin_nav';
 import { registerAds } from './ads_admin';
 import { readR2Usage, usageCard } from '../ops/r2usage';
 import { saveWeekly, weeklyPage, weeklyTitle } from './weekly';
@@ -428,7 +429,7 @@ web.get('/admin', requireAdmin, async (c) => {
   const items = (['users', 'shops', 'system', 'api_clients', 'audit'] as const)
     .map((k) => `<li><a href="/admin/${k === 'api_clients' ? 'api-clients' : k}">${t(L, k)}</a></li>`)
     .join('');
-  return c.html(page(c.get('user'), L, '/admin', t(L, 'settings'), `<h1>${t(L, 'settings')}</h1><div class="card"><ul>${items}<li><a href="/admin/ads">广告 API 连接</a></li></ul></div>${usage}`));
+  return c.html(page(c.get('user'), L, '/admin', t(L, 'settings'), `<h1>${t(L, 'settings')}</h1>${adminNav(L, 'home')}${usage}`));
 });
 
 // 云存储速度测试（管理员）：浏览器上传一个测试文件到 R2，再下载回来计时，测完删除
@@ -468,7 +469,7 @@ web.get('/admin/users', requireAdmin, async (c) => {
     )
     .join('');
   return c.html(
-    page(c.get('user'), L, '/admin', t(L, 'users'), `<h1>${t(L, 'users')}</h1>
+    page(c.get('user'), L, '/admin', t(L, 'users'), `<h1>${t(L, 'settings')}</h1>${adminNav(L, 'users')}
 <div class="card"><h2>${t(L, 'create')}</h2><form method="post" action="/admin/users" class="inline">
 <label>${t(L, 'username')}<input name="username" required minlength="3"></label><label>${t(L, 'display_name')}<input name="display_name" required></label>
 <label>${t(L, 'role')}<select name="role">${roleOpts('bd')}</select></label><label>${t(L, 'shop_scope')}<input name="shop_scope" value="*" size="6"></label>
@@ -556,7 +557,7 @@ ${r.shop_id && r.status === 'active' ? `<form method="post" action="/admin/shops
     })
     .join('');
   return c.html(
-    page(c.get('user'), L, '/admin', t(L, 'shops'), `<h1>${t(L, 'shops')}</h1>
+    page(c.get('user'), L, '/admin', t(L, 'shops'), `<h1>${t(L, 'settings')}</h1>${adminNav(L, 'shops')}
 <div class="card"><table><tr><th>App</th><th>${t(L, 'shop')}</th><th>Scopes</th><th></th></tr>${trs || `<tr><td colspan="4" class="muted">${t(L, 'no_data')}</td></tr>`}</table></div>
 <div class="card"><h2>${t(L, 'add_app')}</h2><form method="post" action="/admin/apps" class="inline">
 <label>名称<input name="name" required placeholder="MerryGift"></label><label>App Key<input name="app_key" required></label>
@@ -642,6 +643,8 @@ web.post('/admin/shops/:shopId/sync', requireAdmin, async (c) => {
 // ---------- 系统设置：Lark 告警、AI Key、AI 分派 ----------
 const AI_PROVIDERS = ['anthropic', 'google-ai-studio', 'deepseek', 'openai'];
 
+// 系统设置目录分组（按区块标题）
+const sysGroup = (title: string) => (/AI 模型|AI 任务|AI 用量/.test(title) ? 'AI' : /Lark/.test(title) ? 'Lark' : /合同|脚本|打分|私信|触达|邀约|达人/.test(title) ? '达人联盟' : '系统');
 web.get('/admin/system', requireAdmin, async (c) => {
   const scoreTarget = (await getSetting(c.env, 'kol_target_profile')) || '印尼女性为主，18–34 岁，香水 / 美妆个护品类';
   const scoreWeights = await getWeights(c.env);
@@ -664,7 +667,7 @@ web.get('/admin/system', requireAdmin, async (c) => {
   ).results;
   const flash = c.req.query('m') ? { msg: String(c.req.query('m')) } : undefined;
   return c.html(
-    page(c.get('user'), L, '/admin', t(L, 'system'), `<h1>${t(L, 'system')}</h1>
+    page(c.get('user'), L, '/admin', t(L, 'system'), `<h1>${t(L, 'settings')}</h1>${adminNav(L, 'system')}${withToc(`
 <div class="card"><h2>合同审核：标准模板与审核规则</h2>
 <p class="muted">标准模板 ${tplLen ? `<span class="pill ok">已上传，${tplLen.toLocaleString(numLocale())} 字</span>` : '<span class="pill">未上传</span>'}。上传 Word 或可复制文字的 PDF，AI 审核时逐条对照。</p>
 <form method="post" action="/admin/system/contract-template" enctype="multipart/form-data" class="inline"><input type="file" name="file" accept=".pdf,.docx" required><button class="ghost">上传标准模板</button></form>
@@ -706,7 +709,7 @@ ${routes.map((r) => `<tr><td>${esc(r.task)}</td><td>${esc(r.provider)}/${esc(r.m
 <form method="post" action="/admin/system/route" class="inline" style="margin-top:10px"><label>${t(L, 'task')}<select name="task">${routes.map((r) => `<option>${esc(r.task)}</option>`).join('')}</select></label>
 <label>provider<select name="provider">${AI_PROVIDERS.map((p) => `<option>${p}</option>`).join('')}</select></label><label>model<input name="model" required></label><button class="ghost">修改主模型</button></form></div>
 <div class="card"><h2>近 30 天 AI 用量</h2><table><tr><th>provider</th><th>${t(L, 'task')}</th><th>次数</th><th>输入 tokens</th><th>输出 tokens</th></tr>
-${cost.map((r) => `<tr><td>${esc(r.provider)}</td><td>${esc(r.task)}</td><td>${r.calls}</td><td>${r.tin ?? 0}</td><td>${r.tout ?? 0}</td></tr>`).join('') || `<tr><td colspan="5" class="muted">${t(L, 'no_data')}</td></tr>`}</table></div>`, flash),
+${cost.map((r) => `<tr><td>${esc(r.provider)}</td><td>${esc(r.task)}</td><td>${r.calls}</td><td>${r.tin ?? 0}</td><td>${r.tout ?? 0}</td></tr>`).join('') || `<tr><td colspan="5" class="muted">${t(L, 'no_data')}</td></tr>`}</table></div>`, sysGroup)}`, flash),
   );
 });
 
@@ -842,7 +845,7 @@ web.get('/admin/api-clients', requireAdmin, async (c) => {
   const rows = (await c.env.DB.prepare('SELECT id, name, scopes, shop_scope, active, created_at FROM api_clients ORDER BY id').all<any>()).results;
   const newKey = c.req.query('k');
   return c.html(
-    page(c.get('user'), L, '/admin', t(L, 'api_clients'), `<h1>${t(L, 'api_clients')}</h1>
+    page(c.get('user'), L, '/admin', t(L, 'api_clients'), `<h1>${t(L, 'settings')}</h1>${adminNav(L, 'api_clients')}
 ${newKey ? `<div class="flash">新密钥（只显示这一次，请复制保存）：<code>${esc(newKey)}</code></div>` : ''}
 <div class="card"><form method="post" class="inline"><label>名称<input name="name" required placeholder="例如 11 视频监测插件"></label>
 <label>${t(L, 'shop_scope')}<input name="shop_scope" value="*" size="6"></label><label>权限<select name="scopes"><option value="read">只读数据</option><option value="track">视频监测插件（领任务、回写采样）</option><option value="monitor">视频监测采集器（读取监测清单）</option></select></label><button>${t(L, 'create')}</button></form></div>
@@ -877,7 +880,7 @@ web.get('/admin/audit', requireAdmin, async (c) => {
     ).all<any>()
   ).results;
   return c.html(
-    page(c.get('user'), L, '/admin', t(L, 'audit'), `<h1>${t(L, 'audit')}</h1><div class="card"><table><tr><th>时间</th><th>谁</th><th>操作</th><th>对象</th><th>改前 → 改后</th></tr>
+    page(c.get('user'), L, '/admin', t(L, 'audit'), `<h1>${t(L, 'settings')}</h1>${adminNav(L, 'audit')}<div class="card"><table><tr><th>时间</th><th>谁</th><th>操作</th><th>对象</th><th>改前 → 改后</th></tr>
 ${rows.map((r) => `<tr><td>${ts(r.at)}</td><td>${esc(r.display_name ?? r.actor_type)}</td><td>${esc(r.action)}</td><td>${esc(r.target ?? '')}${r.shop_id ? ` · 店铺 ${r.shop_id}` : ''}</td><td class="muted" style="font-size:12px">${esc(r.before_json ?? '')}${r.after_json ? ` → ${esc(r.after_json)}` : ''}</td></tr>`).join('')}</table>
 <p class="muted">显示最近 300 条；完整记录长期保存在数据库。</p></div>`),
   );

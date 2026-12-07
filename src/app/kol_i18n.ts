@@ -171,6 +171,8 @@ const d = {
   mark_paid: { zh: '登记已付', en: 'Mark paid', id: 'Tandai dibayar' },
   paid_note: { zh: '付款备注（转账日期、单号）', en: 'Payment note (date, reference)', id: 'Catatan pembayaran (tanggal, referensi)' },
   timeline: { zh: '进度记录', en: 'Timeline', id: 'Riwayat' },
+  older_n: { zh: '更早的 {n} 条', en: '{n} older', id: '{n} lebih lama' },
+  summary: { zh: '概况', en: 'Summary', id: 'Ringkasan' },
   cancel: { zh: '取消合作', en: 'Cancel collaboration', id: 'Batalkan kolaborasi' },
   reason: { zh: '原因', en: 'Reason', id: 'Alasan' },
   filter_all: { zh: '全部', en: 'All', id: 'Semua' },

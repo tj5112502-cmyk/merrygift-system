@@ -120,7 +120,8 @@ export async function scentList(env: Env): Promise<string[]> {
   const rows = (await env.DB.prepare(`SELECT DISTINCT title FROM products WHERE title IS NOT NULL AND IFNULL(status, '') != 'DELETED' LIMIT 2000`).all<{ title: string }>()).results;
   const set = new Map<string, string>();
   for (const r of rows)
-    for (const m of r.title.matchAll(/(?:^|[\s\-–|])(\d{2})\s+([A-Z][A-Za-z']+(?:\s+[A-Z][A-Za-z']+){0,2})(?=\s+\d|\s*(?:Parfum|Eau|EDP|Unisex|\||$))/g)) {
+    for (const m of r.title.matchAll(/(?:^|[\s\-–|])(\d{2})\s+([A-Z][A-Za-z']+(?:\s+(?:in|of|the|de|[A-Z][A-Za-z']+)){0,3})(?=\s+\d|\s*(?:Parfum|Eau|EDP|Unisex|\||$))/g)) {
+      if (/^m?l\b/i.test(m[2])) continue; // 「30 ML」这类是容量不是香型
       const name = `${m[1]} ${m[2].replace(/\s+(Eau|Parfum|EDP|Unisex)$/i, '')}`.trim();
       set.set(name.toLowerCase(), name);
     }

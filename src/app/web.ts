@@ -249,12 +249,15 @@ web.get('/orders/costs', requireUser, async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
   if (!canSeeBiz(u)) return c.html(page(u, L, '/orders', t(L, 'orders'), `<div class="card">${esc(bt(L, 'no_access'))}</div>`), 403);
-  return c.html(page(u, L, '/orders', bt(L, 'costs'), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'costs')}${await costsPage(c.env, u, L)}`, flashQ(c)));
+  return c.html(page(u, L, '/orders', bt(L, 'costs'), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'costs')}${await costsPage(c.env, u, L, c.req.query())}`, flashQ(c)));
 });
 web.post('/orders/costs', requireUser, async (c) => {
   const u = c.get('user')!;
-  const r = await saveCosts(c.env, u, c.get('lang'), await c.req.parseBody());
-  return c.redirect(`/orders/costs?m=${encodeURIComponent(r.msg)}${r.err ? '&err=1' : ''}`);
+  const f = await c.req.parseBody();
+  const r = await saveCosts(c.env, u, c.get('lang'), f);
+  // 保存后回到原来的筛选
+  const b = typeof f.back === 'string' && /^\/orders\/costs(\?[\w=&%.\-+]*)?$/.test(f.back) ? f.back : '/orders/costs';
+  return c.redirect(`${b}${b.includes('?') ? '&' : '?'}m=${encodeURIComponent(r.msg)}${r.err ? '&err=1' : ''}`);
 });
 // 商品图片（R2 img/，hub/product_images.ts 同步进来）
 web.get('/img/:f{[a-f0-9]{24}(_t)?\\.jpg}', requireUser, async (c) => {

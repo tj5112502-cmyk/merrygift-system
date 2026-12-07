@@ -10,7 +10,7 @@ import { FATE_SQL, normProv, sortScript } from './fulfillment';
 import { cached, creatorQualityCard, feeCard, funnelPage, islandCard, it, reorderCard, sampleCard } from './biz_insights';
 import type { Lang } from './i18n';
 import { weeklyTitle } from './weekly';
-import { esc, money, ts, subnav } from './layout';
+import { chips, esc, money, ts, subnav } from './layout';
 
 const T = {
   biz: ['经营', 'Business', 'Bisnis'],
@@ -47,6 +47,13 @@ const T = {
   src_own: ['自营（非联盟）', 'Own (non-affiliate)', 'Sendiri (non-afiliasi)'],
   products: ['商品排行（前 30）', 'Top products (30)', 'Produk teratas (30)'],
   sku: ['SKU', 'SKU', 'SKU'],
+  f_all_shops: ['全部店铺', 'All shops', 'Semua toko'],
+  f_sku: ['SKU 编码', 'SKU code', 'Kode SKU'],
+  f_sku_ph: ['商家 SKU 或 SKU ID', 'Seller SKU or SKU ID', 'SKU penjual atau SKU ID'],
+  f_product: ['商品 ID', 'Product ID', 'ID produk'],
+  f_go: ['筛选', 'Filter', 'Saring'],
+  f_clear: ['清空条件', 'Clear all', 'Hapus semua'],
+  f_count: ['共 {n} 个 SKU', '{n} SKUs', '{n} SKU'],
   units: ['件数', 'Units', 'Unit'],
   sales: ['商品销售额', 'Item sales', 'Penjualan item'],
   units_prev: ['上期件数', 'Prev. units', 'Unit sebelumnya'],
@@ -659,13 +666,18 @@ export async function insightsPage(env: Env, u: SessionUser, L: Lang, q: Record<
 }
 
 // ---------- SKU 成本 ----------
-export async function costsPage(env: Env, u: SessionUser, L: Lang) {
-  const shops = (await env.DB.prepare(`SELECT id, name FROM shops ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
-  if (!shops.length) return '';
+export async function costsPage(env: Env, u: SessionUser, L: Lang, q: Record<string, string | undefined> = {}) {
+  const allShops = (await env.DB.prepare(`SELECT id, name FROM shops ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
+  if (!allShops.length) return '';
+  // 筛选：店铺、SKU 编码（商家 SKU / SKU ID，包含即可，不分大小写、忽略空格）、商品 ID（包含即可）
+  const fShop = allShops.some((s) => String(s.id) === q.shop) ? Number(q.shop) : 0;
+  const fSku = normSku(String(q.sku ?? '').slice(0, 80));
+  const fProd = String(q.product ?? '').replace(/\s+/g, '').slice(0, 40);
+  const shops = fShop ? allShops.filter((s) => s.id === fShop) : allShops;
   const since = addDays(jakToday(), -90);
   const rows = (
     await env.DB.prepare(
-      `SELECT i.shop_id, i.sku_id, MAX(IFNULL(i.sku_name, i.product_name)) AS name, MAX(i.product_name) AS product, MAX(i.seller_sku) AS seller_sku, COUNT(*) AS units,
+      `SELECT i.shop_id, i.sku_id, MAX(IFNULL(i.sku_name, i.product_name)) AS name, MAX(i.product_name) AS product, MAX(i.product_id) AS product_id, MAX(i.seller_sku) AS seller_sku, COUNT(*) AS units,
               MAX(i.sale_price_minor) AS price, MAX(i.currency) AS cur, c.cost_minor, c.cny_milli, c.idr_part_minor, c.updated_at
          FROM order_items i JOIN orders o ON o.shop_id = i.shop_id AND o.order_id = i.order_id
          LEFT JOIN sku_costs c ON c.shop_id = i.shop_id AND c.sku_id = i.sku_id
@@ -674,7 +686,33 @@ export async function costsPage(env: Env, u: SessionUser, L: Lang) {
     )
       .bind(...shops.map((s) => s.id), since)
       .all<any>()
-  ).results;
+  ).results.filter(
+    (r: any) =>
+      (!fSku || normSku(String(r.seller_sku ?? '')).includes(fSku) || normSku(String(r.sku_id)).includes(fSku)) &&
+      (!fProd || String(r.product_id ?? '').includes(fProd)),
+  );
+  const filtered = !!(fShop || fSku || fProd);
+  const qsWithout = (k: string) => {
+    const p = new URLSearchParams();
+    if (fShop && k !== 'shop') p.set('shop', String(fShop));
+    if (q.sku && k !== 'sku') p.set('sku', String(q.sku));
+    if (fProd && k !== 'product') p.set('product', fProd);
+    return `/orders/costs${p.size ? `?${p}` : ''}`;
+  };
+  const curQs = qsWithout('');
+  const filterForm = `<form method="get" action="/orders/costs" style="margin-bottom:14px"><div class="fgrid">
+<label>${esc(bt(L, 'shop'))}<select name="shop"><option value="">${esc(bt(L, 'f_all_shops'))}</option>${allShops.map((s) => `<option value="${s.id}"${s.id === fShop ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+<label>${esc(bt(L, 'f_sku'))}<input name="sku" value="${esc(q.sku ?? '')}" placeholder="${esc(bt(L, 'f_sku_ph'))}" autocomplete="off"></label>
+<label>${esc(bt(L, 'f_product'))}<input name="product" value="${esc(fProd)}" placeholder="1729384756001" inputmode="numeric" autocomplete="off"></label>
+</div><div class="fbar">${chips(
+    [
+      ...(fShop ? [{ label: allShops.find((s) => s.id === fShop)!.name, href: qsWithout('shop') }] : []),
+      ...(q.sku ? [{ label: `${bt(L, 'f_sku')}: ${String(q.sku)}`, href: qsWithout('sku') }] : []),
+      ...(fProd ? [{ label: `${bt(L, 'f_product')}: ${fProd}`, href: qsWithout('product') }] : []),
+    ],
+    filtered ? '/orders/costs' : undefined,
+    bt(L, 'f_clear'),
+  )}<span class="sp"></span><span class="muted" style="font-size:13px">${esc(bt(L, 'f_count').replace('{n}', String(rows.length)))}</span><button class="ghost">${esc(bt(L, 'f_go'))}</button></div></form>`;
   const edit = canEditCosts(u);
   const rate = await fxRate(env);
   const split = (r: any) =>
@@ -682,15 +720,15 @@ export async function costsPage(env: Env, u: SessionUser, L: Lang) {
   const trs = rows
     .map(
       (r) => `<tr><td>${esc(shops.find((s) => s.id === r.shop_id)?.name ?? '')}</td><td>${esc(r.name ?? '')}<div class="muted" style="font-size:12px">${esc(r.product ?? '')}</div></td>
-<td class="muted" style="font-size:12px">${esc(r.seller_sku ?? '')}<br>${esc(r.sku_id)}</td><td>${r.units}</td><td>${money(r.price, r.cur)}</td>
+<td class="muted" style="font-size:12px">${esc(r.seller_sku ?? '')}<br>SKU ${esc(r.sku_id)}${r.product_id ? `<br>${esc(bt(L, 'f_product'))} ${esc(r.product_id)}` : ''}</td><td>${r.units}</td><td>${money(r.price, r.cur)}</td>
 <td>${edit ? `<input name="c_${r.shop_id}_${esc(r.sku_id)}" value="${r.cost_minor != null ? r.cost_minor / 100 : ''}" style="width:110px" inputmode="decimal">` : r.cost_minor != null ? money(r.cost_minor, r.cur) : '—'}${split(r)}${r.updated_at ? `<div class="muted" style="font-size:11px">${ts(r.updated_at)}</div>` : ''}</td></tr>`,
     )
     .join('');
   const table = `<div style="overflow-x:auto"><table><tr><th>${esc(bt(L, 'shop'))}</th><th>${esc(bt(L, 'sku'))}</th><th>ID</th><th>${esc(bt(L, 'units90'))}</th><th>${esc(bt(L, 'sales'))}</th><th>${esc(bt(L, 'cost'))}</th></tr>${trs || `<tr><td colspan="6" class="muted">—</td></tr>`}</table></div>`;
-  return `<div class="card"><h2>${esc(bt(L, 'costs'))}</h2><p class="muted">${esc(bt(L, 'costs_note'))}</p>${
+  return `<div class="card"><h2>${esc(bt(L, 'costs'))}</h2><p class="muted">${esc(bt(L, 'costs_note'))}</p>${filterForm}${
     edit
-      ? `<form class="inline" method="post" action="/orders/costs" style="margin-bottom:12px"><label>${esc(bt(L, 'fx'))}<input name="fx_rate" value="${rate}" inputmode="decimal" style="width:100px"></label><button class="ghost">${esc(bt(L, 'save'))}</button><span class="muted" style="font-size:12px">${esc(bt(L, 'fx_note'))}</span></form>
-<form method="post" action="/orders/costs">${table}<label style="display:block;margin-top:12px">${esc(bt(L, 'bulk'))}<div class="muted" style="font-size:12px">${esc(bt(L, 'bulk_fx'))}</div><textarea name="bulk" rows="4" style="width:100%" placeholder="1729384756001, 35000&#10;MG-21-10ML, 35k"></textarea></label><button>${esc(bt(L, 'save'))}</button></form>`
+      ? `<form class="inline" method="post" action="/orders/costs" style="margin-bottom:12px"><input type="hidden" name="back" value="${esc(curQs)}"><label>${esc(bt(L, 'fx'))}<input name="fx_rate" value="${rate}" inputmode="decimal" style="width:100px"></label><button class="ghost">${esc(bt(L, 'save'))}</button><span class="muted" style="font-size:12px">${esc(bt(L, 'fx_note'))}</span></form>
+<form method="post" action="/orders/costs"><input type="hidden" name="back" value="${esc(curQs)}">${table}<label style="display:block;margin-top:12px">${esc(bt(L, 'bulk'))}<div class="muted" style="font-size:12px">${esc(bt(L, 'bulk_fx'))}</div><textarea name="bulk" rows="4" style="width:100%" placeholder="1729384756001, 35000&#10;MG-21-10ML, 35k"></textarea></label><button>${esc(bt(L, 'save'))}</button></form>`
       : `${table}<p class="muted">${esc(bt(L, 'readonly'))}</p>`
   }</div>`;
 }

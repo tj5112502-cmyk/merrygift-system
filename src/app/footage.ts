@@ -3,6 +3,7 @@
 // → 双向追溯（成片 ↔ 镜头 ↔ 文件）。登记靠人工，系统用待办提醒（成片没登记用料、素材没标记完、审核通过没回填发布链接）。
 // 发布记录多条、观察周期数据、高表现排行是二期 / 三期。
 import type { Hono } from 'hono';
+import { numLocale } from '../lib/fmt';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
@@ -290,7 +291,7 @@ export async function clipPicker(env: Env, u: SessionUser, L: Lang, selected: nu
       (c) =>
         `<label class="cp" style="display:flex;gap:8px;align-items:center;font-size:13px;padding:3px 0"><input type="checkbox" value="${c.id}" ${sel.has(c.id) ? 'checked' : ''}>${thumbImg(c.source, c.asset_id, c.thumb_key, 32)}<span>${esc(clipLabel(L, c))}${
           clipScents(c).length ? ` <span class="muted">${esc(clipScents(c).join(' / '))}</span>` : c.generic ? ` <span class="muted">${esc(ft(L, 'generic'))}</span>` : ''
-        } <span class="muted">· ${esc(ft(L, 'uses', { n: c.uses }))}</span> <a href="/own/clips/${c.id}" target="_blank" class="muted">↗</a></span></label>`,
+        } <span class="muted">· ${esc(ft(L, 'uses', { n: c.uses }))}</span> <a href="/own/clips/${c.id}" target="_blank" class="muted" aria-label="${esc(ft(L, 'detail'))}">↗</a></span></label>`,
     )
     .join('');
   return `<div style="margin:8px 0"><input class="cpf" placeholder="${esc(ft(L, 'filter'))}" style="width:240px;margin:4px 0">
@@ -457,7 +458,7 @@ ${edit ? `<p><label style="display:inline"><input type="checkbox" name="done" va
 <td>${
           edit
             ? `<form method="post" action="/own/clips/${cl.id}" class="clipf">${cl.is_full ? '' : `<input name="start" value="${sec1(cl.start_s)}" style="width:64px" inputmode="decimal"> – <input name="end" value="${sec1(cl.end_s)}" style="width:64px" inputmode="decimal"><br>`}${tagBoxes(cl.tags, 'tag')}<div style="margin-top:4px">${esc(ft(L, 'clip_scent'))} ${scentSel(cl.scent)}</div><input name="quote" value="${esc(cl.quote ?? '')}" placeholder="${esc(ft(L, 'quote'))}" style="width:100%;margin-top:4px"><p style="margin:6px 0 0"><button class="ghost">${esc(ft(L, 'save'))}</button>${
-                cl.is_full ? '' : ` <button class="ghost" formaction="/own/clips/${cl.id}/delete" onclick="return confirm('?')">${esc(ft(L, 'del'))}</button>`
+                cl.is_full ? '' : ` <button class="ghost" formaction="/own/clips/${cl.id}/delete" data-q="${esc(`${ft(L, 'del')} #${cl.id}（${clipRange(L, cl)}）？`)}" onclick="return confirm(this.dataset.q)">${esc(ft(L, 'del'))}</button>`
               }</p></form>`
             : `${esc(cl.tags ?? '')}${cl.scent ? ` · ${esc(cl.scent)}` : ''}${cl.quote ? `<div class="muted">“${esc(cl.quote)}”</div>` : ''}`
         }</td></tr>`,
@@ -620,7 +621,7 @@ v.addEventListener('seeked',once);v.currentTime=t});${clips.some((x) => x.id ===
         (x) =>
           `<tr><td><a href="/own/cuts/${x.id}">${esc(x.title)}</a></td><td>${esc(x.editor)}</td><td>${esc(x.status)}</td><td>${
             x.video_id
-              ? `<a href="https://www.tiktok.com/video/${encodeURIComponent(x.video_id)}" target="_blank" rel="noopener">TikTok</a> · ${Number(x.views ?? 0).toLocaleString('en-US')} · IDR ${Math.round((x.gmv ?? 0) / 100).toLocaleString('en-US')}`
+              ? `<a href="https://www.tiktok.com/video/${encodeURIComponent(x.video_id)}" target="_blank" rel="noopener">TikTok</a> · ${Number(x.views ?? 0).toLocaleString(numLocale())} · IDR ${Math.round((x.gmv ?? 0) / 100).toLocaleString(numLocale())}`
               : '—'
           }</td></tr>`,
       )
@@ -733,7 +734,7 @@ ${cl.quote ? `<p class="muted">“${esc(cl.quote)}”</p>` : ''}<p>${esc(ft(L, '
         ([g, tags], gi) => `<tr><td style="white-space:nowrap;vertical-align:top"><b>${esc(g)}</b></td><td><div style="display:flex;flex-wrap:wrap;gap:6px 8px">${tags
           .map(
             (t, ti) =>
-              `<form method="post" action="/own/tags/remove" style="display:inline"><input type="hidden" name="g" value="${gi}"><input type="hidden" name="t" value="${ti}"><span class="pill">${esc(t)} <span class="muted">${used.get(t) ?? 0}</span> <button class="ghost" style="padding:0 6px;min-height:0;border:0" title="${esc(ft(L, 'del'))}" onclick="return confirm('${esc(ft(L, 'del'))}：${esc(t)}？')">✕</button></span></form>`,
+              `<form method="post" action="/own/tags/remove" style="display:inline"><input type="hidden" name="g" value="${gi}"><input type="hidden" name="t" value="${ti}"><span class="pill">${esc(t)} <span class="muted">${used.get(t) ?? 0}</span> <button class="ghost" style="padding:0 6px;min-height:0;border:0" title="${esc(ft(L, 'del'))}" aria-label="${esc(ft(L, 'del'))} ${esc(t)}" onclick="return confirm('${esc(ft(L, 'del'))}：${esc(t)}？')">✕</button></span></form>`,
           )
           .join('')}</div>
 <form method="post" action="/own/tags/add" class="inline" style="margin-top:8px"><input type="hidden" name="g" value="${gi}"><input name="t" required maxlength="30" placeholder="${esc(ft(L, 'add_tag'))}" style="width:160px"><button class="ghost">+</button></form></td></tr>`,

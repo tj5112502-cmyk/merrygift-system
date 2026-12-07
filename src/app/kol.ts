@@ -1,5 +1,6 @@
 // 工作台 · 达人联盟（第 1 期）：达人库、名单、审批、报价与合同、付款节点
 import { BIG_UPLOAD_JS, takeStaged } from './bigupload';
+import { numLocale } from '../lib/fmt';
 import { ensureFootage } from './footage';
 import { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
@@ -451,8 +452,8 @@ kol.get('/creators', async (c) => {
     ? `<table><tr><th>${k(L, 'handle')}</th><th>${k(L, 'source')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'ai_score')}</th><th>${k(L, 'owner')}</th><th>${k(L, 'collabs')}</th><th>${k(L, 'new_collab')}</th></tr>
 ${rows
   .map(
-    (r) => `<tr><td>${r.open_id && shops.length ? `<a href="/kol/market/creator/${encodeURIComponent(r.open_id)}?shop=${shops[0].id}"><b>@${esc(r.handle)}</b></a>` : `<b>@${esc(r.handle)}</b>`} <a href="https://www.tiktok.com/@${encodeURIComponent(r.handle)}" target="_blank" rel="noopener" title="${esc(k(L, 'open_tiktok'))}">↗</a>${r.nickname ? `<div class="muted">${esc(r.nickname)}</div>` : ''}${r.notes ? `<div class="muted">${esc(r.notes)}</div>` : ''}</td>
-<td>${esc(srcName(r.source))}</td><td>${r.follower_count?.toLocaleString('en-US') ?? '—'}${r.creator_level ? `<div class="muted">Lv${r.creator_level}</div>` : ''}${
+    (r) => `<tr><td>${r.open_id && shops.length ? `<a href="/kol/market/creator/${encodeURIComponent(r.open_id)}?shop=${shops[0].id}"><b>@${esc(r.handle)}</b></a>` : `<b>@${esc(r.handle)}</b>`} <a href="https://www.tiktok.com/@${encodeURIComponent(r.handle)}" target="_blank" rel="noopener" title="${esc(k(L, 'open_tiktok'))}" aria-label="TikTok">↗</a>${r.nickname ? `<div class="muted">${esc(r.nickname)}</div>` : ''}${r.notes ? `<div class="muted">${esc(r.notes)}</div>` : ''}</td>
+<td>${esc(srcName(r.source))}</td><td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}${r.creator_level ? `<div class="muted">Lv${r.creator_level}</div>` : ''}${
       r.enrich_pending ? `<div class="muted" style="font-size:12px">${k(L, 'enrich_pending')}</div>` : shops.length ? `<form method="post" action="/kol/creators/${r.id}/enrich"><button class="ghost" style="padding:2px 8px;font-size:12px" title="${esc(r.profile_synced_at ? ts(r.profile_synced_at) : '')}">${k(L, 'enrich')}</button></form>` : ''
     }</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, fxRate), 'IDR')}</td>
 <td>${scorePill(L, scores.get(r.id))}<form method="post" action="/kol/creators/${r.id}/score"><button class="ghost" style="padding:2px 8px;font-size:12px">${k(L, scores.get(r.id) ? 'rescore' : 'ai_score')}</button></form></td>
@@ -575,12 +576,12 @@ kol.get('/approvals', async (c) => {
 ${listRows
   .map(
     (r) => `<tr><td><input class="lb" type="checkbox" name="ids" value="${r.id}"></td>
-<td><a href="/kol/c/${r.collab_id}">@${esc(r.handle)}</a> <a href="https://www.tiktok.com/@${encodeURIComponent(r.handle)}" target="_blank" rel="noopener">↗</a>${r.nickname ? ` <span class="muted">${esc(r.nickname)}</span>` : ''}
+<td><a href="/kol/c/${r.collab_id}">@${esc(r.handle)}</a> <a href="https://www.tiktok.com/@${encodeURIComponent(r.handle)}" target="_blank" rel="noopener" aria-label="TikTok">↗</a>${r.nickname ? ` <span class="muted">${esc(r.nickname)}</span>` : ''}
 <div class="muted" style="font-size:12px">${esc(r.shop_name)} · ${k(L, r.kind === 'live' ? 'kind_live' : 'kind_video')}${r.has_collaborated ? ` · ${k(L, 'collab_before')}` : ''}${r.mcn_name ? ` · MCN ${esc(r.mcn_name)}` : ''}</div>
 ${r.profile_synced_at ? '' : `<div class="bad" style="font-size:12px">${k(L, 'no_market_data')}</div>`}${r.cr_notes ? `<div class="muted" style="font-size:12px">${esc(String(r.cr_notes).slice(0, 80))}</div>` : ''}</td>
-<td>${r.follower_count?.toLocaleString('en-US') ?? '—'}</td>
+<td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td>
 <td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, fxRate), 'IDR')}${r.video_gmv_minor != null ? `<div class="muted" style="font-size:12px">${k(L, 'kind_video')} ${money(toIdrMinor(r.video_gmv_minor, r.gmv_currency, fxRate), 'IDR')}${r.live_gmv_minor ? ` · ${k(L, 'kind_live')} ${money(toIdrMinor(r.live_gmv_minor, r.gmv_currency, fxRate), 'IDR')}` : ''}</div>` : ''}</td>
-<td>${r.avg_video_views?.toLocaleString('en-US') ?? '—'}</td><td>${esc(r.units_sold_range ?? '—')}</td><td>${r.creator_level ?? '—'}</td>
+<td>${r.avg_video_views?.toLocaleString(numLocale()) ?? '—'}</td><td>${esc(r.units_sold_range ?? '—')}</td><td>${r.creator_level ?? '—'}</td>
 <td>${scorePill(L, lscores.get(crOf.get(r.collab_id) ?? 0))}</td><td>${esc(names.get(r.bd_user_id) ?? '—')}</td>
 <td><a href="/kol/c/${r.collab_id}#approve">${k(L, 'reject')}…</a></td></tr>`,
   )
@@ -979,7 +980,7 @@ ${col.stage === 'negotiating' ? '' : `<label>${k(L, 'new_quote')}<input name="qu
 
   const head = `<div class="card"><h1><a href="https://www.tiktok.com/@${encodeURIComponent(cr.handle)}" target="_blank" rel="noopener" style="color:inherit">@${esc(cr.handle)} ↗</a>${cr.open_id ? ` <a href="/kol/market/creator/${encodeURIComponent(cr.open_id)}?shop=${col.shop_id}" style="font-size:14px;font-weight:400">${k(L, 'creator_detail')}</a> <form method="post" action="/kol/inbox/open" style="display:inline"><input type="hidden" name="shop_id" value="${col.shop_id}"><input type="hidden" name="open_id" value="${esc(cr.open_id)}"><button class="ghost" style="padding:2px 10px;font-size:13px">${k(L, 'message_creator')}</button></form>` : ''} <span class="pill">${esc(stageName(L, col.stage))}</span></h1>
 <div class="grid"><div><div class="muted">${k(L, 'shop')}</div>${esc(shop?.name ?? '')}</div><div><div class="muted">${k(L, 'kind')}</div>${k(L, col.kind === 'live' ? 'kind_live' : 'kind_video')}</div>
-<div><div class="muted">${k(L, 'owner')}</div>${esc(names.get(col.bd_user_id ?? 0) ?? '—')}</div><div><div class="muted">${k(L, 'followers')}</div>${cr.follower_count?.toLocaleString('en-US') ?? '—'}</div>
+<div><div class="muted">${k(L, 'owner')}</div>${esc(names.get(col.bd_user_id ?? 0) ?? '—')}</div><div><div class="muted">${k(L, 'followers')}</div>${cr.follower_count?.toLocaleString(numLocale()) ?? '—'}</div>
 <div><div class="muted">${k(L, 'gmv30')}</div>${money(toIdrMinor(cr.gmv_minor, cr.gmv_currency, fxRate), 'IDR')}</div><div><div class="muted">${k(L, 'quote')}</div>${money(col.quote_minor, col.currency)}</div></div>
 ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" style="margin-top:10px"><input type="hidden" name="ids" value="${col.id}"><button>${k(L, 'submit_list')}</button></form>` : ''}</div>`;
 
@@ -1039,9 +1040,9 @@ ${r.creators
     return `<tr><td>${have.has(h) ? `<span class="pill">${k(L, 'in_library')}</span>` : `<input type="checkbox" name="pick" value="${esc(x.username)}">`}</td>
 <td>${x.avatar?.url ? `<img src="${esc(x.avatar.url)}" alt="" style="width:32px;height:32px;border-radius:50%;float:left;margin-right:8px" referrerpolicy="no-referrer">` : ''}${
       x.creator_open_id ? `<a href="/kol/market/creator/${encodeURIComponent(x.creator_open_id)}?shop=${shopId}"><b>@${esc(x.username)}</b></a>` : `<b>@${esc(x.username)}</b>`
-    } <a href="https://www.tiktok.com/@${encodeURIComponent(x.username)}" target="_blank" rel="noopener" title="${esc(k(L, 'open_tiktok'))}">↗</a><div class="muted">${esc(x.nickname ?? '')}</div></td><td>${x.follower_count?.toLocaleString('en-US') ?? '—'}</td>
-<td>${x.gmv ? `${esc(x.gmv.currency)} ${Number(x.gmv.amount).toLocaleString('en-US')}` : '—'}</td>
-<td>${x.video_gmv ? Number(x.video_gmv.amount).toLocaleString('en-US') : '—'} / ${x.live_gmv ? Number(x.live_gmv.amount).toLocaleString('en-US') : '—'}</td>
+    } <a href="https://www.tiktok.com/@${encodeURIComponent(x.username)}" target="_blank" rel="noopener" title="${esc(k(L, 'open_tiktok'))}" aria-label="TikTok">↗</a><div class="muted">${esc(x.nickname ?? '')}</div></td><td>${x.follower_count?.toLocaleString(numLocale()) ?? '—'}</td>
+<td>${x.gmv ? `${esc(x.gmv.currency)} ${Number(x.gmv.amount).toLocaleString(numLocale())}` : '—'}</td>
+<td>${x.video_gmv ? Number(x.video_gmv.amount).toLocaleString(numLocale()) : '—'} / ${x.live_gmv ? Number(x.live_gmv.amount).toLocaleString(numLocale()) : '—'}</td>
 <td>${x.creator_profile?.creator_level ?? '—'}</td><td>${esc(x.creator_profile?.creator_bind_mcn_name ?? '')}</td></tr>`;
   })
   .join('')}</table><p><button>${k(L, 'add_selected')}</button>${r.next ? ` <a href="/kol/market?${nextQs}">${k(L, 'next_page')} →</a>` : ''}</p></form>`
@@ -1076,8 +1077,8 @@ kol.get('/market/creator/:openId', async (c) => {
   if (!x?.username) return c.html(page(u, L, '/kol', k(L, 'creator_detail'), `<div class="card">${k(L, 'none')}</div>`));
   const handle = String(x.username).toLowerCase();
   const inLib = await c.env.DB.prepare('SELECT id FROM creators WHERE handle = ?').bind(handle).first<{ id: number }>();
-  const amt = (o: any) => (o?.amount != null ? `${money(Math.round((amountIdr(o, fxRate) ?? 0) * 100), 'IDR')} <span class="muted" style="font-size:12px">${esc(o.currency ?? '')} ${Number(o.amount).toLocaleString('en-US', { maximumFractionDigits: 0 })}</span>` : `<span class="muted">${k(L, 'not_shared')}</span>`);
-  const num = (v: any) => (v == null ? '—' : Number(v).toLocaleString('en-US'));
+  const amt = (o: any) => (o?.amount != null ? `${money(Math.round((amountIdr(o, fxRate) ?? 0) * 100), 'IDR')} <span class="muted" style="font-size:12px">${esc(o.currency ?? '')} ${Number(o.amount).toLocaleString(numLocale(), { maximumFractionDigits: 0 })}</span>` : `<span class="muted">${k(L, 'not_shared')}</span>`);
+  const num = (v: any) => (v == null ? '—' : Number(v).toLocaleString(numLocale()));
   const bp = (v: any) => (v == null || v === '' ? '—' : `${(Number(v) / 100).toFixed(2)}%`);
   const share = (v: any) => (v == null ? '—' : `${(Number(v) * 100).toFixed(1)}%`);
   const kv = (list: any[] | undefined) =>
@@ -1204,7 +1205,7 @@ kol.get('/samples', async (c) => {
   const body = rows
     .map((r) => {
       const handleCell = r.creator_username
-        ? `<b>@${esc(r.creator_username)}</b> <a href="https://www.tiktok.com/@${encodeURIComponent(r.creator_username)}" target="_blank" rel="noopener">↗</a>${r.creator_open_id ? ` <a href="/kol/market/creator/${encodeURIComponent(r.creator_open_id)}?shop=${r.shop_id}">${k(L, 'creator_detail')}</a>` : ''}`
+        ? `<b>@${esc(r.creator_username)}</b> <a href="https://www.tiktok.com/@${encodeURIComponent(r.creator_username)}" target="_blank" rel="noopener" aria-label="TikTok">↗</a>${r.creator_open_id ? ` <a href="/kol/market/creator/${encodeURIComponent(r.creator_open_id)}?shop=${r.shop_id}">${k(L, 'creator_detail')}</a>` : ''}`
         : '—';
       const actions =
         r.source === 'tiktok' && r.status === 'PENDING' && canWrite
@@ -1219,7 +1220,7 @@ kol.get('/samples', async (c) => {
       const pick = tab === 'pending' && canWrite ? `<td>${r.status === 'PENDING' && r.is_approvable !== 0 ? `<input class="sp" type="checkbox" name="ids" value="${r.shop_id}:${esc(r.id)}">` : ''}</td>` : '';
       return `<tr>${pick}<td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ` · ${k(L, 'manual_tag')}` : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div></td>
 <td>${esc(r.product_title ?? '')}${r.sku_name ? `<div class="muted">${esc(r.sku_name)}</div>` : ''}${r.tracking_number ? `<div class="muted">${esc(r.courier ?? '')} ${esc(r.tracking_number)}</div>` : ''}</td>
-<td>${r.follower_count?.toLocaleString('en-US') ?? '—'}</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, fxRate), 'IDR')}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>
+<td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, fxRate), 'IDR')}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>
 <td><span class="pill">${esc(r.status)}</span>${r.fulfillment_status ? `<div class="muted">${esc(r.fulfillment_status)}</div>` : ''}</td>
 <td>${tab === 'pending' ? ts(r.approve_deadline) : days(r.status_changed_at)}</td><td>${actions}</td></tr>`;
     })
@@ -1391,7 +1392,7 @@ kol.get('/inbox', async (c) => {
               const h = normHandleSafe(x.username);
               const cr = h ? lib.get(h) : null;
               return `<tr><td style="width:44px">${x.avatar ? `<img src="${esc(x.avatar)}" alt="" style="width:36px;height:36px;border-radius:50%" referrerpolicy="no-referrer">` : ''}</td>
-<td><a href="/kol/inbox/${shopId}/${encodeURIComponent(x.id)}"><b>@${esc(x.username ?? '')}</b></a> <a href="https://www.tiktok.com/@${encodeURIComponent(x.username ?? '')}" target="_blank" rel="noopener">↗</a>
+<td><a href="/kol/inbox/${shopId}/${encodeURIComponent(x.id)}"><b>@${esc(x.username ?? '')}</b></a> <a href="https://www.tiktok.com/@${encodeURIComponent(x.username ?? '')}" target="_blank" rel="noopener" aria-label="TikTok">↗</a>
 ${cr ? `<div class="muted">${k(L, 'in_library')}${cr.owner_user_id ? ` · ${esc(names.get(cr.owner_user_id) ?? '')}` : ''}</div>` : ''}</td>
 <td>${x.unread_count ? `<span class="pill" style="background:var(--bad-bg)">${k(L, 'unread')} ${x.unread_count}</span>` : ''}</td></tr>`;
             })
@@ -1504,7 +1505,7 @@ kol.get('/inbox/triage', async (c) => {
     ? `<table><tr><th>${k(L, 'triage_tag')}</th><th>${k(L, 'handle')}</th><th>${k(L, 'triage_last')}</th><th>${k(L, 'triage_wait')}</th></tr>${rows
         .map(
           (r) => `<tr><td>${r.tags.map((t) => `<span class="pill"${t === 'complaint' ? ' style="background:var(--bad-bg)"' : ''}>${k(L, ('tag_' + t) as any)}</span>`).join(' ')}</td>
-<td><b>@${esc(r.h)}</b> <a href="https://www.tiktok.com/@${encodeURIComponent(r.h)}" target="_blank" rel="noopener">↗</a>${r.cr ? `<div class="muted">${k(L, 'in_library')}${r.cr.owner_user_id ? ` · ${esc(names.get(r.cr.owner_user_id) ?? '')}` : ''}</div>` : ''}</td>
+<td><b>@${esc(r.h)}</b> <a href="https://www.tiktok.com/@${encodeURIComponent(r.h)}" target="_blank" rel="noopener" aria-label="TikTok">↗</a>${r.cr ? `<div class="muted">${k(L, 'in_library')}${r.cr.owner_user_id ? ` · ${esc(names.get(r.cr.owner_user_id) ?? '')}` : ''}</div>` : ''}</td>
 <td style="max-width:520px">${esc(r.text.slice(0, 280)) || '<span class="muted">—</span>'}${r.n > 1 ? ` <span class="muted">(${r.n})</span>` : ''}<div><a href="/kol/inbox/${shopId}/${encodeURIComponent(r.id)}">${k(L, 'reply_open')}</a></div></td>
 <td${r.wait > 86400 ? ' class="bad"' : ''}>${dur(r.wait)}</td></tr>`,
         )
@@ -2192,7 +2193,7 @@ function colLetter(i: number) {
 }
 
 // ---------- KOL-14 视频曲线 ----------
-const fmtN = (v: number | null | undefined) => (v == null ? '-' : Number(v).toLocaleString('en-US'));
+const fmtN = (v: number | null | undefined) => (v == null ? '-' : Number(v).toLocaleString(numLocale()));
 
 async function trackCard(env: Env, L: Lang, tr: Track, canOp: boolean) {
   const ss = await samplesOf(env, tr.id);
@@ -2271,7 +2272,7 @@ kol.get('/videos-old', async (c) => {
         .map((r) => {
           const state = r.paused ? k(L, 'curve_paused') : r.track_until <= nowS ? k(L, 'curve_ended') : `${k(L, 'curve_until')} ${ts(r.track_until)}`;
           const link = r.collab_id ? `/kol/c/${r.collab_id}` : esc(r.url);
-          return `<tr><td><a href="${link}">@${esc(r.creator_handle ?? '?')}</a> <a href="${esc(r.url)}" target="_blank" rel="noopener">↗</a>${r.potential ? ' <span class="pill ok">🌟</span>' : ''}</td>
+          return `<tr><td><a href="${link}">@${esc(r.creator_handle ?? '?')}</a> <a href="${esc(r.url)}" target="_blank" rel="noopener" aria-label="TikTok">↗</a>${r.potential ? ' <span class="pill ok">🌟</span>' : ''}</td>
 <td>${fmtN(r.v)}</td><td>${r.v != null && r.v1h != null ? `+${fmtN(r.v - r.v1h)}` : '-'}</td><td>${fmtN(r.l)}</td><td>${fmtN(r.cm)}</td>
 <td class="muted">${state}${r.last_error ? ` <span class="bad" title="${esc(r.last_error)}">⚠</span>` : ''}</td></tr>`;
         })
@@ -2391,7 +2392,7 @@ async function assetsCard(env: Env, L: Lang, u: SessionUser, col: any) {
     ? `<div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:10px">
 <form id="assetUp" class="inline"><label>${k(L, 'asset_upload')}<input type="file" name="file" accept="video/*,image/*" required></label><label>${k(L, 'asset_note')}<input name="note"></label><button>${k(L, 'asset_upload')}</button></form>
 <form method="post" action="/kol/c/${col.id}/assets/link" class="inline"><label>${k(L, 'asset_link')}<input name="url" type="url" required placeholder="https://"></label><label>${k(L, 'asset_note')}<input name="note"></label><button class="ghost">${k(L, 'asset_add_link')}</button></form></div>
-<p id="assetMsg" class="muted"></p>${BIG_UPLOAD_JS}
+<p id="assetMsg" class="muted" role="status" aria-live="polite"></p>${BIG_UPLOAD_JS}
 <script>(function(){var f=document.getElementById('assetUp');f.addEventListener('submit',function(e){e.preventDefault();var file=f.file.files[0];if(!file)return;
 var b=f.querySelector('button');b.disabled=true;document.getElementById('assetMsg').textContent='${k(L, 'uploading')}';
 bigPut(file,'/kol/c/${col.id}/assets?name='+encodeURIComponent(file.name)+'&note='+encodeURIComponent(f.note.value),'kol',function(x){document.getElementById('assetMsg').textContent='${k(L, 'uploading')} '+x})
@@ -2548,7 +2549,7 @@ function deliverablesCard(L: Lang, col: any, ds: Deliverable[], approvals: any[]
   const form =
     op && col.stage === 'content' && next
       ? `<form method="post" action="/kol/c/${col.id}/publish" style="margin-top:12px"><input type="hidden" name="deliverable_id" value="${next.id}"><b>${k(L, 'publish')} #${next.seq}</b>
-<div class="inline" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px"><label>${k(L, 'publish_url')}<input name="url" required placeholder="https://www.tiktok.com/@.../video/..." style="min-width:340px"></label>
+<div class="inline" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px"><label>${k(L, 'publish_url')}<input name="url" required placeholder="https://www.tiktok.com/@…/video/…" style="min-width:340px"></label>
 ${next.kind === 'video' ? `<label>${k(L, 'ad_code')}${col.need_ad_code ? ` <span class="muted">（${k(L, 'need_ad_code')}）</span>` : ''}<input name="ad_code"></label>` : ''}</div>
 <label><input type="checkbox" name="matches_draft" value="1" required> ${k(L, col.is_koc ? 'matches_brief_koc' : 'matches_draft')}</label><br><label><input type="checkbox" name="product_ok" value="1" required> ${k(L, 'product_ok')}</label>
 <p class="muted">${k(L, 'publish_check_hint')}</p><button>${k(L, 'publish')}</button></form>`

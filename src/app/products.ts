@@ -28,6 +28,8 @@ const P = {
   margin: ['单件毛利（售价 − 成本）', 'Unit margin (price − cost)', 'Margin per unit (harga − biaya)'],
   synced: ['上次同步', 'Last synced', 'Terakhir sinkron'],
   none: ['还没有商品数据：等每小时的同步，或到「店铺管理」点「同步商品」', 'No products yet: wait for the hourly sync or click "Sync products" in Shops', 'Belum ada produk: tunggu sinkron per jam atau klik "Sinkron produk"'],
+  showing: ['先显示最需要关注的 {n} 行（按可售天数从少到多）。', 'Showing the {n} rows needing most attention (fewest days of stock first).', 'Menampilkan {n} baris paling perlu perhatian.'],
+  show_all: ['显示全部 {n} 行', 'Show all {n} rows', 'Tampilkan semua {n} baris'],
   note: [
     '可售天数 = 库存 ÷ 近 14 天日均销量，不足 7 天标红；销量、销售额、拒收率按下单日统计（近 30 天，不含样品单）。改价、改库存、上下架由管理员和电商主管发起，发起人核对确认后才会改动店铺。',
     'Days of stock = stock ÷ average daily units over 14 days; under 7 days in red. Units, sales and reject rate by order date (30 days, excluding samples). Editing price, stock and listing comes later and will need human confirmation.',
@@ -126,6 +128,11 @@ export async function productsPage(env: Env, u: SessionUser, L: Lang, q: Record<
   if (!rows.length) return `${filter}<div class="card muted">${esc(pt(L, 'none'))}</div>`;
   // 默认：可售天数少的在前（没销量的排后）
   rows.sort((a, b) => (daysOfStock(a) ?? 1e9) - (daysOfStock(b) ?? 1e9) || b.u30 - a.u30);
+  // 行太多时（礼盒组合 SKU 上千）默认只出前 300 行，?all=1 看全部；每行 content-visibility 让屏幕外的行不渲染
+  const LIMIT = 300;
+  const total = rows.length;
+  const capped = q.all !== '1' && total > LIMIT;
+  if (capped) rows = rows.slice(0, LIMIT);
   const pct = (n: number, d: number) => (d ? `${((n / d) * 100).toFixed(1)}%` : '—');
   const zh = await zhLines(env, L, rows.map((r) => r.title));
   const head = [pt(L, 'product'), pt(L, 'status'), pt(L, 'price'), pt(L, 'stock'), pt(L, 'days'), pt(L, 'u7'), pt(L, 'u30'), pt(L, 's30'), pt(L, 'rej'), pt(L, 'ret'), ...(biz ? [pt(L, 'cost'), pt(L, 'margin')] : [])];
@@ -153,12 +160,16 @@ export async function productsPage(env: Env, u: SessionUser, L: Lang, q: Record<
             ] as Array<[string, string | number]>)
           : []),
       ];
-      return `<tr>${cells.map(([h, v]) => `<td data-v="${esc(v)}">${h}</td>`).join('')}</tr>`;
+      return `<tr style="content-visibility:auto;contain-intrinsic-size:auto 88px">${cells.map(([h, v]) => `<td data-v="${esc(v)}">${h}</td>`).join('')}</tr>`;
     })
     .join('');
   return `${filter}<div class="card"><div style="overflow-x:auto"><table class="sortable"><thead><tr>${head
     .map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(h)} ↕</th>`)
-    .join('')}</tr></thead><tbody>${body}</tbody></table></div><p class="muted" style="font-size:12px">${esc(pt(L, 'note'))}</p></div>${sortScript}`;
+    .join('')}</tr></thead><tbody>${body}</tbody></table></div>${
+    capped
+      ? `<p>${esc(pt(L, 'showing').replace('{n}', String(LIMIT)))} <a href="/products?${new URLSearchParams({ ...(shopId ? { shop: String(shopId) } : {}), ...(st ? { status: st } : {}), all: '1' }).toString()}">${esc(pt(L, 'show_all').replace('{n}', String(total)))}</a></p>`
+      : ''
+  }<p class="muted" style="font-size:12px">${esc(pt(L, 'note'))}</p></div>${sortScript}`;
 }
 
 /** 首页用：在售、有销量、库存不足 7 天的 SKU */

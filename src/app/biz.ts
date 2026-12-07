@@ -2,6 +2,7 @@
 // 口径：GMV = 买家实付、不含平台补贴、含取消单（与 Seller Center 一致）；样品（0 元单）不算。
 // 取消 / 拒收 / 签收用 fulfillment.ts 的 FATE_SQL，和履约看板同一套。
 import type { Env, SessionUser } from '../env';
+import { numLocale } from '../lib/fmt';
 import { now } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import { parseQuote } from '../kol/quotes';
@@ -676,7 +677,7 @@ export async function costsPage(env: Env, u: SessionUser, L: Lang) {
   const edit = canEditCosts(u);
   const rate = await fxRate(env);
   const split = (r: any) =>
-    r.cny_milli != null ? `<div class="muted" style="font-size:11px">¥${(r.cny_milli / 10000).toLocaleString('en-US', { maximumFractionDigits: 4 })}${r.idr_part_minor ? ` + Rp ${(r.idr_part_minor / 100).toLocaleString('en-US')}` : ''} · @${rate}</div>` : '';
+    r.cny_milli != null ? `<div class="muted" style="font-size:11px">¥${(r.cny_milli / 10000).toLocaleString(numLocale(), { maximumFractionDigits: 4 })}${r.idr_part_minor ? ` + Rp ${(r.idr_part_minor / 100).toLocaleString(numLocale())}` : ''} · @${rate}</div>` : '';
   const trs = rows
     .map(
       (r) => `<tr><td>${esc(shops.find((s) => s.id === r.shop_id)?.name ?? '')}</td><td>${esc(r.name ?? '')}<div class="muted" style="font-size:12px">${esc(r.product ?? '')}</div></td>

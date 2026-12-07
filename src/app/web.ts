@@ -1,5 +1,6 @@
 // 工作台（app.tobiahwork.com）：登录、角色权限、三语、店铺授权、订单、AI 大脑、设置、操作日志
 import { Hono } from 'hono';
+import { numLocale } from '../lib/fmt';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { Env, Role, SessionUser } from '../env';
 import { now } from '../env';
@@ -27,6 +28,7 @@ import { lowStock, productsPage, pt } from './products';
 import { cancelChange, changePage, changesPage, confirmChange, createChange, editPage, pc } from './product_changes';
 import { roleNames, t, type Lang } from './i18n';
 import { kol } from './kol';
+import { runWithLang } from '../lib/fmt';
 import { bigUpload } from './bigupload';
 import { registerAds } from './ads_admin';
 import { readR2Usage, usageCard } from '../ops/r2usage';
@@ -64,7 +66,7 @@ web.use('*', async (c, next) => {
     const origin = c.req.header('origin');
     if (origin && new URL(origin).host !== c.env.APP_HOST) return c.text('bad origin', 403);
   }
-  await next();
+  await runWithLang(c.get('lang'), next); // 数字格式跟着界面语言（lib/fmt.ts）
 });
 
 const requireUser = async (c: any, next: any) => {
@@ -661,7 +663,7 @@ web.get('/admin/system', requireAdmin, async (c) => {
   return c.html(
     page(c.get('user'), L, '/admin', t(L, 'system'), `<h1>${t(L, 'system')}</h1>
 <div class="card"><h2>合同审核：标准模板与审核规则</h2>
-<p class="muted">标准模板 ${tplLen ? `<span class="pill ok">已上传，${tplLen.toLocaleString('en-US')} 字</span>` : '<span class="pill">未上传</span>'}。上传 Word 或可复制文字的 PDF，AI 审核时逐条对照。</p>
+<p class="muted">标准模板 ${tplLen ? `<span class="pill ok">已上传，${tplLen.toLocaleString(numLocale())} 字</span>` : '<span class="pill">未上传</span>'}。上传 Word 或可复制文字的 PDF，AI 审核时逐条对照。</p>
 <form method="post" action="/admin/system/contract-template" enctype="multipart/form-data" class="inline"><input type="file" name="file" accept=".pdf,.docx" required><button class="ghost">上传标准模板</button></form>
 <details style="margin-top:12px"><summary>试审：粘贴一段合同文字看看 AI 会找出什么</summary><form method="post" action="/admin/system/review-trial"><textarea name="text" style="min-height:160px" placeholder="粘贴合同全文"></textarea><button class="ghost">试审</button></form></details>
 <form method="post" action="/admin/system/review-rules" style="margin-top:12px"><label>审核规则（每行一条，AI 按这些规则检查）<textarea name="rules" style="min-height:220px">${esc(rules)}</textarea></label><button class="ghost">保存审核规则</button></form></div>
@@ -673,18 +675,18 @@ ${await ttsUsageCard(c.env)}
 <div class="inline" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px">${(['sales', 'fit', 'price', 'history'] as const).map((d) => `<label>${({ sales: '带货能力', fit: '品类和粉丝匹配', price: '报价性价比', history: '历史合作表现' } as const)[d]}权重<input type="number" min="0" max="100" name="w_${d}" value="${scoreWeights[d]}" style="width:80px"></label>`).join('')}</div>
 <button class="ghost" style="margin-top:8px">保存</button></form>
 <p class="muted">敏感数据（合同报价、销售、达人资料）当前可发给：<b>${esc(sensitiveProviders)}</b>。数据分析和打分在 Claude Key 到位前暂用 OpenAI。</p></div>
-<div class="card"><h2>私信话术模板</h2><form method="post" action="/admin/system/msg-templates"><label class="muted">每行一个：名称|内容（内容里换行写 \n）</label><textarea name="tpl" style="min-height:140px" placeholder="首次联系|Halo kak! Kami dari MerryGift...\n寄样确认|Kak, sampel sudah kami kirim, resi: ...">${esc(msgTpl)}</textarea><button class="ghost">保存模板</button></form></div>
+<div class="card"><h2>私信话术模板</h2><form method="post" action="/admin/system/msg-templates"><label class="muted">每行一个：名称|内容（内容里换行写 \n）</label><textarea name="tpl" style="min-height:140px" placeholder="首次联系|Halo kak! Kami dari MerryGift…\n寄样确认|Kak, sampel sudah kami kirim, resi: …">${esc(msgTpl)}</textarea><button class="ghost">保存模板</button></form></div>
 <div class="card"><h2>批量触达</h2>
 <form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="outreach_dm_daily_cap"><label>私信每店每天最多（TikTok 私信接口每天 10,000 次，一条私信用 2 次，最多 4,800）<input name="value" type="number" min="1" max="4800" value="${esc((await getSetting(c.env, 'outreach_dm_daily_cap')) ?? '4000')}" style="width:100px"></label><button>${t(L, 'save')}</button></form>
 <form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="outreach_recent_days"><label>多少天内触达过的不再重复发<input name="value" type="number" min="1" max="90" value="${esc((await getSetting(c.env, 'outreach_recent_days')) ?? '14')}" style="width:80px"></label><button>${t(L, 'save')}</button></form>
-<form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="usd_idr_rate"><label>美元兑印尼盾（达人广场金额换算用；填 0 = 每天自动取）当前 ${esc(Math.round(await usdIdr(c.env)).toLocaleString('en-US'))}<input name="value" type="number" min="0" max="100000" value="${esc((await getSetting(c.env, 'usd_idr_rate')) ?? '0')}" style="width:100px"></label><button>${t(L, 'save')}</button></form></div>
+<form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="usd_idr_rate"><label>美元兑印尼盾（达人广场金额换算用；填 0 = 每天自动取）当前 ${esc(Math.round(await usdIdr(c.env)).toLocaleString(numLocale()))}<input name="value" type="number" min="0" max="100000" value="${esc((await getSetting(c.env, 'usd_idr_rate')) ?? '0')}" style="width:100px"></label><button>${t(L, 'save')}</button></form></div>
 <div class="card"><h2>达人邀约联系方式</h2><form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="kol_contact">
 <label>定向邀约里给达人看的 WhatsApp 号码或邮箱 ${set.has('kol_contact') ? '<span class="pill ok">已设置</span>' : ''}<input name="value" size="30" placeholder="62812xxxx 或 bd@merrygift.id"></label><button>${t(L, 'save')}</button></form></div>
 <div class="card"><h2>Lark 告警</h2><form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="lark_webhook">
 <label>群机器人 Webhook 地址 ${set.has('lark_webhook') ? '<span class="pill ok">已设置</span>' : ''}<input name="value" type="password" size="50"></label><button>${t(L, 'save')}</button></form></div>
 <div class="card"><h2>Lark 表格接入（只读）</h2>
 <p class="muted">Lark 开发者后台的应用「MerryGift 工作台」→ 凭证与基础信息里复制。Secret 加密保存，保存后不再显示。报价表需要在表格右上角「…」→「添加文档应用」里加上这个应用。</p>
-<form method="post" action="/admin/system/setting" class="inline" style="margin-bottom:8px"><input type="hidden" name="key" value="lark_app_id"><label>App ID ${set.has('lark_app_id') ? `<span class="pill ok">${esc((await getSetting(c.env, 'lark_app_id')) ?? '')}</span>` : '<span class="pill">未设置</span>'}<input name="value" placeholder="cli_..."></label><button class="ghost">${t(L, 'save')}</button></form>
+<form method="post" action="/admin/system/setting" class="inline" style="margin-bottom:8px"><input type="hidden" name="key" value="lark_app_id"><label>App ID ${set.has('lark_app_id') ? `<span class="pill ok">${esc((await getSetting(c.env, 'lark_app_id')) ?? '')}</span>` : '<span class="pill">未设置</span>'}<input name="value" placeholder="cli_…"></label><button class="ghost">${t(L, 'save')}</button></form>
 <form method="post" action="/admin/system/setting" class="inline" style="margin-bottom:8px"><input type="hidden" name="key" value="lark_app_secret"><label>App Secret ${set.has('lark_app_secret') ? '<span class="pill ok">已设置</span>' : '<span class="pill">未设置</span>'}<input name="value" type="password" size="40"></label><button class="ghost">${t(L, 'save')}</button></form>
 <form method="post" action="/admin/system/setting"><input type="hidden" name="key" value="lark_quote_sheets"><label>报价表清单（每行一张：名称|链接，支持 /sheets/ 和知识库 /wiki/ 链接；每月新表加一行）<textarea name="value" style="min-height:90px" placeholder="2026-11 报价|https://xxx.larksuite.com/wiki/XXXX">${esc((await getSetting(c.env, 'lark_quote_sheets')) ?? ((await getSetting(c.env, 'lark_quote_sheet')) ? `报价表|${await getSetting(c.env, 'lark_quote_sheet')}` : ''))}</textarea></label><button class="ghost">${t(L, 'save')}</button></form>
 <p><a href="/kol/quotes">打开报价表预览 →</a></p></div>
@@ -843,7 +845,7 @@ ${newKey ? `<div class="flash">新密钥（只显示这一次，请复制保存�
 <label>${t(L, 'shop_scope')}<input name="shop_scope" value="*" size="6"></label><label>权限<select name="scopes"><option value="read">只读数据</option><option value="track">视频监测插件（领任务、回写采样）</option><option value="monitor">视频监测采集器（读取监测清单）</option></select></label><button>${t(L, 'create')}</button></form></div>
 <div class="card"><table><tr><th>ID</th><th>名称</th><th>权限</th><th>${t(L, 'shop_scope')}</th><th>${t(L, 'status')}</th><th></th></tr>
 ${rows.map((r) => `<tr><td>${r.id}</td><td>${esc(r.name)}</td><td>${esc(r.scopes)}</td><td>${esc(r.shop_scope)}</td><td>${r.active ? t(L, 'active') : t(L, 'disabled')}</td><td>${r.active ? `<form method="post" action="/admin/api-clients/${r.id}/disable"><button class="ghost">停用</button></form>` : ''}</td></tr>`).join('')}</table>
-<p class="muted">调用方式：请求头 <code>Authorization: Bearer 密钥</code>，地址 <code>https://${esc(c.env.API_HOST)}/v1/...</code></p></div>`),
+<p class="muted">调用方式：请求头 <code>Authorization: Bearer 密钥</code>，地址 <code>https://${esc(c.env.API_HOST)}/v1/…</code></p></div>`),
   );
 });
 

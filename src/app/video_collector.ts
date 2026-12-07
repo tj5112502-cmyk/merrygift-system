@@ -3,6 +3,7 @@
 // - 采集器状态看三样：采集器最近一次来取清单（心跳，setting monitor_heartbeat）、库里最近一条新数据、工作台最近一次同步。
 //   一直没有心跳 = 采集器没在跑，或服务器上还是旧版（写死清单、不来取清单，总开关对它无效）。
 import type { Hono } from 'hono';
+import { numLocale } from '../lib/fmt';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
@@ -95,7 +96,7 @@ const C = {
 type CKey = keyof typeof C;
 const ct = (L: Lang, k: CKey, v: Record<string, string | number> = {}) =>
   (C[k][L === 'en' ? 1 : L === 'id' ? 2 : 0] as string).replace(/\{(\w+)\}/g, (_, x) => String(v[x] ?? ''));
-const n = (v: number | null | undefined) => (v == null ? '—' : Number(v).toLocaleString('en-US'));
+const n = (v: number | null | undefined) => (v == null ? '—' : Number(v).toLocaleString(numLocale()));
 const BEAT_STALE = 30 * 60;
 const DATA_STALE = 45 * 60;
 

@@ -4,6 +4,7 @@
 // - watchCard() 也挂在达人合作页、自营成片页（「每条视频下面显示采集数据」）。
 // - 管理员区：数据源、立即同步、上传 CSV、同步记录、逐条核对、冲突。
 import { Hono } from 'hono';
+import { numLocale } from '../lib/fmt';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
@@ -137,8 +138,8 @@ const W = {
 } as const;
 const wt = (L: Lang, k: keyof typeof W, v: Record<string, string | number> = {}) =>
   (W[k][L === 'en' ? 1 : L === 'id' ? 2 : 0] as string).replace(/\{(\w+)\}/g, (_, x) => String(v[x] ?? ''));
-const n = (v: number | null | undefined) => (v == null ? '—' : Number(v).toLocaleString('en-US'));
-const plus = (v: number | null | undefined) => (v == null ? '—' : `${v >= 0 ? '+' : ''}${Number(v).toLocaleString('en-US')}`);
+const n = (v: number | null | undefined) => (v == null ? '—' : Number(v).toLocaleString(numLocale()));
+const plus = (v: number | null | undefined) => (v == null ? '—' : `${v >= 0 ? '+' : ''}${Number(v).toLocaleString(numLocale())}`);
 const opt = (v: string, cur: string, label: string) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
 const nextQuarter = () => (Math.floor(now() / 900) + 1) * 900;
 const DAY = 86400;

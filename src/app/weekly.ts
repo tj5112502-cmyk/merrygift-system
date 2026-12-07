@@ -7,6 +7,7 @@
 // - 手填：目标、达人投放 ROAS、ROI_GMVmax（广告数据还没接）
 // 过去的周缓存 30 天，本周和整月缓存 1 小时；接口数据晚 1 天出
 import type { Env, SessionUser } from '../env';
+import { numLocale } from '../lib/fmt';
 import { now, toMinor } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import { loadShopCtx, ttsCall } from '../lib/tts';
@@ -448,7 +449,7 @@ const fmtVal = (fmt: Fmt, x: number | null | undefined) => {
   if (x === null || x === undefined || !Number.isFinite(x)) return '';
   if (fmt === 'pct') return `${(x * 100).toFixed(2)}%`;
   if (fmt === 'ratio') return x.toFixed(2);
-  return Math.round(x).toLocaleString('en-US');
+  return Math.round(x).toLocaleString(numLocale());
 };
 const inputVal = (fmt: Fmt, x: number | undefined) => (x === undefined ? '' : fmt === 'pct' ? String(+(x * 100).toFixed(4)) : String(x));
 

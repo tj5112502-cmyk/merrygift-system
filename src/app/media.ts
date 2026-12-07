@@ -3,6 +3,7 @@
 // 成片：剪辑上传（≤30 秒、达人原声 ≤10 秒，自报；以后接 AI 看片），勾选用到的素材 → 电商主管 / 管理员审核 → 通过后贴发布链接，
 // 自动对上自营视频数据并认领给剪辑。
 import { startTrack } from '../kol/tracking';
+import { numLocale } from '../lib/fmt';
 import { watchCardFor } from './video_monitor';
 import { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
@@ -234,7 +235,7 @@ media.get('/assets', async (c) => {
 <td style="font-size:12px">${a.products.map((p) => esc((pname.get(p) ?? p).slice(0, 40))).join('<br>') || '—'}</td><td>${sec(a.duration)}</td>
 <td>${n ? `${esc(mt(L, 'times', { n }))}${n >= warn ? ` <span class="pill bad">${esc(mt(L, 'homog'))}</span>` : ''}` : '0'}</td>
 <td class="muted" style="font-size:12px">${esc(a.uploader ?? '')}<br>${ts(a.created_at)}${a.shop_name ? ` · ${esc(a.shop_name)}` : ''}</td>
-<td>${canDel ? `<form method="post" action="/own/assets/own/${a.id}/delete" onsubmit="return confirm('?')"><button class="ghost" style="font-size:12px">${esc(mt(L, 'del'))}</button></form>` : ''}</td></tr>`;
+<td>${canDel ? `<form method="post" action="/own/assets/own/${a.id}/delete" onsubmit="return confirm(this.dataset.q)" data-q="${esc(`${mt(L, 'del')}「${a.name}」？`)}"><button class="ghost" style="font-size:12px">${esc(mt(L, 'del'))}</button></form>` : ''}</td></tr>`;
     })
     .join('');
   const table = `<div class="card">${list.length ? `<div style="overflow-x:auto"><table><thead><tr><th>${esc(mt(L, 'name'))}</th><th>${esc(mt(L, 'source'))}</th><th>${esc(mt(L, 'product'))}</th><th>${esc(mt(L, 'dur'))}</th><th>${esc(mt(L, 'used'))}</th><th>${esc(mt(L, 'by'))}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="muted">${esc(mt(L, 'none'))}</p>`}
@@ -258,7 +259,7 @@ media.get('/assets', async (c) => {
 <p style="margin:12px 0 4px">${esc(ft(L, 'tags'))}${canReviewCut(u) ? ` <a href="/own/tags" style="font-size:12px;font-weight:400">${esc(ft(L, 'tags_page'))}</a>` : ''}</p>${tagChecks(groups, null)}
 <div class="inline" style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px"><label>${esc(mt(L, 'products_hint'))}<select name="products" multiple size="3" style="min-width:240px">${prods.map((p) => `<option value="${esc(p.product_id)}">${esc((p.title ?? p.product_id).slice(0, 60))}</option>`).join('')}</select></label>
 <label>${esc(mt(L, 'note'))}<input name="note" style="width:200px"></label></div>
-<p class="muted" style="font-size:12px">${esc(ft(L, 'up_hint'))}</p><button>${esc(mt(L, 'upload'))}</button></form><p id="upAMsg" class="muted"></p>${BIG_UPLOAD_JS}
+<p class="muted" style="font-size:12px">${esc(ft(L, 'up_hint'))}</p><button>${esc(mt(L, 'upload'))}</button></form><p id="upAMsg" class="muted" role="status" aria-live="polite"></p>${BIG_UPLOAD_JS}
 <script>(function(){var f=document.getElementById('upA'),m=document.getElementById('upAMsg'),rr=document.getElementById('upRights');
 f.origin.addEventListener('change',function(){rr.style.display=f.origin.value==='creator'?'block':'none'});
 var vals=function(n){return [].slice.call(f.querySelectorAll('[name="'+n+'"]:checked')).map(function(x){return x.value}).join('|')};
@@ -408,7 +409,7 @@ ${o.cutId ? '' : `<label>${esc(mt(L, 'shop'))}<select name="shop">${o.shops.map(
 <label>${esc(mt(L, 'file'))}<input type="file" name="file" accept="video/*" required></label>
 <label>${esc(mt(L, 'audio'))}<input name="audio" type="number" min="0" max="${MAX_AUDIO_SEC}" step="0.5" value="0" style="width:80px"></label></div>
 ${o.cutId ? '' : `<div class="muted" style="font-size:12px;margin-top:8px">${esc(ft(L, 'reg_clips'))}</div>${o.picker ?? ''}`}
-<p class="muted" style="font-size:12px">${esc(mt(L, 'rule'))}</p><button>${esc(o.cutId ? mt(L, 'new_version') : mt(L, 'new_cut'))}</button></form><p id="upCMsg" class="muted"></p>
+<p class="muted" style="font-size:12px">${esc(mt(L, 'rule'))}</p><button>${esc(o.cutId ? mt(L, 'new_version') : mt(L, 'new_cut'))}</button></form><p id="upCMsg" class="muted" role="status" aria-live="polite"></p>
 ${BIG_UPLOAD_JS}<script>(function(){var f=document.getElementById('upC'),m=document.getElementById('upCMsg'),flt=document.getElementById('caf');
 if(flt)flt.addEventListener('input',function(){var q=flt.value.toLowerCase();document.querySelectorAll('.ca').forEach(function(x){x.style.display=x.textContent.toLowerCase().indexOf(q)>=0?'block':'none'})});
 f.addEventListener('submit',function(e){e.preventDefault();var file=f.file.files[0];if(!file)return;
@@ -460,7 +461,7 @@ media.get('/cuts', async (c) => {
         .map(
           (r) =>
             `<tr><td><a href="/own/cuts/${r.id}">${esc(r.title)}</a> <span class="muted">v${r.version}</span>${r.no_clips && r.status !== 'rejected' ? ` <span class="pill bad">${esc(ft(L, 'no_clips'))}</span>` : ''}${ids.length > 1 ? `<div class="muted" style="font-size:12px">${esc(r.shop_name)}</div>` : ''}</td><td>${esc(r.editor)}</td><td>${esc(mt(L, r.kind === 'promo' ? 'promo' : 'seeding'))}</td><td>${sec(r.duration)}</td><td>${sec(r.creator_audio)}</td><td>${stPill(L, r.status)}</td><td>${
-              r.video_id ? `${Number(r.views ?? 0).toLocaleString('en-US')} / ${money(r.gmv ?? 0, 'IDR')}` : '—'
+              r.video_id ? `${Number(r.views ?? 0).toLocaleString(numLocale())} / ${money(r.gmv ?? 0, 'IDR')}` : '—'
             }</td><td class="muted">${ts(r.created_at)}</td></tr>`,
         )
         .join('')}</tbody></table></div>`
@@ -577,7 +578,7 @@ media.get('/cuts/:id{[0-9]+}', async (c) => {
 ${prods.length ? `<p>${prods.map((p) => `<span class="pill">${esc((p.title ?? p.product_id).slice(0, 50))}</span>`).join(' ')}</p>` : ''}
 ${clipsHtml ? `<h3>${esc(mt(L, 'materials'))}</h3>${clipsHtml}` : `<p><span class="pill bad">${esc(ft(L, 'no_clips'))}</span></p>`}
 ${cut.review_note ? `<p><b>${esc(mt(L, 'review_note'))}：</b>${esc(cut.review_note)}</p>` : ''}
-${cut.video_id ? `<p><a href="https://www.tiktok.com/video/${encodeURIComponent(cut.video_id)}" target="_blank" rel="noopener">${esc(mt(L, 'open_tiktok'))}</a>${perf?.views != null ? ` · ${esc(mt(L, 'perf'))}：${esc(mt(L, 'views'))} ${Number(perf.views).toLocaleString('en-US')} · GMV ${money(perf.gmv ?? 0, 'IDR')} · ${perf.orders ?? 0}` : ''}</p>` : ''}</div>`;
+${cut.video_id ? `<p><a href="https://www.tiktok.com/video/${encodeURIComponent(cut.video_id)}" target="_blank" rel="noopener">${esc(mt(L, 'open_tiktok'))}</a>${perf?.views != null ? ` · ${esc(mt(L, 'perf'))}：${esc(mt(L, 'views'))} ${Number(perf.views).toLocaleString(numLocale())} · GMV ${money(perf.gmv ?? 0, 'IDR')} · ${perf.orders ?? 0}` : ''}</p>` : ''}</div>`;
   let actions = '';
   if (cut.status === 'pending' && canReviewCut(u))
     actions = `<div class="card" style="border-color:var(--accent)"><form method="post" action="/own/cuts/${cut.id}/review"><label style="display:block">${esc(mt(L, 'review_note'))}<textarea name="note" rows="3" style="width:100%" placeholder="${esc(mt(L, 'reject_note'))}"></textarea></label>

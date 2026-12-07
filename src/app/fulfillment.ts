@@ -1,5 +1,6 @@
 // 今日页 · 履约看板：同一批订单的最终去向（取消、发货、拒收、签收、未完结），按支付方式、下单日、容量/款式、发货批次、COD 地区、渠道/达人拆分
 import type { Env, SessionUser } from '../env';
+import { numLocale } from '../lib/fmt';
 import { now } from '../env';
 import { inShopScope } from '../lib/db';
 import type { Lang } from './i18n';
@@ -383,7 +384,7 @@ export async function fulfillmentSection(env: Env, u: SessionUser, L: Lang, q: R
   const tot = groupBy(rows, () => 'all')[0] ?? newAgg('all');
   const open = tot.shipped - tot.rejected - tot.postCancel - tot.delivered;
   const card = (label: K, v: number, sub: string) =>
-    `<div class="card kpi" style="margin:0"><div class="l">${esc(tr(L, label))}</div><div class="v">${v.toLocaleString('en-US')}</div><div class="l">${esc(sub)}</div></div>`;
+    `<div class="card kpi" style="margin:0"><div class="l">${esc(tr(L, label))}</div><div class="v">${v.toLocaleString(numLocale())}</div><div class="l">${esc(sub)}</div></div>`;
   const cards = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:14px">
 ${card('orders', tot.orders, tr(L, 'by_id'))}
 ${card('pre_cancel', tot.cancel, `${pct(tot.cancel, tot.orders)} · ${tot.cancel} / ${tot.orders} ${tr(L, 'of_total')}`)}

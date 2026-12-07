@@ -3,6 +3,7 @@
 //   官号 / 矩阵号每小时从 own_video_days 自动算（只覆盖 auto），其他手填或表格导入（同记录同周期覆盖，不重复计）
 // 三期：高表现排行 /own/rank：选范围（账号、发布日期、流量类型、观察周期）+ 指标和门槛，按镜头 / 按文件，按成片去重
 import type { Hono } from 'hono';
+import { numLocale } from '../lib/fmt';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit, inShopScope } from '../lib/db';
@@ -83,7 +84,7 @@ type Metric = (typeof METRICS)[number];
 const col = (m: Metric) => (m === 'gmv' ? 'gmv_minor' : m);
 const jakDay = (t: number) => new Date((t + 7 * 3600) * 1000).toISOString().slice(0, 10);
 const yday = () => jakDay(now() - 86400);
-const fmt = (m: Metric, v: number | null | undefined) => (v == null ? '—' : m === 'gmv' ? `IDR ${Math.round(v / 100).toLocaleString('en-US')}` : Number(v).toLocaleString('en-US'));
+const fmt = (m: Metric, v: number | null | undefined) => (v == null ? '—' : m === 'gmv' ? `IDR ${Math.round(v / 100).toLocaleString(numLocale())}` : Number(v).toLocaleString(numLocale()));
 
 // ---------- 自动计算（每小时） ----------
 /** 官号 / 矩阵号的发布记录：按 own_video_days 汇总各观察周期；只更新 source = auto 的行，手填 / 导入不覆盖 */
@@ -183,7 +184,7 @@ export async function postsCard(env: Env, L: Lang, u: SessionUser, cut: { id: nu
         ? `<details><summary class="muted" style="font-size:12px">${esc(pt(L, 'enter'))}</summary><form method="post" action="/own/posts/${p.id}" class="inline" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">
 ${trafficSel(p.traffic)}<select name="win">${(Object.keys(WINS) as Win[]).map((w) => opt(w, 'd7', pt(L, w))).join('')}</select>
 <input name="views" placeholder="${esc(pt(L, 'views'))}" inputmode="numeric" style="width:90px"><input name="clicks" placeholder="${esc(pt(L, 'clicks'))}" inputmode="numeric" style="width:80px"><input name="orders" placeholder="${esc(pt(L, 'orders'))}" inputmode="numeric" style="width:80px"><input name="gmv" placeholder="GMV" inputmode="numeric" style="width:100px">
-<button class="ghost">${esc(pt(L, 'save'))}</button><button class="ghost" formaction="/own/posts/${p.id}/delete" onclick="return confirm('?')">${esc(pt(L, 'del'))}</button></form><p class="muted" style="font-size:11px">${esc(pt(L, 'blank_hint'))}</p></details>`
+<button class="ghost">${esc(pt(L, 'save'))}</button><button class="ghost" formaction="/own/posts/${p.id}/delete" data-q="${esc(`${pt(L, 'del')} @${p.account ?? '?'} ${p.posted_at ? ts(p.posted_at) : ''}？`)}" onclick="return confirm(this.dataset.q)">${esc(pt(L, 'del'))}</button></form><p class="muted" style="font-size:11px">${esc(pt(L, 'blank_hint'))}</p></details>`
         : '';
       return `<tr><td><a href="${esc(p.url ?? `https://www.tiktok.com/video/${p.video_id}`)}" target="_blank" rel="noopener">@${esc(p.account ?? '?')}</a><div class="muted" style="font-size:12px">${p.posted_at ? ts(p.posted_at) : ''} · ${esc(pt(L, `t_${p.traffic}` as PK))}</div>${edit}</td>${cells}</tr>`;
     })
@@ -392,7 +393,7 @@ export function registerPosts(app: Hono<{ Bindings: Env; Variables: { user: Sess
 <label>${esc(pt(L, 'metric'))}<select name="metric">${METRICS.map((m) => opt(m, metric, pt(L, m))).join('')}</select></label>
 <label>${esc(pt(L, 'thr'))}<input name="thr" value="${thr}" inputmode="numeric" style="width:110px"></label>
 <label>　<select name="view">${opt('clip', view, pt(L, 'by_clip'))}${opt('file', view, pt(L, 'by_file'))}</select></label><button class="ghost">OK</button></form>
-<p class="muted" style="font-size:13px">${esc(pt(L, 'cond'))}：${esc([acc ? `@${acc}` : pt(L, 'any'), from || to ? `${from || '…'} ~ ${to || '…'}` : '', traffic ? pt(L, `t_${traffic}` as PK) : '', pt(L, win), `${pt(L, metric)} ≥ ${metric === 'gmv' ? `IDR ${thr.toLocaleString('en-US')}` : thr.toLocaleString('en-US')}`].filter(Boolean).join(' · '))} · ${esc(pt(L, 'all_n'))} ${cuts.size} · ${esc(pt(L, 'high_n'))} ${[...cuts.values()].filter((x) => x.high).length}</p></div>`;
+<p class="muted" style="font-size:13px">${esc(pt(L, 'cond'))}：${esc([acc ? `@${acc}` : pt(L, 'any'), from || to ? `${from || '…'} ~ ${to || '…'}` : '', traffic ? pt(L, `t_${traffic}` as PK) : '', pt(L, win), `${pt(L, metric)} ≥ ${metric === 'gmv' ? `IDR ${thr.toLocaleString(numLocale())}` : thr.toLocaleString(numLocale())}`].filter(Boolean).join(' · '))} · ${esc(pt(L, 'all_n'))} ${cuts.size} · ${esc(pt(L, 'high_n'))} ${[...cuts.values()].filter((x) => x.high).length}</p></div>`;
     const body = list.length
       ? `<div class="card"><div style="overflow-x:auto"><table><thead><tr><th></th><th>${esc(view === 'clip' ? pt(L, 'by_clip') : pt(L, 'by_file'))}</th><th>${esc(pt(L, 'high_n'))}</th><th>${esc(pt(L, 'all_n'))}</th><th>${esc(pt(L, 'ratio'))}</th></tr></thead><tbody>${list
           .map(

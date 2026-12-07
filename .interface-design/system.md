@@ -72,3 +72,10 @@
 ## 采集器管理 /videos/collector（2026-12-02）
 - 顺序：状态卡（整体判断 pill + 原因一行 + 5 个 KPI + 总开关）→ 添加 → 单条曲线（复用 watchCard）→ 清单（采集中 / 已停止 / 全部）。
 - 清单行内操作用小号按钮（padding 2px 8px、12px 字）；停止、删除都要 confirm，删除文案写明不可恢复；选中行浅蓝底。
+
+## 2026-12-07 · 按 web-design-guidelines 审查后的约定
+- 数字：页面里一律 `toLocaleString(numLocale())`（lib/fmt.ts，中文 / 英文 1,234、印尼语 1.234）；写进数据库、发给 AI、发给达人的文字保持固定 `en-US`。
+- 日期：保持「2026-12-07 17:00 WIB」（三语都看得懂、能排序），不按语言改格式。
+- 外壳：跳到正文链接、`theme-color`、输入框用 `:focus-visible`、复选框焦点描边、`touch-action: manipulation`、标题 `text-wrap: balance`、吸顶导航留 `scroll-padding-top`。
+- 会变的提示（上传进度、flash）加 `role="status" aria-live="polite"`；只有图标的链接 / 按钮必须有 `aria-label`；删除确认写清删的是什么。
+- 长列表（>300 行）默认只出前 300 行 + 「显示全部」，行加 `content-visibility:auto`。

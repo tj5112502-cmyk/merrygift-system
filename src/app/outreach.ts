@@ -1,5 +1,6 @@
 // 批量触达页面：达人广场全条件筛选 → 勾选或整批加入 → 批次里填邀约 / 私信内容 → 发送前检查 → 发起人确认一次 → 后台排队发送
 import { TtsError } from '../lib/tts';
+import { numLocale } from '../lib/fmt';
 import type { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
@@ -157,7 +158,7 @@ const flashOf = (c: any) => (c.req.query('m') ? { msg: String(c.req.query('m')),
 const opt = (v: string, cur: string | string[], label: string) => `<option value="${esc(v)}" ${(Array.isArray(cur) ? cur.includes(v) : cur === v) ? 'selected' : ''}>${esc(label)}</option>`;
 const chk = (name: string, v: string, cur: string[], label: string) => `<label style="margin-right:10px"><input type="checkbox" name="${name}" value="${esc(v)}" ${cur.includes(v) ? 'checked' : ''}> ${esc(label)}</label>`;
 const range = (s: string) => s.replace(/^(GMV|UNITS_SOLD|AGE)_RANGE_/, '').replace('_AND_ABOVE', '+').replace(/_/g, '–');
-const num = (v: unknown) => (v == null ? '—' : Number(v).toLocaleString('en-US'));
+const num = (v: unknown) => (v == null ? '—' : Number(v).toLocaleString(numLocale()));
 const FILTER_KEYS = ['keyword', 'fmin', 'fmax', 'ages', 'gender', 'gender_pct', 'gmv', 'units', 'gmv_min', 'vgmv_min', 'lgmv_min', 'commission', 'post_rate', 'views', 'views_kind', 'avgv_min', 'er', 'er_kind', 'live', 'live_kind', 'liveuv_min', 'content', 'cat', 'subcat', 'lvl_min', 'lvl_max', 'clevel', 'lang', 'vpro', 'agency', 'fast', 'not_invited', 'no_mcn', 'new_only', 'sorter'];
 const MULTI = new Set(['ages', 'gmv', 'units', 'content', 'subcat', 'clevel', 'lang', 'vpro']);
 
@@ -228,7 +229,7 @@ export function registerOutreach(kol: Hono<{ Bindings: Env; Variables: any }>, h
     const form = `<div class="card"><form method="get" id="ff"><input type="hidden" name="go" value="1">
 <div class="inline" style="display:flex;flex-wrap:wrap;gap:10px"><label>${esc(ot(L, 'shop'))}<select name="shop">${shops.map((s) => opt(String(s.id), String(shopId), s.name)).join('')}</select></label>${inp('keyword', ot(L, 'keyword'), 200, 'text')}</div>
 ${sec(ot(L, 'sec_follow'), `${inp('fmin', ot(L, 'fmin'))}${inp('fmax', ot(L, 'fmax'))}${multi('ages', ot(L, 'ages'), AGE_RANGES.map((a) => [a, range(a)]))}${sel('gender', ot(L, 'gender'), [['FEMALE', ot(L, 'female')], ['MALE', ot(L, 'male')]])}${inp('gender_pct', ot(L, 'gender_pct'), 80)}`, true)}
-${sec(ot(L, 'sec_sales', { r: Math.round(fx).toLocaleString('en-US') }), `${multi('gmv', ot(L, 'gmv'), GMV_RANGES.map((g) => [g, `${usdTier(g)} (USD ${range(g)})`]))}${multi('units', ot(L, 'units'), UNITS_RANGES.map((g) => [g, range(g)]))}${inp('gmv_min', ot(L, 'gmv_min'), 140)}${inp('vgmv_min', ot(L, 'vgmv_min'), 140)}${inp('lgmv_min', ot(L, 'lgmv_min'), 140)}${sel('commission', ot(L, 'commission'), COMMISSION.map((x) => [x, x.replace('LESS_THAN_', '< ')]))}${sel('post_rate', ot(L, 'post_rate'), POST_RATE.map((x) => [x, x]))}`, true)}
+${sec(ot(L, 'sec_sales', { r: Math.round(fx).toLocaleString(numLocale()) }), `${multi('gmv', ot(L, 'gmv'), GMV_RANGES.map((g) => [g, `${usdTier(g)} (USD ${range(g)})`]))}${multi('units', ot(L, 'units'), UNITS_RANGES.map((g) => [g, range(g)]))}${inp('gmv_min', ot(L, 'gmv_min'), 140)}${inp('vgmv_min', ot(L, 'vgmv_min'), 140)}${inp('lgmv_min', ot(L, 'lgmv_min'), 140)}${sel('commission', ot(L, 'commission'), COMMISSION.map((x) => [x, x.replace('LESS_THAN_', '< ')]))}${sel('post_rate', ot(L, 'post_rate'), POST_RATE.map((x) => [x, x]))}`, true)}
 ${sec(ot(L, 'sec_content'), `${sel('views_kind', ot(L, 'views'), [['all', ot(L, 'views_all')], ['shoppable', ot(L, 'views_shop')]])}${inp('views', ot(L, 'views'))}${inp('avgv_min', ot(L, 'avgv_min'))}${sel('er_kind', ot(L, 'er'), [['all', ot(L, 'views_all')], ['shoppable', ot(L, 'views_shop')]])}${inp('er', ot(L, 'er'), 70)}${sel('live_kind', ot(L, 'live'), [['all', ot(L, 'livek')], ['shoppable', ot(L, 'views_shop')]])}${inp('live', ot(L, 'live'))}${inp('liveuv_min', ot(L, 'liveuv_min'))}${multi('content', ot(L, 'content'), [['VIDEO', ot(L, 'video')], ['LIVE', ot(L, 'livek')]])}`)}
 ${cats.length ? sec(ot(L, 'sec_cat'), `<label>${esc(ot(L, 'cat'))}<select name="cat" onchange="this.form.querySelectorAll('[name=subcat]').forEach(x=>x.checked=false);this.form.go.value='';this.form.submit()"><option value="">${esc(ot(L, 'any'))}</option>${cats.map((x) => opt(x.id, catSel, x.name)).join('')}</select></label>${multi('subcat', ot(L, 'subcat'), subs.map((x) => [x.id, x.name]))}`, !!catSel) : ''}
 ${sec(ot(L, 'sec_profile'), `${inp('lvl_min', ot(L, 'lvl_min'), 70)}${inp('lvl_max', ot(L, 'lvl_max'), 70)}${multi('clevel', ot(L, 'clevel'), opts.levels.map((x) => [x.id, x.name]))}${multi('lang', ot(L, 'lang'), opts.langs.map((x) => [x.id, x.name]))}${multi('vpro', ot(L, 'vpro'), opts.vpro.map((x) => [x.id, x.name]))}${sel('agency', ot(L, 'agency'), [['AGENCY_MANAGED', ot(L, 'agency_y')], ['INDEPENDENT', ot(L, 'agency_n')]])}
@@ -379,7 +380,7 @@ ${
     const head = `<div class="card"><h2>#${b.id} ${esc(b.name)} <span class="pill">${esc(ot(L, b.kind === 'dm' ? 'dm' : 'invite'))}</span> <span class="pill ${b.status === 'done' ? 'ok' : ''}">${esc(ot(L, `st_${b.status}` as keyof typeof O))}</span></h2>
 <p class="muted">${esc(b.who)} · ${ts(b.created_at)}${b.confirmed_at ? ` · ✓ ${ts(b.confirmed_at)}` : ''}</p>
 <p>${esc(ot(L, 'it_sent'))} <b>${cnt('sent')}</b> · ${esc(ot(L, 'it_skipped'))} <b>${cnt('skipped')}</b> · ${esc(ot(L, 'it_failed'))} <b class="${cnt('failed') ? 'bad' : ''}">${cnt('failed')}</b> · ${esc(ot(L, 'it_pending'))} <b>${cnt('pending')}</b></p>
-${b.kind === 'dm' ? `<p class="muted" style="font-size:12px">${esc(ot(L, 'dm_cap', { n: (Number((await getSetting(c.env, 'outreach_dm_daily_cap')) ?? DM_CAP_DEFAULT) || DM_CAP_DEFAULT).toLocaleString('en-US') }))}</p>` : ''}
+${b.kind === 'dm' ? `<p class="muted" style="font-size:12px">${esc(ot(L, 'dm_cap', { n: (Number((await getSetting(c.env, 'outreach_dm_daily_cap')) ?? DM_CAP_DEFAULT) || DM_CAP_DEFAULT).toLocaleString(numLocale()) }))}</p>` : ''}
 ${b.filters_json && b.filters_json !== '{}' ? `<details><summary class="muted">${esc(ot(L, 'filters_used'))}</summary><code style="font-size:12px">${esc(b.filters_json)}</code></details>` : ''}
 ${b.status === 'running' && (mine || ['admin', 'supervisor'].includes(u.role)) ? `<form method="post" action="/kol/outreach/${b.id}/stop" class="inline"><button class="ghost">${esc(ot(L, 'stop'))}</button></form>` : ''}
 ${!draft && cnt('failed') && mine ? `<form method="post" action="/kol/outreach/${b.id}/retry" class="inline"><button class="ghost">${esc(ot(L, 'retry_failed'))}</button></form>` : ''}</div>`;

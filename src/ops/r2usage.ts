@@ -1,6 +1,7 @@
 // R2 已用空间（2026-12-07）：每小时接着上次的游标列一批对象（每次最多 MAX_LISTS 次 list，每次 1000 个），
 // 按第一级目录汇总大小；列完一轮写 setting `r2_usage`，20 小时后再开始下一轮。list 是 Class A 操作，量很小。
 import type { Env } from '../env';
+import { numLocale } from '../lib/fmt';
 import { now } from '../env';
 import { getSetting, setSetting } from '../lib/db';
 
@@ -63,9 +64,9 @@ export function usageCard(u: Usage | null, L: 'zh' | 'en' | 'id') {
   if (!u) return `<div class="card"><h2>${T.title}</h2><p class="muted">${T.wait}</p></div>`;
   const rows = Object.entries(u.by)
     .sort((a, b) => b[1].bytes - a[1].bytes)
-    .map(([k, v]) => `<tr><td>${LABEL[k]?.[i] ?? k}</td><td class="muted">${k}/</td><td>${v.n.toLocaleString('en-US')} ${T.files}</td><td><b>${gb(v.bytes)}</b></td></tr>`)
+    .map(([k, v]) => `<tr><td>${LABEL[k]?.[i] ?? k}</td><td class="muted">${k}/</td><td>${v.n.toLocaleString(numLocale())} ${T.files}</td><td><b>${gb(v.bytes)}</b></td></tr>`)
     .join('');
   const when = new Date((u.at + 7 * 3600) * 1000).toISOString().slice(0, 16).replace('T', ' ');
-  return `<div class="card"><h2>${T.title}</h2><div class="kpi"><b>${gb(u.total)}</b> <span class="muted">· ${u.n.toLocaleString('en-US')} ${T.files} · ${T.at} ${when} WIB</span></div>
+  return `<div class="card"><h2>${T.title}</h2><div class="kpi"><b>${gb(u.total)}</b> <span class="muted">· ${u.n.toLocaleString(numLocale())} ${T.files} · ${T.at} ${when} WIB</span></div>
 <table>${rows}</table><p class="muted" style="font-size:12px">${T.free}</p></div>`;
 }

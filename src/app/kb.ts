@@ -1,6 +1,7 @@
 // 品牌知识库：商品资料卡（按店铺商品自动列出）、话术与脚本、爆款视频库（系统挑候选，人工收录写原因）；每次保存留版本；附件存 R2
 // 规则（用户确认）：所有人能看；管理员、电商主管、品牌经理能编辑
 import { Hono } from 'hono';
+import { numLocale } from '../lib/fmt';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { jakDay } from '../hub/own';
@@ -467,7 +468,7 @@ kb.get('/item/:id', async (c) => {
   } else {
     const m = await videoMetrics(c.env, it.shop_id!, it.video_id!, it.subtype === 'own');
     head = `<div class="card"><h2>${esc(it.title)}</h2><p><span class="pill">${esc(stLabel(L, it.subtype))}</span> @${esc(it.username ?? '')} · <a href="${esc(videoUrl(it.username, it.video_id!))}" target="_blank" rel="noopener">${esc(kt(L, 'open'))}</a> ${tagPills(it.tags)}</p>
-<p>${esc(kt(L, 'gmv30'))} <b>${money(m.gmv, 'IDR')}</b> · ${esc(kt(L, 'orders30'))} <b>${m.orders}</b>${m.views != null ? ` · ${esc(kt(L, 'views30'))} <b>${m.views.toLocaleString('en-US')}</b>` : ''}</p>${meta(L, it)}<h3>${esc(kt(L, 'why'))}</h3><div>${text(it.body)}</div><p>${archiveBtn}</p></div>`;
+<p>${esc(kt(L, 'gmv30'))} <b>${money(m.gmv, 'IDR')}</b> · ${esc(kt(L, 'orders30'))} <b>${m.orders}</b>${m.views != null ? ` · ${esc(kt(L, 'views30'))} <b>${m.views.toLocaleString(numLocale())}</b>` : ''}</p>${meta(L, it)}<h3>${esc(kt(L, 'why'))}</h3><div>${text(it.body)}</div><p>${archiveBtn}</p></div>`;
     if (edit)
       form = `<div class="card"><h3>${esc(kt(L, 'edit'))}</h3><form method="post" action="/kb/item/${it.id}"><input type="hidden" name="title" value="${esc(it.title)}"><label style="display:block;margin:8px 0">${esc(kt(L, 'why'))}<textarea name="body" rows="8" style="width:100%">${esc(it.body)}</textarea></label>
 <label style="display:block;margin:8px 0">${esc(kt(L, 'tags'))}<input name="tags" value="${esc(it.tags ?? '')}" style="width:100%"></label><button>${esc(kt(L, 'save'))}</button></form></div>`;
@@ -632,7 +633,7 @@ kb.get('/videos', async (c) => {
               `<tr><td><a href="${esc(videoUrl(r.username, r.video_id))}" target="_blank" rel="noopener">${esc((r.title ?? `@${r.username ?? ''} · ${r.video_id}`).slice(0, 60))}</a>${zh(r.title, esc)}<div class="muted" style="font-size:12px">${esc(shopName.get(r.shop_id) ?? '')} · @${esc(r.username ?? '')}</div></td><td>${money(
                 r.gmv,
                 'IDR',
-              )}</td><td>${r.orders}</td>${kind === 'own' ? `<td>${Number(r.views).toLocaleString('en-US')}</td>` : ''}${
+              )}</td><td>${r.orders}</td>${kind === 'own' ? `<td>${Number(r.views).toLocaleString(numLocale())}</td>` : ''}${
                 edit
                   ? `<td><form method="post" action="/kb/videos" class="inline"><input type="hidden" name="shop" value="${r.shop_id}"><input type="hidden" name="video" value="${esc(r.video_id)}"><input type="hidden" name="kind" value="${kind}"><input name="why" placeholder="${esc(kt(L, 'why'))}" style="width:16em" required><button class="ghost">${esc(kt(L, 'collect'))}</button></form></td>`
                   : ''

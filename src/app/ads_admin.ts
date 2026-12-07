@@ -1,6 +1,7 @@
 // 广告 API 连接（管理员，/admin/ads，2026-12-07）：填 App ID + Secret（Secret 加密存，页面不回显）→ 去授权（TikTok 授权页）→ 回调换令牌
 // → 每小时只读同步 GMV Max / 竞价广告报表（hub/ads.ts）。另有只读探查 /admin/ads/probe 看接口真实返回。
 import type { Hono } from 'hono';
+import { numLocale } from '../lib/fmt';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit, getSetting, setSetting } from '../lib/db';
@@ -42,7 +43,7 @@ export function registerAds(web: Hono<{ Bindings: Env; Variables: { user: Sessio
           WHERE d.day >= date('now', '-7 day') GROUP BY d.source, kind`,
       ).all<{ source: string; kind: string; cost: number; rev: number | null }>()
     ).results;
-    const idr = (m: number | null) => (m == null ? '—' : `IDR ${Math.round(m / 100).toLocaleString('en-US')}`);
+    const idr = (m: number | null) => (m == null ? '—' : `IDR ${Math.round(m / 100).toLocaleString(numLocale())}`);
     const body = `<h1>广告 API 连接</h1>
 <div class="card"><h2>状态</h2><p>${connected ? '<span class="pill ok">已连接</span>' : '<span class="pill">未连接</span>'} 广告账户：${advs.length ? advs.map(esc).join('、') : '—'}</p>
 ${last ? `<p class="muted">上次同步 ${ts(last.at)} · ${last.stores} 个 GMV Max 店铺 · ${last.rows} 行</p>${last.errors.length ? `<p class="bad" style="font-size:12px">${last.errors.slice(0, 8).map(esc).join('<br>')}</p>` : ''}` : ''}

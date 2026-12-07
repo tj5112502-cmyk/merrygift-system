@@ -7,6 +7,7 @@
 // - 主类型 = TikTok 达人资料里的第一个类目（单人主营类目）；粉丝段 <100k / 100k–500k / 500k–1M / ≥1M
 // - 同一条视频挂在两个合作下算冲突，不计入效果
 import type { Hono } from 'hono';
+import { numLocale } from '../lib/fmt';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
@@ -163,7 +164,7 @@ const DAY = 86400;
 const jakDay = (sec: number) => new Date((sec + 7 * 3600) * 1000).toISOString().slice(0, 10);
 const today = () => jakDay(now());
 const isDay = (s: string | undefined) => !!s && /^\d{4}-\d{2}-\d{2}$/.test(s);
-const fmtN = (n: number | null | undefined) => (n == null ? '—' : Math.round(n).toLocaleString('en-US'));
+const fmtN = (n: number | null | undefined) => (n == null ? '—' : Math.round(n).toLocaleString(numLocale()));
 const idr = (minor: number | null | undefined) => (minor == null ? '—' : fmtN(minor / 100));
 const pct = (a: number, b: number) => (b > 0 ? Math.min(100, (a / b) * 100) : 0);
 const bar = (w: number) => `<div class="bar"><i style="width:${w.toFixed(1)}%"></i></div>`;

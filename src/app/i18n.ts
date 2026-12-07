@@ -5,6 +5,7 @@ const dict = {
   app_name: { zh: 'MerryGift 工作台', en: 'MerryGift Workbench', id: 'MerryGift Workbench' },
   login: { zh: '登录', en: 'Sign in', id: 'Masuk' },
   logout: { zh: '退出', en: 'Sign out', id: 'Keluar' },
+  skip_main: { zh: '跳到正文', en: 'Skip to content', id: 'Lewati ke konten' },
   username: { zh: '账号', en: 'Username', id: 'Nama pengguna' },
   password: { zh: '密码', en: 'Password', id: 'Kata sandi' },
   display_name: { zh: '姓名', en: 'Name', id: 'Nama' },

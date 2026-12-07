@@ -1,4 +1,5 @@
 import type { SessionUser } from '../env';
+import { numLocale } from '../lib/fmt';
 import { t, type Lang } from './i18n';
 import { trMsg } from './msg_i18n';
 
@@ -17,6 +18,9 @@ const css = `
 /* 旧变量名，页面里内联样式还在用 */
 --card:var(--surface);--ink:var(--text);--quiet:var(--text-2);--line:var(--hairline)}
 *{box-sizing:border-box}
+html{scroll-padding-top:72px;-webkit-tap-highlight-color:transparent}
+a,button,input,select,textarea,label,summary{touch-action:manipulation}
+.skip{position:absolute;left:12px;top:-60px;z-index:100;padding:8px 14px;border-radius:var(--r-pill);background:var(--text);color:#fff}.skip:focus{top:10px;text-decoration:none}
 body{margin:0;font:14px/1.6 var(--font);font-optical-sizing:auto;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;background:var(--bg);color:var(--text)}
 a{color:var(--accent-link);text-decoration:none}a:hover{text-decoration:underline}
 header{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:16px;padding:0 22px;min-height:54px;flex-wrap:wrap;
@@ -41,13 +45,15 @@ th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--hairline);v
 tr:last-child>td{border-bottom:none}tbody tr:hover>td,table tr:hover>td{background:var(--hover)}
 th{color:var(--text-2);font-weight:500;font-size:12.5px}
 input,select,textarea{font:inherit;padding:8px 11px;border:1px solid rgba(0,0,0,0.12);border-radius:var(--r-thumb);background:#fff;color:var(--text);max-width:100%;transition:border-color .15s,box-shadow .15s}
-input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(0,113,227,0.18)}
+input:focus-visible,select:focus-visible,textarea:focus-visible{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(0,113,227,0.18)}
 textarea{width:100%;min-height:120px}
 button{font:inherit;font-weight:600;font-size:13.5px;min-height:36px;padding:7px 18px;border-radius:var(--r-pill);border:none;background:var(--accent);color:#fff;cursor:pointer;transition:transform .1s,background .2s,box-shadow .2s}
 button:hover{background:#0077ed}button:active{transform:scale(0.97)}
 button.ghost{background:rgba(255,255,255,0.8);color:var(--text);border:1px solid rgba(0,0,0,0.08);box-shadow:0 1px 2px rgba(0,0,0,0.05);font-weight:550}
 button.ghost:hover{background:#fff}
-button:focus-visible,a:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(0,113,227,0.35)}
+button:focus-visible,a:focus-visible,summary:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(0,113,227,0.35)}
+input[type=checkbox]:focus-visible,input[type=radio]:focus-visible{outline:2px solid var(--accent);outline-offset:2px;box-shadow:none}
+h1,h2,h3{text-wrap:balance}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
 .grid:has(>.card.kpi){gap:0;background:var(--surface);border-radius:var(--r-panel);box-shadow:var(--sh-panel);overflow:hidden;margin-bottom:16px}
 .grid>.card.kpi{margin:0;border-radius:0;box-shadow:1px 0 0 var(--hairline),0 1px 0 var(--hairline);background:transparent;border:none}
@@ -94,17 +100,18 @@ export function page(user: SessionUser | null, lang: Lang, active: string, title
   const langs = (['zh', 'en', 'id'] as Lang[])
     .map((l) => (l === lang ? `<b>${l.toUpperCase()}</b>` : `<a href="/lang/${l}">${l.toUpperCase()}</a>`))
     .join(' · ');
-  return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#f5f5f7">
 <title>${esc(title)} · ${esc(t(lang, 'app_name'))}</title><style>${css}</style></head><body>
+<a class="skip" href="#main">${esc(t(lang, 'skip_main'))}</a>
 <header><span class="brand">${esc(t(lang, 'app_name'))}</span><nav>${nav}</nav>
 <span class="right">${langs}${user ? ` · ${esc(user.display_name)} · <a href="/logout">${esc(t(lang, 'logout'))}</a>` : ''}</span></header>
-<main>${flash ? `<div class="flash ${flash.err ? 'err' : ''}">${esc(trMsg(lang, flash.msg))}</div>` : ''}${body}</main><script>(function(){var h=document.querySelector('header');if(!h)return;var f=function(){h.classList.toggle('scrolled',scrollY>8)};addEventListener('scroll',f,{passive:true});f()})()</script></body></html>`;
+<main id="main" tabindex="-1">${flash ? `<div class="flash ${flash.err ? 'err' : ''}" role="status" aria-live="polite">${esc(trMsg(lang, flash.msg))}</div>` : ''}${body}</main><script>(function(){var h=document.querySelector('header');if(!h)return;var f=function(){h.classList.toggle('scrolled',scrollY>8)};addEventListener('scroll',f,{passive:true});f()})()</script></body></html>`;
 }
 
 export function money(minor: number | null | undefined, currency?: string | null) {
   if (minor == null) return '—';
   const v = minor / 100;
-  return `${currency ?? ''} ${v.toLocaleString('en-US', { maximumFractionDigits: 2 })}`.trim();
+  return `${currency ?? ''} ${v.toLocaleString(numLocale(), { maximumFractionDigits: 2 })}`.trim();
 }
 
 export function ts(sec: number | null | undefined) {

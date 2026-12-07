@@ -1,6 +1,7 @@
 // 经营分析补充（2026-12-04，参考 Maiden Anna 本机经营看板 v2.1.0，口径一律用本系统的 FATE_SQL）：
 // 收入与扣费构成、达人订单质量、取消后重下单、岛屿取消率、样品单、商品流量漏斗（/orders/funnel）
 import type { Env } from '../env';
+import { numLocale } from '../lib/fmt';
 import { FATE_SQL, normProv } from './fulfillment';
 import type { Lang } from './i18n';
 import { esc, money } from './layout';
@@ -115,7 +116,7 @@ type DK = keyof typeof D;
 export const it = (L: Lang, k: DK) => D[k][L === 'en' ? 1 : L === 'id' ? 2 : 0] as string;
 
 const pct = (n: number, d: number) => (d ? `${((n / d) * 100).toFixed(1)}%` : '—');
-const num = (n: number | null | undefined) => (n == null ? '—' : Math.round(n).toLocaleString('en-US'));
+const num = (n: number | null | undefined) => (n == null ? '—' : Math.round(n).toLocaleString(numLocale()));
 const td = (html: string, v: string | number) => `<td data-v="${esc(v)}">${html}</td>`;
 function table(head: string[], rows: string[], sortable = true) {
   return `<div style="overflow-x:auto"><table${sortable ? ' class="sortable"' : ''}><thead><tr>${head

@@ -1,5 +1,6 @@
 // 自营：店铺官方号 / 营销号的短视频表现榜、直播场次复盘、视频认领与组员产出、直播排班
 import type { Env, SessionUser } from '../env';
+import { numLocale } from '../lib/fmt';
 import { now } from '../env';
 import { jakDay } from '../hub/own';
 import { audit, inShopScope } from '../lib/db';
@@ -119,7 +120,7 @@ export const canClaim = (u: SessionUser) => ['admin', 'supervisor', 'editor', 'o
 const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
 const opt = (v: string, cur: string, label: string) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
 const pct = (v: number | null) => (v == null ? '—' : `${(v * 100).toFixed(2)}%`);
-const int = (n: number) => n.toLocaleString('en-US');
+const int = (n: number) => n.toLocaleString(numLocale());
 
 export function ownSubnav(L: Lang, active: 'videos' | 'lives' | 'team' | 'schedule' | 'hosts' | 'assets' | 'cuts', qs = '') {
   return `<p>${(['videos', 'lives', 'team', 'schedule', 'hosts', 'assets', 'cuts'] as const)

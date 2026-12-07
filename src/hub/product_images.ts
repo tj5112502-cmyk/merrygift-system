@@ -30,8 +30,11 @@ async function fetchFirst(urls: string[]) {
 }
 
 /** 存一张图（已有就跳过），返回文件名 k */
+const seen = new Set<string>(); // 本次运行已确认存在的图（多个 SKU 共用一张图时不重复查）
 async function store(env: Env, img: Img) {
   const k = await hashOf(img.uri);
+  if (seen.has(k)) return k;
+  seen.add(k);
   used++;
   if (!(await env.RAW.head(`img/${k}.jpg`))) {
     used += 2;
@@ -47,6 +50,7 @@ async function store(env: Env, img: Img) {
 export async function syncProductImages(env: Env, shopId: number, budget = 200, budgetMs = 60_000) {
   const deadline = Date.now() + budgetMs;
   used = 0;
+  seen.clear();
   const runId = await startRun(env, shopId, 'product_images', now(), now());
   let calls = 0, imgs = 0;
   try {

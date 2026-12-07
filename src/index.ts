@@ -90,7 +90,7 @@ export default {
         ctx.waitUntil(
           (async () => {
             await pullSource(env, 'cron');
-            if (!(await ttsCooling(env))) await syncAllProductImages(env, 300); // 商品图片：这一轮调用少，多补一些
+            if (!(await ttsCooling(env))) await syncAllProductImages(env, 400); // 商品图片：这一轮调用少，多补一些
           })(),
         );
         break;

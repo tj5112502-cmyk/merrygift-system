@@ -250,11 +250,12 @@ media.get('/assets', async (c) => {
 <label>${esc(mt(L, 'file'))}<input type="file" name="file" accept="video/*,image/*" required></label>
 <label>${esc(ft(L, 'origin'))}${sel('origin', [['brand', ft(L, 'o_brand')], ['creator', ft(L, 'o_creator')]])}</label>
 <label>${esc(ft(L, 'form'))}${sel('form', [['clip', ft(L, 'f_clip')], ['full', ft(L, 'f_full')], ['unknown', ft(L, 'f_unknown')]])}</label>
-<label>${esc(ft(L, 'person'))}<input name="person" placeholder="@" style="width:150px"></label></div>
+<label>${esc(ft(L, 'person'))}<input name="person" placeholder="@" style="width:150px"></label>
+<label>${esc(ft(L, 'shot_date'))}<input type="date" name="shot_date" value="${new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10)}"></label></div>
 <div id="upRights" style="display:none;margin-top:10px;font-size:13px">${esc(ft(L, 'rights'))}：${esc(ft(L, 'r_edit'))} ${rightsSel('edit')}　${esc(ft(L, 'r_post'))} ${rightsSel('post')}　${esc(ft(L, 'r_ads'))} ${rightsSel('ads')}</div>
 <p style="margin:12px 0 4px">${esc(ft(L, 'scents'))}　<label style="display:inline"><input type="checkbox" name="generic" value="1"> ${esc(ft(L, 'generic'))}</label></p>
 <div style="display:flex;flex-wrap:wrap;gap:2px 14px;font-size:13px">${scents.map((x) => `<label style="display:inline;white-space:nowrap"><input type="checkbox" name="scent" value="${esc(x)}"> ${esc(x)}</label>`).join('')}</div>
-<p style="margin:12px 0 4px">${esc(ft(L, 'tags'))}</p>${tagChecks(groups, null)}
+<p style="margin:12px 0 4px">${esc(ft(L, 'tags'))}${canReviewCut(u) ? ` <a href="/own/tags" style="font-size:12px;font-weight:400">${esc(ft(L, 'tags_page'))}</a>` : ''}</p>${tagChecks(groups, null)}
 <div class="inline" style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px"><label>${esc(mt(L, 'products_hint'))}<select name="products" multiple size="3" style="min-width:240px">${prods.map((p) => `<option value="${esc(p.product_id)}">${esc((p.title ?? p.product_id).slice(0, 60))}</option>`).join('')}</select></label>
 <label>${esc(mt(L, 'note'))}<input name="note" style="width:200px"></label></div>
 <p class="muted" style="font-size:12px">${esc(ft(L, 'up_hint'))}</p><button>${esc(mt(L, 'upload'))}</button></form><p id="upAMsg" class="muted"></p>${BIG_UPLOAD_JS}
@@ -264,7 +265,7 @@ var vals=function(n){return [].slice.call(f.querySelectorAll('[name="'+n+'"]:che
 f.addEventListener('submit',function(e){e.preventDefault();var file=f.file.files[0];if(!file)return;
 var send=function(d){var p=[].slice.call(f.products.selectedOptions).map(function(o){return o.value}).join(',');var b=f.querySelector('button');b.disabled=true;m.textContent='${esc(mt(L, 'uploading'))}';
 var qs='shop='+f.shop.value+'&name='+encodeURIComponent(file.name)+'&products='+encodeURIComponent(p)+'&note='+encodeURIComponent(f.note.value)+'&duration='+(d||'')
- +'&origin='+f.origin.value+'&form='+f.form.value+'&person='+encodeURIComponent(f.person.value)+'&scents='+encodeURIComponent(vals('scent'))+'&generic='+(f.generic.checked?1:0)+'&tags='+encodeURIComponent(vals('tag'))
+ +'&origin='+f.origin.value+'&form='+f.form.value+'&person='+encodeURIComponent(f.person.value)+'&shot_date='+f.shot_date.value+'&scents='+encodeURIComponent(vals('scent'))+'&generic='+(f.generic.checked?1:0)+'&tags='+encodeURIComponent(vals('tag'))
  +(f.origin.value==='creator'?'&r_edit='+f.r_edit.value+'&r_post='+f.r_post.value+'&r_ads='+f.r_ads.value:'');
 bigPut(file,'/own/assets/upload?'+qs,'media',function(x){m.textContent='${esc(mt(L, 'uploading'))} '+x})
 .then(function(j){if(j.ok)location.href='/own/assets/own/'+j.id;else{m.textContent=j.error;b.disabled=false}}).catch(function(err){m.textContent=String(err);b.disabled=false})};
@@ -310,7 +311,7 @@ media.put('/assets/upload', async (c) => {
     const done = (scents.length > 0 || generic === 1) && tags.length > 0;
     await c.env.DB.batch([
       c.env.DB.prepare(
-        `UPDATE footage_meta SET origin = ?, form = ?, person = ?, scents = ?, generic = ?, rights_json = ?, tagged_at = ?, tagged_by = ?, updated_at = ? WHERE source = 'own' AND asset_id = ?`,
+        `UPDATE footage_meta SET origin = ?, form = ?, person = ?, scents = ?, generic = ?, rights_json = ?, tagged_at = ?, tagged_by = ?, updated_at = ?, shot_date = COALESCE(?, shot_date) WHERE source = 'own' AND asset_id = ?`,
       ).bind(
         origin,
         ['full', 'clip', 'unknown'].includes(q.form ?? '') ? q.form : 'unknown',
@@ -321,6 +322,7 @@ media.put('/assets/upload', async (c) => {
         done ? now() : null,
         done ? u.id : null,
         now(),
+        /^\d{4}-\d{2}-\d{2}$/.test(q.shot_date ?? '') ? q.shot_date : null,
         aid,
       ),
       c.env.DB.prepare(`UPDATE clips SET tags = ?, updated_at = ? WHERE source = 'own' AND asset_id = ? AND is_full = 1`).bind(tags.join(',') || null, now(), aid),

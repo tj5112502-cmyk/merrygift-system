@@ -32,6 +32,15 @@ const F = {
   exp: ['到期日', 'Expires', 'Berakhir'],
   proof: ['凭证链接', 'Proof link', 'Link bukti'],
   full_url: ['完整视频链接（选填）', 'Full video link (optional)', 'Link video penuh (opsional)'],
+  shot_date: ['拍摄日期', 'Shot date', 'Tanggal rekam'],
+  date_from: ['拍摄日期从', 'Shot from', 'Direkam dari'],
+  date_to: ['到', 'to', 'sampai'],
+  tags_page: ['标签选项管理', 'Tag options', 'Opsi tag'],
+  add_tag: ['加标签', 'Add tag', 'Tambah tag'],
+  add_group: ['新建分组', 'New group', 'Grup baru'],
+  group: ['分组', 'Group', 'Grup'],
+  removed_note: ['删掉的标签只是不再出现在选项里；已经打过这个标签的镜头保留不变（显示在「其他」里）。', 'Removing a tag only hides it from the options; clips already tagged keep it (shown under "Other").', 'Tag yang dihapus hanya hilang dari opsi; klip lama tetap.'],
+  dup_tag: ['这个标签已经有了', 'That tag already exists', 'Tag sudah ada'],
   full_pos: ['在完整视频中的位置（选填）', 'Position in full video (optional)', 'Posisi di video penuh (opsional)'],
   mark_done: ['标记完成', 'Tagging done', 'Tag selesai'],
   untagged: ['待标记', 'Not tagged', 'Belum di-tag'],
@@ -94,7 +103,7 @@ export const DEFAULT_TAG_GROUPS: Array<[string, string[]]> = [
   ['人物', ['达人出镜', '手部特写', '无人物']],
   ['场景', ['居家', '户外', '通勤 / 办公', '约会 / 聚会']],
   ['口播与文字', ['印尼语口播', '字幕卖点', '价格机制', '真实评价']],
-  ['用途', ['开头钩子', '结尾引导下单']],
+  ['用途', ['开头钩子', '卖点介绍', '结尾引导下单']],
 ];
 export async function tagGroups(env: Env): Promise<Array<[string, string[]]>> {
   const raw = ((await getSetting(env, 'clip_tags')) ?? '').trim();
@@ -182,6 +191,7 @@ export interface FileRow {
   rights_json: string | null;
   full_url: string | null;
   full_pos: string | null;
+  shot_date: string | null;
   tagged_at: number | null;
 }
 
@@ -195,7 +205,7 @@ export async function ensureFootage(env: Env, source: 'own' | 'kol', id: number,
   if (source === 'kol') person = (await env.DB.prepare('SELECT cr.handle FROM kol_assets a JOIN creators cr ON cr.id = a.creator_id WHERE a.id = ?').bind(id).first<{ handle: string }>())?.handle ?? null;
   else d ??= (await env.DB.prepare('SELECT duration FROM media_assets WHERE id = ?').bind(id).first<{ duration: number | null }>())?.duration ?? null;
   await env.DB.batch([
-    env.DB.prepare('INSERT OR IGNORE INTO footage_meta (source, asset_id, origin, form, person, duration, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(source, id, source === 'kol' ? 'creator' : 'brand', 'unknown', person, d, t),
+    env.DB.prepare(`INSERT OR IGNORE INTO footage_meta (source, asset_id, origin, form, person, duration, shot_date, updated_at) VALUES (?, ?, ?, ?, ?, ?, date(?, 'unixepoch', '+7 hours'), ?)`).bind(source, id, source === 'kol' ? 'creator' : 'brand', 'unknown', person, d, t, t),
     env.DB.prepare('INSERT INTO clips (source, asset_id, start_s, end_s, is_full, created_at, updated_at) VALUES (?, ?, 0, ?, 1, ?, ?)').bind(source, id, d, t, t),
   ]);
 }
@@ -240,11 +250,12 @@ interface ClipRow {
   thumb_key: string | null;
   rights_json: string | null;
   fdur: number | null;
+  shot_date: string | null;
   shop_id: number | null;
   uses: number;
 }
 const CLIP_SQL = `SELECT c.id, c.source, c.asset_id, c.start_s, c.end_s, c.is_full, c.tags, c.scent, c.quote,
-       COALESCE(ma.name, ka.name) AS fname, m.person, m.origin, m.form, m.scents, m.generic, m.thumb_key, m.rights_json, m.duration AS fdur,
+       COALESCE(ma.name, ka.name) AS fname, m.person, m.origin, m.form, m.scents, m.generic, m.thumb_key, m.rights_json, m.duration AS fdur, m.shot_date,
        COALESCE(ma.shop_id, kc.shop_id) AS shop_id,
        (SELECT COUNT(DISTINCT cc.cut_id) FROM cut_clips cc JOIN cuts x ON x.id = cc.cut_id WHERE cc.clip_id = c.id AND x.status != 'rejected') AS uses
   FROM clips c JOIN footage_meta m ON m.source = c.source AND m.asset_id = c.asset_id
@@ -427,7 +438,8 @@ export function registerFootage(app: Hono<{ Bindings: Env; Variables: { user: Se
 <div class="inline" style="display:flex;flex-wrap:wrap;gap:10px">
 <label>${esc(ft(L, 'origin'))}<select name="origin" ${dis}>${opt('brand', f.origin, ft(L, 'o_brand'))}${opt('creator', f.origin, ft(L, 'o_creator'))}</select></label>
 <label>${esc(ft(L, 'form'))}<select name="form" ${dis}>${opt('unknown', f.form, ft(L, 'f_unknown'))}${opt('clip', f.form, ft(L, 'f_clip'))}${opt('full', f.form, ft(L, 'f_full'))}</select></label>
-<label>${esc(ft(L, 'person'))}<input name="person" value="${esc(f.person ?? '')}" ${dis} style="width:160px"></label></div>
+<label>${esc(ft(L, 'person'))}<input name="person" value="${esc(f.person ?? '')}" ${dis} style="width:160px"></label>
+<label>${esc(ft(L, 'shot_date'))}<input type="date" name="shot_date" value="${esc(f.shot_date ?? '')}" ${dis}></label></div>
 <p style="margin:10px 0 4px">${esc(ft(L, 'scents'))}　<label style="display:inline"><input type="checkbox" name="generic" value="1" ${f.generic ? 'checked' : ''} ${dis}> ${esc(ft(L, 'generic'))}</label></p>
 <div style="display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px">${[...new Set([...scents, ...fs])].map((s) => `<label style="display:inline"><input type="checkbox" name="scent" value="${esc(s)}" ${fs.includes(s) ? 'checked' : ''} ${dis}> ${esc(s)}</label>`).join('')}</div>
 <p style="margin:12px 0 4px">${esc(ft(L, 'rights'))}</p><table>${RIGHTS.map(
@@ -474,7 +486,7 @@ var t=Math.min(1,(d||2)/2);var once=function(){v.removeEventListener('seeked',on
 v.addEventListener('seeked',once);v.currentTime=t});${clips.some((x) => x.id === Number(c.req.query('play'))) ? `var p=${JSON.stringify(clips.find((x) => x.id === Number(c.req.query('play'))))};v.addEventListener('loadedmetadata',function(){playClip(p.start_s,p.end_s||p.fdur)},{once:true});` : ''}})()</script>`
       : '';
     const body = `<p><a href="/own/assets">← ${esc(ft(L, 'file'))}</a> · <a href="/own/clips">${esc(ft(L, 'clips'))}</a></p>
-<div class="card"><h2>${esc(f.name)} ${f.tagged_at ? `<span class="pill ok">${esc(ft(L, 'mark_done'))}</span>` : ''}</h2><p class="muted">${esc(ft(L, f.origin === 'creator' ? 'o_creator' : 'o_brand'))}${f.person ? ` · @${esc(f.person)}` : ''} · ${sec1(f.duration)}s · ${ts(f.created_at)}</p>
+<div class="card"><h2>${esc(f.name)} ${f.tagged_at ? `<span class="pill ok">${esc(ft(L, 'mark_done'))}</span>` : ''}</h2><p class="muted">${esc(ft(L, f.origin === 'creator' ? 'o_creator' : 'o_brand'))}${f.person ? ` · @${esc(f.person)}` : ''}${f.shot_date ? ` · ${esc(ft(L, 'shot_date'))} ${esc(f.shot_date)}` : ''} · ${sec1(f.duration)}s · ${ts(f.created_at)}</p>
 <div style="display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start"><div>${player}</div>${meta}</div></div>
 <div class="card"><h2>${esc(ft(L, 'clip_list'))}</h2><div style="overflow-x:auto"><table>${clipRows}</table></div>${addForm}</div>
 <div class="card"><h3>${esc(ft(L, 'used_in'))}</h3>${usedIn}</div>${script}`;
@@ -508,14 +520,15 @@ v.addEventListener('seeked',once);v.currentTime=t});${clips.some((x) => x.id ===
       rights_json: JSON.stringify(rights),
       full_url: /^https?:\/\//.test(one('full_url')) ? one('full_url').slice(0, 500) : null,
       full_pos: one('full_pos').slice(0, 100) || null,
+      shot_date: /^\d{4}-\d{2}-\d{2}$/.test(one('shot_date')) ? one('shot_date') : f.shot_date,
     };
     const done = one('done') === '1';
     await c.env.DB.prepare(
-      `UPDATE footage_meta SET origin = ?, form = ?, person = ?, scents = ?, generic = ?, rights_json = ?, full_url = ?, full_pos = ?,
+      `UPDATE footage_meta SET origin = ?, form = ?, person = ?, scents = ?, generic = ?, rights_json = ?, full_url = ?, full_pos = ?, shot_date = ?,
          tagged_at = CASE WHEN ? THEN COALESCE(tagged_at, ?) ELSE NULL END, tagged_by = CASE WHEN ? THEN COALESCE(tagged_by, ?) ELSE NULL END, updated_at = ?
        WHERE source = ? AND asset_id = ?`,
     )
-      .bind(after.origin, after.form, after.person, after.scents, after.generic, after.rights_json, after.full_url, after.full_pos, done ? 1 : 0, now(), done ? 1 : 0, u.id, now(), src, id)
+      .bind(after.origin, after.form, after.person, after.scents, after.generic, after.rights_json, after.full_url, after.full_pos, after.shot_date, done ? 1 : 0, now(), done ? 1 : 0, u.id, now(), src, id)
       .run();
     await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'media.footage.meta', target: `${src}:${id}`, shop_id: f.shop_id ?? undefined, before: f, after: { ...after, done } });
     return back(c, path, ft(L, 'saved'));
@@ -657,6 +670,8 @@ ${cl.quote ? `<p class="muted">“${esc(cl.quote)}”</p>` : ''}<p>${esc(ft(L, '
       args.push(`%,${q.tag},%`);
     }
     if (q.only === 'cut') where.push('c.is_full = 0');
+    if (/^\d{4}-\d{2}-\d{2}$/.test(q.from ?? '')) (where.push('m.shot_date >= ?'), args.push(q.from));
+    if (/^\d{4}-\d{2}-\d{2}$/.test(q.to ?? '')) (where.push('m.shot_date <= ?'), args.push(q.to));
     if (['edit', 'post', 'ads'].includes(q.rights ?? '')) where.push(`json_extract(IFNULL(m.rights_json, '{}'), '$.${q.rights}.s') = 'yes'`);
     if (q.q) {
       where.push(`(LOWER(COALESCE(ma.name, ka.name)) LIKE ? OR LOWER(IFNULL(c.quote, '')) LIKE ? OR LOWER(IFNULL(c.tags, '')) LIKE ?)`);
@@ -672,20 +687,21 @@ ${cl.quote ? `<p class="muted">“${esc(cl.quote)}”</p>` : ''}<p>${esc(ft(L, '
 <label>${esc(ft(L, 'origin'))}<select name="origin">${opt('', q.origin, ft(L, 'any'))}${opt('creator', q.origin, ft(L, 'o_creator'))}${opt('brand', q.origin, ft(L, 'o_brand'))}</select></label>
 <label>${esc(ft(L, 'form'))}<select name="form">${opt('', q.form, ft(L, 'any'))}${opt('clip', q.form, ft(L, 'f_clip'))}${opt('full', q.form, ft(L, 'f_full'))}${opt('unknown', q.form, ft(L, 'f_unknown'))}</select></label>
 <label>${esc(ft(L, 'rights_ok'))}<select name="rights">${opt('', q.rights, ft(L, 'any'))}${opt('ads', q.rights, ft(L, 'ads_ok'))}${opt('post', q.rights, ft(L, 'post_ok'))}${opt('edit', q.rights, ft(L, 'edit_ok'))}</select></label>
+<label>${esc(ft(L, 'date_from'))}<input type="date" name="from" value="${esc(q.from ?? '')}"></label><label>${esc(ft(L, 'date_to'))}<input type="date" name="to" value="${esc(q.to ?? '')}"></label>
 <label>${esc(ft(L, 'search'))}<input name="q" value="${esc(q.q ?? '')}" style="width:160px"></label><button class="ghost">OK</button></form></div>`;
     const list = rows
       .map(
         (cl) => `<tr><td><a href="${detailUrl(cl.source, cl.asset_id)}?play=${cl.id}">${thumbImg(cl.source, cl.asset_id, cl.thumb_key, 56)}</a></td>
 <td><a href="/own/clips/${cl.id}">${esc(clipRange(L, cl))}</a>${cl.tags ? `<div style="font-size:13px">${esc(cl.tags)}</div>` : ''}${cl.quote ? `<div class="muted" style="font-size:12px">“${esc(cl.quote.slice(0, 80))}”</div>` : ''}</td>
 <td style="font-size:13px">${esc(clipScents(cl).join(' / ') || (cl.generic ? ft(L, 'generic') : '—'))}</td>
-<td style="font-size:13px">${esc(ft(L, cl.origin === 'creator' ? 'o_creator' : 'o_brand'))}${cl.person ? `<div class="muted">@${esc(cl.person.replace(/^@/, ''))}</div>` : ''}<div class="muted"><a href="${detailUrl(cl.source, cl.asset_id)}">${esc(cl.fname.slice(0, 40))}</a></div></td>
+<td style="font-size:13px">${esc(ft(L, cl.origin === 'creator' ? 'o_creator' : 'o_brand'))}${cl.person ? `<div class="muted">@${esc(cl.person.replace(/^@/, ''))}</div>` : ''}<div class="muted"><a href="${detailUrl(cl.source, cl.asset_id)}">${esc(cl.fname.slice(0, 40))}</a></div>${cl.shot_date ? `<div class="muted">${esc(cl.shot_date)}</div>` : ''}</td>
 <td>${cl.origin === 'creator' ? rightsPills(L, parseRights(cl.rights_json)) : '—'}</td><td>${esc(ft(L, 'uses', { n: cl.uses }))}</td></tr>`,
       )
       .join('');
     const admin =
       u.role === 'admin' || u.role === 'supervisor'
         ? `<details class="card"><summary>${esc(ft(L, 'scent_admin'))}</summary><form method="post" action="/own/clips/scents"><textarea name="list" rows="8" style="width:100%">${esc(((await getSetting(c.env, 'scent_list')) ?? '') || scents.join('\n'))}</textarea><button>${esc(ft(L, 'save'))}</button></form></details>
-<details class="card"><summary>${esc(ft(L, 'tag_admin'))}</summary><form method="post" action="/own/clips/tags"><textarea name="list" rows="8" style="width:100%">${esc((await tagGroups(c.env)).map(([g, t]) => `${g}：${t.join('、')}`).join('\n'))}</textarea><button>${esc(ft(L, 'save'))}</button></form></details>`
+<div class="card"><a href="/own/tags">${esc(ft(L, 'tags_page'))} →</a></div>`
         : '';
     const body = `${await footageTodos(c.env, u, L)}${form}<div class="card"><p class="muted">${esc(ft(L, 'results', { n: rows.length }))}</p>${
       rows.length ? `<div style="overflow-x:auto"><table><tbody>${list}</tbody></table></div>` : `<p class="muted">${esc(ft(L, 'none'))}</p>`
@@ -693,15 +709,82 @@ ${cl.quote ? `<p class="muted">“${esc(cl.quote)}”</p>` : ''}<p>${esc(ft(L, '
     return deps.render(c, 'assets', ft(L, 'clips'), `<p><a href="/own/assets">${esc(ft(L, 'file'))}</a> · <b>${esc(ft(L, 'clips'))}</b> · <a href="/own/rank">高表现排行</a></p>${body}`);
   });
 
-  app.post('/clips/tags', async (c) => {
+  // 标签选项管理（管理员 / 电商主管）：按组增删，改动写 setting `clip_tags`
+  const isLead = (u: SessionUser) => u.role === 'admin' || u.role === 'supervisor';
+  const saveGroups = async (env: Env, u: SessionUser, g: Array<[string, string[]]>, what: unknown) => {
+    const list = g.filter(([, t]) => t.length).map(([n, t]) => `${n}：${t.join('、')}`).join('\n');
+    await setSetting(env, 'clip_tags', list);
+    await audit(env, { actor_type: 'user', actor_id: u.id, action: 'media.clip_tags', target: 'clip_tags', after: { change: what, list } });
+  };
+  const clean = (x: unknown) => String(x ?? '').trim().replace(/[:：、,，|]/g, ' ').replace(/\s+/g, ' ').slice(0, 30);
+
+  app.get('/tags', async (c) => {
     const u = c.get('user')!;
     const L = c.get('lang');
-    if (!(u.role === 'admin' || u.role === 'supervisor')) return back(c, '/own/clips', ft(L, 'no_perm'), true);
+    if (!isLead(u)) return deps.render(c, 'assets', ft(L, 'tags_page'), `<div class="card">${esc(ft(L, 'no_perm'))}</div>`);
+    const groups = await tagGroups(c.env);
+    const used = new Map(
+      (await c.env.DB.prepare(`SELECT j.value AS t, COUNT(*) AS n FROM clips c, json_each('["' || REPLACE(IFNULL(c.tags, ''), ',', '","') || '"]') j WHERE c.deleted_at IS NULL AND c.tags IS NOT NULL GROUP BY j.value`).all<{ t: string; n: number }>()).results.map((r) => [r.t, r.n]),
+    );
+    const body = `<p><a href="/own/assets">${esc(ft(L, 'file'))}</a> · <a href="/own/clips">${esc(ft(L, 'clips'))}</a> · <b>${esc(ft(L, 'tags_page'))}</b></p>
+<div class="card"><h2>${esc(ft(L, 'tags_page'))}</h2><p class="muted" style="font-size:13px">${esc(ft(L, 'removed_note'))}</p>
+<table><tbody>${groups
+      .map(
+        ([g, tags], gi) => `<tr><td style="white-space:nowrap;vertical-align:top"><b>${esc(g)}</b></td><td><div style="display:flex;flex-wrap:wrap;gap:6px 8px">${tags
+          .map(
+            (t, ti) =>
+              `<form method="post" action="/own/tags/remove" style="display:inline"><input type="hidden" name="g" value="${gi}"><input type="hidden" name="t" value="${ti}"><span class="pill">${esc(t)} <span class="muted">${used.get(t) ?? 0}</span> <button class="ghost" style="padding:0 6px;min-height:0;border:0" title="${esc(ft(L, 'del'))}" onclick="return confirm('${esc(ft(L, 'del'))}：${esc(t)}？')">✕</button></span></form>`,
+          )
+          .join('')}</div>
+<form method="post" action="/own/tags/add" class="inline" style="margin-top:8px"><input type="hidden" name="g" value="${gi}"><input name="t" required maxlength="30" placeholder="${esc(ft(L, 'add_tag'))}" style="width:160px"><button class="ghost">+</button></form></td></tr>`,
+      )
+      .join('')}</tbody></table>
+<form method="post" action="/own/tags/group" class="inline" style="margin-top:14px"><label>${esc(ft(L, 'add_group'))}<input name="g" required maxlength="20" style="width:140px"></label><label>${esc(ft(L, 'add_tag'))}<input name="t" required maxlength="30" style="width:160px"></label><button>${esc(ft(L, 'save'))}</button></form></div>`;
+    return deps.render(c, 'assets', ft(L, 'tags_page'), body);
+  });
+  app.post('/tags/add', async (c) => {
+    const u = c.get('user')!;
+    const L = c.get('lang');
+    if (!isLead(u)) return back(c, '/own/tags', ft(L, 'no_perm'), true);
     const b = await c.req.parseBody();
-    const list = String(b.list ?? '').split('\n').map((x) => x.trim()).filter((x) => /[:：]/.test(x)).slice(0, 30).join('\n');
-    await setSetting(c.env, 'clip_tags', list);
-    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'media.clip_tags', target: 'clip_tags', after: list });
-    return back(c, '/own/clips', ft(L, 'saved'));
+    const groups = (await tagGroups(c.env)).map(([g, t]) => [g, [...t]] as [string, string[]]);
+    const gi = Number(b.g);
+    const t = clean(b.t);
+    if (!groups[gi] || !t) return back(c, '/own/tags', ft(L, 'no_perm'), true);
+    if (groups.some(([, ts]) => ts.includes(t))) return back(c, '/own/tags', ft(L, 'dup_tag'), true);
+    groups[gi][1].push(t);
+    await saveGroups(c.env, u, groups, { add: t, group: groups[gi][0] });
+    return back(c, '/own/tags', ft(L, 'saved'));
+  });
+  app.post('/tags/remove', async (c) => {
+    const u = c.get('user')!;
+    const L = c.get('lang');
+    if (!isLead(u)) return back(c, '/own/tags', ft(L, 'no_perm'), true);
+    const b = await c.req.parseBody();
+    const groups = (await tagGroups(c.env)).map(([g, t]) => [g, [...t]] as [string, string[]]);
+    const gi = Number(b.g);
+    const ti = Number(b.t);
+    const t = groups[gi]?.[1][ti];
+    if (!t) return back(c, '/own/tags', ft(L, 'no_perm'), true);
+    groups[gi][1].splice(ti, 1);
+    await saveGroups(c.env, u, groups, { remove: t, group: groups[gi][0] });
+    return back(c, '/own/tags', ft(L, 'saved'));
+  });
+  app.post('/tags/group', async (c) => {
+    const u = c.get('user')!;
+    const L = c.get('lang');
+    if (!isLead(u)) return back(c, '/own/tags', ft(L, 'no_perm'), true);
+    const b = await c.req.parseBody();
+    const groups = (await tagGroups(c.env)).map(([g, t]) => [g, [...t]] as [string, string[]]);
+    const g = clean(b.g);
+    const t = clean(b.t);
+    if (!g || !t) return back(c, '/own/tags', ft(L, 'no_perm'), true);
+    if (groups.some(([, ts]) => ts.includes(t))) return back(c, '/own/tags', ft(L, 'dup_tag'), true);
+    const ex = groups.find(([n]) => n === g);
+    if (ex) ex[1].push(t);
+    else groups.push([g, [t]]);
+    await saveGroups(c.env, u, groups, { add: t, group: g });
+    return back(c, '/own/tags', ft(L, 'saved'));
   });
 
   app.post('/clips/scents', async (c) => {

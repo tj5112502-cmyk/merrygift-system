@@ -13,6 +13,7 @@ import { BIG_UPLOAD_JS, takeStaged } from './bigupload';
 import { readR2Usage, usageCard } from '../ops/r2usage';
 import { esc, money, page, ts } from './layout';
 import { ownSubnav } from './own';
+import { postsCard, registerPosts, upsertPost, pt } from './footage_posts';
 import { clipPicker, cutClipsHtml, ensureFootage, footageTodos, ft, registerFootage, saveCutClips, thumbImg, validClips } from './footage';
 import { t } from './i18n';
 
@@ -251,7 +252,7 @@ bigPut(file,'/own/assets/upload?shop='+f.shop.value+'&name='+encodeURIComponent(
 if(file.type.indexOf('video')===0){var v=document.createElement('video');v.preload='metadata';v.onloadedmetadata=function(){URL.revokeObjectURL(v.src);send(v.duration)};v.onerror=function(){send('')};v.src=URL.createObjectURL(file)}else send('')})})()</script></div>`
     : '';
   const store = canReviewCut(u) ? usageCard(await readR2Usage(c.env), L) : '';
-  const nav = `<p><b>${esc(ft(L, 'file'))}</b> · <a href="/own/clips">${esc(ft(L, 'clips'))}</a>${todoTag ? ` · <a href="/own/assets">${esc(ft(L, 'all'))}</a>` : ''}</p>`;
+  const nav = `<p><b>${esc(ft(L, 'file'))}</b> · <a href="/own/clips">${esc(ft(L, 'clips'))}</a> · <a href="/own/rank">${esc(pt(L, 'rank'))}</a>${todoTag ? ` · <a href="/own/assets">${esc(ft(L, 'all'))}</a>` : ''}</p>`;
   return render(c, 'assets', mt(L, 'assets'), `${nav}${await footageTodos(c.env, u, L)}${filters}${up}${table}${store}`);
 });
 
@@ -537,8 +538,7 @@ ${cut.video_id ? `<p><a href="https://www.tiktok.com/video/${encodeURIComponent(
     const shops = await scopeShops(c.env, u);
     actions = `<div class="card"><h3>${esc(mt(L, 'new_version'))}</h3>${cutUploader(L, { shops, shopId: cut.shop_id, prods: [], assets: [], use, warn, cutId: cut.id })}</div>`;
   }
-  if ((cut.status === 'approved' || cut.status === 'published') && (cut.editor_id === u.id || canReviewCut(u)))
-    actions = `<div class="card"><form method="post" action="/own/cuts/${cut.id}/publish" class="inline"><label>${esc(mt(L, 'publish'))}<input name="url" type="url" value="${cut.video_id ? `https://www.tiktok.com/video/${esc(cut.video_id)}` : ''}" required style="width:360px" placeholder="https://www.tiktok.com/@…/video/…"></label><button>${esc(mt(L, 'publish_btn'))}</button></form></div>`;
+  if (cut.status === 'approved' || cut.status === 'published') actions = await postsCard(c.env, L, u, cut, canUploadMedia(u) && (cut.editor_id === u.id || canReviewCut(u)));
   const hist = versions.length > 1 ? `<div class="card"><h3>${esc(mt(L, 'versions'))}</h3>${versions.map((v) => `<div>v${v.version} · ${sec(v.duration)} · ${ts(v.created_at)}${v.review_note ? ` · <span class="muted">${esc(v.review_note)}</span>` : ''}</div>`).join('')}</div>` : '';
   // 发布后：视频监测采集器的数据（7 天周期，爆款可延长到 14 天）
   const watch = cut.video_id ? await watchCardFor(c.env, L, u, { videoId: cut.video_id }, `/own/cuts/${cut.id}`) : '';
@@ -570,6 +570,17 @@ media.post('/cuts/:id{[0-9]+}/review', async (c) => {
   return back(c, path, mt(L, 'saved'));
 });
 
+/** 发布后：成片标为已发布（第一条链接记到 cuts.video_id，兼容旧页面）、自营视频认领给剪辑、加进视频监测 */
+async function afterPost(env: Env, u: SessionUser, cut: { id: number; shop_id: number; editor_id: number }, url: string, videoId: string) {
+  const t0 = now();
+  await env.DB.prepare(`UPDATE cuts SET video_id = COALESCE(video_id, ?), status = 'published', published_at = COALESCE(published_at, ?), updated_at = ? WHERE id = ?`).bind(videoId, t0, t0, cut.id).run();
+  const claim = await env.DB.prepare('UPDATE own_videos SET claimed_by = ?, claimed_at = ? WHERE shop_id = ? AND video_id = ? AND claimed_by IS NULL').bind(cut.editor_id, t0, cut.shop_id, videoId).run();
+  const ov = await env.DB.prepare('SELECT username FROM own_videos WHERE shop_id = ? AND video_id = ?').bind(cut.shop_id, videoId).first<{ username: string | null }>();
+  await startTrack(env, { url: url.trim(), shopId: cut.shop_id, handle: ov?.username ?? null, source: 'own', userId: u.id }).catch(() => {});
+  return claim.meta.changes > 0;
+}
+
+// 旧的「贴发布链接」入口：现在等于加一条发布记录
 media.post('/cuts/:id{[0-9]+}/publish', async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
@@ -577,17 +588,10 @@ media.post('/cuts/:id{[0-9]+}/publish', async (c) => {
   const path = `/own/cuts/${c.req.param('id')}`;
   if (!cut || !(cut.editor_id === u.id || canReviewCut(u)) || !['approved', 'published'].includes(cut.status)) return back(c, path, mt(L, 'no_perm'), true);
   const f = await c.req.parseBody();
-  const m = String(f.url ?? '').match(/\/video\/(\d{8,25})/);
-  if (!m) return back(c, path, mt(L, 'bad_link'), true);
-  const t0 = now();
-  await c.env.DB.prepare(`UPDATE cuts SET video_id = ?, status = 'published', published_at = COALESCE(published_at, ?), updated_at = ? WHERE id = ?`).bind(m[1], t0, t0, cut.id).run();
-  // 发布的自营视频自动认领给剪辑（已被别人认领的不动）
-  const claim = await c.env.DB.prepare('UPDATE own_videos SET claimed_by = ?, claimed_at = ? WHERE shop_id = ? AND video_id = ? AND claimed_by IS NULL').bind(cut.editor_id, t0, cut.shop_id, m[1]).run();
-  // 自动推送到视频监测采集器（7 天周期）；链接没带 @账号 时用自营视频同步到的账号，都没有就等每小时补齐
-  const ov = await c.env.DB.prepare('SELECT username FROM own_videos WHERE shop_id = ? AND video_id = ?').bind(cut.shop_id, m[1]).first<{ username: string | null }>();
-  await startTrack(c.env, { url: String(f.url).trim(), shopId: cut.shop_id, handle: ov?.username ?? null, source: 'own', userId: u.id }).catch(() => {});
-  await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'media.cut.publish', target: String(cut.id), shop_id: cut.shop_id, after: { video_id: m[1] } });
-  return back(c, path, claim.meta.changes ? `${mt(L, 'saved')} · ${mt(L, 'claimed')}` : mt(L, 'saved'));
+  const r = await upsertPost(c.env, u, cut, { url: String(f.url ?? ''), traffic: String(f.traffic ?? '') });
+  if ('error' in r) return back(c, path, r.error === 'dup' ? pt(L, 'dup', { id: r.cut ?? '' }) : mt(L, 'bad_link'), true);
+  const claimed = await afterPost(c.env, u, cut, String(f.url), r.videoId);
+  return back(c, path, claimed ? `${mt(L, 'saved')} · ${mt(L, 'claimed')}` : mt(L, 'saved'));
 });
 
 // 成片用料登记 / 补录 / 纠错（剪辑本人或主管、管理员）
@@ -602,3 +606,4 @@ media.post('/cuts/:id{[0-9]+}/clips', async (c) => {
 });
 
 registerFootage(media, { render, canEdit: canUploadMedia });
+registerPosts(media, { render, canEdit: canUploadMedia, isLead: canReviewCut, onFirstPost: async (env, u, cut, url, videoId) => void (await afterPost(env, u, cut, url, videoId)) });

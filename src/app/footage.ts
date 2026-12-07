@@ -660,7 +660,7 @@ ${cl.quote ? `<p class="muted">“${esc(cl.quote)}”</p>` : ''}<p>${esc(ft(L, '
     const body = `${await footageTodos(c.env, u, L)}${form}<div class="card"><p class="muted">${esc(ft(L, 'results', { n: rows.length }))}</p>${
       rows.length ? `<div style="overflow-x:auto"><table><tbody>${list}</tbody></table></div>` : `<p class="muted">${esc(ft(L, 'none'))}</p>`
     }</div>${admin}`;
-    return deps.render(c, 'assets', ft(L, 'clips'), `<p><a href="/own/assets">${esc(ft(L, 'file'))}</a> · <b>${esc(ft(L, 'clips'))}</b></p>${body}`);
+    return deps.render(c, 'assets', ft(L, 'clips'), `<p><a href="/own/assets">${esc(ft(L, 'file'))}</a> · <b>${esc(ft(L, 'clips'))}</b> · <a href="/own/rank">高表现排行</a></p>${body}`);
   });
 
   app.post('/clips/scents', async (c) => {

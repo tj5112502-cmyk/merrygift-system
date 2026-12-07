@@ -206,7 +206,7 @@ export async function videosPage(env: Env, u: SessionUser, L: Lang, q: Record<st
     const hidden = `<input type="hidden" name="back" value="${esc(back)}">`;
     if (r.claimed_by) {
       const can = manage || r.claimed_by === u.id;
-      return `${esc(r.claimer ?? '')}${can ? ` <form method="post" action="${base}/unclaim" class="inline">${hidden}<button class="ghost" style="font-size:12px">${esc(ot(L, 'unclaim'))}</button></form>` : ''}`;
+      return `${esc(r.claimer ?? '')}${can ? ` <form method="post" action="${base}/unclaim" style="display:inline">${hidden}<button class="link">${esc(ot(L, 'unclaim'))}</button></form>` : ''}`;
     }
     if (manage)
       return `<form method="post" action="${base}/claim" class="inline">${hidden}<select name="user">${people.map((p) => opt(String(p.id), String(u.id), p.display_name)).join('')}</select><button class="ghost" style="font-size:12px">${esc(ot(L, 'assign'))}</button></form>`;

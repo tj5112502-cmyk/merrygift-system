@@ -587,7 +587,7 @@ ${canEdit ? `<form class="inline" method="post" action="/kol/analytics/budget">$
       glist.length
         ? `<table>${glist.map((g) => `<tr><td style="width:30%">${esc(labelOf(g.key))}</td><td>${bar(pct(val(g), max))}</td><td style="text-align:right;width:20%">${fmt(val(g))}</td></tr>`).join('')}</table>`
         : `<p class="muted">${esc(bt(L, 'no_content'))}</p>`;
-    const coverage = `<div class="card" style="margin:0"><h3 style="margin-top:0">${esc(bt(L, 'cover'))}</h3>
+    const coverage = `<div style="padding-top:12px;border-top:1px solid var(--hairline);min-width:0"><h3 style="margin-top:0">${esc(bt(L, 'cover'))}</h3>
 <div style="font-size:20px;font-weight:600">${S.videos - Q.noviews} <span class="muted" style="font-size:13px;font-weight:400">${esc(bt(L, 'cover_views', { c: S.videos - Q.noviews, n: S.videos }))}</span></div>${bar(pct(S.videos - Q.noviews, S.videos))}
 <table style="margin-top:8px">${(
       [
@@ -615,9 +615,14 @@ ${glist
   })
   .join('')}</table></div>`
       : `<p class="muted">${esc(bt(L, 'no_content'))}</p>`;
+    // 同一块面板里用细分隔线分区（不再卡片套卡片）；没有已发布内容时两张分布图合成一行
+    const sub = (title: string, inner: string) => `<div style="padding-top:12px;border-top:1px solid var(--hairline);min-width:0"><h3 style="margin-top:0">${esc(title)}</h3>${inner}</div>`;
     const segCard = `<div class="card"><h2>${esc(bt(L, 'seg'))}</h2><div style="margin-bottom:12px">${segTabs}</div>
-<div class="grid" style="margin-bottom:12px"><div class="card" style="margin:0"><h3 style="margin-top:0">${esc(bt(L, 'seg_dist'))}</h3>${barsOf((g) => g.vids.length, maxV, fmtN)}</div>
-<div class="card" style="margin:0"><h3 style="margin-top:0">${esc(bt(L, 'seg_gmv'))}</h3>${barsOf((g) => sumOf(g.vids, 'net').value ?? 0, maxG, idr)}</div>${coverage}</div>${segTable}</div>`;
+${
+  glist.length
+    ? `<div class="grid" style="margin-bottom:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr))">${sub(bt(L, 'seg_dist'), barsOf((g) => g.vids.length, maxV, fmtN))}${sub(bt(L, 'seg_gmv'), barsOf((g) => sumOf(g.vids, 'net').value ?? 0, maxG, idr))}${coverage}</div>${segTable}`
+    : `<p class="empty">${esc(bt(L, 'no_content'))}</p><div style="max-width:520px">${coverage}</div>`
+}</div>`;
 
     // 合作效果明细
     const byCollab = new Map<number, V[]>();

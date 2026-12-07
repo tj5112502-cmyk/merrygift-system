@@ -97,7 +97,7 @@ const LIMIT = 300;
 // D1 单条语句参数有上限，IN 列表分批
 async function chunked<T>(ids: string[], f: (part: string[]) => Promise<T[]>) {
   const out: T[] = [];
-  for (let i = 0; i < ids.length; i += 80) out.push(...(await f(ids.slice(i, i + 80))));
+  for (let i = 0; i < ids.length; i += 45) out.push(...(await f(ids.slice(i, i + 45)))); // D1 一条语句最多 100 个参数，成片查询一批要绑两遍
   return out;
 }
 

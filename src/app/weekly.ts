@@ -415,7 +415,7 @@ export async function weeklyPage(env: Env, u: SessionUser, L: Lang, q: Record<st
   const weekVals: Array<Vals | null> = raws.map((r, i) => {
     if (!r) return null;
     if (r.sold) r.sold.forEach((x) => soldSet.add(x));
-    else soldOk = false;
+    else if (r.days > 0) soldOk = false; // 接口还没出数的周（今天所在周）不算缺
     return derive(r, weeks[i].from, weeks[i].to, soldOk ? soldSet.size : null, hitViews, kol);
   });
   // 整月：接口部分由各周加总（视频接口一次最多 30 天），库里的部分直接按整段算

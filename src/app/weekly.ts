@@ -11,6 +11,7 @@ import { now, toMinor } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import { loadShopCtx, ttsCall } from '../lib/tts';
 import { cached } from './biz_insights';
+import { gmvMaxSum } from '../hub/ads';
 import { FATE_SQL } from './fulfillment';
 import type { Lang } from './i18n';
 import { esc } from './layout';
@@ -48,7 +49,7 @@ const W = {
   koc_posted: ['KOC 发布数', 'KOC videos posted', 'Video KOC'],
   koc_hits: ['KOC 爆款视频量（30 万播放）', 'KOC hit videos (300k)', 'Video hit KOC (300rb)'],
   live_gmv: ['直播GMV', 'LIVE GMV', 'GMV LIVE'],
-  live_roi: ['ROI_GMVmax（手填）', 'ROI GMV Max (manual)', 'ROI GMV Max (manual)'],
+  live_roi: ['ROI_GMVmax（广告 API 自动，可手填覆盖）', 'ROI GMV Max (auto from Ads API; manual overrides)', 'ROI GMV Max (otomatis; manual menimpa)'],
   live_gph: ['时均成交GMV', 'GMV per hour', 'GMV per jam'],
   live_viewers: ['日均观看人数', 'Daily viewers', 'Penonton harian'],
   live_ctor: ['CTOR 点击转化率', 'CTOR', 'CTOR'],
@@ -503,9 +504,15 @@ export async function weeklyPage(env: Env, u: SessionUser, L: Lang, q: Record<st
   const elapsed = latest ? Math.max(0, Math.min(span(start, last), span(start, latest))) : 0;
   const total = span(start, last);
   const wkeys = weeks.map((_, i) => `w${i + 1}`);
+  // 直播 ROI_GMVmax：广告 API 连上后自动算（直播 GMV Max 收入 ÷ 消耗），手填的优先
+  const autoRoi: Record<string, number | undefined> = {};
+  for (const [i, w] of [...weeks.map((w, i) => [i, w] as const), ['month', { from: start, to: last }] as const]) {
+    const r = await gmvMaxSum(env, shopIds, w.from, w.to, 'LIVE').catch(() => null);
+    autoRoi[i === 'month' ? 'month' : wkeys[i as number]] = r && r.cost ? r.revenue / r.cost : undefined;
+  }
   const cell = (m: Metric, i: number | 'month') => {
     const wk = i === 'month' ? 'month' : wkeys[i];
-    if (m.manual) return saved.m[m.key]?.[wk];
+    if (m.manual) return saved.m[m.key]?.[wk] ?? (m.key === 'live_roi' ? autoRoi[wk] : undefined);
     const r = i === 'month' ? monthVals : weekVals[i];
     return r ? r[m.key] : undefined;
   };

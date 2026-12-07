@@ -28,6 +28,7 @@ import { cancelChange, changePage, changesPage, confirmChange, createChange, edi
 import { roleNames, t, type Lang } from './i18n';
 import { kol } from './kol';
 import { bigUpload } from './bigupload';
+import { registerAds } from './ads_admin';
 import { readR2Usage, usageCard } from '../ops/r2usage';
 import { saveWeekly, weeklyPage, weeklyTitle } from './weekly';
 import { fulfillmentSection, sortScript } from './fulfillment';
@@ -235,6 +236,7 @@ for (const [path, key] of [
 
 // ---------- 订单与经营 ----------
 const flashQ = (c: any) => (c.req.query('m') ? { msg: String(c.req.query('m')), err: c.req.query('err') === '1' } : undefined);
+registerAds(web, { page, requireAdmin, flashQ }); // 广告 API 连接 /admin/ads
 web.get('/orders', requireUser, async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
@@ -421,7 +423,7 @@ web.get('/admin', requireAdmin, async (c) => {
   const items = (['users', 'shops', 'system', 'api_clients', 'audit'] as const)
     .map((k) => `<li><a href="/admin/${k === 'api_clients' ? 'api-clients' : k}">${t(L, k)}</a></li>`)
     .join('');
-  return c.html(page(c.get('user'), L, '/admin', t(L, 'settings'), `<h1>${t(L, 'settings')}</h1><div class="card"><ul>${items}</ul></div>${usage}`));
+  return c.html(page(c.get('user'), L, '/admin', t(L, 'settings'), `<h1>${t(L, 'settings')}</h1><div class="card"><ul>${items}<li><a href="/admin/ads">广告 API 连接</a></li></ul></div>${usage}`));
 });
 
 // 云存储速度测试（管理员）：浏览器上传一个测试文件到 R2，再下载回来计时，测完删除

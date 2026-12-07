@@ -24,18 +24,23 @@ const W = {
   m_col: ['整月', 'Month', 'Bulan'],
   sec_total: ['总览', 'Overview', 'Ringkasan'],
   sec_aff: ['Affiliates', 'Affiliates', 'Affiliates'],
+  sec_video: ['短视频', 'Short video', 'Video pendek'],
+  vid_gmv: ['短视频GMV', 'Short-video GMV', 'GMV video pendek'],
+  vid_views: ['视频播放量', 'Video views', 'Tayangan video'],
+  mtx_posted: ['矩阵号更新视频数量', 'Matrix-account videos posted', 'Video akun matriks diunggah'],
+  vid_ctor: ['CTOR 点击转化率', 'CTOR', 'CTOR'],
   sec_live: ['直播', 'LIVE', 'LIVE'],
   sec_ops: ['运营', 'Operations', 'Operasional'],
   gmv: ['GMV', 'GMV', 'GMV'],
   creator: ['-达人', '- Creators', '- Kreator'],
   live: ['-直播', '- LIVE', '- LIVE'],
   card: ['-商品卡', '- Product card', '- Kartu produk'],
-  ownvid: ['-营销号 / 官号短视频（补充）', '- Marketing / official account videos (extra)', '- Video akun pemasaran / resmi (tambahan)'],
+  ownvid: ['自营短视频', 'Own short videos', 'Video pendek sendiri'],
   aff_gmv: ['达人投放GMV', 'Creator GMV', 'GMV kreator'],
   aff_roas: ['ROAS（手填）', 'ROAS (manual)', 'ROAS (manual)'],
   aff_posted: ['发布视频数', 'Videos posted', 'Video diunggah'],
   aff_sold: ['出单视频数（累计）', 'Videos with orders (cumulative)', 'Video dengan pesanan (kumulatif)'],
-  aff_views: ['曝光量（达人视频商品曝光）', 'Exposure (product impressions from creator videos)', 'Eksposur (impresi produk dari video kreator)'],
+  aff_views: ['曝光量（视频播放量）', 'Exposure (video views)', 'Eksposur (tayangan video)'],
   kol_posted: ['KOL 发布数', 'KOL videos posted', 'Video KOL'],
   kol_hits: ['KOL 爆款视频量（30 万播放）', 'KOL hit videos (300k)', 'Video hit KOL (300rb)'],
   kol_cost: ['KOL 合作花费', 'KOL expense', 'Biaya KOL'],
@@ -52,7 +57,6 @@ const W = {
   card_gmv: ['商品卡GMV', 'Product card GMV', 'GMV kartu produk'],
   cvr: ['转化率', 'Conversion', 'Konversi'],
   cancel: ['取消率', 'Cancel rate', 'Tingkat batal'],
-  aov: ['客单价', 'Avg order value', 'Rata-rata pesanan'],
   save: ['保存目标和手填项', 'Save targets & manual cells', 'Simpan target & isian manual'],
   saved: ['已保存', 'Saved', 'Tersimpan'],
   copy: ['复制表格（可直接粘到周报）', 'Copy table (paste into the report)', 'Salin tabel (tempel ke laporan)'],
@@ -61,8 +65,8 @@ const W = {
   readonly: ['目标只有管理员和电商主管能改', 'Only admin and supervisor can edit targets', 'Hanya admin dan supervisor yang bisa mengubah target'],
   errs: ['有接口没取到，这几格空着：', 'Some API calls failed; those cells are blank: ', 'Sebagian API gagal; sel tersebut kosong: '],
   note: [
-    '口径：GMV、渠道拆分、订单、转化率来自 TikTok 数据分析接口（和 Seller Center 一致，含取消单）。达人 = 达人账号视频带来的 GMV；直播 = 直播渠道 GMV；商品卡 = 商品卡渠道；营销号 / 官号短视频 = 短视频渠道减去达人（GMV Max 投在营销号上的成交在这里），四行加起来等于总 GMV。接口数据只到昨天。Affiliates：曝光量 = 达人视频带来的商品曝光；发布数 = 当周发布、之后有数据的达人视频；出单视频数 = 月初到当周累计有订单的达人视频（去重）；KOL = 系统里有合作（非 KOC）的达人，其余达人都算 KOC；爆款 = 这周发布、到昨天为止月内累计播放 ≥ 30 万；KOL 花费 = 这周合同审批通过的合作价。直播：场次指标来自自营直播场次，时长只算有订单的场次、重叠时间算一次；日均观看 = 观看人数 ÷ 天数；CTOR = 订单 ÷ 商品点击；GPM = 场次 GMV ÷ 观看次数 × 1000。取消率按订单数（系统订单库）。动态达成率：累加类 = 整月实际 ÷（目标 × 已过天数 ÷ 整月天数），比率类 = 实际 ÷ 目标。ROAS、ROI_GMVmax 等广告接入后自动填。',
-    'GMV, channel split, orders and conversion come from the TikTok analytics API (matches Seller Center, incl. cancelled). Creators = GMV from creator-account videos; LIVE = LIVE channel; product card = product card channel; marketing/official videos = video channel minus creators (GMV Max on marketing accounts lands here) — the four add up to GMV. Analytics data runs to yesterday. Exposure = product impressions from creator videos; posts = creator videos posted that week; videos with orders = cumulative distinct since month start. KOL = creators with a non-KOC collaboration in the system; all other creators count as KOC. Hit = posted that week with ≥300k views since month start. KOL expense = fees of contracts approved that week. LIVE session metrics come from own sessions; hours count sessions with orders, overlaps once. Cancel rate by order count. Pace: additive = month actual ÷ (target × elapsed ÷ days in month); ratios = actual ÷ target. ROAS and ROI fill in once ads are connected.',
+    '口径：GMV、渠道拆分、订单、转化率来自 TikTok 数据分析接口（和 Seller Center 一致，含取消单）。达人 = 达人账号视频带来的 GMV；直播 = 直播渠道 GMV；商品卡 = 商品卡渠道；自营短视频 = 短视频渠道减去达人（官号 + 营销号，GMV Max 投在营销号上的成交在这里），四行加起来等于总 GMV。接口数据只到昨天。Affiliates：曝光量 = 达人视频在这段时间的播放量；发布数 = 当周发布、之后有数据的达人视频；出单视频数 = 月初到当周累计有订单的达人视频（去重）；KOL = 系统里有合作（非 KOC）的达人，其余达人都算 KOC；爆款 = 这周发布、到昨天为止月内累计播放 ≥ 30 万；KOL 花费 = 这周合同审批通过的合作价。短视频（自营）：GMV 同上面的自营短视频；播放量 = 官号 + 营销号视频这段时间的播放；矩阵号 = 营销号；CTOR = 官号 + 营销号视频订单 ÷ 商品点击（GMV Max 广告成交不一定经过视频里的商品点击，可能超过 100%）。直播：场次指标来自自营直播场次，时长只算有订单的场次、重叠时间算一次；日均观看 = 观看人数 ÷ 天数；CTOR = 订单 ÷ 商品点击；GPM = 场次 GMV ÷ 观看次数 × 1000。取消率按订单数（系统订单库）。动态达成率：累加类 = 整月实际 ÷（目标 × 已过天数 ÷ 整月天数），比率类 = 实际 ÷ 目标。ROAS、ROI_GMVmax 等广告接入后自动填。',
+    'GMV, channel split, orders and conversion come from the TikTok analytics API (matches Seller Center, incl. cancelled). Creators = GMV from creator-account videos; LIVE = LIVE channel; product card = product card channel; marketing/official videos = video channel minus creators (GMV Max on marketing accounts lands here) — the four add up to GMV. Analytics data runs to yesterday. Exposure = creator video views in the period; own short-video section = official + marketing (matrix) accounts, CTOR = their orders ÷ product clicks (GMV Max orders may exceed 100%); posts = creator videos posted that week; videos with orders = cumulative distinct since month start. KOL = creators with a non-KOC collaboration in the system; all other creators count as KOC. Hit = posted that week with ≥300k views since month start. KOL expense = fees of contracts approved that week. LIVE session metrics come from own sessions; hours count sessions with orders, overlaps once. Cancel rate by order count. Pace: additive = month actual ÷ (target × elapsed ÷ days in month); ratios = actual ÷ target. ROAS and ROI fill in once ads are connected.',
     'GMV, pembagian kanal, pesanan dan konversi dari API analitik TikTok (sama dengan Seller Center, termasuk batal). Kreator = GMV dari video akun kreator; LIVE = kanal LIVE; kartu produk = kanal kartu produk; video sendiri = kanal video dikurangi kreator — empat baris = GMV. Data affiliate dari video kreator TikTok (tayangan bertambah dalam periode). KOL = kreator dengan kerja sama non-KOC di sistem; lainnya KOC. Hit = diunggah minggu itu dengan ≥300rb tayangan sejak awal bulan. Biaya KOL = biaya kontrak yang disetujui minggu itu. Tingkat batal per jumlah pesanan. Laju: aditif = realisasi bulan ÷ (target × hari berjalan ÷ hari sebulan); rasio = realisasi ÷ target.',
   ],
 } as const;
@@ -81,7 +85,7 @@ const SECTIONS: Array<{ sec: WK; rows: Metric[] }> = [
       { key: 'creator', label: 'creator', fmt: 'money', agg: 'sum', sub: true },
       { key: 'live', label: 'live', fmt: 'money', agg: 'sum', sub: true },
       { key: 'card', label: 'card', fmt: 'money', agg: 'sum', sub: true },
-      { key: 'ownvid', label: 'ownvid', fmt: 'money', agg: 'sum', sub: true, muted: true },
+      { key: 'ownvid', label: 'ownvid', fmt: 'money', agg: 'sum', sub: true },
     ],
   },
   {
@@ -97,6 +101,15 @@ const SECTIONS: Array<{ sec: WK; rows: Metric[] }> = [
       { key: 'kol_cost', label: 'kol_cost', fmt: 'money', agg: 'sum', sub: true },
       { key: 'koc_posted', label: 'koc_posted', fmt: 'int', agg: 'sum', sub: true },
       { key: 'koc_hits', label: 'koc_hits', fmt: 'int', agg: 'sum', sub: true },
+    ],
+  },
+  {
+    sec: 'sec_video',
+    rows: [
+      { key: 'vid_gmv', label: 'vid_gmv', fmt: 'money', agg: 'sum' },
+      { key: 'vid_views', label: 'vid_views', fmt: 'int', agg: 'sum' },
+      { key: 'mtx_posted', label: 'mtx_posted', fmt: 'int', agg: 'sum' },
+      { key: 'vid_ctor', label: 'vid_ctor', fmt: 'pct', agg: 'rate' },
     ],
   },
   {
@@ -118,7 +131,6 @@ const SECTIONS: Array<{ sec: WK; rows: Metric[] }> = [
       { key: 'card_gmv', label: 'card_gmv', fmt: 'money', agg: 'sum' },
       { key: 'cvr', label: 'cvr', fmt: 'pct', agg: 'rate' },
       { key: 'cancel', label: 'cancel', fmt: 'pct', agg: 'rate' },
-      { key: 'aov', label: 'aov', fmt: 'money', agg: 'rate' },
     ],
   },
 ];
@@ -161,7 +173,8 @@ const rateOf = (v: unknown) => {
 interface AffVid { id: string; u: string; day: string; views: number }
 interface Raw {
   perf: { gmv: number; live: number; video: number; card: number; orders: number; visitors: number; cvrW: number } | null;
-  aff: { gmv: number; impressions: number } | null;
+  aff: { gmv: number; views: number } | null;
+  own: { clicks: number; orders: number } | null; // 官号 + 营销号视频的商品点击和订单（算 CTOR）
   vids: AffVid[] | null; // 月初以后发布、这段时间有数据的达人视频（播放 = 这段时间新增）
   sold: string[] | null; // 这段时间出单的达人视频 id
   db: DbAgg;
@@ -186,7 +199,14 @@ async function shopRaw(env: Env, shopId: number, from: string, to: string, month
   };
   const o = await ttsCall<any>(env, ctx, '/analytics/202509/shop_videos/overview_performance', { query: { ...q, granularity: 'ALL', account_type: 'AFFILIATE_ACCOUNTS' } });
   const oi = o?.performance?.intervals?.[0];
-  const aff = { gmv: toMinor(oi?.gmv?.amount) ?? 0, impressions: Number(oi?.product_impressions ?? 0) };
+  const aff = { gmv: toMinor(oi?.gmv?.amount) ?? 0, views: 0 };
+  const own = { clicks: 0, orders: 0 };
+  for (const at of ['OFFICIAL_ACCOUNTS', 'MARKETING_ACCOUNTS']) {
+    const w = await ttsCall<any>(env, ctx, '/analytics/202509/shop_videos/overview_performance', { query: { ...q, granularity: 'ALL', account_type: at } });
+    const wi = w?.performance?.intervals?.[0];
+    own.clicks += Number(wi?.product_clicks ?? 0);
+    own.orders += Number(wi?.sku_orders ?? 0);
+  }
   const vids: AffVid[] = [];
   const sold: string[] = [];
   let token: string | undefined;
@@ -196,6 +216,7 @@ async function shopRaw(env: Env, shopId: number, from: string, to: string, month
     });
     for (const v of r?.videos ?? []) {
       const id = String(v.id ?? '');
+      aff.views += Number(v.views ?? 0);
       if (Number(v.sku_orders ?? 0) > 0) sold.push(id);
       const day = String(v.video_post_time ?? '').slice(0, 10); // 接口给雅加达时间
       if (day >= monthStart && day <= to) vids.push({ id, u: String(v.username ?? '').toLowerCase().replace(/^@/, ''), day, views: Number(v.views ?? 0) });
@@ -203,10 +224,10 @@ async function shopRaw(env: Env, shopId: number, from: string, to: string, month
     token = r?.next_page_token || undefined;
     if (!token) break;
   }
-  return { perf, aff, vids, sold };
+  return { perf, aff, own, vids, sold };
 }
 
-interface DbAgg { orders: number; cancelled: number; liveGmv: number; liveOrders: number; liveSec: number; viewers: number; views: number; clicks: number; offPosted: number; offViews: number; kolCost: number }
+interface DbAgg { ownViews: number; mktPosted: number; orders: number; cancelled: number; liveGmv: number; liveOrders: number; liveSec: number; viewers: number; views: number; clicks: number; offPosted: number; offViews: number; kolCost: number }
 async function dbAgg(env: Env, shopIds: number[], from: string, to: string): Promise<DbAgg> {
   const ph = shopIds.map(() => '?').join(',');
   const s = jakStart(from);
@@ -237,6 +258,12 @@ async function dbAgg(env: Env, shopIds: number[], from: string, to: string): Pro
     `SELECT SUM(d.views) AS v FROM own_video_days d JOIN own_videos v ON v.shop_id = d.shop_id AND v.video_id = d.video_id
       WHERE d.shop_id IN (${ph}) AND v.account_type = 'OFFICIAL_ACCOUNTS' AND d.day BETWEEN ? AND ?`,
   ).bind(...shopIds, from, to).first<{ v: number | null }>();
+  const ownV = await env.DB.prepare(
+    `SELECT SUM(d.views) AS v FROM own_video_days d WHERE d.shop_id IN (${ph}) AND d.day BETWEEN ? AND ?`,
+  ).bind(...shopIds, from, to).first<{ v: number | null }>();
+  const mkt = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM own_videos WHERE shop_id IN (${ph}) AND account_type = 'MARKETING_ACCOUNTS' AND post_time >= ? AND post_time < ?`,
+  ).bind(...shopIds, s, e).first<{ n: number }>();
   const cost = await env.DB.prepare(
     `SELECT SUM(c.quote_minor) AS v FROM kol_collabs c
        JOIN (SELECT collab_id, MAX(decided_at) AS at FROM kol_approvals WHERE step = 'contract' AND status = 'approved' GROUP BY collab_id) a ON a.collab_id = c.id
@@ -244,6 +271,8 @@ async function dbAgg(env: Env, shopIds: number[], from: string, to: string): Pro
   ).bind(...shopIds, s, e).first<{ v: number | null }>();
   const sum = (k: 'gmv_minor' | 'sku_orders' | 'viewers' | 'views' | 'clicks') => lives.reduce((a, x) => a + (x[k] ?? 0), 0);
   return {
+    ownViews: ownV?.v ?? 0,
+    mktPosted: mkt?.n ?? 0,
     orders: o?.n ?? 0,
     cancelled: o?.c ?? 0,
     liveGmv: sum('gmv_minor'),
@@ -275,12 +304,12 @@ async function weekRaw(env: Env, shopIds: number[], from: string, to: string, mo
   const aTo = minDay(to, yday);
   const done = to <= addDays(today, -2); // 完全过去（接口也出齐了）才长期缓存
   const ttl = done ? 30 * 86400 : 3600;
-  let perf: Raw['perf'] = null, aff: Raw['aff'] = null, vids: Raw['vids'] = null, sold: Raw['sold'] = null;
+  let perf: Raw['perf'] = null, aff: Raw['aff'] = null, own: Raw['own'] = null, vids: Raw['vids'] = null, sold: Raw['sold'] = null;
   if (from <= aTo) {
     const parts = [];
     for (const id of shopIds) {
       try {
-        parts.push(await cached(env, `wr2:${id}:${from}:${aTo}:${monthStart}`, () => shopRaw(env, id, from, aTo, monthStart), ttl));
+        parts.push(await cached(env, `wr3:${id}:${from}:${aTo}:${monthStart}`, () => shopRaw(env, id, from, aTo, monthStart), ttl));
       } catch (e) {
         errs.push(`shop ${id} ${from}: ${String(e).slice(0, 140)}`);
       }
@@ -289,14 +318,15 @@ async function weekRaw(env: Env, shopIds: number[], from: string, to: string, mo
       const P = parts.map((p) => p.perf);
       const s = (k: keyof (typeof P)[0]) => P.reduce((a, x) => a + x[k], 0);
       perf = { gmv: s('gmv'), live: s('live'), video: s('video'), card: s('card'), orders: s('orders'), visitors: s('visitors'), cvrW: s('cvrW') };
-      aff = { gmv: parts.reduce((a, p) => a + p.aff.gmv, 0), impressions: parts.reduce((a, p) => a + p.aff.impressions, 0) };
+      aff = { gmv: parts.reduce((a, p) => a + p.aff.gmv, 0), views: parts.reduce((a, p) => a + p.aff.views, 0) };
+      own = { clicks: parts.reduce((a, p) => a + p.own.clicks, 0), orders: parts.reduce((a, p) => a + p.own.orders, 0) };
       vids = parts.flatMap((p) => p.vids);
       sold = parts.flatMap((p) => p.sold);
     }
   }
   const dTo = minDay(to, today);
-  const db = await cached(env, `wr2:db:${shopIds.join('.')}:${from}:${dTo}`, () => dbAgg(env, shopIds, from, dTo), done ? 30 * 86400 : 600);
-  return { perf, aff, vids, sold, db, days: from <= yday ? span(from, minDay(to, yday)) : 0 };
+  const db = await cached(env, `wr3:db:${shopIds.join('.')}:${from}:${dTo}`, () => dbAgg(env, shopIds, from, dTo), done ? 30 * 86400 : 600);
+  return { perf, aff, own, vids, sold, db, days: from <= yday ? span(from, minDay(to, yday)) : 0 };
 }
 
 type Vals = Record<string, number | null>;
@@ -312,13 +342,13 @@ function derive(r: Raw, postedFrom: string, postedTo: string, soldCum: number | 
     v.live_gmv = v.live;
     v.card_gmv = v.card;
     v.cvr = r.perf.visitors ? r.perf.cvrW / r.perf.visitors : null;
-    v.aov = r.perf.orders ? money(r.perf.gmv / r.perf.orders) : null;
   }
   if (r.aff && r.perf) {
     v.creator = money(r.aff.gmv);
     v.ownvid = money(r.perf.video - r.aff.gmv);
     v.aff_gmv = v.creator;
-    v.aff_views = r.aff.impressions;
+    v.aff_views = r.aff.views;
+    v.vid_gmv = v.ownvid;
   }
   if (r.vids) {
     // 同一条视频可能在好几周都有数据：按 id 去重，只看发布日期落在本段的
@@ -340,6 +370,9 @@ function derive(r: Raw, postedFrom: string, postedTo: string, soldCum: number | 
   v.live_viewers = r.days > 0 ? Math.round(db.viewers / r.days) : null;
   v.live_ctor = db.clicks ? db.liveOrders / db.clicks : null;
   v.live_gpm = db.views ? money((db.liveGmv / db.views) * 1000) : null;
+  if (r.own) v.vid_ctor = r.own.clicks ? r.own.orders / r.own.clicks : null;
+  v.vid_views = db.ownViews;
+  v.mtx_posted = db.mktPosted;
   v.off_posted = db.offPosted;
   v.off_views = db.offViews;
   return v;
@@ -430,10 +463,11 @@ export async function weeklyPage(env: Env, u: SessionUser, L: Lang, q: Record<st
     const yday = addDays(today, -1);
     const mRaw: Raw = {
       perf: all((r) => !!r.perf || r.days === 0) && got.some((r) => r.perf) ? { gmv: sumP('gmv'), live: sumP('live'), video: sumP('video'), card: sumP('card'), orders: sumP('orders'), visitors: sumP('visitors'), cvrW: sumP('cvrW') } : null,
-      aff: all((r) => !!r.aff || r.days === 0) && got.some((r) => r.aff) ? { gmv: got.reduce((a, r) => a + (r.aff?.gmv ?? 0), 0), impressions: got.reduce((a, r) => a + (r.aff?.impressions ?? 0), 0) } : null,
+      aff: all((r) => !!r.aff || r.days === 0) && got.some((r) => r.aff) ? { gmv: got.reduce((a, r) => a + (r.aff?.gmv ?? 0), 0), views: got.reduce((a, r) => a + (r.aff?.views ?? 0), 0) } : null,
+      own: all((r) => !!r.own || r.days === 0) && got.some((r) => r.own) ? { clicks: got.reduce((a, r) => a + (r.own?.clicks ?? 0), 0), orders: got.reduce((a, r) => a + (r.own?.orders ?? 0), 0) } : null,
       vids: got.flatMap((r) => r.vids ?? []),
       sold: null,
-      db: await cached(env, `wr2:db:${shopIds.join('.')}:${start}:${dTo}`, () => dbAgg(env, shopIds, start, dTo), last <= addDays(today, -2) ? 30 * 86400 : 600),
+      db: await cached(env, `wr3:db:${shopIds.join('.')}:${start}:${dTo}`, () => dbAgg(env, shopIds, start, dTo), last <= addDays(today, -2) ? 30 * 86400 : 600),
       days: start <= yday ? span(start, minDay(last, yday)) : 0,
     };
     monthVals = derive(mRaw, start, last, soldOk ? soldSet.size : null, hitViews, kol);

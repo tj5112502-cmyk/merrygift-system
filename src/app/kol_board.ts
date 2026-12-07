@@ -579,7 +579,7 @@ ${canEdit ? `<form class="inline" method="post" action="/kol/analytics/budget">$
       return `/kol/analytics?${p.toString()}`;
     };
     const segTabs = ['direction', 'tier', 'type', 'bd']
-      .map((s) => `<a class="pill" href="${segLink(s)}" style="${s === seg ? 'background:var(--sel);color:var(--accent)' : ''}">${esc(bt(L, (s === 'type' ? 'type' : s === 'bd' ? 'bd' : s) as BKey))}</a>`)
+      .map((s) => `<a class="pill${s === seg ? ' on' : ''}" href="${segLink(s)}">${esc(bt(L, (s === 'type' ? 'type' : s === 'bd' ? 'bd' : s) as BKey))}</a>`)
       .join(' ');
     const maxV = Math.max(1, ...glist.map((g) => g.vids.length));
     const maxG = Math.max(1, ...glist.map((g) => sumOf(g.vids, 'net').value ?? 0));

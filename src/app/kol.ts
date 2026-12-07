@@ -50,7 +50,7 @@ import { issueCount, latestCheck, runScriptPrecheck, type CheckResult } from '..
 import type { WatchTrack } from '../hub/video_watch';
 import { amountIdr, toIdrMinor, usdIdr } from '../lib/fx';
 import { k, stageName, stepLabel } from './kol_i18n';
-import { esc, money, page, ts } from './layout';
+import { esc, money, page, subnav as segNav, ts, type NavItem } from './layout';
 
 type Vars = { user: SessionUser | null; lang: Lang };
 export const kol = new Hono<{ Bindings: Env; Variables: Vars }>();
@@ -137,29 +137,30 @@ let unreadCache = 0;
 // 达人联盟导航：待办 · 合作 · 达人 · 寄样 · 私信 · 回收（素材 / 数据 / 投入产出合在一起）
 const RECOVER_TABS = ['roi', 'videos', 'assets'];
 const subnav = (L: Lang, on: string, pendingCount: number) => {
-  const tab = (href: string, key: string, label: string, extra = '') =>
-    `<a href="${href}" ${on === key || (key === 'recover' && RECOVER_TABS.includes(on)) || (key === 'collabs' && on === 'quotes') ? 'style="font-weight:600"' : ''}>${label}${extra}</a>`;
-  const red = (n: number) => (n ? ` <span class="pill" style="background:var(--bad-bg)">${n}</span>` : '');
-  const main = `<div class="card" style="padding:10px 14px;display:flex;gap:16px;flex-wrap:wrap">
-${tab('/kol/approvals', 'approvals', k(L, 'todo'), red(pendingCount))}
-${tab('/kol', 'collabs', k(L, 'collabs'))}
-${tab('/kol/overview', 'overview', k(L, 'board_overview'))}
-${tab('/kol/analytics', 'analytics', k(L, 'board_analytics'))}
-${tab('/kol/creators', 'creators', k(L, 'creators'))}
-${tab('/kol/samples', 'samples', k(L, 'samples'))}
-${tab('/kol/inbox', 'inbox', k(L, 'inbox'), red(unreadCache))}
-${tab('/kol/lives', 'lives', k(L, 'creator_lives'))}
-${tab('/kol/outreach', 'outreach', k(L, 'outreach'))}
-${tab('/kol/roi', 'recover', k(L, 'recover'))}</div>`;
+  const isOn = (key: string) => on === key || (key === 'recover' && RECOVER_TABS.includes(on)) || (key === 'collabs' && on === 'quotes');
+  const tab = (href: string, key: string, label: string, badge = 0): NavItem => ({ href, label, on: isOn(key), badge });
+  const main = segNav([
+    tab('/kol/approvals', 'approvals', k(L, 'todo'), pendingCount),
+    tab('/kol', 'collabs', k(L, 'collabs')),
+    tab('/kol/overview', 'overview', k(L, 'board_overview')),
+    tab('/kol/analytics', 'analytics', k(L, 'board_analytics')),
+    tab('/kol/creators', 'creators', k(L, 'creators')),
+    tab('/kol/samples', 'samples', k(L, 'samples')),
+    tab('/kol/inbox', 'inbox', k(L, 'inbox'), unreadCache),
+    tab('/kol/lives', 'lives', k(L, 'creator_lives')),
+    tab('/kol/outreach', 'outreach', k(L, 'outreach')),
+    tab('/kol/roi', 'recover', k(L, 'recover')),
+  ]);
   if (!RECOVER_TABS.includes(on)) return main;
-  const sub = [
-    ['/kol/roi', 'roi'],
-    ['/videos?kind=kol', 'videos'],
-    ['/kol/assets', 'assets'],
-  ]
-    .map(([h, key]) => `<a class="pill" href="${h}" style="${on === key ? 'background:var(--sel);color:var(--accent)' : ''}">${k(L, key as any)}</a>`)
-    .join(' ');
-  return `${main}<div style="margin:-6px 0 12px">${sub}</div>`;
+  const sub = segNav(
+    [
+      ['/kol/roi', 'roi'],
+      ['/videos?kind=kol', 'videos'],
+      ['/kol/assets', 'assets'],
+    ].map(([href, key]) => ({ href, label: k(L, key as any), on: on === key })),
+    2,
+  );
+  return `${main}${sub}`;
 };
 
 // 批量触达（筛选 → 批量邀约 / 私信）页面在 outreach.ts
@@ -253,7 +254,7 @@ kol.get('/', async (c) => {
   ).results;
   const cnt = new Map(counts.map((x) => [x.stage, x.n]));
   const filters = [['active', k(L, 'filter_active')], ['all', k(L, 'filter_all')], ...STAGES.map((s) => [s, stageName(L, s)])]
-    .map(([v, label]) => `<a href="/kol?stage=${v}" class="pill" style="${v === stage ? 'background:var(--sel);color:var(--accent)' : ''}">${esc(label)}${cnt.get(v) ? ` ${cnt.get(v)}` : ''}</a>`)
+    .map(([v, label]) => `<a href="/kol?stage=${v}" class="pill${v === stage ? ' on' : ''}">${esc(label)}${cnt.get(v) ? ` ${cnt.get(v)}` : ''}</a>`)
     .join(' ');
   const drafts = rows.filter((r) => r.stage === 'draft' && canOperate(u, r.bd_user_id));
   const table = rows.length
@@ -1128,7 +1129,7 @@ ${x.creator_profile?.creator_bind_mcn_name ? ` · MCN ${esc(x.creator_profile.cr
       ? `<span class="pill">${k(L, 'in_library')}</span>`
       : `<form method="post" action="/kol/market/add"><input type="hidden" name="shop_id" value="${shopId}"><input type="hidden" name="pick" value="${esc(x.username)}"><button>${k(L, 'add_selected')}</button></form>`
   }</div></div></div>
-<div class="card"><h2>${k(L, 'last30')}</h2><div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">${metrics
+<div class="card"><h2>${k(L, 'last30')}</h2><div class="grid">${metrics
     .map(([l, v]) => `<div><div class="muted" style="font-size:13px">${esc(l)}</div><div style="font-size:16px;font-weight:600">${v}</div></div>`)
     .join('')}</div></div>
 <div class="card"><h2>${k(L, 'followers_by')}</h2><div class="grid"><div><b>${k(L, 'gender')}</b>${kv(x.follower_gender)}</div><div><b>${k(L, 'age')}</b>${kv(x.follower_age)}</div><div><b>${k(L, 'location')}</b>${kv(x.follower_location)}</div></div></div>
@@ -1195,7 +1196,7 @@ kol.get('/samples', async (c) => {
   const tabs = Object.keys(SAMPLE_TABS)
     .map((key) => {
       const n = tabCount(key);
-      return `<a href="/kol/samples?tab=${key}" class="pill" style="${key === tab ? 'background:var(--sel);color:var(--accent)' : ''}">${k(L, SAMPLE_TABS[key].label as any)}${n ? ` ${n}` : ''}</a>`;
+      return `<a href="/kol/samples?tab=${key}" class="pill${key === tab ? ' on' : ''}">${k(L, SAMPLE_TABS[key].label as any)}${n ? ` ${n}` : ''}</a>`;
     })
     .join(' ');
   const names = await userNames(c.env);
@@ -1403,9 +1404,9 @@ ${cr ? `<div class="muted">${k(L, 'in_library')}${cr.owner_user_id ? ` · ${esc(
     }
   }
   const tabs = (['UNREPLIED', 'UNREAD', 'ALL'] as const)
-    .map((st) => `<a class="pill" href="/kol/inbox?shop=${shopId}&status=${st}" style="${st === status ? 'background:var(--sel);color:var(--accent)' : ''}">${k(L, st === 'UNREAD' ? 'unread' : st === 'UNREPLIED' ? 'unreplied' : 'all_conv')}</a>`)
+    .map((st) => `<a class="pill${st === status ? ' on' : ''}" href="/kol/inbox?shop=${shopId}&status=${st}">${k(L, st === 'UNREAD' ? 'unread' : st === 'UNREPLIED' ? 'unreplied' : 'all_conv')}</a>`)
     .join(' ');
-  const shopSel = shops.length > 1 ? shops.map((s) => `<a class="pill" href="/kol/inbox?shop=${s.id}&status=${status}" style="${s.id === shopId ? 'background:var(--sel);color:var(--accent)' : ''}">${esc(s.name)}</a>`).join(' ') + ' · ' : '';
+  const shopSel = shops.length > 1 ? shops.map((s) => `<a class="pill${s.id === shopId ? ' on' : ''}" href="/kol/inbox?shop=${s.id}&status=${status}">${esc(s.name)}</a>`).join(' ') + ' · ' : '';
   return c.html(page(u, L, '/kol', k(L, 'inbox'), `${subnav(L, 'inbox', await myPending(c.env, u))}<div class="card"><div style="line-height:2;margin-bottom:8px">${shopSel}${tabs} <a class="pill" href="/kol/inbox/triage?shop=${shopId}">${k(L, 'triage')}</a></div>${listHtml}</div>`, flashOf(c)));
 });
 
@@ -1500,7 +1501,7 @@ kol.get('/inbox/triage', async (c) => {
   rows.sort((a, b) => a.rank - b.rank || b.wait - a.wait);
   const dur = (sec: number) => (sec >= 86400 ? `${Math.floor(sec / 86400)} 天` : sec >= 3600 ? `${Math.floor(sec / 3600)} 小时` : `${Math.max(1, Math.floor(sec / 60))} 分钟`);
   const counts = TAG_ORDER.map((t) => [t, rows.filter((r) => r.tags.includes(t)).length] as const).filter(([, n]) => n);
-  const shopSel = shops.map((s) => `<a class="pill" href="/kol/inbox/triage?shop=${s.id}" style="${s.id === shopId ? 'background:var(--sel);color:var(--accent)' : ''}">${esc(s.name)}</a>`).join(' ');
+  const shopSel = shops.map((s) => `<a class="pill${s.id === shopId ? ' on' : ''}" href="/kol/inbox/triage?shop=${s.id}">${esc(s.name)}</a>`).join(' ');
   const table = rows.length
     ? `<table><tr><th>${k(L, 'triage_tag')}</th><th>${k(L, 'handle')}</th><th>${k(L, 'triage_last')}</th><th>${k(L, 'triage_wait')}</th></tr>${rows
         .map(
@@ -1517,7 +1518,7 @@ kol.get('/inbox/triage', async (c) => {
       L,
       '/kol',
       k(L, 'triage'),
-      `${nav}<div class="card"><div style="line-height:2;margin-bottom:8px">${shopSel} · ${(['UNREPLIED', 'UNREAD', 'ALL'] as const).map((st) => `<a class="pill" href="/kol/inbox?shop=${shopId}&status=${st}">${k(L, st === 'UNREAD' ? 'unread' : st === 'UNREPLIED' ? 'unreplied' : 'all_conv')}</a>`).join(' ')} <span class="pill" style="background:var(--sel);color:var(--accent)">${k(L, 'triage')}</span></div><p class="muted">${k(L, 'triage_hint')}</p>
+      `${nav}<div class="card"><div style="line-height:2;margin-bottom:8px">${shopSel} · ${(['UNREPLIED', 'UNREAD', 'ALL'] as const).map((st) => `<a class="pill" href="/kol/inbox?shop=${shopId}&status=${st}">${k(L, st === 'UNREAD' ? 'unread' : st === 'UNREPLIED' ? 'unreplied' : 'all_conv')}</a>`).join(' ')} <span class="pill on">${k(L, 'triage')}</span></div><p class="muted">${k(L, 'triage_hint')}</p>
 ${err ? `<div class="flash err">${esc(err)}</div>` : ''}<p>${counts.map(([t, n]) => `<span class="pill">${k(L, ('tag_' + t) as any)} ${n}</span>`).join(' ')}</p>${table}${nextPage ? `<p><a href="/kol/inbox/triage?shop=${shopId}&page=${encodeURIComponent(nextPage)}">${k(L, 'more')} →</a></p>` : ''}</div>`,
     ),
   );
@@ -2073,7 +2074,7 @@ kol.get('/quotes', async (c) => {
   if (!sheets.length) return wrap(`<div class="card">${esc(k(L, 'quotes_none'))}</div>`);
   const si = Math.min(Math.max(0, Number(c.req.query('s') ?? 0) || 0), sheets.length - 1);
   const sheetSel = sheets
-    .map((s, i) => `<a class="pill" href="/kol/quotes?s=${i}" style="${i === si ? 'background:var(--sel);color:var(--accent)' : ''}">${esc(s.name)}</a>`)
+    .map((s, i) => `<a class="pill${i === si ? ' on' : ''}" href="/kol/quotes?s=${i}">${esc(s.name)}</a>`)
     .join(' ');
   try {
     const { token, sheetId } = await resolveSheet(c.env, sheets[si].url);

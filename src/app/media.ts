@@ -12,7 +12,7 @@ import { audit, getSetting, inShopScope } from '../lib/db';
 import type { Lang } from './i18n';
 import { BIG_UPLOAD_JS, takeStaged } from './bigupload';
 import { readR2Usage, usageCard } from '../ops/r2usage';
-import { esc, money, page, ts } from './layout';
+import { esc, money, page, ts, subnav } from './layout';
 import { ownSubnav } from './own';
 import { postsCard, registerPosts, upsertPost, pt } from './footage_posts';
 import { clipPicker, cutClipsHtml, ensureFootage, footageTodos, ft, registerFootage, saveCutClips, scentList, tagChecks, tagGroups, thumbImg, validClips } from './footage';
@@ -452,10 +452,14 @@ media.get('/cuts', async (c) => {
   const pending = ids.length
     ? ((await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM cuts WHERE status = 'pending' AND shop_id IN (${ids.map(() => '?').join(',')})`).bind(...ids).first<{ n: number }>())?.n ?? 0)
     : 0;
-  const tab = (v: string, label: string) => (v === st ? `<b>${esc(label)}</b>` : `<a href="/own/cuts?status=${v}${mine ? '&mine=1' : ''}">${esc(label)}</a>`);
-  const tabs = `<div class="card">${tab('', mt(L, 'all'))} · ${tab('pending', mt(L, 'st_pending'))}${pending ? ` <span class="pill bad">${pending}</span>` : ''} · ${tab('approved', mt(L, 'st_approved'))} · ${tab('rejected', mt(L, 'st_rejected'))} · ${tab('published', mt(L, 'st_published'))} · ${
-    mine ? `<a href="/own/cuts?status=${st}">${esc(mt(L, 'all'))}</a>` : `<a href="/own/cuts?status=${st}&mine=1">${esc(mt(L, 'mine'))}</a>`
-  }</div>`;
+  const tab = (v: string, label: string, badge = 0) => ({ href: `/own/cuts?status=${v}${mine ? '&mine=1' : ''}`, label, on: v === st, badge });
+  const tabs = `<div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-start;justify-content:space-between">${subnav(
+    [tab('', mt(L, 'all')), tab('pending', mt(L, 'st_pending'), pending), tab('approved', mt(L, 'st_approved')), tab('rejected', mt(L, 'st_rejected')), tab('published', mt(L, 'st_published'))],
+    2,
+  )}${subnav([
+    { href: `/own/cuts?status=${st}`, label: mt(L, 'all'), on: !mine },
+    { href: `/own/cuts?status=${st}&mine=1`, label: mt(L, 'mine'), on: !!mine },
+  ], 2)}</div>`;
   const list = rows.length
     ? `<div class="card"><table><thead><tr><th>${esc(mt(L, 'title'))}</th><th>${esc(mt(L, 'editor'))}</th><th>${esc(mt(L, 'kind'))}</th><th>${esc(mt(L, 'dur'))}</th><th>${esc(mt(L, 'audio'))}</th><th>${esc(mt(L, 'status'))}</th><th>${esc(mt(L, 'views'))} / GMV</th><th>${esc(mt(L, 'created'))}</th></tr></thead><tbody>${rows
         .map(

@@ -14,7 +14,7 @@ import { canSeeKol, seesAllCollabs } from '../kol/rules';
 import { registerVideoLark } from './video_lark';
 import { registerCollector } from './video_collector';
 import type { Lang } from './i18n';
-import { esc, page, ts } from './layout';
+import { esc, page, ts, subnav } from './layout';
 
 const W = {
   title: ['视频监测', 'Video monitor', 'Pemantauan video'],
@@ -92,6 +92,7 @@ const W = {
   orders: ['订单', 'Orders', 'Pesanan'],
   overview: ['总览：自营 vs 达人', 'Overview: own vs creators', 'Ringkasan: sendiri vs kreator'],
   filtered: ['筛选结果合计', 'Filtered total', 'Total hasil filter'],
+  no_samples: ['这段时间还没有采集数据', 'No observations in this period yet', 'Belum ada data pada periode ini'],
   agg_note: ['把每条视频两次采集之间的增长按{b}加总（视频进出周期不影响），{m}。时间按雅加达显示。', 'Growth between consecutive observations of each video, summed per {b}; {m}. Jakarta time.', 'Pertumbuhan dijumlah per {b}; {m}.'],
   hour: ['小时', 'hour', 'jam'],
   dayb: ['天', 'day', 'hari'],
@@ -284,8 +285,11 @@ async function aggCharts(env: Env, L: Lang, title: string, ids: number[], t0: nu
     return multiChart(mode === 'cum' ? `${wt(L, m)} · ${wt(L, 'cum')}` : `${wt(L, m)} · ${wt(L, 'step', { b: wt(L, bucket === DAY ? 'dayb' : 'hour') })}`, series, t0, t1);
   }).join('');
   const b = wt(L, bucket === DAY ? 'dayb' : 'hour');
-  return `<div class="card"><h3 style="margin:0">${esc(title)} <span class="muted" style="font-weight:400;font-size:13px">${extra}</span></h3>
-<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr));margin-top:8px">${panels}</div>
+  const head = `<h3 style="margin:0">${esc(title)} <span class="muted" style="font-weight:400;font-size:13px">${extra}</span></h3>`;
+  // 没有任何采集点：不画 4 张空图，只留一行
+  if (![...groups.values()].some((m) => m.size)) return `<div class="card">${head}<p class="empty">${esc(wt(L, 'no_samples'))}</p></div>`;
+  return `<div class="card">${head}
+<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));margin-top:8px">${panels}</div>
 <p class="muted" style="font-size:12px;margin:0">${esc(wt(L, 'agg_note', { b, m: wt(L, mode === 'cum' ? 'm_cum' : 'm_step') }))}</p></div>`;
 }
 
@@ -562,7 +566,7 @@ ${METRICS.map((m) => `<td>${n(l?.[m])}</td>`).join('')}${range === 'cycle' ? '' 
     if (tr) card = `<div id="card">${await watchCard(c.env, L, u, tr, { back: `/videos?${qs.toString()}${qs.toString() ? '&' : ''}video=${tr.id}`, t0: range === 'cycle' ? undefined : t0, t1: range === 'cycle' ? undefined : t1, bd: tr.bd_user_id, title: false })}</div>`;
   }
   const lastOk = await c.env.DB.prepare(`SELECT finished_at FROM video_monitor_runs WHERE status = 'ok' ORDER BY id DESC LIMIT 1`).first<{ finished_at: number }>();
-  const status = `<p class="muted" style="font-size:12px">${esc(wt(L, 'last_sync'))}：<b>${lastOk ? ts(lastOk.finished_at) : '—'}</b> · ${esc(wt(L, 'cron', { t: ts(nextQuarter()) }))}</p>`;
+  const status = `<p class="note" style="margin:0 0 10px" title="${esc(wt(L, 'cron', { t: ts(nextQuarter()) }))}">${esc(wt(L, 'last_sync'))}：${lastOk ? ts(lastOk.finished_at) : '—'}</p>`;
   // 曲线：总览（所有能看的视频，自营 vs 达人）+ 筛选后合计。时段：选了就用选的，「整个周期」默认近 3 天（最长 30 天）
   const ct1 = t;
   const ct0 = range === 'cycle' ? t - 3 * DAY : Math.max(t0, t - 30 * DAY);
@@ -582,21 +586,22 @@ ${METRICS.map((m) => `<td>${n(l?.[m])}</td>`).join('')}${range === 'cycle' ? '' 
   const filteredSet = kind !== 'all' || ['shop', 'acct', 'lvl', 'fb', 'cat', 'mode', 'purpose', 'state'].some((k) => q[k]);
   const filteredChart = filteredSet && all.length ? await aggCharts(c.env, L, wt(L, 'filtered'), all.map((r) => r.id), ct0, ct1, 'all', mode, wt(L, 'videos_n', { n: all.length })) : '';
   const qsCurve = new URLSearchParams(Object.entries(q).filter(([k, v]) => v && !['m', 'err', 'frag', 'curve'].includes(k)));
-  const curveToggle = `<p style="margin:0 0 8px;font-size:13px">${(['cum', 'step'] as const)
-    .map((md) => {
+  const curveToggle = subnav(
+    (['cum', 'step'] as const).map((md) => {
       const u2 = new URLSearchParams(qsCurve);
       if (md === 'step') u2.set('curve', 'step');
       const lab = md === 'cum' ? wt(L, 'cum') : wt(L, 'step', { b: wt(L, ct1 - ct0 > 8 * DAY ? 'dayb' : 'hour') });
-      return md === mode ? `<b>${esc(lab)}</b>` : `<a href="/videos?${u2.toString()}">${esc(lab)}</a>`;
-    })
-    .join(' · ')}</p>`;
+      return { href: `/videos?${u2.toString()}`, label: lab, on: md === mode };
+    }),
+    2,
+  );
   const live = `<div id="vm-live">${status}${curveToggle}${overview}${filteredChart}${card}<div class="card">${table}</div></div>`;
   if (q.frag === '1') return c.html(live);
 
   // 板块 + 筛选
   const tabs = (['all', 'own', 'kol'] as const)
     .filter((k) => k === 'all' ? kinds.length > 1 : kinds.includes(k))
-    .map((k) => `<a href="/videos?kind=${k}" class="pill" style="${k === kind ? 'background:var(--sel);color:var(--accent);font-weight:600' : ''}">${esc(wt(L, k))}</a>`)
+    .map((k) => `<a href="/videos?kind=${k}" class="pill${k === kind ? ' on' : ''}">${esc(wt(L, k))}</a>`)
     .join(' ');
   const shops = (await c.env.DB.prepare(`SELECT id, name FROM shops ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
   const accts = (await c.env.DB.prepare(`SELECT DISTINCT account FROM video_tracks WHERE kind = ? AND account IS NOT NULL ORDER BY account`).bind(kind === 'kol' ? 'kol' : 'own').all<{ account: string }>()).results;

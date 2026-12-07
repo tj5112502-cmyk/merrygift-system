@@ -9,7 +9,7 @@ import { audit, inShopScope } from '../lib/db';
 import { zhLines } from '../brain/translate';
 import { draftProductCard, draftScript, saveDraft, takeDraft } from '../brain/kb_draft';
 import type { Lang } from './i18n';
-import { esc, money, page, ts } from './layout';
+import { esc, money, page, ts, subnav } from './layout';
 
 const K = {
   kb: ['知识库', 'Knowledge base', 'Basis pengetahuan'],
@@ -130,8 +130,9 @@ async function scopeShops(env: Env, u: SessionUser) {
 const ph = (a: unknown[]) => a.map(() => '?').join(',');
 
 function nav(L: Lang, active: 'products' | 'scripts' | 'videos' | '', q = '') {
-  return `<div class="card"><form class="inline" action="/kb/search"><input name="q" value="${esc(q)}" placeholder="${esc(kt(L, 'search'))}" style="width:16em"><button class="ghost">${esc(kt(L, 'search'))}</button></form>
-<p>${(['products', 'scripts', 'videos'] as const).map((k) => (k === active ? `<b>${esc(kt(L, k))}</b>` : `<a href="/kb/${k}">${esc(kt(L, k))}</a>`)).join(' · ')}</p></div>`;
+  return `<div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-start;justify-content:space-between">${subnav(
+    (['products', 'scripts', 'videos'] as const).map((k) => ({ href: `/kb/${k}`, label: kt(L, k), on: k === active })),
+  )}<form class="inline" action="/kb/search" role="search"><input name="q" value="${esc(q)}" placeholder="${esc(kt(L, 'search'))}" aria-label="${esc(kt(L, 'search'))}" style="width:16em"><button class="ghost">${esc(kt(L, 'search'))}</button></form></div>`;
 }
 const render = (c: any, title: string, body: string) => c.html(page(c.get('user'), c.get('lang'), '/kb', title, `<h1>${esc(kt(c.get('lang'), 'kb'))}</h1>${body}`, flashOf(c)));
 

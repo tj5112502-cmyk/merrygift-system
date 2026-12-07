@@ -79,3 +79,13 @@
 - 外壳：跳到正文链接、`theme-color`、输入框用 `:focus-visible`、复选框焦点描边、`touch-action: manipulation`、标题 `text-wrap: balance`、吸顶导航留 `scroll-padding-top`。
 - 会变的提示（上传进度、flash）加 `role="status" aria-live="polite"`；只有图标的链接 / 按钮必须有 `aria-label`；删除确认写清删的是什么。
 - 长列表（>300 行）默认只出前 300 行 + 「显示全部」，行加 `content-visibility:auto`。
+
+## 页面整理规范（2026-12-07，机主选「全局规范 + 批量触达筛选页」）
+- 子菜单一律用 layout.ts 的 `subnav(items, level)`：一级是灰底分段条（当前项白底），二级（level 2）是浅蓝底小标签；不要再写「· 分隔的链接」或套白卡片的导航。手机上横向滚动，当前项自动滚到中间。
+- 筛选里的可选项标签用 `class="pill"` + 选中加 ` on`（`.pill.on`），不要内联 `background:var(--sel)`。
+- 表单：`.fgrid` 网格（标签在上、自动分列、控件同高 38px）；`div.inline` / `p.inline` 也是标签在上。单位、示例写进 placeholder，不写进标签。
+- 筛选面板 = 常用条件（4–8 个）+ `<details class="more">` 更多条件（用了里面的条件就默认展开并写「已用 N 项」）+ `.fbar` 底栏（`chips()` 已选条件，点 × 去掉；右边是主按钮）。同一个条件只放一个控件；「范围 + 数值」合成一个字段。
+- 告警：同类错误收成一行 `<details class="alert">`，点开看原因；业务异常（GMV 跌、取消率升）照旧直接显示。
+- 空状态：没数据就一行 `.empty`，不画空图表；说明小字用 `.note`（--text-2，保证对比度）。
+- KPI 网格按个数均分列（4/7/8→4 列，5/10→5 列，6/9→3 列），不要内联 grid-template-columns 覆盖。
+- 同类内容合进一块面板（例：首页各店今日数据是一张表，不再每店一张卡片）。

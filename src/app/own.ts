@@ -7,7 +7,7 @@ import { audit, inShopScope } from '../lib/db';
 import { zhLines } from '../brain/translate';
 import { sortScript } from './fulfillment';
 import type { Lang } from './i18n';
-import { esc, money, ts } from './layout';
+import { esc, money, ts, subnav } from './layout';
 
 const O = {
   videos: ['短视频', 'Short videos', 'Video pendek'],
@@ -123,9 +123,13 @@ const pct = (v: number | null) => (v == null ? '—' : `${(v * 100).toFixed(2)}%
 const int = (n: number) => n.toLocaleString(numLocale());
 
 export function ownSubnav(L: Lang, active: 'videos' | 'lives' | 'team' | 'schedule' | 'hosts' | 'assets' | 'cuts', qs = '') {
-  return `<p>${(['videos', 'lives', 'team', 'schedule', 'hosts', 'assets', 'cuts'] as const)
-    .map((k) => (k === active ? `<b>${esc(ot(L, k))}</b>` : `<a href="/own/${k}${k === 'assets' || k === 'cuts' || k === 'hosts' ? '' : qs}">${esc(ot(L, k))}</a>`))
-    .join(' · ')}</p>`;
+  return subnav(
+    (['videos', 'lives', 'team', 'schedule', 'hosts', 'assets', 'cuts'] as const).map((k) => ({
+      href: `/own/${k}${k === 'assets' || k === 'cuts' || k === 'hosts' ? '' : qs}`,
+      label: ot(L, k),
+      on: k === active,
+    })),
+  );
 }
 
 async function scopeShops(env: Env, u: SessionUser) {

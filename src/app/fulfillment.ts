@@ -385,7 +385,7 @@ export async function fulfillmentSection(env: Env, u: SessionUser, L: Lang, q: R
   const open = tot.shipped - tot.rejected - tot.postCancel - tot.delivered;
   const card = (label: K, v: number, sub: string) =>
     `<div class="card kpi" style="margin:0"><div class="l">${esc(tr(L, label))}</div><div class="v">${v.toLocaleString(numLocale())}</div><div class="l">${esc(sub)}</div></div>`;
-  const cards = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:14px">
+  const cards = `<div class="grid" style="margin-bottom:14px">
 ${card('orders', tot.orders, tr(L, 'by_id'))}
 ${card('pre_cancel', tot.cancel, `${pct(tot.cancel, tot.orders)} · ${tot.cancel} / ${tot.orders} ${tr(L, 'of_total')}`)}
 ${card('shipped', tot.shipped, tr(L, 'by_ship_time'))}

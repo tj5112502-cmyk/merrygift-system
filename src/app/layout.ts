@@ -60,15 +60,47 @@ h1,h2,h3{text-wrap:balance}
 .card .grid:has(>.card.kpi){box-shadow:none;border:1px solid var(--hairline);background:var(--hover)}
 .kpi .v{font-size:clamp(22px,2.8vw,28px);font-weight:700;letter-spacing:-0.02em;line-height:1.2;font-variant-numeric:tabular-nums;margin:2px 0}
 .kpi .l{color:var(--text-2);font-size:13px;font-weight:500}
+@media(min-width:900px){
+.grid:has(>.card.kpi:nth-child(4):last-child),.grid:has(>.card.kpi:nth-child(7):last-child),.grid:has(>.card.kpi:nth-child(8):last-child),
+.kpi>.grid:has(>div:nth-child(4):last-child),.kpi>.grid:has(>div:nth-child(7):last-child),.kpi>.grid:has(>div:nth-child(8):last-child){grid-template-columns:repeat(4,minmax(0,1fr))}
+.grid:has(>.card.kpi:nth-child(5):last-child),.grid:has(>.card.kpi:nth-child(10):last-child),.kpi>.grid:has(>div:nth-child(5):last-child),.kpi>.grid:has(>div:nth-child(10):last-child){grid-template-columns:repeat(5,minmax(0,1fr))}
+.grid:has(>.card.kpi:nth-child(6):last-child),.grid:has(>.card.kpi:nth-child(9):last-child),.kpi>.grid:has(>div:nth-child(6):last-child),.kpi>.grid:has(>div:nth-child(9):last-child){grid-template-columns:repeat(3,minmax(0,1fr))}}
 .muted{color:var(--text-2)}.bad{color:var(--bad)}.ok{color:var(--ok)}
 form.inline{display:flex;gap:10px;flex-wrap:wrap;align-items:end}form.inline label{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--text-2)}
+div.inline,p.inline{display:flex;gap:10px;flex-wrap:wrap;align-items:end}div.inline>label:not(:has(>input[type=checkbox],>input[type=radio])),p.inline>label:not(:has(>input[type=checkbox],>input[type=radio])){display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--text-2)}
 .flash{padding:12px 16px;border-radius:var(--r-thumb);background:var(--ok-bg);color:var(--text);margin-bottom:16px}.flash.err{background:var(--bad-bg)}
 .bar{height:6px;background:var(--track);border-radius:var(--r-pill);overflow:hidden;margin-top:4px}.bar i{display:block;height:100%;background:var(--accent);border-radius:var(--r-pill)}
 .pill{display:inline-block;padding:2px 10px;border-radius:var(--r-pill);background:rgba(0,0,0,0.05);color:var(--text-2);font-size:11.5px;font-weight:550;line-height:1.6}
-a.pill:hover{text-decoration:none;background:rgba(0,0,0,0.08);color:var(--text)}
+a.pill{padding:4px 12px;font-size:12.5px;margin:2px 0}a.pill:hover{text-decoration:none;background:rgba(0,0,0,0.08);color:var(--text)}
+.pill.on,a.pill.on:hover{background:var(--sel);color:var(--accent);font-weight:600}
 .pill.ok{background:var(--ok-bg);color:var(--ok)}.pill.bad{background:var(--bad-bg);color:var(--bad)}
 details>summary{cursor:pointer}
-@media(max-width:680px){button,input,select{min-height:44px}main{padding:16px 14px 40px}header{padding:0 14px}th,td{padding:7px 6px;font-size:13px}.right{width:100%;padding-bottom:6px}}
+/* 子菜单（分段）：全站统一用 subnav()，一级在页面顶，二级在一级下 */
+.seg{position:relative;display:flex;flex-wrap:wrap;gap:4px;margin:0 0 18px;padding:4px;background:rgba(0,0,0,0.04);border-radius:var(--r-pill);width:fit-content;max-width:100%}
+.seg a{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:5px 14px;border-radius:var(--r-pill);color:var(--text-2);font-size:13.5px;font-weight:500;white-space:nowrap;transition:background .2s var(--ease-out-quart),color .2s}
+.seg a:hover{text-decoration:none;color:var(--text);background:rgba(255,255,255,0.6)}
+.seg a.on{background:var(--surface);color:var(--text);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,0.08),0 2px 8px rgba(0,0,0,0.04)}
+.seg .n{min-width:18px;padding:0 6px;border-radius:var(--r-pill);background:var(--bad-bg);color:var(--bad);font-size:11px;font-weight:600;line-height:18px;text-align:center}
+.seg.sub{background:none;padding:0;margin:0 0 14px;gap:6px}.seg+.seg.sub,.seg+div>.seg.sub{margin-top:-8px}
+.seg.sub a{min-height:28px;padding:3px 12px;font-size:12.5px}.seg.sub a.on{background:var(--sel);color:var(--accent);box-shadow:none}
+/* 表单网格：标签在上，自动分列；筛选面板 = 常用条件 + 更多条件（details.more）+ 已选条件（.chips） */
+.fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px 14px;align-items:end}
+.fgrid>label{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--text-2);min-width:0}
+.fgrid>label>input,.fgrid>label>select{width:100%}.fgrid select,.fgrid input:not([type=checkbox]):not([type=radio]){height:38px}
+.fgrid .wide{grid-column:span 2}
+details.more{margin-top:12px}details.more>summary{font-size:13px;color:var(--accent-link);list-style:none;padding:4px 0}
+details.more>summary::-webkit-details-marker{display:none}details.more>summary::before{content:'▸ ';color:var(--text-3)}details.more[open]>summary::before{content:'▾ '}
+details.more>.fgrid{margin-top:10px;padding-top:12px;border-top:1px solid var(--hairline)}
+.fbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:14px;padding-top:12px;border-top:1px solid var(--hairline)}
+.chip{display:inline-flex;align-items:center;gap:4px;padding:3px 10px;border-radius:var(--r-pill);background:var(--sel);color:var(--accent);font-size:12.5px;font-weight:500}
+a.chip:hover{text-decoration:none;background:rgba(0,113,227,0.14)}a.chip::after{content:'×';font-size:14px;line-height:1;opacity:.7}
+.fbar .sp{flex:1}
+/* 告警收拢、空状态 */
+details.alert{padding:10px 14px;border-radius:var(--r-thumb);background:var(--bad-bg);margin-bottom:16px;font-size:13.5px}
+details.alert>summary{color:var(--bad);font-weight:550}details.alert>div{margin-top:8px;color:var(--text-body);font-size:12.5px;max-height:240px;overflow:auto}
+.empty{padding:14px 0;color:var(--text-2);font-size:13px;text-align:center}
+.note{color:var(--text-2);font-size:12px;margin:10px 0 0}
+@media(max-width:680px){button,input,select{min-height:44px}.seg{flex-wrap:nowrap;overflow-x:auto;max-width:100%;scrollbar-width:none;-webkit-overflow-scrolling:touch}.seg::-webkit-scrollbar{display:none}.seg a{min-height:40px}.seg.sub a,a.chip,a.pill{min-height:36px;display:inline-flex;align-items:center}.fgrid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}main{padding:16px 14px 40px}header{padding:0 14px}th,td{padding:7px 6px;font-size:13px}.right{width:100%;padding-bottom:6px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 @media(prefers-reduced-transparency:reduce){header{background:var(--bg);backdrop-filter:none;-webkit-backdrop-filter:none}}
 `;
@@ -105,7 +137,24 @@ export function page(user: SessionUser | null, lang: Lang, active: string, title
 <a class="skip" href="#main">${esc(t(lang, 'skip_main'))}</a>
 <header><span class="brand">${esc(t(lang, 'app_name'))}</span><nav>${nav}</nav>
 <span class="right">${langs}${user ? ` · ${esc(user.display_name)} · <a href="/logout">${esc(t(lang, 'logout'))}</a>` : ''}</span></header>
-<main id="main" tabindex="-1">${flash ? `<div class="flash ${flash.err ? 'err' : ''}" role="status" aria-live="polite">${esc(trMsg(lang, flash.msg))}</div>` : ''}${body}</main><script>(function(){var h=document.querySelector('header');if(!h)return;var f=function(){h.classList.toggle('scrolled',scrollY>8)};addEventListener('scroll',f,{passive:true});f()})()</script></body></html>`;
+<main id="main" tabindex="-1">${flash ? `<div class="flash ${flash.err ? 'err' : ''}" role="status" aria-live="polite">${esc(trMsg(lang, flash.msg))}</div>` : ''}${body}</main><script>(function(){var h=document.querySelector('header');if(!h)return;var f=function(){h.classList.toggle('scrolled',scrollY>8)};addEventListener('scroll',f,{passive:true});f();document.querySelectorAll('.seg a.on').forEach(function(a){var n=a.parentNode;if(n.scrollWidth>n.clientWidth)n.scrollLeft=a.offsetLeft-n.clientWidth/2+a.offsetWidth/2})})()</script></body></html>`;
+}
+
+/** 子菜单：一级（level 1）放页面顶，二级（2）放一级下面；badge>0 显示红色数字 */
+export type NavItem = { href: string; label: string; on?: boolean; badge?: number };
+export function subnav(items: NavItem[], level: 1 | 2 = 1) {
+  return `<nav class="seg${level === 2 ? ' sub' : ''}">${items
+    .map(
+      (i) =>
+        `<a href="${esc(i.href)}"${i.on ? ' class="on" aria-current="page"' : ''}>${esc(i.label)}${i.badge ? `<span class="n">${i.badge}</span>` : ''}</a>`,
+    )
+    .join('')}</nav>`;
+}
+
+/** 已选筛选条件：每项一个可点掉的标签，href = 去掉这一项后的地址 */
+export function chips(items: Array<{ label: string; href: string }>, clearHref?: string, clearLabel = '×') {
+  if (!items.length) return '';
+  return `${items.map((i) => `<a class="chip" href="${esc(i.href)}">${esc(i.label)}</a>`).join('')}${clearHref ? `<a href="${esc(clearHref)}" style="font-size:12.5px">${esc(clearLabel)}</a>` : ''}`;
 }
 
 export function money(minor: number | null | undefined, currency?: string | null) {

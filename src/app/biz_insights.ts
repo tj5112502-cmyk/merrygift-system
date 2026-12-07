@@ -463,7 +463,7 @@ ${latest ? `<span class="muted">${esc(it(L, 'fn_latest'))} ${esc(latest)}</span>
   const t = (tot.results[0] ?? {}) as any;
   const cur = 'IDR';
   const kpi = (label: string, v: string, sub = '') => `<div class="card kpi"><div class="l">${esc(label)}</div><div class="v">${v}</div>${sub ? `<div class="muted" style="font-size:12px">${sub}</div>` : ''}</div>`;
-  const kpis = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">${kpi(it(L, 'impressions'), num(t.imp))}${kpi(it(L, 'page_views'), num(t.pv), `${esc(it(L, 'ctr'))} ${pct(t.pv, t.imp)}`)}${kpi(it(L, 'visitors'), num(t.vis))}${kpi(it(L, 'orders'), num(t.ord), `${esc(it(L, 'cvr'))} ${pct(t.ord, t.vis)}`)}${kpi(it(L, 'units'), num(t.units))}${kpi(it(L, 'gmv'), num((Number(t.gmv) || 0) / 100), cur)}</div>`;
+  const kpis = `<div class="grid">${kpi(it(L, 'impressions'), num(t.imp))}${kpi(it(L, 'page_views'), num(t.pv), `${esc(it(L, 'ctr'))} ${pct(t.pv, t.imp)}`)}${kpi(it(L, 'visitors'), num(t.vis))}${kpi(it(L, 'orders'), num(t.ord), `${esc(it(L, 'cvr'))} ${pct(t.ord, t.vis)}`)}${kpi(it(L, 'units'), num(t.units))}${kpi(it(L, 'gmv'), num((Number(t.gmv) || 0) / 100), cur)}</div>`;
   // 漏斗条：曝光 → 浏览 → 访客 → 订单（宽度按对数缩放，悬殊太大时也看得见）
   const steps: Array<[string, number]> = [
     [it(L, 'impressions'), Number(t.imp) || 0],

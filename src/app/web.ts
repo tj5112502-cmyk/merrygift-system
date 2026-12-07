@@ -191,12 +191,12 @@ web.get('/', requireUser, async (c) => {
     const last = await c.env.DB.prepare(`SELECT finished_at, status FROM sync_runs WHERE shop_id = ? AND resource = 'orders' ORDER BY id DESC LIMIT 1`)
       .bind(s.id)
       .first<{ finished_at: number; status: string }>();
-    cards += `<div class="card kpi"><h2>${esc(s.name)} <span class="pill">${esc(s.status)}</span></h2>
-<div class="grid"><div><div class="v">${k?.n ?? 0}</div><div class="l">${t(L, 'orders_today')}${k?.cancelled ? ` · ${t(L, 'cancelled')} ${k.cancelled}` : ''}</div></div>
-<div><div class="v">${money(k?.gmv ?? 0, k?.cur)}</div><div class="l">${t(L, 'gmv_today')}</div></div>
-<div><div class="v" style="font-size:15px">${ts(last?.finished_at)}</div><div class="l">${t(L, 'last_sync')} <span class="${last?.status === 'error' ? 'bad' : 'ok'}">${esc(last?.status ?? '')}</span></div></div></div></div>`;
+    // 各店今日一张面板、每店一行（原来每店一张卡片）
+    cards += `<tr><td><b>${esc(s.name)}</b>${s.status !== 'active' ? ` <span class="pill">${esc(s.status)}</span>` : ''}</td><td style="font-size:20px;font-weight:650">${k?.n ?? 0}${k?.cancelled ? ` <span class="muted" style="font-size:12.5px;font-weight:400">${t(L, 'cancelled')} ${k.cancelled}</span>` : ''}</td><td style="font-size:20px;font-weight:650">${money(k?.gmv ?? 0, k?.cur)}</td><td class="muted">${ts(last?.finished_at)}${last?.status === 'error' ? ` <span class="pill bad">error</span>` : ''}</td></tr>`;
   }
-  if (!shops.length) cards = `<div class="card">${t(L, 'no_data')}${u.role === 'admin' ? ` · <a href="/admin/shops">${t(L, 'shops')}</a>` : ''}</div>`;
+  if (shops.length)
+    cards = `<div class="card"><table><thead><tr><th>${L === 'en' ? 'Shop' : L === 'id' ? 'Toko' : '店铺'}</th><th>${t(L, 'orders_today')}</th><th>${t(L, 'gmv_today')}</th><th>${t(L, 'last_sync')}</th></tr></thead><tbody>${cards}</tbody></table><p class="note">${L === 'en' ? 'Live order sync (Jakarta time). GMV matches Seller Center: buyer paid, excl. platform subsidies, incl. cancelled.' : L === 'id' ? 'Sinkron pesanan langsung (WIB). GMV sama dengan Seller Center: dibayar pembeli, tanpa subsidi platform, termasuk batal.' : '今日数据来自订单实时同步（雅加达时间）；GMV 与 Seller Center 同口径：买家实付，不含平台补贴，含取消单。'}</p></div>`;
+  else cards = `<div class="card">${t(L, 'no_data')}${u.role === 'admin' ? ` · <a href="/admin/shops">${t(L, 'shops')}</a>` : ''}</div>`;
   const ful = shops.length ? await fulfillmentSection(c.env, u, L, c.req.query()) : '';
   // 售后工单：我手上没处理完的
   let ticketCard = '';
@@ -216,7 +216,7 @@ ${await homeDigest(c.env, u, L, shops)}${await (async () => {
           .join('')}<p><a href="/products?status=active">${t(L, 'products')} →</a></p></div>`
       : '';
   })()}
-<p class="muted">今日数据来自订单实时同步（雅加达时间）；GMV 与 Seller Center 同口径：买家实付，不含平台补贴，含取消单。</p>${ful}`));
+${ful}`));
 });
 
 // ---------- 待开发板块 ----------

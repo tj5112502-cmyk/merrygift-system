@@ -27,7 +27,7 @@ import {
 } from '../kol/outreach';
 import type { MarketCreator } from '../kol/tiktok';
 import type { Lang } from './i18n';
-import { esc, page, ts } from './layout';
+import { chips, esc, page, ts, subnav } from './layout';
 import { amountIdr, rpShort, usdIdr } from '../lib/fx';
 
 const O = {
@@ -35,37 +35,44 @@ const O = {
   search: ['筛选达人', 'Find creators', 'Cari kreator'],
   batches: ['批次', 'Batches', 'Batch'],
   shop: ['店铺', 'Shop', 'Toko'],
-  keyword: ['关键词（账号 / 昵称）', 'Keyword (username / nickname)', 'Kata kunci (username / nama)'],
+  keyword: ['关键词', 'Keyword', 'Kata kunci'],
+  keyword_ph: ['账号或昵称', 'Username or nickname', 'Username atau nama'],
   sec_follow: ['粉丝', 'Followers', 'Pengikut'],
   fmin: ['粉丝数 ≥', 'Followers ≥', 'Pengikut ≥'],
   fmax: ['粉丝数 ≤', 'Followers ≤', 'Pengikut ≤'],
-  ages: ['粉丝年龄（多选）', 'Follower age (multi)', 'Usia pengikut (multi)'],
+  ages: ['粉丝年龄', 'Follower age', 'Usia pengikut'],
   gender: ['粉丝性别', 'Follower gender', 'Gender pengikut'],
   gender_pct: ['占比 ≥ %', 'Share ≥ %', 'Porsi ≥ %'],
   female: ['女性', 'Female', 'Perempuan'],
   male: ['男性', 'Male', 'Laki-laki'],
-  sec_sales: ['带货（近 30 天，金额按当天汇率换成印尼盾，1 USD ≈ {r} IDR）', 'Sales (30 days; amounts in IDR at 1 USD ≈ {r} IDR)', 'Penjualan (30 hari; dalam IDR, 1 USD ≈ {r} IDR)'],
+  sec_sales: ['带货（近 30 天）', 'Sales (30 days)', 'Penjualan (30 hari)'],
+  fx_note: ['金额按当天汇率换成印尼盾：1 USD ≈ {r} IDR。', 'Amounts converted at 1 USD ≈ {r} IDR.', 'Jumlah dikonversi 1 USD ≈ {r} IDR.'],
+  more: ['更多条件', 'More filters', 'Filter lainnya'],
+  used_n: ['已用 {n} 项', '{n} in use', '{n} dipakai'],
+  clear: ['清空条件', 'Clear all', 'Hapus semua'],
+  scope: ['统计范围', 'Counted on', 'Dihitung dari'],
+  flags: ['只看', 'Only', 'Hanya'],
   gmv: ['GMV 区间（TikTok 按美元分档）', 'GMV range (TikTok USD tiers)', 'Rentang GMV (tingkat USD TikTok)'],
   units: ['销量区间', 'Units sold range', 'Rentang terjual'],
-  gmv_min: ['GMV ≥ Rp（精确）', 'GMV ≥ Rp (exact)', 'GMV ≥ Rp (pasti)'],
-  vgmv_min: ['短视频 GMV ≥ Rp', 'Video GMV ≥ Rp', 'GMV video ≥ Rp'],
-  lgmv_min: ['直播 GMV ≥ Rp', 'LIVE GMV ≥ Rp', 'GMV LIVE ≥ Rp'],
+  gmv_min: ['近 30 天 GMV ≥ Rp *', 'GMV 30d ≥ Rp *', 'GMV 30h ≥ Rp *'],
+  vgmv_min: ['短视频 GMV ≥ Rp *', 'Video GMV ≥ Rp *', 'GMV video ≥ Rp *'],
+  lgmv_min: ['直播 GMV ≥ Rp *', 'LIVE GMV ≥ Rp *', 'GMV LIVE ≥ Rp *'],
   commission: ['平均佣金率', 'Avg commission rate', 'Rata-rata komisi'],
   post_rate: ['收样后发布率', 'Post rate after sample', 'Rasio posting setelah sampel'],
   sec_content: ['内容表现', 'Content performance', 'Performa konten'],
   views: ['平均播放 ≥', 'Avg views ≥', 'Rata-rata tayangan ≥'],
   views_all: ['全部视频', 'All videos', 'Semua video'],
   views_shop: ['带货视频', 'Shoppable videos', 'Video belanja'],
-  avgv_min: ['带货视频平均播放 ≥（精确）', 'Avg shoppable views ≥ (exact)', 'Rata-rata tayangan belanja ≥ (pasti)'],
-  er: ['互动率 ≥ %（0–20）', 'Engagement ≥ % (0–20)', 'Engagement ≥ % (0–20)'],
+  avgv_min: ['带货视频平均播放 ≥ *', 'Avg shoppable views ≥ *', 'Rata-rata tayangan belanja ≥ *'],
+  er: ['互动率 ≥ %', 'Engagement ≥ %', 'Engagement ≥ %'],
   live: ['直播平均观看 ≥', 'Avg LIVE viewers ≥', 'Rata-rata penonton LIVE ≥'],
-  liveuv_min: ['带货直播平均 UV ≥（精确）', 'Avg shoppable LIVE UV ≥ (exact)', 'Rata-rata UV LIVE belanja ≥ (pasti)'],
+  liveuv_min: ['带货直播平均 UV ≥ *', 'Avg shoppable LIVE UV ≥ *', 'Rata-rata UV LIVE belanja ≥ *'],
   content: ['内容偏好', 'Content preference', 'Preferensi konten'],
   video: ['短视频', 'Video', 'Video'],
   livek: ['直播', 'LIVE', 'LIVE'],
   sec_cat: ['类目', 'Category', 'Kategori'],
   cat: ['一级类目', 'Category', 'Kategori'],
-  subcat: ['二级类目（多选，可不选）', 'Subcategories (optional)', 'Subkategori (opsional)'],
+  subcat: ['二级类目', 'Subcategories', 'Subkategori'],
   sec_profile: ['达人属性', 'Creator profile', 'Profil kreator'],
   lvl_min: ['达人等级 ≥', 'Level ≥', 'Level ≥'],
   lvl_max: ['达人等级 ≤', 'Level ≤', 'Level ≤'],
@@ -148,7 +155,7 @@ const O = {
   sent_at: ['时间', 'Time', 'Waktu'],
   filters_used: ['筛选条件', 'Filters used', 'Filter'],
   usd: ['美元', 'USD', 'USD'],
-  hint_exact: ['「精确」条件由系统对 TikTok 返回的数值逐个判断（比如 GMV ≥ Rp 1.000.000，换算成美元比较），其余条件交给 TikTok 筛。精确条件越严，翻的页越多。', '"Exact" conditions are checked by the system on each result (e.g. GMV ≥ 100); the rest are TikTok filters. Strict exact filters need more pages.', 'Kondisi "pasti" dicek sistem per hasil (mis. GMV ≥ 100); sisanya filter TikTok.'],
+  hint_exact: ['带 * 的条件由系统对 TikTok 返回的数值逐个核对（金额换算成美元比较），其余交给 TikTok 筛。带 * 的条件越严，翻的页越多。', 'Filters marked * are checked by the system on each result (amounts compared in USD); the rest are TikTok filters. Strict * filters need more pages.', 'Filter bertanda * dicek sistem per hasil; sisanya filter TikTok. Makin ketat, makin banyak halaman.'],
 } as const;
 const ot = (L: Lang, k: keyof typeof O, v: Record<string, string | number> = {}) =>
   (O[k][L === 'en' ? 1 : L === 'id' ? 2 : 0] as string).replace(/\{(\w+)\}/g, (_, x) => String(v[x] ?? `{${x}}`));
@@ -156,7 +163,7 @@ const ot = (L: Lang, k: keyof typeof O, v: Record<string, string | number> = {})
 const back = (c: any, path: string, msg: string, err = false) => c.redirect(`${path}${path.includes('?') ? '&' : '?'}m=${encodeURIComponent(msg)}${err ? '&err=1' : ''}`);
 const flashOf = (c: any) => (c.req.query('m') ? { msg: String(c.req.query('m')), err: c.req.query('err') === '1' } : undefined);
 const opt = (v: string, cur: string | string[], label: string) => `<option value="${esc(v)}" ${(Array.isArray(cur) ? cur.includes(v) : cur === v) ? 'selected' : ''}>${esc(label)}</option>`;
-const chk = (name: string, v: string, cur: string[], label: string) => `<label style="margin-right:10px"><input type="checkbox" name="${name}" value="${esc(v)}" ${cur.includes(v) ? 'checked' : ''}> ${esc(label)}</label>`;
+const chk = (name: string, v: string, cur: string[], label: string) => `<label style="display:inline-flex;align-items:center;gap:6px;margin:0 14px 4px 0;min-height:32px;font-size:13.5px;color:var(--text)"><input type="checkbox" name="${name}" value="${esc(v)}" ${cur.includes(v) ? 'checked' : ''}> ${esc(label)}</label>`;
 const range = (s: string) => s.replace(/^(GMV|UNITS_SOLD|AGE)_RANGE_/, '').replace('_AND_ABOVE', '+').replace(/_/g, '–');
 const num = (v: unknown) => (v == null ? '—' : Number(v).toLocaleString(numLocale()));
 const FILTER_KEYS = ['keyword', 'fmin', 'fmax', 'ages', 'gender', 'gender_pct', 'gmv', 'units', 'gmv_min', 'vgmv_min', 'lgmv_min', 'commission', 'post_rate', 'views', 'views_kind', 'avgv_min', 'er', 'er_kind', 'live', 'live_kind', 'liveuv_min', 'content', 'cat', 'subcat', 'lvl_min', 'lvl_max', 'clevel', 'lang', 'vpro', 'agency', 'fast', 'not_invited', 'no_mcn', 'new_only', 'sorter'];
@@ -187,9 +194,13 @@ type Header = (c: any) => Promise<string>;
 export function registerOutreach(kol: Hono<{ Bindings: Env; Variables: any }>, header: Header) {
   const render = async (c: any, title: string, body: string) => c.html(page(c.get('user'), c.get('lang'), '/kol', title, `${await header(c)}${body}`, flashOf(c)));
   const tabs = (L: Lang, on: 'search' | 'batches') =>
-    `<div class="card" style="padding:10px 14px"><b>${esc(ot(L, 'title'))}</b> · ${on === 'search' ? `<b>${esc(ot(L, 'search'))}</b>` : `<a href="/kol/outreach/search">${esc(ot(L, 'search'))}</a>`} · ${
-      on === 'batches' ? `<b>${esc(ot(L, 'batches'))}</b>` : `<a href="/kol/outreach">${esc(ot(L, 'batches'))}</a>`
-    }</div>`;
+    subnav(
+      [
+        { href: '/kol/outreach/search', label: ot(L, 'search'), on: on === 'search' },
+        { href: '/kol/outreach', label: ot(L, 'batches'), on: on === 'batches' },
+      ],
+      2,
+    );
 
   // ---------- 筛选 ----------
   kol.get('/outreach/search', async (c) => {
@@ -221,20 +232,80 @@ export function registerOutreach(kol: Hono<{ Bindings: Env; Variables: any }>, h
     };
     const catSel = val(f, 'cat');
     const subs = cats.find((x) => x.id === catSel)?.children ?? [];
-    const sec = (title: string, inner: string, open = false) => `<details ${open ? 'open' : ''} style="margin:8px 0"><summary style="cursor:pointer;font-weight:600">${esc(title)}</summary><div class="inline" style="display:flex;flex-wrap:wrap;gap:10px;margin-top:8px">${inner}</div></details>`;
-    const inp = (k: string, label: string, w = 110, type = 'number') => `<label>${esc(label)}<input name="${k}" type="${type}" ${type === 'number' ? 'min="0" step="any"' : ''} value="${esc(val(f, k))}" style="width:${w}px"></label>`;
+    // 布局：常用条件直接显示（标签在上的网格），其余收进「更多条件」；已选条件做成可点掉的标签
+    const inp = (k: string, label: string, type = 'number', ph = '') =>
+      `<label>${esc(label)}<input name="${k}" type="${type}" ${type === 'number' ? 'min="0" step="any" inputmode="decimal"' : 'autocomplete="off"'} value="${esc(val(f, k))}"${ph ? ` placeholder="${esc(ph)}"` : ''}></label>`;
     const sel = (k: string, label: string, options: Array<[string, string]>) =>
       `<label>${esc(label)}<select name="${k}"><option value="">${esc(ot(L, 'any'))}</option>${options.map(([v, l]) => opt(v, val(f, k), l)).join('')}</select></label>`;
-    const multi = (k: string, label: string, options: Array<[string, string]>) => (options.length ? `<div><div class="muted" style="font-size:12px">${esc(label)}</div>${options.map(([v, l]) => chk(k, v, vals(f, k), l)).join('')}</div>` : '');
+    // 「范围 + 数值」合成一个字段（原来下拉和输入框各占一格、标签重复）
+    const pair = (kindKey: string, k: string, label: string, kinds: Array<[string, string]>, ph = '') =>
+      `<label>${esc(label)}<span style="display:flex;gap:6px"><select name="${kindKey}" aria-label="${esc(ot(L, 'scope'))}" style="flex:0 0 auto;max-width:48%">${kinds.map(([v, l]) => opt(v, val(f, kindKey), l)).join('')}</select><input name="${k}" type="number" min="0" step="any" inputmode="decimal" value="${esc(val(f, k))}"${ph ? ` placeholder="${esc(ph)}"` : ''} style="flex:1;min-width:0" aria-label="${esc(label)}"></span></label>`;
+    const multi = (k: string, label: string, options: Array<[string, string]>) =>
+      options.length ? `<fieldset style="grid-column:1/-1;border:none;margin:0;padding:0"><legend style="font-size:12.5px;color:var(--text-2);padding:0;margin-bottom:4px">${esc(label)}</legend>${options.map(([v, l]) => chk(k, v, vals(f, k), l)).join('')}</fieldset>` : '';
+    const grp = (title: string, inner: string) => `<h3 style="font-size:13px;color:var(--text-2);margin:14px 0 8px;grid-column:1/-1">${esc(title)}</h3>${inner}`;
+    const allV: Array<[string, string]> = [['', ot(L, 'views_all')], ['shoppable', ot(L, 'views_shop')]];
+    const allL: Array<[string, string]> = [['', ot(L, 'livek')], ['shoppable', ot(L, 'views_shop')]];
+    const MAIN_KEYS = ['keyword', 'fmin', 'fmax', 'cat', 'views', 'gmv_min', 'sorter', 'not_invited', 'new_only', 'no_mcn', 'fast'];
+    const moreUsed = FILTER_KEYS.filter((k) => !MAIN_KEYS.includes(k) && !k.endsWith('_kind') && vals(f, k).length).length;
+    const common = `<div class="fgrid">
+<label>${esc(ot(L, 'shop'))}<select name="shop">${shops.map((s) => opt(String(s.id), String(shopId), s.name)).join('')}</select></label>
+${inp('keyword', ot(L, 'keyword'), 'text', ot(L, 'keyword_ph'))}
+${inp('fmin', ot(L, 'fmin'), 'number', '10000')}${inp('fmax', ot(L, 'fmax'), 'number', '100000')}
+${cats.length ? `<label>${esc(ot(L, 'cat'))}<select name="cat" onchange="this.form.querySelectorAll('[name=subcat]').forEach(x=>x.checked=false);this.form.go.value='';this.form.submit()"><option value="">${esc(ot(L, 'any'))}</option>${cats.map((x) => opt(x.id, catSel, x.name)).join('')}</select></label>` : ''}
+${pair('views_kind', 'views', ot(L, 'views'), allV, '5000')}
+${inp('gmv_min', ot(L, 'gmv_min'), 'number', '1000000')}
+${opts.sorters.length ? sel('sorter', ot(L, 'sorter'), opts.sorters.map((x) => [x.id, x.name])) : ''}
+<fieldset style="grid-column:1/-1;border:none;margin:0;padding:0"><legend style="font-size:12.5px;color:var(--text-2);padding:0;margin-bottom:4px">${esc(ot(L, 'flags'))}</legend>${chk('not_invited', '1', vals(f, 'not_invited'), ot(L, 'not_invited'))}${chk('new_only', '1', vals(f, 'new_only'), ot(L, 'new_only'))}${chk('no_mcn', '1', vals(f, 'no_mcn'), ot(L, 'no_mcn'))}${chk('fast', '1', vals(f, 'fast'), ot(L, 'fast'))}</fieldset>
+</div>`;
+    const more = `<details class="more"${moreUsed ? ' open' : ''}><summary>${esc(ot(L, 'more'))}${moreUsed ? ` · ${esc(ot(L, 'used_n', { n: moreUsed }))}` : ''}</summary><div class="fgrid">
+${grp(ot(L, 'sec_follow'), `${multi('ages', ot(L, 'ages'), AGE_RANGES.map((a) => [a, range(a)]))}${sel('gender', ot(L, 'gender'), [['FEMALE', ot(L, 'female')], ['MALE', ot(L, 'male')]])}${inp('gender_pct', ot(L, 'gender_pct'), 'number', '60')}`)}
+${grp(ot(L, 'sec_sales'), `${inp('vgmv_min', ot(L, 'vgmv_min'))}${inp('lgmv_min', ot(L, 'lgmv_min'))}${sel('commission', ot(L, 'commission'), COMMISSION.map((x) => [x, x.replace('LESS_THAN_', '< ')]))}${sel('post_rate', ot(L, 'post_rate'), POST_RATE.map((x) => [x, x]))}${multi('gmv', ot(L, 'gmv'), GMV_RANGES.map((g) => [g, usdTier(g)]))}${multi('units', ot(L, 'units'), UNITS_RANGES.map((g) => [g, range(g)]))}<p class="note" style="grid-column:1/-1;margin:0">${esc(ot(L, 'fx_note', { r: Math.round(fx).toLocaleString(numLocale()) }))}</p>`)}
+${grp(ot(L, 'sec_content'), `${pair('er_kind', 'er', ot(L, 'er'), allV, '3')}${pair('live_kind', 'live', ot(L, 'live'), allL)}${inp('avgv_min', ot(L, 'avgv_min'))}${inp('liveuv_min', ot(L, 'liveuv_min'))}${multi('content', ot(L, 'content'), [['VIDEO', ot(L, 'video')], ['LIVE', ot(L, 'livek')]])}`)}
+${subs.length ? grp(ot(L, 'sec_cat'), multi('subcat', ot(L, 'subcat'), subs.map((x) => [x.id, x.name]))) : ''}
+${grp(ot(L, 'sec_profile'), `${inp('lvl_min', ot(L, 'lvl_min'))}${inp('lvl_max', ot(L, 'lvl_max'))}${sel('agency', ot(L, 'agency'), [['AGENCY_MANAGED', ot(L, 'agency_y')], ['INDEPENDENT', ot(L, 'agency_n')]])}${multi('clevel', ot(L, 'clevel'), opts.levels.map((x) => [x.id, x.name]))}${multi('lang', ot(L, 'lang'), opts.langs.map((x) => [x.id, x.name]))}${multi('vpro', ot(L, 'vpro'), opts.vpro.map((x) => [x.id, x.name]))}`)}
+<p class="note" style="grid-column:1/-1">${esc(ot(L, 'hint_exact'))}</p></div></details>`;
+    // 已选条件标签：点一下去掉这一项
+    const labelOf = (k: string, v: string): string => {
+      const opt1 = (list: Array<{ id: string; name: string }>) => list.find((x) => x.id === v)?.name ?? v;
+      switch (k) {
+        case 'keyword': return `“${v}”`;
+        case 'fmin': case 'fmax': case 'views': case 'er': case 'live': case 'gmv_min': case 'vgmv_min': case 'lgmv_min': case 'avgv_min': case 'liveuv_min': case 'gender_pct': case 'lvl_min': case 'lvl_max': {
+          const kind = k === 'views' || k === 'er' || k === 'live' ? val(f, `${k}_kind`) : '';
+          const lab = ot(L, k as keyof typeof O).replace(' *', '');
+          const pctField = lab.endsWith('%');
+          return `${pctField ? lab.replace(/\s*%$/, '') : lab} ${Number(v).toLocaleString(numLocale())}${pctField ? '%' : ''}${kind === 'shoppable' ? ` (${ot(L, 'views_shop')})` : ''}`;
+        }
+        case 'cat': return cats.find((x) => x.id === v)?.name ?? v;
+        case 'subcat': return subs.find((x) => x.id === v)?.name ?? v;
+        case 'ages': case 'units': return `${ot(L, k as keyof typeof O)} ${range(v)}`;
+        case 'gmv': return `GMV ${usdTier(v)}`;
+        case 'gender': return `${ot(L, 'gender')}: ${ot(L, v === 'MALE' ? 'male' : 'female')}`;
+        case 'agency': return ot(L, v === 'INDEPENDENT' ? 'agency_n' : 'agency_y');
+        case 'content': return ot(L, v === 'LIVE' ? 'livek' : 'video');
+        case 'commission': return `${ot(L, 'commission')} ${v.replace('LESS_THAN_', '< ')}`;
+        case 'post_rate': return `${ot(L, 'post_rate')} ${v}`;
+        case 'sorter': return `${ot(L, 'sorter')}: ${opt1(opts.sorters)}`;
+        case 'clevel': return opt1(opts.levels);
+        case 'lang': return opt1(opts.langs);
+        case 'vpro': return opt1(opts.vpro);
+        case 'fast': case 'not_invited': case 'no_mcn': case 'new_only': return ot(L, k as keyof typeof O);
+        default: return `${k}: ${v}`;
+      }
+    };
+    const without = (k: string, v: string) => {
+      const p = new URLSearchParams();
+      p.set('shop', String(shopId));
+      for (const [kk, vv] of Object.entries(f)) {
+        if (kk === `${k}_kind`) continue;
+        for (const x of Array.isArray(vv) ? vv : [vv]) if (!(kk === k && x === v)) p.append(kk, x);
+      }
+      if (c.req.query('go') === '1') p.set('go', '1');
+      return `/kol/outreach/search?${p}`;
+    };
+    const active = FILTER_KEYS.filter((k) => !k.endsWith('_kind')).flatMap((k) => vals(f, k).map((v) => ({ label: labelOf(k, v), href: without(k, v) })));
     const form = `<div class="card"><form method="get" id="ff"><input type="hidden" name="go" value="1">
-<div class="inline" style="display:flex;flex-wrap:wrap;gap:10px"><label>${esc(ot(L, 'shop'))}<select name="shop">${shops.map((s) => opt(String(s.id), String(shopId), s.name)).join('')}</select></label>${inp('keyword', ot(L, 'keyword'), 200, 'text')}</div>
-${sec(ot(L, 'sec_follow'), `${inp('fmin', ot(L, 'fmin'))}${inp('fmax', ot(L, 'fmax'))}${multi('ages', ot(L, 'ages'), AGE_RANGES.map((a) => [a, range(a)]))}${sel('gender', ot(L, 'gender'), [['FEMALE', ot(L, 'female')], ['MALE', ot(L, 'male')]])}${inp('gender_pct', ot(L, 'gender_pct'), 80)}`, true)}
-${sec(ot(L, 'sec_sales', { r: Math.round(fx).toLocaleString(numLocale()) }), `${multi('gmv', ot(L, 'gmv'), GMV_RANGES.map((g) => [g, `${usdTier(g)} (USD ${range(g)})`]))}${multi('units', ot(L, 'units'), UNITS_RANGES.map((g) => [g, range(g)]))}${inp('gmv_min', ot(L, 'gmv_min'), 140)}${inp('vgmv_min', ot(L, 'vgmv_min'), 140)}${inp('lgmv_min', ot(L, 'lgmv_min'), 140)}${sel('commission', ot(L, 'commission'), COMMISSION.map((x) => [x, x.replace('LESS_THAN_', '< ')]))}${sel('post_rate', ot(L, 'post_rate'), POST_RATE.map((x) => [x, x]))}`, true)}
-${sec(ot(L, 'sec_content'), `${sel('views_kind', ot(L, 'views'), [['all', ot(L, 'views_all')], ['shoppable', ot(L, 'views_shop')]])}${inp('views', ot(L, 'views'))}${inp('avgv_min', ot(L, 'avgv_min'))}${sel('er_kind', ot(L, 'er'), [['all', ot(L, 'views_all')], ['shoppable', ot(L, 'views_shop')]])}${inp('er', ot(L, 'er'), 70)}${sel('live_kind', ot(L, 'live'), [['all', ot(L, 'livek')], ['shoppable', ot(L, 'views_shop')]])}${inp('live', ot(L, 'live'))}${inp('liveuv_min', ot(L, 'liveuv_min'))}${multi('content', ot(L, 'content'), [['VIDEO', ot(L, 'video')], ['LIVE', ot(L, 'livek')]])}`)}
-${cats.length ? sec(ot(L, 'sec_cat'), `<label>${esc(ot(L, 'cat'))}<select name="cat" onchange="this.form.querySelectorAll('[name=subcat]').forEach(x=>x.checked=false);this.form.go.value='';this.form.submit()"><option value="">${esc(ot(L, 'any'))}</option>${cats.map((x) => opt(x.id, catSel, x.name)).join('')}</select></label>${multi('subcat', ot(L, 'subcat'), subs.map((x) => [x.id, x.name]))}`, !!catSel) : ''}
-${sec(ot(L, 'sec_profile'), `${inp('lvl_min', ot(L, 'lvl_min'), 70)}${inp('lvl_max', ot(L, 'lvl_max'), 70)}${multi('clevel', ot(L, 'clevel'), opts.levels.map((x) => [x.id, x.name]))}${multi('lang', ot(L, 'lang'), opts.langs.map((x) => [x.id, x.name]))}${multi('vpro', ot(L, 'vpro'), opts.vpro.map((x) => [x.id, x.name]))}${sel('agency', ot(L, 'agency'), [['AGENCY_MANAGED', ot(L, 'agency_y')], ['INDEPENDENT', ot(L, 'agency_n')]])}
-${chk('fast', '1', vals(f, 'fast'), ot(L, 'fast'))}${chk('not_invited', '1', vals(f, 'not_invited'), ot(L, 'not_invited'))}${chk('no_mcn', '1', vals(f, 'no_mcn'), ot(L, 'no_mcn'))}${chk('new_only', '1', vals(f, 'new_only'), ot(L, 'new_only'))}${opts.sorters.length ? sel('sorter', ot(L, 'sorter'), opts.sorters.map((x) => [x.id, x.name])) : ''}`)}
-<p class="muted" style="font-size:12px">${esc(ot(L, 'hint_exact'))}</p><button>${esc(ot(L, 'go'))}</button></form></div>`;
+${common}${more}
+<div class="fbar">${chips(active, active.length ? `/kol/outreach/search?shop=${shopId}` : undefined, ot(L, 'clear'))}<span class="sp"></span><button>${esc(ot(L, 'go'))}</button></div></form></div>`;
 
     let results = '';
     if (c.req.query('go') === '1') {

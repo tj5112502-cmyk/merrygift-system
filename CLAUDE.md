@@ -6,7 +6,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 要改的 | 文件 |
 |---|---|
 | 入口、域名分流、cron 接线 | src/index.ts |
-| 页面外壳、CSS、菜单、`esc` | src/app/layout.ts |
+| 页面外壳、CSS、菜单、`esc`、子菜单 `subnav()`、已选条件 `chips()`、表单网格 `.fgrid` / 筛选面板 `details.more` + `.fbar` | src/app/layout.ts（规范见 .interface-design/system.md「页面整理规范」） |
 | 首页「今日」、订单、系统设置、店铺管理 | src/app/web.ts |
 | SKU 成本（/orders/costs）：表格逐个改或批量粘贴；成本表可粘四列「店铺ID、SKU、人民币部分、印尼盾部分」，按汇率 setting `fx_cny_idr`（默认 2800）换算，两部分分开存（sku_costs.cny_milli / idr_part_minor），改汇率自动重算；商家 SKU 比对不分大小写、忽略空格 | src/app/biz.ts（costsPage / saveCosts / fxRate / recalcFx） |
 | 经营分析页 /orders/insights（2026-12-04，参考 Maiden Anna 本机看板，口径一律用 FATE_SQL；单独一页是因为 D1 每 10 秒读取量有上限，和经营主页放一起 30 天会过载；各块依次查、`cached()` 缓存 10 分钟）：收入与扣费构成（fin_transactions.amounts_json 存全部 *_amount 字段，每组用结算单合计、明细只做「其中」）、达人订单质量（发货前取消 / 拒收 / 发货后取消 / 退货 / 有效）、疑似取消后重下单（同 buyer_hash + 同 SKU，窗口 6–72h）、岛屿取消率、样品单按周（寄样记录里的订单号才算样品，零金额未确认单列）；商品流量漏斗 /orders/funnel（product_perf_days，接口 202509 列商品 + 202405 单商品明细，每店每小时最多 120 次，首次补 7 天；TikTok 没有加购数据） | src/app/biz_insights.ts；同步 src/hub/product_perf.ts（每小时）；结算明细 src/hub/finance.ts `amountsOf` |
@@ -33,7 +33,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | TikTok 签名调用、令牌；管理员只读探查 `/admin/probe?shop=&path=/analytics/...` | src/lib/tts.ts |
 | 设置读写（加密）、审计 | src/lib/db.ts、crypto.ts |
 | 订单 / 物流同步 | src/hub/sync.ts；Webhook：hub/webhooks.ts |
-| AI 调用与路由 | src/brain/brain.ts（表 ai_routes） |
+| AI 调用与路由 | src/brain/brain.ts（表 ai_routes）；做 AI 功能时参考 .claude/skills 里的上下文工程合集（提示词、工具描述、上下文压缩、多模型协作、评估、防提示注入，见 SOURCES.md） |
 | Lark 表格只读 | src/lark/sheets.ts |
 | 数据库结构 | migrations/000N_*.sql（新改动加新文件，不改旧文件） |
 | 本地假 TikTok 接口 | scripts/mock-tts.mjs |

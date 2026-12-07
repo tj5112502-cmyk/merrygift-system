@@ -189,7 +189,7 @@ ${isAdmin ? `<form method="post" action="/videos/collector/switch"${paused ? '' 
     ).results.filter((r) => r.shop_id == null || inShopScope(u.shop_scope, r.shop_id));
     const sel = Number(q.v) || 0;
     const tabs = (['active', 'stopped', 'all'] as const)
-      .map((x) => `<a class="pill" href="/videos/collector?f=${x}" style="${x === f ? 'background:var(--sel);color:var(--accent)' : ''}">${esc(ct(L, ('f_' + x) as CKey))}</a>`)
+      .map((x) => `<a class="pill${x === f ? ' on' : ''}" href="/videos/collector?f=${x}">${esc(ct(L, ('f_' + x) as CKey))}</a>`)
       .join(' ');
     const tr = (r: (typeof rows)[number]) => {
       const active = isActive(r, t);

@@ -10,7 +10,7 @@ import { FATE_SQL, normProv, sortScript } from './fulfillment';
 import { cached, creatorQualityCard, feeCard, funnelPage, islandCard, it, reorderCard, sampleCard } from './biz_insights';
 import type { Lang } from './i18n';
 import { weeklyTitle } from './weekly';
-import { esc, money, ts } from './layout';
+import { esc, money, ts, subnav } from './layout';
 
 const T = {
   biz: ['经营', 'Business', 'Bisnis'],
@@ -161,6 +161,7 @@ const T = {
   a_cancel: ['取消率比前 7 天高', 'Cancel rate above 7-day average by', 'Tingkat batal di atas rata-rata sebesar'],
   a_reject: ['拒收率比前 7 天高', 'Rejection rate above 7-day average by', 'Tingkat tolak di atas rata-rata sebesar'],
   a_sync: ['同步失败', 'Sync failed', 'Sinkronisasi gagal'],
+  a_sync_n: ['{n} 项同步失败，点开看原因', '{n} syncs failed — open for details', '{n} sinkronisasi gagal — buka untuk detail'],
   to_biz: ['看经营看板', 'Open business dashboard', 'Buka dasbor bisnis'],
 } as const;
 type K = keyof typeof T;
@@ -178,7 +179,7 @@ export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'cos
   if (canSeeBiz(u)) items.push(['funnel', '/orders/funnel', it(L, 'fn_title')]);
   items.push(['list', '/orders/list', bt(L, 'list')]);
   if (canSeeBiz(u)) items.push(['costs', '/orders/costs', bt(L, 'costs')]);
-  return `<div class="card">${items.map(([k, href, label]) => (k === active ? `<b>${esc(label)}</b>` : `<a href="${href}">${esc(label)}</a>`)).join(' · ')}</div>`;
+  return subnav(items.map(([k, href, label]) => ({ href, label, on: k === active })));
 }
 
 // ---------- 日期 ----------
@@ -849,6 +850,7 @@ export async function homeDigest(env: Env, u: SessionUser, L: Lang, shops: Array
   const wFrom = addDays(y, -7), wTo = addDays(y, -1);
   const rows: string[] = [];
   const alerts: string[] = [];
+  const syncAlerts: string[] = [];
   for (const s of shops) {
     const [yd, wk] = await Promise.all([dailyAgg(env, [s.id], y, y), dailyAgg(env, [s.id], wFrom, wTo)]);
     const a = sumDays(yd);
@@ -871,11 +873,24 @@ export async function homeDigest(env: Env, u: SessionUser, L: Lang, shops: Array
         .bind(s.id, s.id)
         .all<{ resource: string; error: string | null; finished_at: number | null }>()
     ).results;
-    for (const r of runs) alerts.push(`${esc(s.name)}：${esc(bt(L, 'a_sync'))}（${esc(r.resource)}，${ts(r.finished_at)}）${esc(String(r.error ?? '').slice(0, 120))}`);
+    // 同步失败收成一行，点开看详情（同一错误的任务合在一起）
+    if (runs.length) {
+      const byErr = new Map<string, string[]>();
+      for (const r of runs) {
+        const e = String(r.error ?? '').slice(0, 160);
+        byErr.set(e, [...(byErr.get(e) ?? []), r.resource]);
+      }
+      const latest = Math.max(...runs.map((r) => r.finished_at ?? 0));
+      syncAlerts.push(
+        `<details class="alert"><summary>${esc(s.name)}：${esc(bt(L, 'a_sync_n').replace('{n}', String(runs.length)))} · ${ts(latest)}</summary><div>${[...byErr]
+          .map(([e, res]) => `<div><b>${esc(res.join('、'))}</b>：${esc(e || '—')}</div>`)
+          .join('')}</div></details>`,
+      );
+    }
   }
   return `<div class="card"><h2>${esc(bt(L, 'digest'))} · ${y} <span class="muted" style="font-size:13px;font-weight:400">${esc(bt(L, 'vs_prev'))}：${esc(bt(L, 'avg7'))}（${wFrom} ~ ${wTo}）</span></h2>
 <div style="overflow-x:auto"><table><tr><th>${esc(bt(L, 'shop'))}</th><th>${esc(bt(L, 'gmv'))}</th><th>${esc(bt(L, 'orders'))}</th><th>${esc(bt(L, 'cancel_rate'))}</th><th>${esc(bt(L, 'reject_rate'))}</th><th>${esc(bt(L, 'post_cancel_rate'))}</th></tr>${rows.join('')}</table></div>
-${alerts.length ? alerts.map((x) => `<div class="bad">⚠ ${x}</div>`).join('') : `<div class="ok">${esc(bt(L, 'all_ok'))}</div>`}
+${alerts.length ? alerts.map((x) => `<div class="bad">⚠ ${x}</div>`).join('') : syncAlerts.length ? '' : `<div class="ok">${esc(bt(L, 'all_ok'))}</div>`}${syncAlerts.length ? `<div style="margin-top:10px">${syncAlerts.join('')}</div>` : ''}
 ${canSeeBiz(u) ? `<p><a href="/orders?p=7">${esc(bt(L, 'to_biz'))} →</a> · <a href="/orders/daily">${esc(bt(L, 'daily'))} →</a></p>` : ''}</div>`;
 }
 

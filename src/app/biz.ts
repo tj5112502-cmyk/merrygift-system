@@ -168,6 +168,8 @@ const T = {
   a_cancel: ['取消率比前 7 天高', 'Cancel rate above 7-day average by', 'Tingkat batal di atas rata-rata sebesar'],
   a_reject: ['拒收率比前 7 天高', 'Rejection rate above 7-day average by', 'Tingkat tolak di atas rata-rata sebesar'],
   a_sync: ['同步失败', 'Sync failed', 'Sinkronisasi gagal'],
+  todo: ['待办', 'To do', 'Tugas'],
+  v_unclaimed: ['近 7 天有 {n} 条自营视频没人认领', '{n} own videos from the last 7 days are unclaimed', '{n} video sendiri 7 hari terakhir belum diklaim'],
   a_sync_n: ['{n} 项同步失败，点开看原因', '{n} syncs failed — open for details', '{n} sinkronisasi gagal — buka untuk detail'],
   to_biz: ['看经营看板', 'Open business dashboard', 'Buka dasbor bisnis'],
 } as const;
@@ -926,9 +928,18 @@ export async function homeDigest(env: Env, u: SessionUser, L: Lang, shops: Array
       );
     }
   }
+  // 视频漏项：近 7 天发布、还没人认领的自营视频（视频 → 全部视频）
+  let videoTodo = '';
+  if (['admin', 'supervisor', 'editor', 'ops', 'live'].includes(u.role)) {
+    const ids = shops.map((s) => s.id);
+    const n = await env.DB.prepare(`SELECT COUNT(*) AS n FROM own_videos WHERE claimed_by IS NULL AND post_time >= ? AND shop_id IN (${ids.map(() => '?').join(',')})`)
+      .bind(Math.floor(Date.now() / 1000) - 7 * 86400, ...ids)
+      .first<{ n: number }>();
+    if (n?.n) videoTodo = `<p style="margin:10px 0 0"><b>${esc(bt(L, 'todo'))}</b> · <a href="/video?range=7&src=own&flag=unclaimed">${esc(bt(L, 'v_unclaimed').replace('{n}', String(n.n)))} →</a></p>`;
+  }
   return `<div class="card"><h2>${esc(bt(L, 'digest'))} · ${y} <span class="muted" style="font-size:13px;font-weight:400">${esc(bt(L, 'vs_prev'))}：${esc(bt(L, 'avg7'))}（${wFrom} ~ ${wTo}）</span></h2>
 <div style="overflow-x:auto"><table><tr><th>${esc(bt(L, 'shop'))}</th><th>${esc(bt(L, 'gmv'))}</th><th>${esc(bt(L, 'orders'))}</th><th>${esc(bt(L, 'cancel_rate'))}</th><th>${esc(bt(L, 'reject_rate'))}</th><th>${esc(bt(L, 'post_cancel_rate'))}</th></tr>${rows.join('')}</table></div>
-${alerts.length ? alerts.map((x) => `<div class="bad">⚠ ${x}</div>`).join('') : syncAlerts.length ? '' : `<div class="ok">${esc(bt(L, 'all_ok'))}</div>`}${syncAlerts.length ? `<div style="margin-top:10px">${syncAlerts.join('')}</div>` : ''}
+${alerts.length ? alerts.map((x) => `<div class="bad">⚠ ${x}</div>`).join('') : syncAlerts.length ? '' : `<div class="ok">${esc(bt(L, 'all_ok'))}</div>`}${syncAlerts.length ? `<div style="margin-top:10px">${syncAlerts.join('')}</div>` : ''}${videoTodo}
 ${canSeeBiz(u) ? `<p><a href="/orders?p=7">${esc(bt(L, 'to_biz'))} →</a> · <a href="/orders/daily">${esc(bt(L, 'daily'))} →</a></p>` : ''}</div>`;
 }
 

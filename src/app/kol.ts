@@ -155,7 +155,7 @@ const subnav = (L: Lang, on: string, pendingCount: number) => {
   const sub = segNav(
     [
       ['/kol/roi', 'roi'],
-      ['/videos?kind=kol', 'videos'],
+      ['/video?src=kol', 'videos'],
       ['/kol/assets', 'assets'],
     ].map(([href, key]) => ({ href, label: k(L, key as any), on: on === key })),
     2,
@@ -2257,7 +2257,7 @@ for (const [act, paused] of [['pause', true], ['resume', false]] as const) {
   });
 }
 
-kol.get('/videos', (c) => c.redirect('/videos?kind=kol'));
+kol.get('/videos', (c) => c.redirect('/video?src=kol'));
 kol.get('/videos-old', async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');

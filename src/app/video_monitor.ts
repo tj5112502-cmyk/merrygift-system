@@ -15,6 +15,7 @@ import { registerVideoLark } from './video_lark';
 import { registerCollector } from './video_collector';
 import type { Lang } from './i18n';
 import { esc, page, ts, subnav } from './layout';
+import { allVideosNav, videoHead } from './video_nav';
 
 const W = {
   title: ['视频监测', 'Video monitor', 'Pemantauan video'],
@@ -429,7 +430,7 @@ videos.get('/', async (c) => {
   const L = c.get('lang') as Lang;
   const q = c.req.query() as Record<string, string>;
   const kinds = [seesOwn(u) && 'own', seesKol(u) && 'kol'].filter(Boolean) as Kind[];
-  if (!kinds.length) return c.html(page(u, L, '/videos', wt(L, 'title'), `<div class="card">${esc(wt(L, 'no_perm'))}</div>`), 403);
+  if (!kinds.length) return c.html(page(u, L, '/video', wt(L, 'title'), `<div class="card">${esc(wt(L, 'no_perm'))}</div>`), 403);
   const kind = (kinds.includes(q.kind as Kind) ? q.kind : kinds.length === 1 ? kinds[0] : 'all') as Kind | 'all';
   const { r: range, t0, t1 } = rangeOf(q);
   const t = now();
@@ -650,7 +651,7 @@ ${METRICS.map((m) => `<td>${n(l?.[m])}</td>`).join('')}${range === 'cycle' ? '' 
 ${['admin', 'supervisor'].includes(u.role) && seesKol(u) ? `<p style="margin-bottom:0"><a class="pill" href="/videos/lark">${esc(wt(L, 'lark_import'))} →</a></p>` : ''}</div>`;
   const refresh = `<script>setInterval(function(){var u=new URL(location.href);u.searchParams.set('frag','1');u.hash='';fetch(u).then(function(r){return r.ok?r.text():null}).then(function(h){if(h)document.getElementById('vm-live').outerHTML=h})},60000)</script>`;
   const adminBox = u.role === 'admin' ? await adminPanel(c.env, L) : '';
-  return c.html(page(u, L, '/videos', wt(L, 'title'), `<h1>${esc(wt(L, 'title'))} <a class="pill" href="/videos/collector" style="font-size:13px;vertical-align:middle">${esc(wt(L, 'collector'))} →</a></h1>${form}${live}${addBox}${adminBox}${refresh}`, q.m ? { msg: q.m, err: q.err === '1' } : undefined));
+  return c.html(page(u, L, '/video', wt(L, 'title'), `${videoHead(L, 'all')}${allVideosNav(L, 'curves')}${form}${live}${addBox}${adminBox}${refresh}`, q.m ? { msg: q.m, err: q.err === '1' } : undefined));
 });
 
 async function loadOp(c: any) {

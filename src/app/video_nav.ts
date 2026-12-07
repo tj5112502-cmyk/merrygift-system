@@ -1,0 +1,56 @@
+// 视频工作台（2026-12-07 合并）：顶部菜单「视频」一个入口，四个页签——全部视频 / 成片审核 / 素材库 / 采集器。
+// 原来分散在「视频监测」「自营 → 短视频 / 成片 / 素材库」「达人联盟 → 回收 → 视频曲线」，旧链接仍可用，页面统一挂这条子菜单。
+import type { Lang } from './i18n';
+import { subnav } from './layout';
+
+const V = {
+  title: ['视频', 'Videos', 'Video'],
+  all: ['全部视频', 'All videos', 'Semua video'],
+  cuts: ['成片审核', 'Final cuts', 'Video final'],
+  assets: ['素材库', 'Footage', 'Materi'],
+  collector: ['采集器', 'Collector', 'Pengumpul'],
+  list: ['列表', 'List', 'Daftar'],
+  curves: ['曲线总览', 'Curves', 'Kurva'],
+  files: ['素材文件', 'Files', 'Berkas'],
+  clips: ['镜头检索', 'Clip search', 'Cari klip'],
+  rank: ['高表现排行', 'Top performers', 'Performa terbaik'],
+  tags: ['标签', 'Tags', 'Label'],
+} as const;
+export const vt = (L: Lang, k: keyof typeof V) => V[k][L === 'en' ? 1 : L === 'id' ? 2 : 0] as string;
+
+export type VideoTab = 'all' | 'cuts' | 'assets' | 'collector';
+export const VIDEO_MENU = '/video';
+
+/** 视频工作台标题 + 一级子菜单（cutsBadge = 待审成片数） */
+export function videoHead(L: Lang, on: VideoTab, cutsBadge = 0) {
+  return `<h1>${vt(L, 'title')}</h1>${subnav([
+    { href: '/video', label: vt(L, 'all'), on: on === 'all' },
+    { href: '/own/cuts', label: vt(L, 'cuts'), on: on === 'cuts', badge: cutsBadge },
+    { href: '/own/assets', label: vt(L, 'assets'), on: on === 'assets' },
+    { href: '/videos/collector', label: vt(L, 'collector'), on: on === 'collector' },
+  ])}`;
+}
+
+/** 全部视频下的二级：列表 / 曲线总览 */
+export function allVideosNav(L: Lang, on: 'list' | 'curves', qs = '') {
+  return subnav(
+    [
+      { href: `/video${qs}`, label: vt(L, 'list'), on: on === 'list' },
+      { href: '/videos', label: vt(L, 'curves'), on: on === 'curves' },
+    ],
+    2,
+  );
+}
+
+/** 素材库下的二级：素材文件 / 镜头检索 / 高表现排行 / 标签（标签只给主管） */
+export function assetsNav(L: Lang, on: 'files' | 'clips' | 'rank' | 'tags', lead = false) {
+  return subnav(
+    [
+      { href: '/own/assets', label: vt(L, 'files'), on: on === 'files' },
+      { href: '/own/clips', label: vt(L, 'clips'), on: on === 'clips' },
+      { href: '/own/rank', label: vt(L, 'rank'), on: on === 'rank' },
+      ...(lead || on === 'tags' ? [{ href: '/own/tags', label: vt(L, 'tags'), on: on === 'tags' }] : []),
+    ],
+    2,
+  );
+}

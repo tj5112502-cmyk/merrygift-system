@@ -9,6 +9,7 @@ import { now } from '../env';
 import { audit, inShopScope } from '../lib/db';
 import type { Lang } from './i18n';
 import { esc, ts } from './layout';
+import { assetsNav } from './video_nav';
 import { thumbImg } from './footage';
 
 const P = {
@@ -410,6 +411,6 @@ export function registerPosts(app: Hono<{ Bindings: Env; Variables: { user: Sess
           )
           .join('')}</tbody></table></div><p class="muted" style="font-size:12px">${esc(pt(L, 'rank_note'))}</p></div>`
       : `<div class="card muted">${esc(pt(L, 'no_eval'))}</div>`;
-    return deps.render(c, 'assets', pt(L, 'rank'), `<p><a href="/own/assets">素材文件</a> · <a href="/own/clips">镜头检索</a> · <b>${esc(pt(L, 'rank'))}</b></p>${form}${body}`);
+    return deps.render(c, 'assets', pt(L, 'rank'), `${assetsNav(L, 'rank', deps.canEdit(u))}${form}${body}`);
   });
 }

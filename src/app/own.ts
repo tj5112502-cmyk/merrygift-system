@@ -73,9 +73,9 @@ const O = {
   k_sessions: ['场次', 'Sessions', 'Sesi'],
   l_note: ['和日报同一个接口；时长按开播到下播计算。', 'Same source as the daily report; duration is start to end.', 'Sumber sama dengan laporan harian; durasi dari mulai sampai selesai.'],
   t_note: [
-    '组员在「短视频」里认领自己做的视频；产出按发布时间算条数，播放和 GMV 按期间内每天的数据累计。',
-    'Members claim their own videos under "Short videos"; counts use post time, views and GMV are summed over the period.',
-    'Anggota mengklaim video mereka di "Video pendek"; jumlah pakai waktu unggah, tayangan dan GMV dijumlah selama periode.',
+    '组员在「视频 → 全部视频」里认领自己做的视频；产出按发布时间算条数，播放和 GMV 按期间内每天的数据累计。',
+    'Members claim their own videos under "Videos → All videos"; counts use post time, views and GMV are summed over the period.',
+    'Anggota mengklaim video mereka di "Video → Semua video"; jumlah pakai waktu unggah, tayangan dan GMV dijumlah selama periode.',
   ],
   t_posted: ['期间发布条数', 'Posted in period', 'Diunggah'],
   t_active: ['有数据的视频', 'Videos with data', 'Video dengan data'],
@@ -122,17 +122,18 @@ const opt = (v: string, cur: string, label: string) => `<option value="${esc(v)}
 const pct = (v: number | null) => (v == null ? '—' : `${(v * 100).toFixed(2)}%`);
 const int = (n: number) => n.toLocaleString(numLocale());
 
-export function ownSubnav(L: Lang, active: 'videos' | 'lives' | 'team' | 'schedule' | 'hosts' | 'assets' | 'cuts', qs = '') {
+// 短视频、成片、素材库已并入「视频」工作台（video_nav.ts），这里只剩直播和组员
+export function ownSubnav(L: Lang, active: 'lives' | 'team' | 'schedule' | 'hosts', qs = '') {
   return subnav(
-    (['videos', 'lives', 'team', 'schedule', 'hosts', 'assets', 'cuts'] as const).map((k) => ({
-      href: `/own/${k}${k === 'assets' || k === 'cuts' || k === 'hosts' ? '' : qs}`,
+    (['lives', 'team', 'schedule', 'hosts'] as const).map((k) => ({
+      href: `/own/${k}${k === 'hosts' ? '' : qs}`,
       label: ot(L, k),
       on: k === active,
     })),
   );
 }
 
-async function scopeShops(env: Env, u: SessionUser) {
+export async function scopeShops(env: Env, u: SessionUser) {
   return (await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
 }
 function filters(q: Record<string, string | undefined>, shops: Array<{ id: number }>) {
@@ -152,7 +153,7 @@ function shopRangeForm(L: Lang, shops: Array<{ id: number; name: string }>, f: {
 <button class="ghost">OK</button></form></div>`;
 }
 
-async function claimers(env: Env) {
+export async function claimers(env: Env) {
   return (await env.DB.prepare(`SELECT id, display_name FROM users WHERE active = 1 AND role_ext IS NULL AND role IN ('editor', 'ops', 'live', 'supervisor', 'admin') ORDER BY role = 'editor' DESC, display_name`).all<{ id: number; display_name: string }>())
     .results;
 }

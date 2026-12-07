@@ -13,7 +13,7 @@ import type { Lang } from './i18n';
 import { BIG_UPLOAD_JS, takeStaged } from './bigupload';
 import { readR2Usage, usageCard } from '../ops/r2usage';
 import { esc, money, page, ts, subnav } from './layout';
-import { ownSubnav } from './own';
+import { assetsNav, videoHead } from './video_nav';
 import { postsCard, registerPosts, upsertPost, pt } from './footage_posts';
 import { clipPicker, cutClipsHtml, ensureFootage, footageTodos, ft, registerFootage, saveCutClips, scentList, tagChecks, tagGroups, thumbImg, validClips } from './footage';
 import { t } from './i18n';
@@ -105,7 +105,7 @@ const flashOf = (c: any) => (c.req.query('m') ? { msg: String(c.req.query('m')),
 const opt = (v: string, cur: string, label: string) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
 const sec = (d: number | null | undefined) => (d == null ? '—' : `${Math.round(d * 10) / 10}s`);
 const render = (c: any, active: 'assets' | 'cuts', title: string, body: string) =>
-  c.html(page(c.get('user'), c.get('lang'), '/own', title, `<h1>${t(c.get('lang'), 'own')}</h1>${ownSubnav(c.get('lang'), active)}${body}`, flashOf(c)));
+  c.html(page(c.get('user'), c.get('lang'), '/video', title, `${videoHead(c.get('lang'), active)}${body}`, flashOf(c)));
 
 async function scopeShops(env: Env, u: SessionUser) {
   return (await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
@@ -273,7 +273,7 @@ bigPut(file,'/own/assets/upload?'+qs,'media',function(x){m.textContent='${esc(mt
 if(file.type.indexOf('video')===0){var v=document.createElement('video');v.preload='metadata';v.onloadedmetadata=function(){URL.revokeObjectURL(v.src);send(v.duration)};v.onerror=function(){send('')};v.src=URL.createObjectURL(file)}else send('')})})()</script></div>`
     : '';
   const store = canReviewCut(u) ? usageCard(await readR2Usage(c.env), L) : '';
-  const nav = `<p><b>${esc(ft(L, 'file'))}</b> · <a href="/own/clips">${esc(ft(L, 'clips'))}</a> · <a href="/own/rank">${esc(pt(L, 'rank'))}</a>${todoTag ? ` · <a href="/own/assets">${esc(ft(L, 'all'))}</a>` : ''}</p>`;
+  const nav = `${assetsNav(L, 'files', canReviewCut(u))}${todoTag ? `<p><a href="/own/assets">${esc(ft(L, 'all'))}</a></p>` : ''}`;
   return render(c, 'assets', mt(L, 'assets'), `${nav}${await footageTodos(c.env, u, L)}${filters}${up}${table}${store}`);
 });
 

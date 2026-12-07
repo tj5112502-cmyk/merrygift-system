@@ -105,7 +105,7 @@ export function registerVideoLark(videos: Hono<{ Bindings: Env; Variables: any }
   videos.get('/lark', async (c) => {
     const u = c.get('user') as SessionUser;
     const L = c.get('lang') as Lang;
-    const wrap = (html: string) => c.html(page(u, L, '/videos', tt(L, 'title'), `<p><a href="/videos?kind=kol">← 视频监测</a></p><h1>${esc(tt(L, 'title'))}</h1>${html}`, c.req.query('m') ? { msg: c.req.query('m')!, err: c.req.query('err') === '1' } : undefined));
+    const wrap = (html: string) => c.html(page(u, L, '/video', tt(L, 'title'), `<p><a href="/videos?kind=kol">← 视频监测</a></p><h1>${esc(tt(L, 'title'))}</h1>${html}`, c.req.query('m') ? { msg: c.req.query('m')!, err: c.req.query('err') === '1' } : undefined));
     if (!canImport(u)) return wrap(`<div class="card">${esc(tt(L, 'no_perm'))}</div>`);
     const q = c.req.query();
     try {

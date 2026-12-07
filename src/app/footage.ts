@@ -9,6 +9,7 @@ import { now } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import type { Lang } from './i18n';
 import { esc, ts } from './layout';
+import { assetsNav } from './video_nav';
 
 const F = {
   clips: ['镜头检索', 'Clip search', 'Cari klip'],
@@ -707,7 +708,7 @@ ${cl.quote ? `<p class="muted">“${esc(cl.quote)}”</p>` : ''}<p>${esc(ft(L, '
     const body = `${await footageTodos(c.env, u, L)}${form}<div class="card"><p class="muted">${esc(ft(L, 'results', { n: rows.length }))}</p>${
       rows.length ? `<div style="overflow-x:auto"><table><tbody>${list}</tbody></table></div>` : `<p class="muted">${esc(ft(L, 'none'))}</p>`
     }</div>${admin}`;
-    return deps.render(c, 'assets', ft(L, 'clips'), `<p><a href="/own/assets">${esc(ft(L, 'file'))}</a> · <b>${esc(ft(L, 'clips'))}</b> · <a href="/own/rank">高表现排行</a></p>${body}`);
+    return deps.render(c, 'assets', ft(L, 'clips'), `${assetsNav(L, 'clips', isLead(u))}${body}`);
   });
 
   // 标签选项管理（管理员 / 电商主管）：按组增删，改动写 setting `clip_tags`
@@ -741,7 +742,7 @@ ${cl.quote ? `<p class="muted">“${esc(cl.quote)}”</p>` : ''}<p>${esc(ft(L, '
       )
       .join('')}</tbody></table>
 <form method="post" action="/own/tags/group" class="inline" style="margin-top:14px"><label>${esc(ft(L, 'add_group'))}<input name="g" required maxlength="20" style="width:140px"></label><label>${esc(ft(L, 'add_tag'))}<input name="t" required maxlength="30" style="width:160px"></label><button>${esc(ft(L, 'save'))}</button></form></div>`;
-    return deps.render(c, 'assets', ft(L, 'tags_page'), body);
+    return deps.render(c, 'assets', ft(L, 'tags_page'), `${assetsNav(L, 'tags', true)}${body}`);
   });
   app.post('/tags/add', async (c) => {
     const u = c.get('user')!;

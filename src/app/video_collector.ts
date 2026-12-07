@@ -11,6 +11,7 @@ import { dayOf, deleteTrack, isActive, monitorPaused, resumeTrack, stopTrack, ty
 import { seesAllCollabs } from '../kol/rules';
 import type { Lang } from './i18n';
 import { esc, page, ts } from './layout';
+import { allVideosNav, videoHead } from './video_nav';
 
 type Deps = {
   canOp: (u: SessionUser, tr: { kind: string | null }, bd: number | null) => boolean;
@@ -115,7 +116,7 @@ export function registerCollector(videos: Hono<{ Bindings: Env; Variables: any }
     const L = c.get('lang') as Lang;
     const q = c.req.query() as Record<string, string>;
     const kinds = [d.seesOwn(u) && 'own', d.seesKol(u) && 'kol'].filter(Boolean) as string[];
-    if (!kinds.length) return c.html(page(u, L, '/videos', ct(L, 'title'), `<div class="card">${esc(ct(L, 'no_perm'))}</div>`), 403);
+    if (!kinds.length) return c.html(page(u, L, '/video', ct(L, 'title'), `<div class="card">${esc(ct(L, 'no_perm'))}</div>`), 403);
     const t = now();
 
     // ---- 状态 ----
@@ -216,8 +217,8 @@ ${rows.length >= LIMIT ? `<p class="muted">${esc(ct(L, 'more', { n: LIMIT }))}</
     const pick = rows.find((r) => r.id === sel);
     if (pick) curve = `<div id="curve">${await d.watchCard(c.env, L, u, pick, { back: `/videos/collector?f=${f}&v=${pick.id}` })}</div>`;
 
-    const body = `<p><a href="/videos">${esc(ct(L, 'back_list'))}</a></p><h1>${esc(ct(L, 'title'))}</h1>${statusCard}${addCard}${curve}${listCard}`;
-    return c.html(page(u, L, '/videos', ct(L, 'title'), body, q.m ? { msg: q.m, err: q.err === '1' } : undefined));
+    const body = `${videoHead(L, 'collector')}${statusCard}${addCard}${curve}${listCard}`;
+    return c.html(page(u, L, '/video', ct(L, 'title'), body, q.m ? { msg: q.m, err: q.err === '1' } : undefined));
   });
 
   // 总开关（管理员）

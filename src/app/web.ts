@@ -31,6 +31,7 @@ import { kol } from './kol';
 import { runWithLang } from '../lib/fmt';
 import { bigUpload } from './bigupload';
 import { adminNav, withToc } from './admin_nav';
+import { videoHub } from './video_hub';
 import { registerAds } from './ads_admin';
 import { readR2Usage, usageCard } from '../ops/r2usage';
 import { saveWeekly, weeklyPage, weeklyTitle } from './weekly';
@@ -227,6 +228,7 @@ web.route('/own', media);
 web.route('/up', bigUpload);
 web.route('/tickets', tickets);
 web.route('/videos', videos);
+web.route('/video', videoHub);
 
 for (const [path, key] of [
   ['/ads', 'ads'],
@@ -272,8 +274,15 @@ web.get('/products', requireUser, async (c) => {
   return c.html(page(u, L, '/products', t(L, 'products'), `<h1>${t(L, 'products')}</h1>${await productsPage(c.env, u, L, c.req.query())}`, flashQ(c)));
 });
 // 自营：短视频、直播场次、组员产出、直播排班
-web.get('/own', requireUser, (c) => c.redirect('/own/videos'));
-for (const [k, f] of [['videos', videosPage], ['lives', livesPage], ['team', teamPage], ['schedule', schedulePage], ['hosts', hostsPage]] as const) {
+web.get('/own', requireUser, (c) => c.redirect('/own/lives'));
+// 自营短视频并入「视频 → 全部视频」，旧链接带着筛选跳过去
+web.get('/own/videos', requireUser, (c) => {
+  const q = new URLSearchParams(c.req.query());
+  q.set('src', q.get('acct') === 'OFFICIAL_ACCOUNTS' ? 'official' : q.get('acct') === 'MARKETING_ACCOUNTS' ? 'marketing' : 'own');
+  q.delete('acct');
+  return c.redirect(`/video?${q}`);
+});
+for (const [k, f] of [['lives', livesPage], ['team', teamPage], ['schedule', schedulePage], ['hosts', hostsPage]] as const) {
   web.get(`/own/${k}`, requireUser, async (c) => {
     const u = c.get('user')!;
     const L = c.get('lang');
@@ -282,12 +291,12 @@ for (const [k, f] of [['videos', videosPage], ['lives', livesPage], ['team', tea
     return c.html(page(u, L, '/own', t(L, 'own'), `<h1>${t(L, 'own')}</h1>${ownSubnav(L, k, qs)}${await f(c.env, u, L, q)}`, flashQ(c)));
   });
 }
-const safeBack = (v: unknown, dflt: string) => (typeof v === 'string' && v.startsWith('/own/') ? v : dflt);
+const safeBack = (v: unknown, dflt: string) => (typeof v === 'string' && (v.startsWith('/own/') || v.startsWith('/video')) && !v.startsWith('//') ? v : dflt);
 for (const un of [false, true])
   web.post(`/own/videos/:shop/:vid/${un ? 'unclaim' : 'claim'}`, requireUser, async (c) => {
     const f = await c.req.parseBody();
     const r = await claimVideo(c.env, c.get('user')!, c.get('lang'), Number(c.req.param('shop')), c.req.param('vid'), f, un);
-    const b = safeBack(f.back, '/own/videos');
+    const b = safeBack(f.back, '/video');
     return c.redirect(`${b}${b.includes('?') ? '&' : '?'}m=${encodeURIComponent(r.msg)}${r.err ? '&err=1' : ''}`);
   });
 web.post('/own/schedule', requireUser, async (c) => {

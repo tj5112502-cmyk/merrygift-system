@@ -17,6 +17,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 商品管理（只读列表）、改价/改库存/上下架（发起 → 发起人确认 → TikTok） | src/app/products.ts、product_changes.ts；同步 hub/products.ts |
 | 自营：短视频表现榜、直播场次、视频认领/组员产出、直播排班 | src/app/own.ts；同步 hub/own.ts（官方号 + 营销号，按天） |
 | 自营素材库（自拍素材 + 达人原片 kol_assets）、成片审核（≤30 秒、原声 ≤10 秒、主管审核、贴链接自动认领） | src/app/media.ts（挂在 /own） |
+| 大文件上传（2026-12-07）：>95MB 在浏览器切 50MB 分片直写 R2 multipart（上限 5GB），原上传接口带 `?staged=token` 登记（自拍素材、成片、达人原片三处），24 小时未登记的每小时清掉；云存储已用空间每小时分批列 R2 汇总（setting `r2_usage`），显示在 /admin 和素材库 | src/app/bigupload.ts（`/up/*`、`BIG_UPLOAD_JS`、`takeStaged`）；src/ops/r2usage.ts |
 | 品牌知识库：商品资料卡、话术与脚本、爆款视频库、附件（R2 `kb/`）、版本历史、搜索 | src/app/kb.ts（路由挂在 /kb） |
 | 达人联盟所有页面和路由 | src/app/kol.ts（大文件，用 grep 定位 `kol.get('/xxx'`） |
 | 达人看板（短视频 KOL，口径沿用旧版 v50）：合作进度总览 /kol/overview（阶段、交付率、逾期、并行待办、下一步角色）；达人数据看板 /kol/analytics（合同审批通过月份记预算占用、月预算 setting `kol_budget:YYYY-MM`、播放取 video_stats、支付 GMV = 归因视频订单买家实付、净 GMV 扣取消和已完成退款、主类型取 category_ids 第一个、分组和数据覆盖；合作评价待开发） | src/app/kol_board.ts（registerBoard 挂在 kol.ts） |

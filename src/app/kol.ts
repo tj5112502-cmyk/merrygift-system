@@ -1,4 +1,5 @@
 // 工作台 · 达人联盟（第 1 期）：达人库、名单、审批、报价与合同、付款节点
+import { BIG_UPLOAD_JS, takeStaged } from './bigupload';
 import { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
@@ -2389,12 +2390,11 @@ async function assetsCard(env: Env, L: Lang, u: SessionUser, col: any) {
     ? `<div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:10px">
 <form id="assetUp" class="inline"><label>${k(L, 'asset_upload')}<input type="file" name="file" accept="video/*,image/*" required></label><label>${k(L, 'asset_note')}<input name="note"></label><button>${k(L, 'asset_upload')}</button></form>
 <form method="post" action="/kol/c/${col.id}/assets/link" class="inline"><label>${k(L, 'asset_link')}<input name="url" type="url" required placeholder="https://"></label><label>${k(L, 'asset_note')}<input name="note"></label><button class="ghost">${k(L, 'asset_add_link')}</button></form></div>
-<p id="assetMsg" class="muted"></p>
+<p id="assetMsg" class="muted"></p>${BIG_UPLOAD_JS}
 <script>(function(){var f=document.getElementById('assetUp');f.addEventListener('submit',function(e){e.preventDefault();var file=f.file.files[0];if(!file)return;
-if(file.size>${ASSET_MAX}){document.getElementById('assetMsg').textContent='> 100MB';return}
 var b=f.querySelector('button');b.disabled=true;document.getElementById('assetMsg').textContent='${k(L, 'uploading')}';
-fetch('/kol/c/${col.id}/assets?name='+encodeURIComponent(file.name)+'&note='+encodeURIComponent(f.note.value),{method:'PUT',body:file,headers:{'Content-Type':file.type||'application/octet-stream'}})
-.then(function(r){return r.json()}).then(function(j){if(j.ok)location.reload();else{document.getElementById('assetMsg').textContent=j.error;b.disabled=false}})
+bigPut(file,'/kol/c/${col.id}/assets?name='+encodeURIComponent(file.name)+'&note='+encodeURIComponent(f.note.value),'kol',function(x){document.getElementById('assetMsg').textContent='${k(L, 'uploading')} '+x})
+.then(function(j){if(j.ok)location.reload();else{document.getElementById('assetMsg').textContent=j.error;b.disabled=false}})
 .catch(function(err){document.getElementById('assetMsg').textContent=String(err);b.disabled=false})})})()</script>`
     : '';
   return `<div class="card"><h2>${k(L, 'assets')}</h2><p class="muted">${k(L, 'assets_hint')}</p>
@@ -2405,14 +2405,15 @@ ${list.length ? `<table>${assetRows(L, u, list, names, false)}</table>` : `<p cl
 kol.put('/c/:id/assets', async (c) => {
   try {
     const { u, col } = await loadForOp(c);
-    const len = Number(c.req.header('content-length') ?? 0);
+    const staged = await takeStaged(c.env, u, c.req.query('staged'));
+    const len = staged?.size ?? Number(c.req.header('content-length') ?? 0);
     if (!len) throw new KolError('请选择文件');
-    if (len > ASSET_MAX) throw new KolError('文件超过 100MB，请放网盘后贴链接');
+    if (!staged && len > ASSET_MAX) throw new KolError('文件超过 100MB，请重新选择（大文件会自动分片上传）');
     const name = (c.req.query('name') ?? 'file').slice(0, 200);
     const safe = name.replace(/[^\w.\-]+/g, '_').slice(-80);
-    const key = `assets/${col.creator_id}/${col.id}/${now()}-${safe}`;
-    const mime = c.req.header('content-type') ?? 'application/octet-stream';
-    await c.env.RAW.put(key, c.req.raw.body!, { httpMetadata: { contentType: mime } });
+    const key = staged?.key ?? `assets/${col.creator_id}/${col.id}/${now()}-${safe}`;
+    const mime = staged?.mime ?? c.req.header('content-type') ?? 'application/octet-stream';
+    if (!staged) await c.env.RAW.put(key, c.req.raw.body!, { httpMetadata: { contentType: mime } });
     await c.env.DB.prepare('INSERT INTO kol_assets (collab_id, creator_id, kind, r2_key, name, size, mime, note, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .bind(col.id, col.creator_id, 'file', key, name, len, mime, (c.req.query('note') ?? '').slice(0, 300) || null, u.id, now())
       .run();

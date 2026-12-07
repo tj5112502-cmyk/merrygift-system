@@ -9,6 +9,8 @@ import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit, getSetting, inShopScope } from '../lib/db';
 import type { Lang } from './i18n';
+import { BIG_UPLOAD_JS, takeStaged } from './bigupload';
+import { readR2Usage, usageCard } from '../ops/r2usage';
 import { esc, money, page, ts } from './layout';
 import { ownSubnav } from './own';
 import { t } from './i18n';
@@ -74,7 +76,7 @@ const M = {
   no_perm: ['没有权限', 'No permission', 'Tidak ada izin'],
   saved: ['已保存', 'Saved', 'Tersimpan'],
   uploaded: ['已上传，等电商主管审核', 'Uploaded; awaiting supervisor review', 'Terunggah; menunggu review'],
-  too_big: ['文件超过 100MB（成片请导出 1080p 以内）', 'File over 100MB (export at 1080p or lower)', 'File lebih dari 100MB'],
+  too_big: ['文件超过 100MB，请重新选择（大文件会自动分片上传）', 'File over 100MB, please retry (large files upload in parts)', 'File lebih dari 100MB, coba lagi'],
   only_video: ['只能上传视频', 'Video files only', 'Hanya file video'],
   open_tiktok: ['打开 TikTok', 'Open on TikTok', 'Buka TikTok'],
   claimed: ['已自动认领给剪辑', 'Auto-claimed for the editor', 'Otomatis diklaim untuk editor'],
@@ -229,15 +231,15 @@ media.get('/assets', async (c) => {
 <label>${esc(mt(L, 'shop'))}<select name="shop">${shops.map((s) => opt(String(s.id), String(shopId || shops[0]?.id || ''), s.name)).join('')}</select></label>
 <label>${esc(mt(L, 'file'))}<input type="file" name="file" accept="video/*,image/*" required></label>
 <label>${esc(mt(L, 'products_hint'))}<select name="products" multiple size="4" style="min-width:240px">${prods.map((p) => `<option value="${esc(p.product_id)}">${esc((p.title ?? p.product_id).slice(0, 60))}</option>`).join('')}</select></label>
-<label>${esc(mt(L, 'tags'))}<input name="tags" style="width:120px"></label><label>${esc(mt(L, 'note'))}<input name="note" style="width:160px"></label><button>${esc(mt(L, 'upload'))}</button></form><p id="upAMsg" class="muted"></p>
+<label>${esc(mt(L, 'tags'))}<input name="tags" style="width:120px"></label><label>${esc(mt(L, 'note'))}<input name="note" style="width:160px"></label><button>${esc(mt(L, 'upload'))}</button></form><p id="upAMsg" class="muted"></p>${BIG_UPLOAD_JS}
 <script>(function(){var f=document.getElementById('upA'),m=document.getElementById('upAMsg');f.addEventListener('submit',function(e){e.preventDefault();var file=f.file.files[0];if(!file)return;
-if(file.size>${MAX_VIDEO}){m.textContent='${esc(mt(L, 'too_big'))}';return}
 var send=function(d){var p=[].slice.call(f.products.selectedOptions).map(function(o){return o.value}).join(',');var b=f.querySelector('button');b.disabled=true;m.textContent='${esc(mt(L, 'uploading'))}';
-fetch('/own/assets/upload?shop='+f.shop.value+'&name='+encodeURIComponent(file.name)+'&products='+encodeURIComponent(p)+'&tags='+encodeURIComponent(f.tags.value)+'&note='+encodeURIComponent(f.note.value)+'&duration='+(d||''),{method:'PUT',body:file,headers:{'Content-Type':file.type||'application/octet-stream'}})
-.then(function(r){return r.json()}).then(function(j){if(j.ok)location.reload();else{m.textContent=j.error;b.disabled=false}}).catch(function(err){m.textContent=String(err);b.disabled=false})};
+bigPut(file,'/own/assets/upload?shop='+f.shop.value+'&name='+encodeURIComponent(file.name)+'&products='+encodeURIComponent(p)+'&tags='+encodeURIComponent(f.tags.value)+'&note='+encodeURIComponent(f.note.value)+'&duration='+(d||''),'media',function(x){m.textContent='${esc(mt(L, 'uploading'))} '+x})
+.then(function(j){if(j.ok)location.reload();else{m.textContent=j.error;b.disabled=false}}).catch(function(err){m.textContent=String(err);b.disabled=false})};
 if(file.type.indexOf('video')===0){var v=document.createElement('video');v.preload='metadata';v.onloadedmetadata=function(){URL.revokeObjectURL(v.src);send(v.duration)};v.onerror=function(){send('')};v.src=URL.createObjectURL(file)}else send('')})})()</script></div>`
     : '';
-  return render(c, 'assets', mt(L, 'assets'), `${filters}${up}${table}`);
+  const store = canReviewCut(u) ? usageCard(await readR2Usage(c.env), L) : '';
+  return render(c, 'assets', mt(L, 'assets'), `${filters}${up}${table}${store}`);
 });
 
 media.put('/assets/upload', async (c) => {
@@ -247,14 +249,15 @@ media.put('/assets/upload', async (c) => {
     if (!canUploadMedia(u)) throw new Error(mt(L, 'no_perm'));
     const shopId = Number(c.req.query('shop'));
     if (!inShopScope(u.shop_scope, shopId)) throw new Error(mt(L, 'no_perm'));
-    const len = Number(c.req.header('content-length') ?? 0);
+    const staged = await takeStaged(c.env, u, c.req.query('staged'));
+    const len = staged?.size ?? Number(c.req.header('content-length') ?? 0);
     if (!len) throw new Error(mt(L, 'file'));
-    if (len > MAX_VIDEO) throw new Error(mt(L, 'too_big'));
-    const mime = c.req.header('content-type') ?? 'application/octet-stream';
+    if (!staged && len > MAX_VIDEO) throw new Error(mt(L, 'too_big'));
+    const mime = staged?.mime ?? c.req.header('content-type') ?? 'application/octet-stream';
     if (!/^(video|image)\//.test(mime)) throw new Error(mt(L, 'only_video'));
     const name = (c.req.query('name') ?? 'file').slice(0, 200);
-    const key = `media/${shopId}/${now()}-${crypto.randomUUID().slice(0, 8)}`;
-    await c.env.RAW.put(key, c.req.raw.body!, { httpMetadata: { contentType: mime } });
+    const key = staged?.key ?? `media/${shopId}/${now()}-${crypto.randomUUID().slice(0, 8)}`;
+    if (!staged) await c.env.RAW.put(key, c.req.raw.body!, { httpMetadata: { contentType: mime } });
     const products = (c.req.query('products') ?? '').split(',').filter((x) => /^[\w-]{1,30}$/.test(x)).slice(0, 20);
     const d = Number(c.req.query('duration'));
     const r = await c.env.DB.prepare(`INSERT INTO media_assets (shop_id, name, r2_key, mime, size, duration, product_ids, tags, note, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -342,9 +345,9 @@ ${o.cutId ? '' : `<label>${esc(mt(L, 'shop'))}<select name="shop">${o.shops.map(
 <label>${esc(mt(L, 'audio'))}<input name="audio" type="number" min="0" max="${MAX_AUDIO_SEC}" step="0.5" value="0" style="width:80px"></label></div>
 ${o.cutId ? '' : `<div style="margin:8px 0"><div class="muted" style="font-size:12px">${esc(mt(L, 'pick_assets'))}</div><input id="caf" placeholder="${esc(mt(L, 'filter'))}" style="width:200px;margin:4px 0"><div style="max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:6px">${assetBoxes || `<span class="muted">${esc(mt(L, 'none'))}</span>`}</div></div>`}
 <p class="muted" style="font-size:12px">${esc(mt(L, 'rule'))}</p><button>${esc(o.cutId ? mt(L, 'new_version') : mt(L, 'new_cut'))}</button></form><p id="upCMsg" class="muted"></p>
-<script>(function(){var f=document.getElementById('upC'),m=document.getElementById('upCMsg'),flt=document.getElementById('caf');
+${BIG_UPLOAD_JS}<script>(function(){var f=document.getElementById('upC'),m=document.getElementById('upCMsg'),flt=document.getElementById('caf');
 if(flt)flt.addEventListener('input',function(){var q=flt.value.toLowerCase();document.querySelectorAll('.ca').forEach(function(x){x.style.display=x.textContent.toLowerCase().indexOf(q)>=0?'block':'none'})});
-f.addEventListener('submit',function(e){e.preventDefault();var file=f.file.files[0];if(!file)return;if(file.size>${MAX_VIDEO}){m.textContent='${esc(mt(L, 'too_big'))}';return}
+f.addEventListener('submit',function(e){e.preventDefault();var file=f.file.files[0];if(!file)return;
 if(Number(f.audio.value)>${MAX_AUDIO_SEC}){m.textContent='${esc(mt(L, 'audio_long'))}';return}
 var v=document.createElement('video');v.preload='metadata';v.onerror=function(){m.textContent='${esc(mt(L, 'no_dur'))}'};
 v.onloadedmetadata=function(){URL.revokeObjectURL(v.src);var d=v.duration;if(!(d>0)){m.textContent='${esc(mt(L, 'no_dur'))}';return}
@@ -355,7 +358,7 @@ var qs='duration='+d+'&audio='+f.audio.value+'&name='+encodeURIComponent(file.na
       : `+'&shop='+f.shop.value+'&title='+encodeURIComponent(f.title.value)+'&kind='+f.kind.value+'&products='+encodeURIComponent([].slice.call(f.products.selectedOptions).map(function(o){return o.value}).join(','))+'&assets='+encodeURIComponent([].slice.call(f.querySelectorAll('[name=asset]:checked')).map(function(x){return x.value}).join(','))`
   };
 var b=f.querySelector('button');b.disabled=true;m.textContent='${esc(mt(L, 'uploading'))}';
-fetch('/own/cuts/upload?'+qs,{method:'PUT',body:file,headers:{'Content-Type':file.type||'video/mp4'}}).then(function(r){return r.json()}).then(function(j){if(j.ok)location.href='/own/cuts/'+j.id+'?m='+encodeURIComponent('${esc(mt(L, 'uploaded'))}');else{m.textContent=j.error;b.disabled=false}}).catch(function(err){m.textContent=String(err);b.disabled=false})};
+bigPut(file,'/own/cuts/upload?'+qs,'cut',function(x){m.textContent='${esc(mt(L, 'uploading'))} '+x}).then(function(j){if(j.ok)location.href='/own/cuts/'+j.id+'?m='+encodeURIComponent('${esc(mt(L, 'uploaded'))}');else{m.textContent=j.error;b.disabled=false}}).catch(function(err){m.textContent=String(err);b.disabled=false})};
 v.src=URL.createObjectURL(file)})})()</script>`;
 }
 
@@ -409,10 +412,11 @@ media.put('/cuts/upload', async (c) => {
   const L = c.get('lang');
   try {
     if (!canUploadMedia(u)) throw new Error(mt(L, 'no_perm'));
-    const len = Number(c.req.header('content-length') ?? 0);
+    const staged = await takeStaged(c.env, u, c.req.query('staged'));
+    const len = staged?.size ?? Number(c.req.header('content-length') ?? 0);
     if (!len) throw new Error(mt(L, 'file'));
-    if (len > MAX_VIDEO) throw new Error(mt(L, 'too_big'));
-    const mime = c.req.header('content-type') ?? 'video/mp4';
+    if (!staged && len > MAX_VIDEO) throw new Error(mt(L, 'too_big'));
+    const mime = staged?.mime ?? c.req.header('content-type') ?? 'video/mp4';
     if (!mime.startsWith('video/')) throw new Error(mt(L, 'only_video'));
     const duration = Number(c.req.query('duration'));
     if (!(duration > 0)) throw new Error(mt(L, 'no_dur'));
@@ -425,8 +429,8 @@ media.put('/cuts/upload', async (c) => {
       // 驳回后重新上传新版本：只有剪辑本人
       const cut = await c.env.DB.prepare('SELECT * FROM cuts WHERE id = ?').bind(cutId).first<any>();
       if (!cut || cut.editor_id !== u.id || cut.status !== 'rejected') throw new Error(mt(L, 'no_perm'));
-      const key = `cuts/${cut.shop_id}/${cutId}-v${cut.version + 1}-${crypto.randomUUID().slice(0, 8)}`;
-      await c.env.RAW.put(key, c.req.raw.body!, { httpMetadata: { contentType: mime } });
+      const key = staged?.key ?? `cuts/${cut.shop_id}/${cutId}-v${cut.version + 1}-${crypto.randomUUID().slice(0, 8)}`;
+      if (!staged) await c.env.RAW.put(key, c.req.raw.body!, { httpMetadata: { contentType: mime } });
       await c.env.DB.batch([
         c.env.DB.prepare('INSERT INTO cut_versions (cut_id, version, r2_key, duration, created_at) VALUES (?, ?, ?, ?, ?)').bind(cutId, cut.version + 1, key, duration, t0),
         c.env.DB.prepare(`UPDATE cuts SET version = version + 1, r2_key = ?, mime = ?, size = ?, duration = ?, creator_audio = ?, status = 'pending', updated_at = ? WHERE id = ?`).bind(key, mime, len, duration, audio, t0, cutId),
@@ -444,8 +448,8 @@ media.put('/cuts/upload', async (c) => {
       .map((x) => x.match(/^(own|kol):(\d+)$/))
       .filter((m): m is RegExpMatchArray => !!m)
       .slice(0, 50);
-    const key = `cuts/${shopId}/${t0}-${crypto.randomUUID().slice(0, 8)}`;
-    await c.env.RAW.put(key, c.req.raw.body!, { httpMetadata: { contentType: mime } });
+    const key = staged?.key ?? `cuts/${shopId}/${t0}-${crypto.randomUUID().slice(0, 8)}`;
+    if (!staged) await c.env.RAW.put(key, c.req.raw.body!, { httpMetadata: { contentType: mime } });
     const r = await c.env.DB.prepare(
       `INSERT INTO cuts (shop_id, title, kind, product_ids, editor_id, r2_key, mime, size, duration, creator_audio, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )

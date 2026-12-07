@@ -17,6 +17,8 @@ import { syncAllAfterSales } from './hub/aftersales';
 import { syncAllProducts } from './hub/products';
 import { syncAllProductPerf } from './hub/product_perf';
 import { fillAllRegions } from './hub/region_fill';
+import { cleanStaged } from './app/bigupload';
+import { scanR2Usage } from './ops/r2usage';
 import { syncAllOwn } from './hub/own';
 import { translatePending } from './brain/translate';
 import { processEnrichQueue } from './kol/tiktok';
@@ -106,6 +108,8 @@ export default {
               await fillAllRegions(env); // 历史拒收单补省份（物流轨迹里的城市 → 省，每店每小时最多 150 单，补完就不再调用）
             }
             await translatePending(env, 120); // 新商品名、视频 / 直播标题翻成中文
+            await cleanStaged(env).catch(() => {}); // 24 小时没登记的大文件分片上传：中止 / 删除
+            await scanR2Usage(env).catch(() => {}); // 云存储已用空间（分批列对象，一天一轮）
           })(),
         );
         break;

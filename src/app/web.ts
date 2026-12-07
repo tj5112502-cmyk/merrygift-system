@@ -27,6 +27,8 @@ import { lowStock, productsPage, pt } from './products';
 import { cancelChange, changePage, changesPage, confirmChange, createChange, editPage, pc } from './product_changes';
 import { roleNames, t, type Lang } from './i18n';
 import { kol } from './kol';
+import { bigUpload } from './bigupload';
+import { readR2Usage, usageCard } from '../ops/r2usage';
 import { saveWeekly, weeklyPage, weeklyTitle } from './weekly';
 import { fulfillmentSection, sortScript } from './fulfillment';
 import { bizPage, bizSubnav, bt, canSeeBiz, costsPage, dailyReportPage, financeCheckPage, homeDigest, insightsPage, saveCosts } from './biz';
@@ -218,6 +220,7 @@ ${await homeDigest(c.env, u, L, shops)}${await (async () => {
 web.route('/kol', kol);
 web.route('/kb', kb);
 web.route('/own', media);
+web.route('/up', bigUpload);
 web.route('/tickets', tickets);
 web.route('/videos', videos);
 
@@ -406,12 +409,13 @@ web.post('/brain', requireUser, async (c) => {
 });
 
 // ================= 管理员设置 =================
-web.get('/admin', requireAdmin, (c) => {
+web.get('/admin', requireAdmin, async (c) => {
   const L = c.get('lang');
+  const usage = usageCard(await readR2Usage(c.env), L);
   const items = (['users', 'shops', 'system', 'api_clients', 'audit'] as const)
     .map((k) => `<li><a href="/admin/${k === 'api_clients' ? 'api-clients' : k}">${t(L, k)}</a></li>`)
     .join('');
-  return c.html(page(c.get('user'), L, '/admin', t(L, 'settings'), `<h1>${t(L, 'settings')}</h1><div class="card"><ul>${items}</ul></div>`));
+  return c.html(page(c.get('user'), L, '/admin', t(L, 'settings'), `<h1>${t(L, 'settings')}</h1><div class="card"><ul>${items}</ul></div>${usage}`));
 });
 
 // ---------- 人员与权限 ----------

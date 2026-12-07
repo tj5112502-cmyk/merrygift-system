@@ -156,6 +156,16 @@ web.get('/logout', async (c) => {
 });
 
 // ---------- 今日 ----------
+// 履约看板 · 多单买家导出（筛选条件同首页履约看板）
+web.get('/fulfillment/buyers.csv', requireUser, async (c) => {
+  const csv = await fulfillmentSection(c.env, c.get('user')!, c.get('lang'), { ...c.req.query(), export: 'buyers' });
+  const q = c.req.query();
+  const day = (v?: string) => (v ?? '').replace(/[^0-9-]/g, '');
+  return new Response(csv, {
+    headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="multi-buyers_${day(q.from)}_${day(q.to)}.csv"` },
+  });
+});
+
 web.get('/', requireUser, async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');

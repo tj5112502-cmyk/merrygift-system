@@ -74,6 +74,12 @@ const T = {
   stg_return: { zh: '退回中', en: 'Returning', id: 'Dikembalikan' },
   stg_signed: { zh: '轨迹已签收（订单状态待同步）', en: 'Signed in tracking (status pending)', id: 'Diterima di pelacakan' },
   stg_other: { zh: '其他节点', en: 'Other', id: 'Lainnya' },
+  export_csv: { zh: '导出 CSV（含分类和全部订单号）', en: 'Export CSV (categories + all order IDs)', id: 'Ekspor CSV (kategori + semua ID pesanan)' },
+  cat_a: { zh: 'A 有拒收、从没签收（建议拉黑）', en: 'A Rejected, never delivered (blacklist)', id: 'A Ditolak, tak pernah diterima (blacklist)' },
+  cat_b: { zh: 'B 有拒收也有签收（人工判断）', en: 'B Rejected and delivered (review)', id: 'B Ditolak & diterima (tinjau)' },
+  cat_c: { zh: 'C 全部发货前取消', en: 'C All cancelled before shipping', id: 'C Semua batal sebelum kirim' },
+  cat_d: { zh: 'D 有签收、没拒收（正常回头客）', en: 'D Delivered, no rejection (good repeat buyer)', id: 'D Diterima, tanpa tolak (pembeli baik)' },
+  cat_e: { zh: 'E 还在途 / 未发货', en: 'E In delivery / not shipped', id: 'E Dalam pengiriman / belum kirim' },
   tab_buyers: { zh: '拒收与多单买家', en: 'Rejections & repeat buyers', id: 'Penolakan & pembeli berulang' },
   rej_list: { zh: '拒收订单明细', en: 'Rejected orders', id: 'Daftar pesanan ditolak' },
   multi_list: { zh: '多单买家（本期下单 ≥ 2 单）', en: 'Repeat buyers (2+ orders in range)', id: 'Pembeli berulang (≥ 2 pesanan di periode)' },
@@ -373,6 +379,7 @@ export async function fulfillmentSection(env: Env, u: SessionUser, L: Lang, q: R
       });
   }
 
+  if (q.export === 'buyers') return buyersCsv(L, filtered, shops);
   const tot = groupBy(rows, () => 'all')[0] ?? newAgg('all');
   const open = tot.shipped - tot.rejected - tot.postCancel - tot.delivered;
   const card = (label: K, v: number, sub: string) =>
@@ -427,7 +434,7 @@ ${shops.length > 1 ? `<label>${tr(L, 'shop')}<select name="shop">${opt('', q.sho
   } else if (tab === 'track') {
     body = trackTab(L, rows);
   } else if (tab === 'buyers') {
-    body = await buyersTab(env, L, rows, filtered);
+    body = await buyersTab(env, L, rows, filtered, `/fulfillment/buyers.csv?${base}`);
   } else if (tab === 'cod') {
     body = table(L, tr(L, 'by_prov'), groupBy(rows.filter((r) => r.is_cod === 1), (r) => r.region_l1 ?? tr(L, 'unknown')));
   } else {
@@ -458,7 +465,7 @@ const statePill = (L: Lang, r: Row) => {
 };
 
 // 拒收与多单买家：拒收订单逐单列出（带买家编号和该买家的历史），再列本期下单 ≥ 2 单的买家
-async function buyersTab(env: Env, L: Lang, rows: Row[], filtered: Row[]) {
+async function buyersTab(env: Env, L: Lang, rows: Row[], filtered: Row[], csvHref: string) {
   const rejected = rows.filter((r) => fate(r).rejected).sort((a, b) => (b.create_time ?? 0) - (a.create_time ?? 0));
   const byBuyer = new Map<string, Row[]>();
   for (const r of filtered) if (r.buyer_hash) byBuyer.set(`${r.shop_id}|${r.buyer_hash}`, [...(byBuyer.get(`${r.shop_id}|${r.buyer_hash}`) ?? []), r]);
@@ -531,7 +538,7 @@ async function buyersTab(env: Env, L: Lang, rows: Row[], filtered: Row[]) {
 
   return `<p class="muted">${esc(tr(L, 'buyers_note'))}</p>
 <h3 style="margin:18px 0 8px">${esc(tr(L, 'rej_list'))} · ${rejected.length}</h3>${rejTable}
-<h3 style="margin:18px 0 8px">${esc(tr(L, 'multi_list'))} · ${multi.length}</h3>${multiTable}`;
+<h3 style="margin:18px 0 8px">${esc(tr(L, 'multi_list'))} · ${multi.length} <a class="pill" href="${esc(csvHref)}" style="margin-left:8px">${esc(tr(L, 'export_csv'))}</a></h3>${multiTable}`;
 }
 
 // 物流节点（TikTok Logistics action_code）归到几个阶段，只用于展示；拒收口径仍以 FAILED_DELIVERY_CODES / fate() 为准
@@ -589,4 +596,41 @@ function trackTab(L: Lang, rows: Row[]) {
   return `<p class="muted">${esc(tr(L, 'track_note'))}</p>
 <h3 style="margin:18px 0 8px">${esc(tr(L, 'by_stage'))} · ${open.length}</h3><div style="overflow-x:auto"><table class="sortable">${th(['stage', 'orders', 'share', 'oldest'])}<tbody>${stageRows}</tbody></table></div>
 <h3 style="margin:18px 0 8px">${esc(tr(L, 'stage_list'))}</h3><div style="overflow-x:auto"><table class="sortable">${th(['order_id', 'order_day', 'picked_at', 'stage', 'last_event', 'idle', 'prov', 'sku', 'checked_at'])}<tbody>${detail}</tbody></table></div>`;
+}
+
+// 多单买家导出（CSV，Excel 直接打开）：每单一行，带买家分类。Order ID 写成 ="…" 防止 Excel 变科学计数
+function buyerCat(list: Row[]): K {
+  const f = list.map(fate);
+  const rej = f.filter((x) => x.rejected).length;
+  const sign = f.filter((x) => x.delivered).length;
+  if (rej && !sign) return 'cat_a';
+  if (rej) return 'cat_b';
+  if (sign) return 'cat_d';
+  if (f.every((x) => x.preCancel || x.postCancel)) return 'cat_c';
+  return 'cat_e';
+}
+function buyersCsv(L: Lang, filtered: Row[], shops: { id: number; name: string }[]) {
+  const byBuyer = new Map<string, Row[]>();
+  for (const r of filtered) if (r.buyer_hash) byBuyer.set(`${r.shop_id}|${r.buyer_hash}`, [...(byBuyer.get(`${r.shop_id}|${r.buyer_hash}`) ?? []), r]);
+  const order: K[] = ['cat_a', 'cat_b', 'cat_c', 'cat_e', 'cat_d'];
+  const multi = [...byBuyer.values()]
+    .filter((l) => l.length > 1)
+    .map((l) => ({ l: l.sort((a, b) => (a.create_time ?? 0) - (b.create_time ?? 0)), cat: buyerCat(l) }))
+    .sort((a, b) => order.indexOf(a.cat) - order.indexOf(b.cat) || b.l.length - a.l.length);
+  const shopName = new Map(shops.map((s) => [s.id, s.name]));
+  const q = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
+  const head = [L === 'zh' ? '分类' : L === 'id' ? 'Kategori' : 'Category', tr(L, 'buyer'), tr(L, 'shop'), tr(L, 'prov'), tr(L, 'orders'), tr(L, 'reject'), tr(L, 'sign'), tr(L, 'cancel'), tr(L, 'order_id'), tr(L, 'ordered_at'), tr(L, 'status'), tr(L, 'sku'), tr(L, 'amount')];
+  const lines = [head.map(q).join(',')];
+  for (const { l, cat } of multi) {
+    const f = l.map(fate);
+    const n = [l.length, f.filter((x) => x.rejected).length, f.filter((x) => x.delivered).length, f.filter((x) => x.preCancel || x.postCancel).length];
+    for (const r of l)
+      lines.push(
+        [
+          q(tr(L, cat)), q(buyerCode(r.buyer_hash)), q(shopName.get(r.shop_id) ?? r.shop_id), q(r.region_l1 ?? ''), ...n.map(String),
+          q(`="${r.order_id}"`), q(wib(r.create_time)), q(tr(L, stateKey(r))), q(String(r.skus ?? '').split('\x1f').filter(Boolean).join(' · ')), String((r.total_minor ?? 0) / 100),
+        ].join(','),
+      );
+  }
+  return '﻿' + lines.join('\r\n');
 }

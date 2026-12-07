@@ -54,6 +54,12 @@ const T = {
   f_go: ['筛选', 'Filter', 'Saring'],
   f_clear: ['清空条件', 'Clear all', 'Hapus semua'],
   f_count: ['共 {n} 个 SKU', '{n} SKUs', '{n} SKU'],
+  f_scope: ['范围', 'Scope', 'Cakupan'],
+  s_sold: ['近 90 天卖过的', 'Sold in last 90 days', 'Terjual 90 hari'],
+  s_all: ['全部商品 SKU（含没卖过的）', 'All catalog SKUs', 'Semua SKU katalog'],
+  s_missing: ['没填成本的', 'Missing cost', 'Tanpa biaya'],
+  off_sale: ['未在售', 'Not live', 'Tidak aktif'],
+  max_rows: ['只列前 {n} 行，用上面的筛选找其余的。', 'Showing the first {n} rows; filter to find the rest.', 'Menampilkan {n} baris pertama; saring untuk sisanya.'],
   units: ['件数', 'Units', 'Unit'],
   sales: ['商品销售额', 'Item sales', 'Penjualan item'],
   units_prev: ['上期件数', 'Prev. units', 'Unit sebelumnya'],
@@ -675,9 +681,11 @@ export async function costsPage(env: Env, u: SessionUser, L: Lang, q: Record<str
   const fShop = allShops.some((s) => String(s.id) === q.shop) ? Number(q.shop) : 0;
   const fSku = normSku(String(q.sku ?? '').slice(0, 80));
   const fProd = String(q.product ?? '').replace(/\s+/g, '').slice(0, 40);
+  // 范围：近 90 天卖过（默认）/ 全部商品 SKU（含没卖过的，方便新品提前填）/ 只看没填成本的
+  const scope = q.scope === 'all' || q.scope === 'missing' ? q.scope : '';
   const shops = fShop ? allShops.filter((s) => s.id === fShop) : allShops;
   const since = addDays(jakToday(), -90);
-  const rows = (
+  const sold = (
     await env.DB.prepare(
       `SELECT i.shop_id, i.sku_id, MAX(IFNULL(i.sku_name, i.product_name)) AS name, MAX(i.product_name) AS product, MAX(i.product_id) AS product_id, MAX(i.seller_sku) AS seller_sku, COUNT(*) AS units,
               MAX(i.sale_price_minor) AS price, MAX(i.currency) AS cur, c.cost_minor, c.cny_milli, c.idr_part_minor, c.updated_at
@@ -688,17 +696,47 @@ export async function costsPage(env: Env, u: SessionUser, L: Lang, q: Record<str
     )
       .bind(...shops.map((s) => s.id), since)
       .all<any>()
-  ).results.filter(
+  ).results;
+  let all: any[] = sold;
+  if (scope) {
+    // 商品库里的 SKU（商品同步来的），和卖过的合并；已删除的商品不列
+    const cat = (
+      await env.DB.prepare(
+        `SELECT s.shop_id, s.sku_id, s.sku_name AS name, p.title AS product, s.product_id, s.seller_sku, 0 AS units, s.sale_price_minor AS price, s.currency AS cur, p.status,
+                c.cost_minor, c.cny_milli, c.idr_part_minor, c.updated_at
+           FROM product_skus s LEFT JOIN products p ON p.shop_id = s.shop_id AND p.product_id = s.product_id
+           LEFT JOIN sku_costs c ON c.shop_id = s.shop_id AND c.sku_id = s.sku_id
+          WHERE s.shop_id IN (${shops.map(() => '?').join(',')}) AND IFNULL(p.status, '') <> 'DELETED'`,
+      )
+        .bind(...shops.map((s) => s.id))
+        .all<any>()
+    ).results;
+    const seen = new Map(sold.map((x: any) => [`${x.shop_id}|${x.sku_id}`, x]));
+    for (const x of cat) {
+      const k = `${x.shop_id}|${x.sku_id}`;
+      const hit = seen.get(k);
+      if (hit) hit.status = x.status;
+      else seen.set(k, x);
+    }
+    all = [...seen.values()];
+    if (scope === 'missing') all = all.filter((x) => x.cost_minor == null);
+    all.sort((a, b) => b.units - a.units || a.shop_id - b.shop_id || String(a.seller_sku ?? '').localeCompare(String(b.seller_sku ?? '')));
+  }
+  const matched = all.filter(
     (r: any) =>
       (!fSku || normSku(String(r.seller_sku ?? '')).includes(fSku) || normSku(String(r.sku_id)).includes(fSku)) &&
       (!fProd || String(r.product_id ?? '').includes(fProd)),
   );
-  const filtered = !!(fShop || fSku || fProd);
+  // 全部 SKU 有两千多行，一次最多列 500 行（输入框太多页面会卡），其余用筛选找
+  const MAXR = 500;
+  const rows = matched.slice(0, MAXR);
+  const filtered = !!(fShop || fSku || fProd || scope);
   const qsWithout = (k: string) => {
     const p = new URLSearchParams();
     if (fShop && k !== 'shop') p.set('shop', String(fShop));
     if (q.sku && k !== 'sku') p.set('sku', String(q.sku));
     if (fProd && k !== 'product') p.set('product', fProd);
+    if (scope && k !== 'scope') p.set('scope', scope);
     return `/orders/costs${p.size ? `?${p}` : ''}`;
   };
   const curQs = qsWithout('');
@@ -706,27 +744,29 @@ export async function costsPage(env: Env, u: SessionUser, L: Lang, q: Record<str
 <label>${esc(bt(L, 'shop'))}<select name="shop"><option value="">${esc(bt(L, 'f_all_shops'))}</option>${allShops.map((s) => `<option value="${s.id}"${s.id === fShop ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
 <label>${esc(bt(L, 'f_sku'))}<input name="sku" value="${esc(q.sku ?? '')}" placeholder="${esc(bt(L, 'f_sku_ph'))}" autocomplete="off"></label>
 <label>${esc(bt(L, 'f_product'))}<input name="product" value="${esc(fProd)}" placeholder="1729384756001" inputmode="numeric" autocomplete="off"></label>
+<label>${esc(bt(L, 'f_scope'))}<select name="scope">${(['', 'all', 'missing'] as const).map((v) => `<option value="${v}"${v === scope ? ' selected' : ''}>${esc(bt(L, v === 'all' ? 's_all' : v === 'missing' ? 's_missing' : 's_sold'))}</option>`).join('')}</select></label>
 </div><div class="fbar">${chips(
     [
       ...(fShop ? [{ label: allShops.find((s) => s.id === fShop)!.name, href: qsWithout('shop') }] : []),
       ...(q.sku ? [{ label: `${bt(L, 'f_sku')}: ${String(q.sku)}`, href: qsWithout('sku') }] : []),
       ...(fProd ? [{ label: `${bt(L, 'f_product')}: ${fProd}`, href: qsWithout('product') }] : []),
+      ...(scope ? [{ label: bt(L, scope === 'all' ? 's_all' : 's_missing'), href: qsWithout('scope') }] : []),
     ],
     filtered ? '/orders/costs' : undefined,
     bt(L, 'f_clear'),
-  )}<span class="sp"></span><span class="muted" style="font-size:13px">${esc(bt(L, 'f_count').replace('{n}', String(rows.length)))}</span><button class="ghost">${esc(bt(L, 'f_go'))}</button></div></form>`;
+  )}<span class="sp"></span><span class="muted" style="font-size:13px">${esc(bt(L, 'f_count').replace('{n}', String(matched.length)))}</span><button class="ghost">${esc(bt(L, 'f_go'))}</button></div></form>`;
   const edit = canEditCosts(u);
   const rate = await fxRate(env);
   const split = (r: any) =>
     r.cny_milli != null ? `<div class="muted" style="font-size:11px">¥${(r.cny_milli / 10000).toLocaleString(numLocale(), { maximumFractionDigits: 4 })}${r.idr_part_minor ? ` + Rp ${(r.idr_part_minor / 100).toLocaleString(numLocale())}` : ''} · @${rate}</div>` : '';
   const trs = rows
     .map(
-      (r) => `<tr><td>${esc(shops.find((s) => s.id === r.shop_id)?.name ?? '')}</td><td>${esc(r.name ?? '')}<div class="muted" style="font-size:12px">${esc(r.product ?? '')}</div></td>
+      (r) => `<tr><td>${esc(shops.find((s) => s.id === r.shop_id)?.name ?? '')}</td><td>${esc(r.name ?? '')}${r.status && r.status !== 'ACTIVATE' ? ` <span class="pill">${esc(bt(L, 'off_sale'))}</span>` : ''}<div class="muted" style="font-size:12px">${esc(r.product ?? '')}</div></td>
 <td class="muted" style="font-size:12px">${esc(r.seller_sku ?? '')}<br>SKU ${esc(r.sku_id)}${r.product_id ? `<br>${esc(bt(L, 'f_product'))} ${esc(r.product_id)}` : ''}</td><td>${r.units}</td><td>${money(r.price, r.cur)}</td>
 <td>${edit ? `<input name="c_${r.shop_id}_${esc(r.sku_id)}" value="${r.cost_minor != null ? r.cost_minor / 100 : ''}" style="width:110px" inputmode="decimal">` : r.cost_minor != null ? money(r.cost_minor, r.cur) : '—'}${split(r)}${r.updated_at ? `<div class="muted" style="font-size:11px">${ts(r.updated_at)}</div>` : ''}</td></tr>`,
     )
     .join('');
-  const table = `<div style="overflow-x:auto"><table><tr><th>${esc(bt(L, 'shop'))}</th><th>${esc(bt(L, 'sku'))}</th><th>ID</th><th>${esc(bt(L, 'units90'))}</th><th>${esc(bt(L, 'sales'))}</th><th>${esc(bt(L, 'cost'))}</th></tr>${trs || `<tr><td colspan="6" class="muted">—</td></tr>`}</table></div>`;
+  const table = `<div style="overflow-x:auto"><table><tr><th>${esc(bt(L, 'shop'))}</th><th>${esc(bt(L, 'sku'))}</th><th>ID</th><th>${esc(bt(L, 'units90'))}</th><th>${esc(bt(L, 'sales'))}</th><th>${esc(bt(L, 'cost'))}</th></tr>${trs || `<tr><td colspan="6" class="muted">—</td></tr>`}</table></div>${matched.length > MAXR ? `<p class="note">${esc(bt(L, 'max_rows').replace('{n}', String(MAXR)))}</p>` : ''}`;
   return `<div class="card"><h2>${esc(bt(L, 'costs'))}</h2><p class="muted">${esc(bt(L, 'costs_note'))}</p>${filterForm}${
     edit
       ? `<form class="inline" method="post" action="/orders/costs" style="margin-bottom:12px"><input type="hidden" name="back" value="${esc(curQs)}"><label>${esc(bt(L, 'fx'))}<input name="fx_rate" value="${rate}" inputmode="decimal" style="width:100px"></label><button class="ghost">${esc(bt(L, 'save'))}</button><span class="muted" style="font-size:12px">${esc(bt(L, 'fx_note'))}</span></form>

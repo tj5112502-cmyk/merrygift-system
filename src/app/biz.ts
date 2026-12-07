@@ -8,6 +8,7 @@ import { parseQuote } from '../kol/quotes';
 import { FATE_SQL, normProv, sortScript } from './fulfillment';
 import { cached, creatorQualityCard, feeCard, funnelPage, islandCard, it, reorderCard, sampleCard } from './biz_insights';
 import type { Lang } from './i18n';
+import { weeklyTitle } from './weekly';
 import { esc, money, ts } from './layout';
 
 const T = {
@@ -167,10 +168,11 @@ export const bt = (L: Lang, key: K) => T[key][L === 'en' ? 1 : L === 'id' ? 2 : 
 export const canSeeBiz = (u: SessionUser) => ['admin', 'supervisor', 'brand_manager'].includes(u.role);
 export const canEditCosts = (u: SessionUser) => ['admin', 'supervisor'].includes(u.role);
 
-export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'costs' | 'daily' | 'funnel' | 'insights') {
+export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'costs' | 'daily' | 'weekly' | 'funnel' | 'insights') {
   const items: Array<[string, string, string]> = [];
   if (canSeeBiz(u)) items.push(['biz', '/orders', bt(L, 'biz')]);
   if (canSeeBiz(u)) items.push(['daily', '/orders/daily', bt(L, 'daily')]);
+  if (canSeeBiz(u)) items.push(['weekly', '/orders/weekly', weeklyTitle(L)]);
   if (canSeeBiz(u)) items.push(['insights', '/orders/insights', it(L, 'in_title')]);
   if (canSeeBiz(u)) items.push(['funnel', '/orders/funnel', it(L, 'fn_title')]);
   items.push(['list', '/orders/list', bt(L, 'list')]);

@@ -27,6 +27,7 @@ import { lowStock, productsPage, pt } from './products';
 import { cancelChange, changePage, changesPage, confirmChange, createChange, editPage, pc } from './product_changes';
 import { roleNames, t, type Lang } from './i18n';
 import { kol } from './kol';
+import { saveWeekly, weeklyPage, weeklyTitle } from './weekly';
 import { fulfillmentSection, sortScript } from './fulfillment';
 import { bizPage, bizSubnav, bt, canSeeBiz, costsPage, dailyReportPage, financeCheckPage, homeDigest, insightsPage, saveCosts } from './biz';
 import { funnelPage, it } from './biz_insights';
@@ -333,6 +334,18 @@ web.get('/orders/daily', requireUser, async (c) => {
   const L = c.get('lang');
   if (!canSeeBiz(u)) return c.redirect('/orders/list');
   return c.html(page(u, L, '/orders', bt(L, 'daily'), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'daily')}${await dailyReportPage(c.env, u, L, c.req.query())}`));
+});
+web.get('/orders/weekly', requireUser, async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  if (!canSeeBiz(u)) return c.redirect('/orders/list');
+  return c.html(page(u, L, '/orders', weeklyTitle(L), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'weekly')}${await weeklyPage(c.env, u, L, c.req.query())}`, flashQ(c)));
+});
+web.post('/orders/weekly', requireUser, async (c) => {
+  const u = c.get('user')!;
+  if (!canSeeBiz(u)) return c.redirect('/orders/list');
+  const r = await saveWeekly(c.env, u, c.get('lang'), await c.req.parseBody());
+  return c.redirect(`/orders/weekly?shop=${encodeURIComponent(r.shop)}&month=${encodeURIComponent(r.month)}&m=${encodeURIComponent(r.msg)}${r.err ? '&err=1' : ''}`);
 });
 web.get('/orders/finance-check', requireAdmin, async (c) => {
   const u = c.get('user')!;

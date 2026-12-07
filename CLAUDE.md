@@ -10,6 +10,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 首页「今日」、订单、系统设置、店铺管理 | src/app/web.ts |
 | SKU 成本（/orders/costs）：表格逐个改或批量粘贴；成本表可粘四列「店铺ID、SKU、人民币部分、印尼盾部分」，按汇率 setting `fx_cny_idr`（默认 2800）换算，两部分分开存（sku_costs.cny_milli / idr_part_minor），改汇率自动重算；商家 SKU 比对不分大小写、忽略空格 | src/app/biz.ts（costsPage / saveCosts / fxRate / recalcFx） |
 | 经营分析页 /orders/insights（2026-12-04，参考 Maiden Anna 本机看板，口径一律用 FATE_SQL；单独一页是因为 D1 每 10 秒读取量有上限，和经营主页放一起 30 天会过载；各块依次查、`cached()` 缓存 10 分钟）：收入与扣费构成（fin_transactions.amounts_json 存全部 *_amount 字段，每组用结算单合计、明细只做「其中」）、达人订单质量（发货前取消 / 拒收 / 发货后取消 / 退货 / 有效）、疑似取消后重下单（同 buyer_hash + 同 SKU，窗口 6–72h）、岛屿取消率、样品单按周（寄样记录里的订单号才算样品，零金额未确认单列）；商品流量漏斗 /orders/funnel（product_perf_days，接口 202509 列商品 + 202405 单商品明细，每店每小时最多 120 次，首次补 7 天；TikTok 没有加购数据） | src/app/biz_insights.ts；同步 src/hub/product_perf.ts（每小时）；结算明细 src/hub/finance.ts `amountsOf` |
+| 周报 /orders/weekly（2026-12-07，按机主周报表格）：目标手填（setting `weekly_report:{shop}:{YYYY-MM}`，管理员/主管）、动态达成率、整月、W1–W5（周一起，W1 从含 1 号那周的周一开始，最后一周截到月底）；GMV 分渠道和达人视频用 TikTok 数据分析接口（达人 = AFFILIATE_ACCOUNTS 视频），直播场次/官号视频/取消率/KOL 花费用库；ROAS、ROI_GMVmax 手填；可复制成表格粘到周报 | src/app/weekly.ts |
 | 履约看板（拒收口径、SKU/省份解析） | src/app/fulfillment.ts |
 | 补省份：TikTok 对取消单不给地址；已发货缺省份的（多是 11-25 首次导入的历史拒收单）每小时从物流轨迹里派送失败城市推省份，orders.region_src（NULL=TikTok 地址 / tracking / none），城市→省表 src/lib/id_regions.ts（BPS 数据，ODbL，注明出处）；管理员诊断 /admin/diag/region | src/hub/region_fill.ts |
 | 售后工单（ORD-04）：售后待处理 / 快超时未发货 / 物流停滞 / 派送失败，每小时建单、自动关闭，派给仓库角色 | 页面 src/app/tickets.ts（/tickets）；扫描 src/hub/tickets.ts |

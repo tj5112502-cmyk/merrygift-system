@@ -93,8 +93,18 @@ export async function syncProductPerf(env: Env, shopId: number, budgetMs = 120_0
       const stmts: D1PreparedStatement[] = [];
       for (const id of todo) {
         if (Date.now() > deadline || calls >= MAX_CALLS || (await ttsCooling(env))) break;
-        const d = await ttsCall<any>(env, ctx, detail(id), { query: { start_date_ge: day, end_date_lt: nextDay(day), granularity: '1D', currency: 'LOCAL' } });
-        calls++;
+        let d: any = null;
+        try {
+          d = await ttsCall<any>(env, ctx, detail(id), { query: { start_date_ge: day, end_date_lt: nextDay(day), granularity: '1D', currency: 'LOCAL' } });
+          calls++;
+        } catch (e) {
+          calls++;
+          // 28001007：商品已删除 / 不在本店，清单里还有但查不了明细 → 记一行 0，不卡住这一天
+          if (!String(e).includes('28001007')) {
+            if (stmts.length) await env.DB.batch(stmts.splice(0)); // 已拉到的先存
+            throw e;
+          }
+        }
         const iv = d?.performance?.intervals?.[0];
         const r = iv ? parsePerf(iv) : parsePerf({});
         stmts.push(

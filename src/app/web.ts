@@ -418,6 +418,29 @@ web.get('/admin', requireAdmin, async (c) => {
   return c.html(page(c.get('user'), L, '/admin', t(L, 'settings'), `<h1>${t(L, 'settings')}</h1><div class="card"><ul>${items}</ul></div>${usage}`));
 });
 
+// 云存储速度测试（管理员）：浏览器上传一个测试文件到 R2，再下载回来计时，测完删除
+web.put('/admin/speedtest', requireAdmin, async (c) => {
+  const t0 = Date.now();
+  await c.env.RAW.put('speedtest/probe.bin', c.req.raw.body!);
+  return c.json({ ok: true, ms: Date.now() - t0 });
+});
+web.get('/admin/speedtest', requireAdmin, async (c) => {
+  if (c.req.query('run') === undefined)
+    return c.html(page(c.get('user'), c.get('lang'), '/admin', 'Speed test', `<h1>云存储速度测试</h1><div class="card"><p id="st" class="muted">测试中（20MB 上传 + 下载）…</p></div>
+<script>(async function(){var o=document.getElementById('st'),mb=20,b=new Uint8Array(mb*1048576);for(var i=0;i<b.length;i+=65536)crypto.getRandomValues(b.subarray(i,i+65536));
+var t=performance.now();await fetch('/admin/speedtest',{method:'PUT',body:b});var up=(performance.now()-t)/1000;
+t=performance.now();var r=await fetch('/admin/speedtest?run=1&_='+Date.now());var rd=r.body.getReader(),first=0,n=0;for(;;){var x=await rd.read();if(!first)first=performance.now()-t;if(x.done)break;n+=x.value.length}var dn=(performance.now()-t)/1000;
+await fetch('/admin/speedtest?run=del');
+o.textContent='上传 '+mb+'MB：'+up.toFixed(1)+' 秒（'+(mb*8/up).toFixed(1)+' Mbps）｜下载：首字节 '+Math.round(first)+' ms，'+dn.toFixed(1)+' 秒（'+(n/1048576*8/dn).toFixed(1)+' Mbps）';o.className='';})()</script>`));
+  if (c.req.query('run') === 'del') {
+    await c.env.RAW.delete('speedtest/probe.bin');
+    return c.json({ ok: true });
+  }
+  const obj = await c.env.RAW.get('speedtest/probe.bin');
+  if (!obj) return c.notFound();
+  return new Response(obj.body, { headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'content-length': String(obj.size) } });
+});
+
 // ---------- 人员与权限 ----------
 web.get('/admin/users', requireAdmin, async (c) => {
   const L = c.get('lang');

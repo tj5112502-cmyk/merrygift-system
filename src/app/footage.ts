@@ -34,6 +34,7 @@ const F = {
   full_url: ['完整视频链接（选填）', 'Full video link (optional)', 'Link video penuh (opsional)'],
   full_pos: ['在完整视频中的位置（选填）', 'Position in full video (optional)', 'Posisi di video penuh (opsional)'],
   mark_done: ['标记完成', 'Tagging done', 'Tag selesai'],
+  untagged: ['待标记', 'Not tagged', 'Belum di-tag'],
   save: ['保存', 'Save', 'Simpan'],
   saved: ['已保存', 'Saved', 'Tersimpan'],
   clip_list: ['可用镜头', 'Usable clips', 'Klip'],
@@ -63,6 +64,8 @@ const F = {
   edit_ok: ['可二剪', 'OK to re-edit', 'Boleh edit'],
   results: ['{n} 个镜头', '{n} clips', '{n} klip'],
   detail: ['详情', 'Details', 'Detail'],
+  up_hint: ['选好香型（或通用）和至少一个镜头标签，上传后自动算标记完成；需要只用其中几秒的，上传后在详情页标镜头。', 'Pick scent (or generic) and at least one clip tag and the file is marked as tagged; mark shorter clips on the detail page after upload.', 'Pilih aroma (atau umum) dan minimal satu tag; tandai klip pendek di halaman detail.'],
+  tag_admin: ['镜头标签选项（每行「组名：标签、标签」，组员上传和标镜头时只能从这里勾选）', 'Clip tag options (one group per line: "Group: tag, tag")', 'Opsi tag klip'],
   scent_admin: ['香型清单（每行一个；空着就从商品标题自动整理）', 'Scent list (one per line; blank = from product titles)', 'Daftar aroma (satu per baris)'],
   todo_cut: ['{n} 条成片还没登记用料', '{n} cuts have no clips registered', '{n} video belum mencatat klip'],
   todo_tag: ['{n} 个素材还没标记完', '{n} footage files not tagged yet', '{n} materi belum di-tag'],
@@ -84,7 +87,39 @@ type FK = keyof typeof F;
 export const ft = (L: Lang, k: FK, v: Record<string, string | number> = {}) =>
   (F[k][L === 'en' ? 1 : L === 'id' ? 2 : 0] as string).replace(/\{(\w+)\}/g, (_, x) => String(v[x] ?? ''));
 
-export const TAG_PRESETS = ['瓶身特写', '喷香动作', '闻香反应', '礼盒开箱', '印尼语口播', '产品展示', '使用场景', '价格机制'];
+// 镜头标签：固定选项，分组显示，上传和标镜头时只勾选不手填（管理员可在镜头检索页底部改，setting `clip_tags`，每行「组名：标签、标签」）
+export const DEFAULT_TAG_GROUPS: Array<[string, string[]]> = [
+  ['产品', ['瓶身特写', '礼盒开箱', '多瓶陈列', '包装细节']],
+  ['动作', ['喷香动作', '闻香反应', '喷手腕 / 颈部', '香味对比']],
+  ['人物', ['达人出镜', '手部特写', '无人物']],
+  ['场景', ['居家', '户外', '通勤 / 办公', '约会 / 聚会']],
+  ['口播与文字', ['印尼语口播', '字幕卖点', '价格机制', '真实评价']],
+  ['用途', ['开头钩子', '结尾引导下单']],
+];
+export async function tagGroups(env: Env): Promise<Array<[string, string[]]>> {
+  const raw = ((await getSetting(env, 'clip_tags')) ?? '').trim();
+  if (!raw) return DEFAULT_TAG_GROUPS;
+  const out: Array<[string, string[]]> = [];
+  for (const line of raw.split('\n')) {
+    const m = line.match(/^\s*([^:：]+)[:：](.*)$/);
+    if (!m) continue;
+    const tags = m[2].split(/[、,，]/).map((x) => x.trim()).filter(Boolean);
+    if (tags.length) out.push([m[1].trim(), tags]);
+  }
+  return out.length ? out : DEFAULT_TAG_GROUPS;
+}
+const flatTags = (g: Array<[string, string[]]>) => g.flatMap(([, t]) => t);
+/** 分组勾选框（name 默认 tag）；cur 为已选（逗号分隔） */
+export const tagChecks = (groups: Array<[string, string[]]>, cur: string | null, name = 'tag') => {
+  const have = (cur ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  const legacy = have.filter((x) => !flatTags(groups).includes(x)); // 旧的自由标签：保留显示，可取消
+  return `<div style="display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:13px;align-items:baseline">${[...groups, ...(legacy.length ? ([['其他', legacy]] as Array<[string, string[]]>) : [])]
+    .map(
+      ([g, tags]) =>
+        `<span class="muted">${esc(g)}</span><div style="display:flex;flex-wrap:wrap;gap:2px 14px">${tags.map((t) => `<label style="display:inline;white-space:nowrap"><input type="checkbox" name="${name}" value="${esc(t)}" ${have.includes(t) ? 'checked' : ''}> ${esc(t)}</label>`).join('')}</div>`,
+    )
+    .join('')}</div>`;
+};
 const RIGHTS = [
   ['edit', 'r_edit'],
   ['post', 'r_post'],
@@ -401,11 +436,8 @@ export function registerFootage(app: Hono<{ Bindings: Env; Variables: { user: Se
     ).join('')}</table>
 <div class="inline" style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px"><label>${esc(ft(L, 'full_url'))}<input name="full_url" value="${esc(f.full_url ?? '')}" ${dis} style="width:240px"></label><label>${esc(ft(L, 'full_pos'))}<input name="full_pos" value="${esc(f.full_pos ?? '')}" ${dis} style="width:160px"></label></div>
 ${edit ? `<p><label style="display:inline"><input type="checkbox" name="done" value="1" ${f.tagged_at ? 'checked' : ''}> ${esc(ft(L, 'mark_done'))}</label>　<button>${esc(ft(L, 'save'))}</button></p>` : ''}</form>`;
-    const tagBoxes = (cur: string | null, name: string) => {
-      const have = (cur ?? '').split(',').map((x) => x.trim()).filter(Boolean);
-      const extra = have.filter((x) => !TAG_PRESETS.includes(x));
-      return `<div style="display:flex;flex-wrap:wrap;gap:2px 12px;font-size:13px">${TAG_PRESETS.map((t) => `<label style="display:inline"><input type="checkbox" name="${name}" value="${esc(t)}" ${have.includes(t) ? 'checked' : ''}> ${esc(t)}</label>`).join('')}</div><input name="${name}_more" value="${esc(extra.join(', '))}" placeholder="${esc(ft(L, 'tags_more'))}" style="width:220px;margin-top:4px">`;
-    };
+    const groups = await tagGroups(c.env);
+    const tagBoxes = (cur: string | null, name: string) => tagChecks(groups, cur, name);
     const scentSel = (cur: string | null) => `<select name="scent"><option value="">—</option>${[...new Set([...fs, ...scents])].map((s) => opt(s, cur ?? '', s)).join('')}</select>`;
     const clipRows = clips
       .map(
@@ -489,13 +521,10 @@ v.addEventListener('seeked',once);v.currentTime=t});${clips.some((x) => x.id ===
     return back(c, path, ft(L, 'saved'));
   });
 
-  const clipFields = (b: Record<string, unknown>) => {
+  const clipFields = (b: Record<string, unknown>, allowed: string[], keep: string | null = null) => {
     const many = (k: string) => (Array.isArray(b[k]) ? (b[k] as unknown[]) : b[k] ? [b[k]] : []).map((x) => String(x).trim()).filter(Boolean);
-    const more = String(b.tag_more ?? '')
-      .split(/[,，、]/)
-      .map((x) => x.trim())
-      .filter(Boolean);
-    const tags = [...new Set([...many('tag'), ...more])].slice(0, 20).join(',').slice(0, 300) || null;
+    const ok = new Set([...allowed, ...(keep ?? '').split(',').map((x) => x.trim()).filter(Boolean)]);
+    const tags = [...new Set(many('tag').filter((t) => ok.has(t)))].slice(0, 20).join(',') || null;
     return { tags, scent: String(b.scent ?? '').trim().slice(0, 80) || null, quote: String(b.quote ?? '').trim().slice(0, 500) || null };
   };
   const rangeOk = (s: number, e: number, d: number | null) => Number.isFinite(s) && Number.isFinite(e) && s >= 0 && e > s && (d == null || e <= d + 0.2);
@@ -513,7 +542,7 @@ v.addEventListener('seeked',once);v.currentTime=t});${clips.some((x) => x.id ===
     const s = Number(String(b.start ?? '').replace(',', '.'));
     const e = Number(String(b.end ?? '').replace(',', '.'));
     if (!rangeOk(s, e, f.duration)) return back(c, path, ft(L, 'bad_range', { d: sec1(f.duration) }), true);
-    const x = clipFields(b);
+    const x = clipFields(b, flatTags(await tagGroups(c.env)));
     const t = now();
     const r = await c.env.DB.prepare('INSERT INTO clips (source, asset_id, start_s, end_s, is_full, tags, scent, quote, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)')
       .bind(src, id, Math.round(s * 10) / 10, Math.round(Math.min(e, f.duration) * 10) / 10, x.tags, x.scent, x.quote, u.id, t, t)
@@ -536,7 +565,7 @@ v.addEventListener('seeked',once);v.currentTime=t});${clips.some((x) => x.id ===
     if (!cl || !deps.canEdit(u)) return back(c, '/own/clips', ft(L, 'no_perm'), true);
     const path = detailUrl(cl.source, cl.asset_id);
     const b = await c.req.parseBody({ all: true });
-    const x = clipFields(b);
+    const x = clipFields(b, flatTags(await tagGroups(c.env)), cl.tags);
     let s = cl.start_s, e = cl.end_s;
     if (!cl.is_full) {
       s = Number(String(b.start ?? '').replace(',', '.'));
@@ -638,7 +667,7 @@ ${cl.quote ? `<p class="muted">“${esc(cl.quote)}”</p>` : ''}<p>${esc(ft(L, '
     const opt = (v: string, cur: string | undefined, label: string) => `<option value="${esc(v)}" ${v === (cur ?? '') ? 'selected' : ''}>${esc(label)}</option>`;
     const form = `<div class="card"><form class="inline" style="display:flex;flex-wrap:wrap;gap:10px">
 <label>${esc(ft(L, 'scents'))}<select name="scent">${opt('', q.scent, ft(L, 'any'))}${scents.map((s) => opt(s, q.scent, s)).join('')}</select></label>
-<label>${esc(ft(L, 'tags'))}<select name="tag">${opt('', q.tag, ft(L, 'any'))}${TAG_PRESETS.map((s) => opt(s, q.tag, s)).join('')}</select></label>
+<label>${esc(ft(L, 'tags'))}<select name="tag">${opt('', q.tag, ft(L, 'any'))}${(await tagGroups(c.env)).map(([g, ts]) => `<optgroup label="${esc(g)}">${ts.map((s) => opt(s, q.tag, s)).join('')}</optgroup>`).join('')}</select></label>
 <label>${esc(ft(L, 'person'))}<input name="person" value="${esc(q.person ?? '')}" placeholder="@" style="width:120px"></label>
 <label>${esc(ft(L, 'origin'))}<select name="origin">${opt('', q.origin, ft(L, 'any'))}${opt('creator', q.origin, ft(L, 'o_creator'))}${opt('brand', q.origin, ft(L, 'o_brand'))}</select></label>
 <label>${esc(ft(L, 'form'))}<select name="form">${opt('', q.form, ft(L, 'any'))}${opt('clip', q.form, ft(L, 'f_clip'))}${opt('full', q.form, ft(L, 'f_full'))}${opt('unknown', q.form, ft(L, 'f_unknown'))}</select></label>
@@ -655,12 +684,24 @@ ${cl.quote ? `<p class="muted">“${esc(cl.quote)}”</p>` : ''}<p>${esc(ft(L, '
       .join('');
     const admin =
       u.role === 'admin' || u.role === 'supervisor'
-        ? `<details class="card"><summary>${esc(ft(L, 'scent_admin'))}</summary><form method="post" action="/own/clips/scents"><textarea name="list" rows="8" style="width:100%">${esc(((await getSetting(c.env, 'scent_list')) ?? '') || scents.join('\n'))}</textarea><button>${esc(ft(L, 'save'))}</button></form></details>`
+        ? `<details class="card"><summary>${esc(ft(L, 'scent_admin'))}</summary><form method="post" action="/own/clips/scents"><textarea name="list" rows="8" style="width:100%">${esc(((await getSetting(c.env, 'scent_list')) ?? '') || scents.join('\n'))}</textarea><button>${esc(ft(L, 'save'))}</button></form></details>
+<details class="card"><summary>${esc(ft(L, 'tag_admin'))}</summary><form method="post" action="/own/clips/tags"><textarea name="list" rows="8" style="width:100%">${esc((await tagGroups(c.env)).map(([g, t]) => `${g}：${t.join('、')}`).join('\n'))}</textarea><button>${esc(ft(L, 'save'))}</button></form></details>`
         : '';
     const body = `${await footageTodos(c.env, u, L)}${form}<div class="card"><p class="muted">${esc(ft(L, 'results', { n: rows.length }))}</p>${
       rows.length ? `<div style="overflow-x:auto"><table><tbody>${list}</tbody></table></div>` : `<p class="muted">${esc(ft(L, 'none'))}</p>`
     }</div>${admin}`;
     return deps.render(c, 'assets', ft(L, 'clips'), `<p><a href="/own/assets">${esc(ft(L, 'file'))}</a> · <b>${esc(ft(L, 'clips'))}</b> · <a href="/own/rank">高表现排行</a></p>${body}`);
+  });
+
+  app.post('/clips/tags', async (c) => {
+    const u = c.get('user')!;
+    const L = c.get('lang');
+    if (!(u.role === 'admin' || u.role === 'supervisor')) return back(c, '/own/clips', ft(L, 'no_perm'), true);
+    const b = await c.req.parseBody();
+    const list = String(b.list ?? '').split('\n').map((x) => x.trim()).filter((x) => /[:：]/.test(x)).slice(0, 30).join('\n');
+    await setSetting(c.env, 'clip_tags', list);
+    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'media.clip_tags', target: 'clip_tags', after: list });
+    return back(c, '/own/clips', ft(L, 'saved'));
   });
 
   app.post('/clips/scents', async (c) => {

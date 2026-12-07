@@ -14,7 +14,7 @@ import { readR2Usage, usageCard } from '../ops/r2usage';
 import { esc, money, page, ts } from './layout';
 import { ownSubnav } from './own';
 import { postsCard, registerPosts, upsertPost, pt } from './footage_posts';
-import { clipPicker, cutClipsHtml, ensureFootage, footageTodos, ft, registerFootage, saveCutClips, thumbImg, validClips } from './footage';
+import { clipPicker, cutClipsHtml, ensureFootage, footageTodos, ft, registerFootage, saveCutClips, scentList, tagChecks, tagGroups, thumbImg, validClips } from './footage';
 import { t } from './i18n';
 
 const M = {
@@ -227,7 +227,7 @@ media.get('/assets', async (c) => {
         a.kind === 'link'
           ? `🔗 <a href="${esc(a.url ?? '')}" target="_blank" rel="noopener">${esc(a.name)}</a>`
           : `<div style="display:flex;gap:10px;align-items:center"><a href="/own/assets/${a.source}/${a.id}">${thumbImg(a.source, a.id, fm?.thumb_key, 48)}</a><div><a href="/own/assets/${a.source}/${a.id}">${esc(a.name)}</a> ${
-              fm?.tagged_at ? `<span class="pill ok">${esc(ft(L, 'mark_done'))}</span>` : `<span class="pill">${esc(ft(L, 's_tbd'))}</span>`
+              fm?.tagged_at ? `<span class="pill ok">${esc(ft(L, 'mark_done'))}</span>` : `<span class="pill">${esc(ft(L, 'untagged'))}</span>`
             }${fm?.origin === 'creator' && a.source === 'own' ? `<div class="muted" style="font-size:12px">${esc(ft(L, 'o_creator'))}${fm.person ? ` · @${esc(fm.person)}` : ''}</div>` : ''}</div></div>`;
       const canDel = a.source === 'own' && (a.uploaded_by === u.id || canReviewCut(u));
       return `<tr><td>${link}${a.note ? `<div class="muted" style="font-size:12px">${esc(a.note)}</div>` : ''}</td><td>${esc(mt(L, a.source))}${a.creator ? `<div class="muted" style="font-size:12px">@${esc(a.creator)}</div>` : ''}</td>
@@ -239,15 +239,34 @@ media.get('/assets', async (c) => {
     .join('');
   const table = `<div class="card">${list.length ? `<div style="overflow-x:auto"><table><thead><tr><th>${esc(mt(L, 'name'))}</th><th>${esc(mt(L, 'source'))}</th><th>${esc(mt(L, 'product'))}</th><th>${esc(mt(L, 'dur'))}</th><th>${esc(mt(L, 'used'))}</th><th>${esc(mt(L, 'by'))}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="muted">${esc(mt(L, 'none'))}</p>`}
 <p class="muted" style="font-size:12px">${esc(mt(L, 'reuse_note', { n: warn }))}</p></div>`;
+  const scents = canUploadMedia(u) ? await scentList(c.env) : [];
+  const groups = canUploadMedia(u) ? await tagGroups(c.env) : [];
+  const sel = (name: string, opts: Array<[string, string]>) => `<select name="${name}">${opts.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}</select>`;
+  const rightsSel = (k: string) => sel(`r_${k}`, [['tbd', ft(L, 's_tbd')], ['yes', ft(L, 's_yes')], ['no', ft(L, 's_no')]]);
   const up = canUploadMedia(u)
-    ? `<div class="card"><h3>${esc(mt(L, 'upload'))}</h3><form id="upA" class="inline">
+    ? `<div class="card"><h3>${esc(mt(L, 'upload'))}</h3><form id="upA">
+<div class="inline" style="display:flex;flex-wrap:wrap;gap:10px">
 <label>${esc(mt(L, 'shop'))}<select name="shop">${shops.map((s) => opt(String(s.id), String(shopId || shops[0]?.id || ''), s.name)).join('')}</select></label>
 <label>${esc(mt(L, 'file'))}<input type="file" name="file" accept="video/*,image/*" required></label>
-<label>${esc(mt(L, 'products_hint'))}<select name="products" multiple size="4" style="min-width:240px">${prods.map((p) => `<option value="${esc(p.product_id)}">${esc((p.title ?? p.product_id).slice(0, 60))}</option>`).join('')}</select></label>
-<label>${esc(mt(L, 'tags'))}<input name="tags" style="width:120px"></label><label>${esc(mt(L, 'note'))}<input name="note" style="width:160px"></label><button>${esc(mt(L, 'upload'))}</button></form><p id="upAMsg" class="muted"></p>${BIG_UPLOAD_JS}
-<script>(function(){var f=document.getElementById('upA'),m=document.getElementById('upAMsg');f.addEventListener('submit',function(e){e.preventDefault();var file=f.file.files[0];if(!file)return;
+<label>${esc(ft(L, 'origin'))}${sel('origin', [['brand', ft(L, 'o_brand')], ['creator', ft(L, 'o_creator')]])}</label>
+<label>${esc(ft(L, 'form'))}${sel('form', [['clip', ft(L, 'f_clip')], ['full', ft(L, 'f_full')], ['unknown', ft(L, 'f_unknown')]])}</label>
+<label>${esc(ft(L, 'person'))}<input name="person" placeholder="@" style="width:150px"></label></div>
+<div id="upRights" style="display:none;margin-top:10px;font-size:13px">${esc(ft(L, 'rights'))}：${esc(ft(L, 'r_edit'))} ${rightsSel('edit')}　${esc(ft(L, 'r_post'))} ${rightsSel('post')}　${esc(ft(L, 'r_ads'))} ${rightsSel('ads')}</div>
+<p style="margin:12px 0 4px">${esc(ft(L, 'scents'))}　<label style="display:inline"><input type="checkbox" name="generic" value="1"> ${esc(ft(L, 'generic'))}</label></p>
+<div style="display:flex;flex-wrap:wrap;gap:2px 14px;font-size:13px">${scents.map((x) => `<label style="display:inline;white-space:nowrap"><input type="checkbox" name="scent" value="${esc(x)}"> ${esc(x)}</label>`).join('')}</div>
+<p style="margin:12px 0 4px">${esc(ft(L, 'tags'))}</p>${tagChecks(groups, null)}
+<div class="inline" style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px"><label>${esc(mt(L, 'products_hint'))}<select name="products" multiple size="3" style="min-width:240px">${prods.map((p) => `<option value="${esc(p.product_id)}">${esc((p.title ?? p.product_id).slice(0, 60))}</option>`).join('')}</select></label>
+<label>${esc(mt(L, 'note'))}<input name="note" style="width:200px"></label></div>
+<p class="muted" style="font-size:12px">${esc(ft(L, 'up_hint'))}</p><button>${esc(mt(L, 'upload'))}</button></form><p id="upAMsg" class="muted"></p>${BIG_UPLOAD_JS}
+<script>(function(){var f=document.getElementById('upA'),m=document.getElementById('upAMsg'),rr=document.getElementById('upRights');
+f.origin.addEventListener('change',function(){rr.style.display=f.origin.value==='creator'?'block':'none'});
+var vals=function(n){return [].slice.call(f.querySelectorAll('[name="'+n+'"]:checked')).map(function(x){return x.value}).join('|')};
+f.addEventListener('submit',function(e){e.preventDefault();var file=f.file.files[0];if(!file)return;
 var send=function(d){var p=[].slice.call(f.products.selectedOptions).map(function(o){return o.value}).join(',');var b=f.querySelector('button');b.disabled=true;m.textContent='${esc(mt(L, 'uploading'))}';
-bigPut(file,'/own/assets/upload?shop='+f.shop.value+'&name='+encodeURIComponent(file.name)+'&products='+encodeURIComponent(p)+'&tags='+encodeURIComponent(f.tags.value)+'&note='+encodeURIComponent(f.note.value)+'&duration='+(d||''),'media',function(x){m.textContent='${esc(mt(L, 'uploading'))} '+x})
+var qs='shop='+f.shop.value+'&name='+encodeURIComponent(file.name)+'&products='+encodeURIComponent(p)+'&note='+encodeURIComponent(f.note.value)+'&duration='+(d||'')
+ +'&origin='+f.origin.value+'&form='+f.form.value+'&person='+encodeURIComponent(f.person.value)+'&scents='+encodeURIComponent(vals('scent'))+'&generic='+(f.generic.checked?1:0)+'&tags='+encodeURIComponent(vals('tag'))
+ +(f.origin.value==='creator'?'&r_edit='+f.r_edit.value+'&r_post='+f.r_post.value+'&r_ads='+f.r_ads.value:'');
+bigPut(file,'/own/assets/upload?'+qs,'media',function(x){m.textContent='${esc(mt(L, 'uploading'))} '+x})
 .then(function(j){if(j.ok)location.href='/own/assets/own/'+j.id;else{m.textContent=j.error;b.disabled=false}}).catch(function(err){m.textContent=String(err);b.disabled=false})};
 if(file.type.indexOf('video')===0){var v=document.createElement('video');v.preload='metadata';v.onloadedmetadata=function(){URL.revokeObjectURL(v.src);send(v.duration)};v.onerror=function(){send('')};v.src=URL.createObjectURL(file)}else send('')})})()</script></div>`
     : '';
@@ -275,10 +294,37 @@ media.put('/assets/upload', async (c) => {
     const products = (c.req.query('products') ?? '').split(',').filter((x) => /^[\w-]{1,30}$/.test(x)).slice(0, 20);
     const d = Number(c.req.query('duration'));
     const r = await c.env.DB.prepare(`INSERT INTO media_assets (shop_id, name, r2_key, mime, size, duration, product_ids, tags, note, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(shopId, name, key, mime, len, Number.isFinite(d) && d > 0 ? d : null, JSON.stringify(products), (c.req.query('tags') ?? '').slice(0, 100) || null, (c.req.query('note') ?? '').slice(0, 300) || null, u.id, now())
+      .bind(shopId, name, key, mime, len, Number.isFinite(d) && d > 0 ? d : null, JSON.stringify(products), null, (c.req.query('note') ?? '').slice(0, 300) || null, u.id, now())
       .run();
     const aid = Number(r.meta.last_row_id);
     await ensureFootage(c.env, 'own', aid, Number.isFinite(d) && d > 0 ? d : null);
+    // 上传时勾选的标记：来源、形态、达人 / 拍摄人、香型、镜头标签（只收固定选项）、授权；香型（或通用）+ 至少一个标签都选了就算标记完成
+    const q = c.req.query();
+    const allowedTags = (await tagGroups(c.env)).flatMap(([, t]) => t);
+    const allowedScents = await scentList(c.env);
+    const tags = [...new Set((q.tags ?? '').split('|').filter((x) => allowedTags.includes(x)))];
+    const scents = [...new Set((q.scents ?? '').split('|').filter((x) => allowedScents.includes(x)))];
+    const generic = q.generic === '1' ? 1 : 0;
+    const origin = q.origin === 'creator' ? 'creator' : 'brand';
+    const rs = (k: string) => ({ s: ['yes', 'no', 'tbd'].includes(q[`r_${k}`] ?? '') ? q[`r_${k}`]! : 'tbd' });
+    const done = (scents.length > 0 || generic === 1) && tags.length > 0;
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE footage_meta SET origin = ?, form = ?, person = ?, scents = ?, generic = ?, rights_json = ?, tagged_at = ?, tagged_by = ?, updated_at = ? WHERE source = 'own' AND asset_id = ?`,
+      ).bind(
+        origin,
+        ['full', 'clip', 'unknown'].includes(q.form ?? '') ? q.form : 'unknown',
+        (q.person ?? '').replace(/^@/, '').trim().slice(0, 80) || null,
+        JSON.stringify(scents),
+        generic,
+        origin === 'creator' ? JSON.stringify({ edit: rs('edit'), post: rs('post'), ads: rs('ads') }) : null,
+        done ? now() : null,
+        done ? u.id : null,
+        now(),
+        aid,
+      ),
+      c.env.DB.prepare(`UPDATE clips SET tags = ?, updated_at = ? WHERE source = 'own' AND asset_id = ? AND is_full = 1`).bind(tags.join(',') || null, now(), aid),
+    ]);
     await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'media.asset.upload', target: String(aid), shop_id: shopId, after: { name, size: len } });
     return c.json({ ok: true, id: aid });
   } catch (e) {

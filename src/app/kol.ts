@@ -1,5 +1,6 @@
 // 工作台 · 达人联盟（第 1 期）：达人库、名单、审批、报价与合同、付款节点
 import { BIG_UPLOAD_JS, takeStaged } from './bigupload';
+import { ensureFootage } from './footage';
 import { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
@@ -2414,9 +2415,10 @@ kol.put('/c/:id/assets', async (c) => {
     const key = staged?.key ?? `assets/${col.creator_id}/${col.id}/${now()}-${safe}`;
     const mime = staged?.mime ?? c.req.header('content-type') ?? 'application/octet-stream';
     if (!staged) await c.env.RAW.put(key, c.req.raw.body!, { httpMetadata: { contentType: mime } });
-    await c.env.DB.prepare('INSERT INTO kol_assets (collab_id, creator_id, kind, r2_key, name, size, mime, note, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    const ins = await c.env.DB.prepare('INSERT INTO kol_assets (collab_id, creator_id, kind, r2_key, name, size, mime, note, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .bind(col.id, col.creator_id, 'file', key, name, len, mime, (c.req.query('note') ?? '').slice(0, 300) || null, u.id, now())
       .run();
+    await ensureFootage(c.env, 'kol', Number(ins.meta.last_row_id)); // 进可追溯素材库：标记行 + 整段镜头
     await event(c.env, col.id, u.id, 'file', `上传素材：${name}`);
     await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'kol.asset.upload', target: String(col.id), shop_id: col.shop_id, after: { key, size: len } });
     return c.json({ ok: true });

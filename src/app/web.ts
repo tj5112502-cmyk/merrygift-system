@@ -252,6 +252,12 @@ web.post('/orders/costs', requireUser, async (c) => {
   const r = await saveCosts(c.env, u, c.get('lang'), await c.req.parseBody());
   return c.redirect(`/orders/costs?m=${encodeURIComponent(r.msg)}${r.err ? '&err=1' : ''}`);
 });
+// 商品图片（R2 img/，hub/product_images.ts 同步进来）
+web.get('/img/:f{[a-f0-9]{24}(_t)?\\.jpg}', requireUser, async (c) => {
+  const obj = await c.env.RAW.get(`img/${c.req.param('f')}`);
+  if (!obj) return c.notFound();
+  return new Response(obj.body, { headers: { 'content-type': obj.httpMetadata?.contentType ?? 'image/jpeg', 'cache-control': 'private, max-age=604800, immutable', 'x-content-type-options': 'nosniff' } });
+});
 web.get('/products', requireUser, async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');

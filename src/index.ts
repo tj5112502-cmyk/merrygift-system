@@ -17,6 +17,7 @@ import { syncAllAfterSales } from './hub/aftersales';
 import { syncAllProducts } from './hub/products';
 import { syncAllProductPerf } from './hub/product_perf';
 import { fillAllRegions } from './hub/region_fill';
+import { syncAllProductImages } from './hub/product_images';
 import { cleanStaged } from './app/bigupload';
 import { scanR2Usage } from './ops/r2usage';
 import { syncAllOwn } from './hub/own';
@@ -86,7 +87,12 @@ export default {
         );
         break;
       case '*/15 * * * *': // 每 15 分钟：TikTok 视频监测——从 Vultr 采集器（Cloudflare Tunnel + Access）拉 history.csv 入库
-        ctx.waitUntil(pullSource(env, 'cron').then(() => undefined));
+        ctx.waitUntil(
+          (async () => {
+            await pullSource(env, 'cron');
+            if (!(await ttsCooling(env))) await syncAllProductImages(env, 300); // 商品图片：这一轮调用少，多补一些
+          })(),
+        );
         break;
       case '7 * * * *': // 每小时：订单增量（按水位线，一小时一次不漏单）；联盟订单回看 3 天（佣金结算状态会变）；在途订单查物流轨迹识别派送失败；结算单
         ctx.waitUntil(
@@ -103,6 +109,7 @@ export default {
             await scanTickets(env); // 售后工单：建新单、关掉已解决的（放在售后和物流同步之后）
             if (!(await ttsCooling(env))) {
               await syncAllProducts(env); // 商品和 SKU（价格、库存、状态）
+              await syncAllProductImages(env, 150); // 商品主图和 SKU 图复制进 R2（变了才拉，按调用数分批）
               await syncAllOwn(env, 2); // 自营短视频、直播（昨天、前天）
               await syncAllProductPerf(env); // 商品流量（按商品按天，每店每小时最多 120 次）
               await fillAllRegions(env); // 历史拒收单补省份（物流轨迹里的城市 → 省，每店每小时最多 150 单，补完就不再调用）

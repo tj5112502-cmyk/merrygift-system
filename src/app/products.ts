@@ -40,7 +40,20 @@ export const pt = (L: Lang, k: keyof typeof P) => P[k][L === 'en' ? 1 : L === 'i
 const jakToday = () => new Date((now() + 7 * 3600) * 1000).toISOString().slice(0, 10);
 const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
 
+/** 商品图（R2 img/，见 hub/product_images.ts）：k 为文件名；thumb 用 300×300 缩略图 */
+export const imgTag = (k: string | null | undefined, size = 44, full = false) =>
+  k ? `<img src="/img/${k}${full ? '' : '_t'}.jpg" alt="" loading="lazy" width="${size}" height="${size}" style="width:${size}px;height:${size}px;object-fit:cover;border-radius:var(--r-chip);background:var(--track);flex:none">` : `<span style="display:inline-block;width:${size}px;height:${size}px;border-radius:var(--r-chip);background:var(--track);flex:none"></span>`;
+export const coverOf = (json: string | null | undefined) => {
+  try {
+    return (JSON.parse(json ?? '[]') as Array<{ k: string }>)[0]?.k ?? null;
+  } catch {
+    return null;
+  }
+};
+
 export interface SkuRow {
+  image_k: string | null;
+  images_json: string | null;
   shop_id: number;
   shop_name: string;
   product_id: string;
@@ -79,7 +92,7 @@ export async function skuRows(env: Env, shopIds: number[]): Promise<SkuRow[]> {
                 SUM(it.day >= ?) AS u7, SUM(it.day >= ?) AS u14, COUNT(*) AS u30, SUM(IFNULL(it.sale_price_minor, 0)) AS s30, SUM(it.rej) AS rej30,
                 SUM(EXISTS (SELECT 1 FROM after_sale_items x WHERE x.shop_id = it.shop_id AND x.kind = 'return' AND x.line_id = it.line_id)) AS ret30
            FROM it GROUP BY it.shop_id, it.sku_id)
-       SELECT k.shop_id, s.name AS shop_name, k.product_id, p.title, p.status, k.sku_id, k.seller_sku, k.sku_name, k.currency, k.list_price_minor, k.sale_price_minor,
+       SELECT k.shop_id, s.name AS shop_name, k.product_id, p.title, p.status, k.image_k, p.images_json, k.sku_id, k.seller_sku, k.sku_name, k.currency, k.list_price_minor, k.sale_price_minor,
               k.stock, k.synced_at, IFNULL(a.u7, 0) AS u7, IFNULL(a.u14, 0) AS u14, IFNULL(a.u30, 0) AS u30, IFNULL(a.s30, 0) AS s30,
               IFNULL(a.rej30, 0) AS rej30, IFNULL(a.ret30, 0) AS ret30, c.cost_minor AS cost
          FROM product_skus k JOIN products p ON p.shop_id = k.shop_id AND p.product_id = k.product_id JOIN shops s ON s.id = k.shop_id
@@ -121,7 +134,7 @@ export async function productsPage(env: Env, u: SessionUser, L: Lang, q: Record<
       const dos = daysOfStock(r);
       const price = r.sale_price_minor ?? r.list_price_minor;
       const priceHtml = `${money(price, r.currency)}${r.list_price_minor && r.sale_price_minor && r.sale_price_minor < r.list_price_minor ? ` <span class="muted" style="text-decoration:line-through;font-size:12px">${money(r.list_price_minor, r.currency)}</span>` : ''}`;
-      const name = `${esc(r.title ?? r.product_id)}${r.sku_name ? ` · <b>${esc(r.sku_name)}</b>` : ''}${zh(r.title, esc)}<div class="muted" style="font-size:12px">${ids.length > 1 ? `${esc(r.shop_name)} · ` : ''}${esc(r.seller_sku ?? '')} · ${esc(r.sku_id)}${edit ? ` · <a href="/products/edit/${r.shop_id}/${encodeURIComponent(r.product_id)}">${esc(pc(L, 'edit'))}</a>` : ''}</div>`;
+      const name = `<div style="display:flex;gap:10px;align-items:flex-start">${imgTag(r.image_k ?? coverOf(r.images_json))}<div>${esc(r.title ?? r.product_id)}${r.sku_name ? ` · <b>${esc(r.sku_name)}</b>` : ''}${zh(r.title, esc)}<div class="muted" style="font-size:12px">${ids.length > 1 ? `${esc(r.shop_name)} · ` : ''}${esc(r.seller_sku ?? '')} · ${esc(r.sku_id)}${edit ? ` · <a href="/products/edit/${r.shop_id}/${encodeURIComponent(r.product_id)}">${esc(pc(L, 'edit'))}</a>` : ''}</div></div></div>`;
       const cells: Array<[string, string | number]> = [
         [name, r.title ?? ''],
         [`<span class="pill">${esc(r.status === 'ACTIVATE' ? pt(L, 'active') : r.status ?? '—')}</span>`, r.status ?? ''],

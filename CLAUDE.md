@@ -14,7 +14,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 履约看板（拒收口径、SKU/省份解析） | src/app/fulfillment.ts |
 | 补省份：TikTok 对取消单不给地址；已发货缺省份的（多是 11-25 首次导入的历史拒收单）每小时从物流轨迹里派送失败城市推省份，orders.region_src（NULL=TikTok 地址 / tracking / none），城市→省表 src/lib/id_regions.ts（BPS 数据，ODbL，注明出处）；管理员诊断 /admin/diag/region | src/hub/region_fill.ts |
 | 售后工单（ORD-04）：售后待处理 / 快超时未发货 / 物流停滞 / 派送失败，每小时建单、自动关闭，派给仓库角色 | 页面 src/app/tickets.ts（/tickets）；扫描 src/hub/tickets.ts |
-| 商品管理（只读列表）、改价/改库存/上下架（发起 → 发起人确认 → TikTok） | src/app/products.ts、product_changes.ts；同步 hub/products.ts |
+| 商品管理（只读列表）、改价/改库存/上下架（发起 → 发起人确认 → TikTok）；商品图片（2026-12-07）：详情接口的主图 + SKU 图复制进 R2 `img/{k}.jpg` / `_t.jpg`（TikTok 链接带签名会过期），products.images_json、product_skus.image_k，update_time 变了才重拉，每小时 + 每 15 分钟按调用数分批；页面 `/img/:k` 读图，`imgTag()` | src/app/products.ts、product_changes.ts；同步 hub/products.ts、hub/product_images.ts |
 | 自营：短视频表现榜、直播场次、视频认领/组员产出、直播排班 | src/app/own.ts；同步 hub/own.ts（官方号 + 营销号，按天） |
 | 自营素材库（自拍素材 + 达人原片 kol_assets）、成片审核（≤30 秒、原声 ≤10 秒、主管审核、贴链接自动认领） | src/app/media.ts（挂在 /own） |
 | 大文件上传（2026-12-07）：>95MB 在浏览器切 50MB 分片直写 R2 multipart（上限 5GB），原上传接口带 `?staged=token` 登记（自拍素材、成片、达人原片三处），24 小时未登记的每小时清掉；云存储已用空间每小时分批列 R2 汇总（setting `r2_usage`），显示在 /admin 和素材库 | src/app/bigupload.ts（`/up/*`、`BIG_UPLOAD_JS`、`takeStaged`）；src/ops/r2usage.ts |

@@ -1,5 +1,14 @@
 // 商品修改：改价 / 改库存 / 上下架。规则（用户确认）：只有管理员、电商主管能发起；发起人看改前 → 改后对比后自己二次确认才执行；
 // TikTok 写接口不自动重试，每一步记审计；执行前核对系统里的值没被同步改过；修改单 30 分钟内不确认就作废。
+import { imgTag } from './products';
+/** 主图一排，点开看原图 */
+const gallery = (json: string | null | undefined) => {
+  let list: Array<{ k: string }> = [];
+  try {
+    list = JSON.parse(json ?? '[]');
+  } catch {}
+  return list.length ? `<div style="display:flex;gap:8px;flex-wrap:wrap">${list.map((x) => `<a href="/img/${x.k}.jpg" target="_blank" rel="noopener">${imgTag(x.k, 88)}</a>`).join('')}</div>` : '';
+};
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { syncProducts } from '../hub/products';
@@ -96,6 +105,7 @@ const statusLabel = (L: Lang, s: string) => (`s_${s}` in C ? pc(L, `s_${s}` as k
 const productStatus = (L: Lang, s: string | null) => (s === 'ACTIVATE' ? pc(L, 'active') : s === 'PENDING' ? pc(L, 'pending_audit') : s ?? '—');
 
 interface Sku {
+  image_k?: string | null;
   sku_id: string;
   seller_sku: string | null;
   sku_name: string | null;
@@ -107,6 +117,7 @@ interface Sku {
   cost: number | null;
 }
 interface Product {
+  images_json?: string | null;
   shop_id: number;
   shop_name: string;
   product_id: string;
@@ -118,14 +129,14 @@ interface Product {
 async function loadProduct(env: Env, u: SessionUser, shopId: number, productId: string): Promise<Product | null> {
   if (!inShopScope(u.shop_scope, shopId)) return null;
   const p = await env.DB.prepare(
-    `SELECT p.shop_id, s.name AS shop_name, p.product_id, p.title, p.status FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.shop_id = ? AND p.product_id = ?`,
+    `SELECT p.shop_id, s.name AS shop_name, p.product_id, p.title, p.status, p.images_json FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.shop_id = ? AND p.product_id = ?`,
   )
     .bind(shopId, productId)
     .first<Omit<Product, 'skus'>>();
   if (!p) return null;
   const skus = (
     await env.DB.prepare(
-      `SELECT k.sku_id, k.seller_sku, k.sku_name, k.currency, k.list_price_minor, k.sale_price_minor, k.stock, k.stock_json, c.cost_minor AS cost
+      `SELECT k.sku_id, k.image_k, k.seller_sku, k.sku_name, k.currency, k.list_price_minor, k.sale_price_minor, k.stock, k.stock_json, c.cost_minor AS cost
          FROM product_skus k LEFT JOIN sku_costs c ON c.shop_id = k.shop_id AND c.sku_id = k.sku_id
         WHERE k.shop_id = ? AND k.product_id = ? ORDER BY k.seller_sku, k.sku_id`,
     )
@@ -162,11 +173,11 @@ export async function editPage(env: Env, u: SessionUser, L: Lang, shopId: number
   if (!p) return `<div class="card">${esc(pc(L, 'not_found'))}</div>`;
   const action = `/products/edit/${p.shop_id}/${encodeURIComponent(p.product_id)}`;
   const head = `<p><a href="/products?shop=${p.shop_id}">${esc(pc(L, 'back'))}</a></p>
-<div class="card"><h2>${esc(p.title ?? p.product_id)}</h2><p class="muted">${esc(p.shop_name)} · ${esc(p.product_id)} · <span class="pill">${esc(productStatus(L, p.status))}</span></p></div>`;
+<div class="card"><h2>${esc(p.title ?? p.product_id)}</h2><p class="muted">${esc(p.shop_name)} · ${esc(p.product_id)} · <span class="pill">${esc(productStatus(L, p.status))}</span></p>${gallery(p.images_json)}</div>`;
   const price = `<div class="card"><h3>${esc(pc(L, 'price_h'))}</h3><form method="post" action="${action}"><input type="hidden" name="kind" value="price">
 <table><thead><tr><th>${esc(pc(L, 'sku'))}</th><th>${esc(pc(L, 'cur'))}</th><th>${esc(pc(L, 'cost'))}</th><th>${esc(pc(L, 'new'))}</th></tr></thead><tbody>${p.skus
     .map(
-      (s) => `<tr><td>${esc(skuLabel(s))}<div class="muted" style="font-size:12px">${esc(s.sku_id)}</div></td><td>${money(s.list_price_minor, s.currency)}${
+      (s) => `<tr><td><div style="display:flex;gap:10px;align-items:center">${imgTag(s.image_k, 40)}<div>${esc(skuLabel(s))}<div class="muted" style="font-size:12px">${esc(s.sku_id)}</div></div></div></td><td>${money(s.list_price_minor, s.currency)}${
         s.sale_price_minor != null && s.list_price_minor != null && s.sale_price_minor < s.list_price_minor ? `<div class="muted" style="font-size:12px">${money(s.sale_price_minor, s.currency)}</div>` : ''
       }</td><td>${money(s.cost, s.currency)}</td><td><input name="p_${esc(s.sku_id)}" inputmode="decimal" placeholder="${esc(s.list_price_minor == null ? '' : String(s.list_price_minor / 100))}" style="width:9em"></td></tr>`,
     )

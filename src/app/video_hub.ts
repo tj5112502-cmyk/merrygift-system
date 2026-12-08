@@ -4,6 +4,7 @@
 // - 自营播放、GMV = own_video_days 期间内按天相加（接口约晚 1 天；GMV 是 TikTok 归到该视频的成交）。
 // - 达人播放 = video_stat_days 期间内每天新增播放相加；GMV = orders.content_id 归到该视频、期间内下单的买家实付（含取消单，同 Seller Center 口径）。
 // - 漏项：自营视频没人认领、没登记成片；发布 7 天内（还在有用的监测期）没加入采集。
+import { chartBlock, compactIdr, lineChart } from './charts';
 import { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
 import { numLocale } from '../lib/fmt';
@@ -385,7 +386,7 @@ videoHub.get('/', async (c) => {
     })
     .join('');
   const table = shown.length
-    ? `<div class="card"><div style="overflow-x:auto"><table class="sortable"><thead><tr>${head.map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(h)} ↕</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>${
+    ? `<div class="card"><div style="overflow-x:auto"><table class="sortable"><thead><tr>${head.map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(h)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>${
         total > LIMIT ? `<p class="note">${esc(ht(L, 'more_n', { n: LIMIT }))}</p>` : ''
       }<p class="note">${esc(ht(L, 'note'))}</p></div>${sortScript}`
     : `<div class="card"><p class="empty">${esc(ht(L, 'none'))}</p></div>`;
@@ -446,7 +447,11 @@ videoHub.get('/v/:vid', async (c) => {
   const totO = days.reduce((a, d) => a + d.orders, 0);
   const maxV = Math.max(1, ...days.map((d) => d.views ?? 0));
   const dailyCard = days.length
-    ? `<div class="card"><h2>${esc(ht(L, 'daily'))}</h2><div style="overflow-x:auto"><table><thead><tr><th>${esc(ht(L, 'day'))}</th><th>${esc(ht(L, own ? 'views' : 'gain'))}</th><th style="width:30%"></th>${own ? '' : `<th>${esc(ht(L, 'cum'))}</th>`}<th>${esc(ht(L, 'orders'))}</th><th>${esc(ht(L, 'gmv'))}</th></tr></thead><tbody>${[...days]
+    ? `<div class="card"><h2>${esc(ht(L, 'daily'))}</h2>${
+        days.length > 1
+          ? `<div class="lc-grid" style="margin-bottom:18px">${chartBlock(ht(L, own ? 'views' : 'gain'), lineChart({ series: [{ name: ht(L, own ? 'views' : 'gain'), pts: days.map((d, i) => ({ x: i, y: d.views, label: d.day })) }], xFmt: (i) => days[i]?.day.slice(5).replace('-', '/') ?? '', xTicks: 5, height: 180 }))}${chartBlock(ht(L, 'gmv'), lineChart({ series: [{ name: ht(L, 'gmv'), color: 'var(--heat)', pts: days.map((d, i) => ({ x: i, y: d.gmv / 100, label: d.day })) }], yFmt: compactIdr, xFmt: (i) => days[i]?.day.slice(5).replace('-', '/') ?? '', xTicks: 5, height: 180 }))}</div>`
+          : ''
+      }<div style="overflow-x:auto"><table><thead><tr><th>${esc(ht(L, 'day'))}</th><th>${esc(ht(L, own ? 'views' : 'gain'))}</th><th style="width:30%"></th>${own ? '' : `<th>${esc(ht(L, 'cum'))}</th>`}<th>${esc(ht(L, 'orders'))}</th><th>${esc(ht(L, 'gmv'))}</th></tr></thead><tbody>${[...days]
         .reverse()
         .map(
           (d, i) =>

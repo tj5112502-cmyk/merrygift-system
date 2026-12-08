@@ -239,7 +239,7 @@ export async function videosPage(env: Env, u: SessionUser, L: Lang, q: Record<st
     })
     .join('');
   return `${form}${kpis}<div class="card"><div style="overflow-x:auto"><table class="sortable"><thead><tr>${head
-    .map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(h)} ↕</th>`)
+    .map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(h)}</th>`)
     .join('')}</tr></thead><tbody>${body}</tbody></table></div><p class="muted" style="font-size:12px">${esc(ot(L, 'v_note'))}</p></div>${sortScript}`;
 }
 
@@ -334,7 +334,7 @@ export async function livesPage(env: Env, u: SessionUser, L: Lang, q: Record<str
     })
     .join('');
   return `${form}${kpis}<div class="card"><div style="overflow-x:auto"><table class="sortable"><thead><tr>${head
-    .map((x, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(x)} ↕</th>`)
+    .map((x, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(x)}</th>`)
     .join('')}</tr></thead><tbody>${body}</tbody></table></div><p class="muted" style="font-size:12px">${esc(ot(L, 'l_note'))}</p></div>${sortScript}`;
 }
 
@@ -401,7 +401,7 @@ export async function teamPage(env: Env, u: SessionUser, L: Lang, q: Record<stri
     .join('');
   const un = unclaimed ? `<p>${esc(ot(L, 't_unclaimed'))}<a href="/own/videos?shop=${f.shopId}&range=${f.range}&claim=unclaimed">${unclaimed}</a></p>` : '';
   return `${form}<div class="card">${rows.length ? `<div style="overflow-x:auto"><table class="sortable"><thead><tr>${head
-    .map((x, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(x)} ↕</th>`)
+    .map((x, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(x)}</th>`)
     .join('')}</tr></thead><tbody>${body}</tbody></table></div>` : ''}${un}<p class="muted" style="font-size:12px">${esc(ot(L, 't_note'))}</p></div>${sortScript}`;
 }
 
@@ -583,5 +583,5 @@ export async function hostsPage(env: Env, u: SessionUser, L: Lang, q: Record<str
       return `<tr>${cells.map(([x, v]) => `<td data-v="${esc(v)}">${x}</td>`).join('')}</tr>`;
     })
     .join('');
-  return `${form}<div class="card"><div style="overflow-x:auto"><table class="sortable"><thead><tr>${head.map((x, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(x)} ↕</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div><p class="muted" style="font-size:12px">${esc(ot(L, 'h_note'))}</p></div>${sortScript}`;
+  return `${form}<div class="card"><div style="overflow-x:auto"><table class="sortable"><thead><tr>${head.map((x, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(x)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div><p class="muted" style="font-size:12px">${esc(ot(L, 'h_note'))}</p></div>${sortScript}`;
 }

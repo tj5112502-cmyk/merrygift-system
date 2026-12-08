@@ -120,7 +120,7 @@ const num = (n: number | null | undefined) => (n == null ? '—' : Math.round(n)
 const td = (html: string, v: string | number) => `<td data-v="${esc(v)}">${html}</td>`;
 function table(head: string[], rows: string[], sortable = true) {
   return `<div style="overflow-x:auto"><table${sortable ? ' class="sortable"' : ''}><thead><tr>${head
-    .map((h, i) => `<th data-i="${i}" style="${sortable ? 'cursor:pointer;' : ''}white-space:nowrap">${esc(h)}${sortable ? ' ↕' : ''}</th>`)
+    .map((h, i) => `<th data-i="${i}" style="${sortable ? 'cursor:pointer;' : ''}white-space:nowrap">${esc(h)}</th>`)
     .join('')}</tr></thead><tbody>${rows.join('') || `<tr><td colspan="${head.length}" class="muted">—</td></tr>`}</tbody></table></div>`;
 }
 const ph = (ids: number[]) => ids.map(() => '?').join(',');
@@ -175,6 +175,19 @@ const FEE_LABEL: Record<string, [string, string, string]> = {
   replacement_shipping_fee_amount: ['补发运费', 'Replacement shipping fee', 'Ongkir pengganti'],
   shipping_insurance_fee_amount: ['运费险', 'Shipping insurance', 'Asuransi pengiriman'],
   failed_delivery_subsidy_amount: ['派送失败补贴', 'Failed delivery subsidy', 'Subsidi gagal kirim'],
+  gross_sales_refund_amount: ['销售额退款', 'Gross sales refund', 'Refund penjualan kotor'],
+  after_seller_discounts_subtotal_amount: ['商家优惠后小计', 'Subtotal after seller discounts', 'Subtotal setelah diskon penjual'],
+  customer_payment_amount: ['买家实付', 'Customer payment', 'Pembayaran pembeli'],
+  customer_order_refund_amount: ['买家订单退款', 'Customer order refund', 'Refund pesanan pembeli'],
+  customer_refund_amount: ['退给买家', 'Customer refund', 'Refund ke pembeli'],
+  platform_discount_amount: ['平台优惠', 'Platform discount', 'Diskon platform'],
+  platform_discount_refund_amount: ['平台优惠退回', 'Platform discount refund', 'Pengembalian diskon platform'],
+  isr_income_tax_amount: ['ISR 所得税', 'ISR income tax', 'Pajak penghasilan ISR'],
+  pph_amount: ['PPh 税', 'PPh tax', 'PPh'],
+  customer_shipping_fee_amount: ['买家运费', 'Customer shipping fee', 'Ongkir pembeli'],
+  customer_paid_shipping_fee_refund_amount: ['买家运费退回', 'Buyer shipping fee refund', 'Pengembalian ongkir pembeli'],
+  actual_return_shipping_fee_amount: ['实际退货运费', 'Actual return shipping fee', 'Ongkir retur aktual'],
+  seller_shipping_fee_discount_amount: ['商家运费补贴', 'Seller shipping discount', 'Subsidi ongkir penjual'],
 };
 // 合计类字段：不当作单独项目（避免和明细重复算）
 const TOTAL_KEYS = new Set(['settlement_amount', 'revenue_amount', 'fee_amount', 'fee_tax_amount', 'shipping_cost_amount', 'shipping_fee_amount', 'adjustment_amount', 'total_amount', 'net_sales_amount', 'gross_sales_amount']);
@@ -230,16 +243,16 @@ export async function feeCard(env: Env, L: Lang, shopIds: number[], from: string
       if (!rs.length && !sum) return '';
       itemised += sum;
       return `<tr><td><b>${esc(it(L, label))}</b></td><td><b${sum < 0 ? ' class="bad"' : ''}>${money(sum, cur)}</b></td><td><b>${pct(sum, gmv)}</b></td></tr>${rs
-        .map((r) => `<tr><td style="padding-left:24px" class="muted">${esc(feeLabel(L, r.k))}</td><td>${money(r.v, cur)}</td><td class="muted">${pct(r.v, gmv)}</td></tr>`)
+        .map((r) => `<tr><td class="sub">${esc(feeLabel(L, r.k))}</td><td class="muted">${money(r.v, cur)}</td><td class="muted">${pct(r.v, gmv)}</td></tr>`)
         .join('')}`;
     })
     .join('');
   const payout = Number(b.payout) || 0;
   const gap = payout - itemised;
-  return `<div class="card">${head}<div style="overflow-x:auto"><table><tr><th>${esc(it(L, 'item'))}</th><th>${esc(it(L, 'amount'))}</th><th>${esc(it(L, 'of_gmv'))}</th></tr>${body}
-<tr><td><b>${esc(it(L, 'payout'))}</b></td><td><b>${money(payout, cur)}</b></td><td><b>${pct(payout, gmv)}</b></td></tr>
+  return `<div class="card">${head}<div style="overflow-x:auto"><table class="rpt"><thead><tr><th>${esc(it(L, 'item'))}</th><th>${esc(it(L, 'amount'))}</th><th>${esc(it(L, 'of_gmv'))}</th></tr></thead>${body}
+<tr class="total"><td><b>${esc(it(L, 'payout'))}</b></td><td><b>${money(payout, cur)}</b></td><td><b>${pct(payout, gmv)}</b></td></tr>
 ${Math.abs(gap) >= 100 ? `<tr><td class="muted">${esc(it(L, 'gap'))}</td><td class="muted">${money(gap, cur)}</td><td class="muted">${pct(gap, gmv)}</td></tr>` : ''}</table></div>
-${Number(b.missing) ? `<p class="muted" style="font-size:12px">${esc(it(L, 'fee_wait'))}</p>` : ''}<p class="muted" style="font-size:12px">${esc(it(L, 'fee_note'))}</p></div>`;
+${Number(b.missing) ? `<p class="meta" style="margin:10px 0 0">${esc(it(L, 'fee_wait'))}</p>` : ''}<p class="meta" style="margin:10px 0 0">${esc(it(L, 'fee_note'))}</p></div>`;
 }
 
 // ================= 达人订单质量 =================
@@ -284,7 +297,7 @@ ${rate(r.pre, r.n, 0.2)}${rate(r.rej, r.n, 0.1)}${rate(r.post, r.n, 0.1)}${rate(
   return `<div class="card"><h2>${esc(it(L, 'cq_title'))}</h2>${table(
     [it(L, 'creator'), it(L, 'orders'), it(L, 'gmv'), it(L, 'share'), it(L, 'commission'), it(L, 'pre'), it(L, 'rej'), it(L, 'post'), it(L, 'ret'), it(L, 'valid'), it(L, 'in_system')],
     trs,
-  )}<p class="muted" style="font-size:12px">${esc(it(L, 'cq_note'))}</p></div>`;
+  )}<p class="meta" style="margin:10px 0 0">${esc(it(L, 'cq_note'))}</p></div>`;
 }
 
 // ================= 疑似取消后重下单 =================
@@ -334,7 +347,7 @@ export async function reorderCard(env: Env, L: Lang, shopIds: number[], from: st
 <div class="card kpi"><div class="l">${esc(it(L, 'ro_hit'))}</div><div class="v">${num(hits.length)}</div><div class="muted" style="font-size:12px">${pct(hits.length, n)}</div></div>
 <div class="card kpi"><div class="l">${esc(it(L, 'ro_gmv'))}</div><div class="v">${money(gmv, cur)}</div></div></div>
 ${hits.length ? `<details><summary class="muted">${esc(it(L, 'ro_old'))} → ${esc(it(L, 'ro_new'))}（${Math.min(50, hits.length)}）</summary>${table(['', it(L, 'ro_old'), it(L, 'ro_new'), it(L, 'ro_gap'), it(L, 'gmv')], trs)}</details>` : ''}
-<p class="muted" style="font-size:12px">${esc(it(L, 'ro_note'))}</p></div>`;
+<p class="meta" style="margin:10px 0 0">${esc(it(L, 'ro_note'))}</p></div>`;
 }
 
 // ================= 岛屿取消率 =================
@@ -388,7 +401,7 @@ export async function islandCard(env: Env, L: Lang, shopIds: number[], from: str
       (x) =>
         `<tr>${td(`${esc(x.isl)}${top.has(x.isl) ? ` <span class="pill bad">${esc(it(L, 'top3'))}</span>` : ''}`, x.isl)}${td(num(x.n), x.n)}${td(`<b${top.has(x.isl) ? ' class="bad"' : ''}>${pct(x.pre + x.post, x.n)}</b>`, x.cancel)}${td(pct(x.pre, x.n), x.n ? x.pre / x.n : 0)}${td(pct(x.post, x.n), x.n ? x.post / x.n : 0)}${td(pct(x.rej, x.n), x.n ? x.rej / x.n : 0)}</tr>`,
     );
-  return `<div class="card"><h2>${esc(it(L, 'is_title'))}</h2>${table([it(L, 'island'), it(L, 'orders'), it(L, 'total_cancel'), it(L, 'pre'), it(L, 'post'), it(L, 'rej')], trs)}<p class="muted" style="font-size:12px">${esc(it(L, 'is_note'))}</p></div>`;
+  return `<div class="card"><h2>${esc(it(L, 'is_title'))}</h2>${table([it(L, 'island'), it(L, 'orders'), it(L, 'total_cancel'), it(L, 'pre'), it(L, 'post'), it(L, 'rej')], trs)}<p class="meta" style="margin:10px 0 0">${esc(it(L, 'is_note'))}</p></div>`;
 }
 
 // ================= 样品单（按周） =================
@@ -427,7 +440,7 @@ export async function sampleCard(env: Env, L: Lang, shopIds: number[], from: str
     `<tr><td>${strong ? `<b>${esc(label)}</b>` : esc(label)}</td><td>${num(w.n)}</td><td>${num(w.units)}</td><td>${money(Math.round(w.cost / 100) * 100, cur)}</td><td${w.nocost ? ' class="bad"' : ''}>${num(w.nocost)}</td><td class="muted">${num(w.zero)}</td></tr>`;
   return `<div class="card"><h2>${esc(it(L, 'sp_title'))}</h2><div style="overflow-x:auto"><table><tr><th>${esc(it(L, 'week'))}</th><th>${esc(it(L, 'sp_orders'))}</th><th>${esc(it(L, 'sp_units'))}</th><th>${esc(it(L, 'sp_cost'))}</th><th>${esc(it(L, 'sp_nocost'))}</th><th>${esc(it(L, 'sp_zero'))}</th></tr>
 ${weeks.map(([w, v]) => row(w, v)).join('')}${weeks.length > 1 ? row(it(L, 'total'), tot, true) : ''}${weeks.length ? '' : `<tr><td colspan="6" class="muted">—</td></tr>`}</table></div>
-<p class="muted" style="font-size:12px">${esc(it(L, 'sp_note'))}</p></div>`;
+<p class="meta" style="margin:10px 0 0">${esc(it(L, 'sp_note'))}</p></div>`;
 }
 
 // ================= 商品流量漏斗（/orders/funnel） =================
@@ -439,11 +452,11 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
   const isDay = (v?: string) => /^\d{4}-\d{2}-\d{2}$/.test(v ?? '');
   const to = isDay(q.to) ? q.to! : latest ?? new Date().toISOString().slice(0, 10);
   const from = isDay(q.from) ? q.from! : new Date(Date.parse(`${to}T00:00:00Z`) - 6 * 86400_000).toISOString().slice(0, 10);
-  const filter = `<div class="card"><h2>${esc(it(L, 'fn_title'))}</h2><form class="inline" method="get" action="/orders/funnel">
+  const filter = `<div class="card"><form class="fgrid" method="get" action="/orders/funnel" style="grid-template-columns:repeat(auto-fill,minmax(160px,200px))">
 <label>${esc(it(L, 'shop'))}<select name="shop"><option value="0">${esc(it(L, 'all'))}</option>${shops.map((s) => `<option value="${s.id}"${s.id === shopId ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
-<label>${esc(it(L, 'period'))}<input type="date" name="from" value="${from}"></label><label>&nbsp;<input type="date" name="to" value="${to}"></label><button class="ghost">OK</button>
-${latest ? `<span class="muted">${esc(it(L, 'fn_latest'))} ${esc(latest)}</span>` : ''}</form>
-<details style="margin-top:8px"><summary class="muted">${esc(it(L, 'fn_note').slice(0, 14))}…</summary><p class="muted">${esc(it(L, 'fn_note'))}</p></details></div>`;
+<label>${esc(it(L, 'period'))}<input type="date" name="from" value="${from}"></label><label>&nbsp;<input type="date" name="to" value="${to}" aria-label="to"></label><label>&nbsp;<button class="ghost">OK</button></label></form>
+<div class="fbar">${latest ? `<span class="meta">${esc(it(L, 'fn_latest'))} ${esc(latest)}</span>` : ''}<span class="sp"></span></div>
+<details class="more"><summary>${esc(L === 'en' ? 'How numbers are computed' : L === 'id' ? 'Cara perhitungan' : '口径说明')}</summary><p class="meta" style="margin:8px 0 0;max-width:900px;line-height:1.7">${esc(it(L, 'fn_note'))}</p></details></div>`;
   if (!latest) return `${filter}<div class="card"><p class="muted" style="margin:0">${esc(it(L, 'fn_wait'))}</p></div>`;
   const ch = (c: string, f: string) => `IFNULL(SUM(json_extract(p.channels_json, '$.${c}.${f}')), 0)`;
   const [tot, prods] = await cached(env, ck('funnel', shopIds, from, to), async () => (await env.DB.batch([

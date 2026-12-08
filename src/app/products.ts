@@ -164,7 +164,7 @@ export async function productsPage(env: Env, u: SessionUser, L: Lang, q: Record<
     })
     .join('');
   return `${filter}<div class="card"><div style="overflow-x:auto"><table class="sortable"><thead><tr>${head
-    .map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(h)} ↕</th>`)
+    .map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(h)}</th>`)
     .join('')}</tr></thead><tbody>${body}</tbody></table></div>${
     capped
       ? `<p>${esc(pt(L, 'showing').replace('{n}', String(LIMIT)))} <a href="/products?${new URLSearchParams({ ...(shopId ? { shop: String(shopId) } : {}), ...(st ? { status: st } : {}), all: '1' }).toString()}">${esc(pt(L, 'show_all').replace('{n}', String(total)))}</a></p>`

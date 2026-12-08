@@ -2334,8 +2334,8 @@ async function trackCard(env: Env, L: Lang, tr: Track, canOp: boolean) {
     return v == null ? '' : `<div class="muted" style="font-size:12px">${k(L, 'curve_1h')} +${fmtN(v)}</div>`;
   };
   const kpis = last
-    ? `<div class="grid" style="margin-bottom:10px">${(['views', 'likes', 'comments'] as const)
-        .map((key, i) => `<div class="kpi"><div class="v" style="color:${['var(--accent)', '#d9822b', 'var(--ok)'][i]}">${fmtN(last[key])}</div><div class="l">${k(L, key)}</div>${g(key)}</div>`)
+    ? `<div class="stats" style="margin-bottom:14px">${(['views', 'likes', 'comments'] as const)
+        .map((key, i) => `<div><div class="l"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${['var(--accent)', 'var(--heat)', 'var(--ok)'][i]};margin-right:6px"></span>${k(L, key)}</div><div class="v">${fmtN(last[key])}</div>${g(key)}</div>`)
         .join('')}</div>`
     : '';
   const acts = canOp
@@ -2344,7 +2344,7 @@ async function trackCard(env: Env, L: Lang, tr: Track, canOp: boolean) {
     : '';
   return `<div class="card"><h2>${k(L, 'videos')} ${tr.potential ? `<span class="pill ok">🌟 ${k(L, 'potential')}</span>` : ''}</h2>
 <p class="muted">${state}${tr.last_sample_at ? ` · ${k(L, 'last_sample')} ${ts(tr.last_sample_at)}` : ''}${tr.last_error ? ` · <span class="bad">${esc(tr.last_error)}</span>` : ''}</p>
-${kpis}${ss.length > 1 ? curveSvg(ss) : `<p class="muted">${k(L, 'curve_none')}</p>`}${acts}</div>`;
+${kpis}${ss.length > 1 ? curveSvg(ss, [k(L, 'views'), k(L, 'likes'), k(L, 'comments')]) : `<p class="muted">${k(L, 'curve_none')}</p>`}${acts}</div>`;
 }
 
 async function loadTrackForOp(c: any) {

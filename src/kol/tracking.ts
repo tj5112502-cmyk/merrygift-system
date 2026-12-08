@@ -1,3 +1,4 @@
+import { lineChart, PALETTE } from '../app/charts';
 // KOL-14 / DATA-03：视频发布后的 15 分钟曲线追踪
 // 中台只登记「要追哪些视频、追到什么时候」。主采集是 Vultr 采集器（hub/video_monitor.ts，周期规则在 hub/video_watch.ts）；
 // Chrome 插件（DATA-03）保留作备用：只领最近 45 分钟没有采集器数据的视频。
@@ -117,34 +118,21 @@ export async function recordSample(env: Env, tr: Track, body: any) {
   ]);
 }
 
-/** 三条线（播放 / 点赞 / 评论）的 SVG 折线图，服务端直接画，不引前端库 */
-export function curveSvg(samples: Sample[], w = 720, h = 220): string {
+/** 三条线（播放 / 点赞 / 评论）：量级差很多，各自按自己的最大值缩放看形状，悬停显示真实数 */
+export function curveSvg(samples: Sample[], names: [string, string, string] = ['Views', 'Likes', 'Comments']): string {
   if (samples.length < 2) return '';
-  const pad = { l: 8, r: 8, t: 10, b: 22 };
-  const t0 = samples[0].at;
-  const t1 = samples[samples.length - 1].at;
-  const x = (t: number) => pad.l + ((t - t0) / Math.max(1, t1 - t0)) * (w - pad.l - pad.r);
-  const series: Array<[keyof Sample, string]> = [
-    ['views', 'var(--accent)'],
-    ['likes', '#d9822b'],
-    ['comments', 'var(--ok)'],
-  ];
-  // 各条线按自己的最大值归一化：量级差很多，放一张图里看形状
-  const lines = series
-    .map(([k, color]) => {
-      const pts = samples.filter((s) => s[k] != null);
-      const max = Math.max(1, ...pts.map((s) => Number(s[k])));
-      const y = (v: number) => pad.t + (1 - v / max) * (h - pad.t - pad.b);
-      return pts.length > 1 ? `<polyline fill="none" stroke="${color}" stroke-width="2" points="${pts.map((s) => `${x(s.at).toFixed(1)},${y(Number(s[k])).toFixed(1)}`).join(' ')}"/>` : '';
-    })
-    .join('');
   const fmt = (t: number) => {
     const d = new Date((t + 7 * 3600) * 1000); // 雅加达时间
     return `${d.getUTCMonth() + 1}/${d.getUTCDate()} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
   };
-  return `<svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:${w}px;height:auto;border:1px solid var(--line);border-radius:6px;background:#fff" role="img">
-<line x1="${pad.l}" y1="${h - pad.b}" x2="${w - pad.r}" y2="${h - pad.b}" stroke="var(--line)"/>${lines}
-<text x="${pad.l}" y="${h - 6}" font-size="11" fill="var(--quiet)">${fmt(t0)}</text><text x="${w - pad.r}" y="${h - 6}" font-size="11" fill="var(--quiet)" text-anchor="end">${fmt(t1)}</text></svg>`;
+  const keys = ['views', 'likes', 'comments'] as const;
+  return lineChart({
+    series: keys.map((k, i) => ({ name: names[i], ownScale: true, color: PALETTE[i], pts: samples.map((s) => ({ x: s.at, y: s[k] == null ? null : Number(s[k]), label: fmt(s.at) })) })),
+    xFmt: fmt,
+    xTicks: 5,
+    height: 210,
+    legend: true,
+  });
 }
 
 /** 最近 1 小时的增量（用来一眼看出「还在涨」） */

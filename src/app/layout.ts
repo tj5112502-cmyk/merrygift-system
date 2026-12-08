@@ -87,7 +87,7 @@ details>summary{cursor:pointer}
 .fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px 14px;align-items:end}
 .fgrid>label{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--text-2);min-width:0}
 .fgrid>label>input,.fgrid>label>select{width:100%}.fgrid select,.fgrid input:not([type=checkbox]):not([type=radio]){height:38px}
-.fgrid .wide{grid-column:span 2}
+.fgrid .wide{grid-column:span 2}.fgrid>label>button{align-self:flex-start;height:38px}
 details.more{margin-top:12px}details.more>summary{font-size:13px;color:var(--accent-link);list-style:none;padding:4px 0}
 details.more>summary::-webkit-details-marker{display:none}details.more>summary::before{content:'▸ ';color:var(--text-3)}details.more[open]>summary::before{content:'▾ '}
 details.more>.fgrid{margin-top:10px;padding-top:12px;border-top:1px solid var(--hairline)}
@@ -99,7 +99,9 @@ a.chip:hover{text-decoration:none;background:rgba(0,113,227,0.14)}a.chip::after{
 details.alert{padding:10px 14px;border-radius:var(--r-thumb);background:var(--bad-bg);margin-bottom:16px;font-size:13.5px}
 details.alert>summary{color:var(--bad);font-weight:550}details.alert>div{margin-top:8px;color:var(--text-body);font-size:12.5px;max-height:240px;overflow:auto}
 /* 列表与指标：数字列右对齐、不换行；小按钮 / 文字按钮；指标网格 .stats（标签在上、数值在下） */
-th.num,td.num{text-align:right;white-space:nowrap}.nowrap{white-space:nowrap}table.list td{vertical-align:middle}
+th.num,td.num{text-align:right;white-space:nowrap}
+table.sortable th{cursor:pointer;white-space:nowrap;user-select:none;transition:color .15s}table.sortable th:hover{color:var(--text)}
+table.sortable th[data-asc]::after{color:var(--accent);margin-left:3px;font-size:10px}table.sortable th[data-asc='1']::after{content:'▲'}table.sortable th[data-asc='0']::after{content:'▼'}.nowrap{white-space:nowrap}table.list td{vertical-align:middle}
 button.sm{min-height:30px;padding:4px 12px;font-size:12.5px}
 button.link{background:none;border:none;box-shadow:none;color:var(--accent-link);padding:0;min-height:0;font-size:12.5px;font-weight:500}button.link:hover{background:none;text-decoration:underline}
 .meta{font-size:12.5px;color:var(--text-2);line-height:1.5}
@@ -110,6 +112,29 @@ button.link{background:none;border:none;box-shadow:none;color:var(--accent-link)
 .stats .v small{font-size:12px;font-weight:500;color:var(--text-2);margin-left:4px}.stats .v.na{font-size:14px;font-weight:500;color:var(--text-3)}
 .bars>div{display:grid;grid-template-columns:minmax(0,1fr) 52px;gap:4px 10px;align-items:center;font-size:13px;margin-bottom:8px}
 .bars .bar{grid-column:1/-1;margin:0}.bars b{font-weight:550;text-align:right;font-variant-numeric:tabular-nums}
+/* 报表表格 table.rpt：第一列是指标名（滚动时固定），其余列数字右对齐；分组行 tr.sec；格子里的输入框紧凑、右对齐 */
+table.rpt th,table.rpt td{text-align:right;white-space:nowrap;vertical-align:middle;padding:6px 12px;height:40px}
+table.rpt th:first-child,table.rpt td:first-child{text-align:left;position:sticky;left:0;background:var(--surface);z-index:1}
+table.rpt thead th{font-size:12px;line-height:1.35;vertical-align:bottom}table.rpt thead th .muted{font-weight:400;font-size:11px}
+table.rpt tr.sec>th,table.rpt tr.sec>td{background:var(--bg);color:var(--text);font-weight:650;font-size:12.5px;text-align:left;padding:7px 12px;letter-spacing:.01em}
+table.rpt tr.sec:hover>th{background:var(--bg)}table.rpt td.sub{padding-left:26px;color:var(--text-body)}table.rpt tr.total td{font-weight:650;border-top:1px solid var(--faint)}
+table.rpt input{height:30px;padding:4px 8px;text-align:right;font-size:13px;border-radius:8px}
+table.rpt .pc{font-size:11.5px;color:var(--text-3);margin-left:6px;font-weight:400}
+/* 曲线图（charts.ts lineChart）：SVG 只画线（拉伸），刻度 / 圆点 / 读数是 HTML，字号不随宽度缩放 */
+.lc{margin-top:4px}.lc-box{position:relative;padding-top:8px;padding-bottom:24px;font-variant-numeric:tabular-nums}
+.lc-plot{position:relative;height:100%}.lc-plot svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.lc-yt{position:absolute;left:0;transform:translateY(-50%);font-size:11px;color:var(--text-3);line-height:1;white-space:nowrap}
+.lc-ys{position:absolute;left:0;top:8px;bottom:24px}.lc-xs{position:absolute;right:0;bottom:0;height:16px}
+.lc-xt{position:absolute;top:0;font-size:11px;color:var(--text-3);white-space:nowrap;line-height:16px}
+.lc-dot{position:absolute;width:8px;height:8px;border-radius:50%;transform:translate(-50%,-50%);box-shadow:0 0 0 2px var(--surface);pointer-events:none}.lc-dot.sm{width:5px;height:5px;box-shadow:none}.lc-dot.on{width:9px;height:9px;z-index:1}
+.lc-mark{position:absolute;bottom:-6px;width:2px;height:6px;margin-left:-1px;background:var(--bad);border-radius:1px}
+.lc-x{position:absolute;top:0;bottom:0;width:1px;background:var(--faint);pointer-events:none}
+.lc-legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12.5px;color:var(--text-2);margin:0 0 10px}.lc-legend span{display:inline-flex;align-items:center;gap:6px}
+.lc-legend i{display:inline-block;width:14px;height:3px;border-radius:2px}.lc-legend b{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
+.lc-tip{position:absolute;pointer-events:none;background:rgba(255,255,255,0.92);backdrop-filter:saturate(180%) blur(16px);-webkit-backdrop-filter:saturate(180%) blur(16px);border:1px solid var(--hairline);border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,0.08);padding:6px 10px;font-size:12px;line-height:1.5;white-space:nowrap;z-index:2}
+.lc-tip .h{color:var(--text-2);font-size:11.5px;margin-bottom:2px}.lc-tip i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}.lc-tip b{font-variant-numeric:tabular-nums}
+.lc-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap}.lc-head h3{margin:0}.lc-block+.lc-block{margin-top:20px;padding-top:16px;border-top:1px solid var(--hairline)}
+.lc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:22px 28px}.lc-grid>.lc-block+.lc-block{margin-top:0;padding-top:0;border-top:none}
 .empty{padding:14px 0;color:var(--text-2);font-size:13px;text-align:center}
 .adm{display:grid;grid-template-columns:190px minmax(0,1fr);gap:20px;align-items:start}
 .toc{position:sticky;top:72px;display:flex;flex-direction:column;gap:1px;max-height:calc(100vh - 90px);overflow:auto;padding-bottom:12px}

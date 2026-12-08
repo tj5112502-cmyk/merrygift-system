@@ -10,6 +10,7 @@ import { FATE_SQL, normProv, sortScript } from './fulfillment';
 import { cached, creatorQualityCard, feeCard, funnelPage, islandCard, it, reorderCard, sampleCard } from './biz_insights';
 import type { Lang } from './i18n';
 import { weeklyTitle } from './weekly';
+import { chartBlock, compactIdr, lineChart } from './charts';
 import { chips, esc, money, ts, subnav } from './layout';
 
 const T = {
@@ -29,7 +30,15 @@ const T = {
   a_post: ['发货后取消率比前 7 天高', 'Post-ship cancel rate above 7-day average by', 'Tingkat batal setelah kirim di atas rata-rata sebesar'],
   creator_share: ['达人带货占比', 'Creator share', 'Porsi kreator'],
   trend: ['每日走势', 'Daily trend', 'Tren harian'],
-  trend_note: ['实线：本期 GMV；虚线：上一周期同位置的 GMV', 'Solid: this period GMV; dashed: previous period', 'Garis penuh: GMV periode ini; putus-putus: periode sebelumnya'],
+  trend_note: ['实线是本期，虚线是上一个同样长度的周期，按第几天对齐；鼠标移到图上看每天的数。GMV 单位：rb = 千、jt = 百万、M = 十亿印尼盾。', 'Solid = this period, dashed = previous period of the same length, aligned by day; hover for daily values. GMV: rb = thousand, jt = million, M = billion IDR.', 'Garis penuh = periode ini, putus-putus = periode sebelumnya, disejajarkan per hari; arahkan kursor untuk nilai harian. GMV: rb = ribu, jt = juta, M = miliar IDR.'],
+  p_sec_in: ['收入', 'Revenue', 'Pendapatan'],
+  p_sec_cost: ['成本和费用', 'Costs', 'Biaya'],
+  p_sec_res: ['利润', 'Profit', 'Laba'],
+  p_sec_basis: ['计算依据', 'Basis', 'Dasar perhitungan'],
+  p_note_h: ['利润怎么算', 'How profit is computed', 'Cara menghitung laba'],
+  this_period: ['本期', 'This period', 'Periode ini'],
+  prev_period: ['上期', 'Previous', 'Sebelumnya'],
+  vs_prev_short: ['上期', 'prev', 'sblm'],
   day: ['日期', 'Day', 'Tanggal'],
   cancel: ['取消', 'Cancelled', 'Batal'],
   reject: ['拒收', 'Rejected', 'Ditolak'],
@@ -266,24 +275,8 @@ function rateDelta(cur: number, prev: number, invert = true) {
 const td = (html: string, v: string | number) => `<td data-v="${esc(v)}">${html}</td>`;
 function sortTable(head: string[], rows: string[], empty: string) {
   return `<div style="overflow-x:auto"><table class="sortable"><thead><tr>${head
-    .map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(h)} ↕</th>`)
+    .map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(h)}</th>`)
     .join('')}</tr></thead><tbody>${rows.join('') || `<tr><td colspan="${head.length}" class="muted">${esc(empty)}</td></tr>`}</tbody></table></div>`;
-}
-
-/** 本期 / 上期折线（GMV），SVG 只用已有颜色变量 */
-function trendSvg(cur: number[], prev: number[], labels: string[]) {
-  const w = 720, h = 180, pl = 8, pr = 8, pt = 10, pb = 22;
-  const max = Math.max(1, ...cur, ...prev);
-  const n = Math.max(cur.length, 2);
-  const x = (i: number) => pl + (i * (w - pl - pr)) / (n - 1);
-  const y = (v: number) => pt + (h - pt - pb) * (1 - v / max);
-  const line = (vals: number[]) => vals.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
-  const step = Math.ceil(labels.length / 8);
-  const ticks = labels.map((l, i) => (i % step === 0 || i === labels.length - 1 ? `<text x="${x(i).toFixed(1)}" y="${h - 6}" font-size="11" fill="var(--quiet)" text-anchor="middle">${esc(l.slice(5))}</text>` : '')).join('');
-  return `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto" role="img" aria-label="GMV">
-<line x1="${pl}" y1="${h - pb}" x2="${w - pr}" y2="${h - pb}" stroke="var(--line)"/>
-<polyline points="${line(prev)}" fill="none" stroke="var(--quiet)" stroke-width="1.5" stroke-dasharray="4 4"/>
-<polyline points="${line(cur)}" fill="none" stroke="var(--accent)" stroke-width="2"/>${ticks}</svg>`;
 }
 
 // ---------- 取数 ----------
@@ -758,14 +751,14 @@ export async function bizPage(env: Env, u: SessionUser, L: Lang, q: Record<strin
   const shopId = Number(q.shop ?? 0);
   const shopIds = shopId && shops.some((s) => s.id === shopId) ? [shopId] : shops.map((s) => s.id);
   const P = periodOf(q);
-  const filter = `<div class="card"><form class="inline">
+  const quick = (p: number, label: string) => `<a class="pill${q.p === String(p) ? ' on' : ''}" href="/orders?shop=${shopId}&p=${p}">${esc(label)}</a>`;
+  const filter = `<div class="card"><form class="fgrid" style="grid-template-columns:repeat(auto-fill,minmax(160px,200px))">
 <label>${esc(bt(L, 'shop'))}<select name="shop"><option value="0">${esc(bt(L, 'all'))}</option>${shops
     .map((s) => `<option value="${s.id}" ${s.id === shopId ? 'selected' : ''}>${esc(s.name)}</option>`)
     .join('')}</select></label>
-<label>${esc(bt(L, 'period'))}<input type="date" name="from" value="${P.from}"></label><label>&nbsp;<input type="date" name="to" value="${P.to}"></label>
-<button class="ghost">OK</button>
-<a href="/orders?shop=${shopId}&p=7">${esc(bt(L, 'd7'))}</a> · <a href="/orders?shop=${shopId}&p=30">${esc(bt(L, 'd30'))}</a>
-<span class="muted">${esc(bt(L, 'vs_prev'))}：${P.prevFrom} ~ ${P.prevTo}</span></form></div>`;
+<label>${esc(bt(L, 'period'))}<input type="date" name="from" value="${P.from}"></label><label>&nbsp;<input type="date" name="to" value="${P.to}" aria-label="to"></label>
+<label>&nbsp;<button class="ghost">OK</button></label></form>
+<div class="fbar">${quick(7, bt(L, 'd7'))}${quick(30, bt(L, 'd30'))}<span class="sp"></span><span class="meta">${esc(bt(L, 'vs_prev'))} ${P.prevFrom} ~ ${P.prevTo}</span></div></div>`;
   if (!shopIds.length) return filter;
 
   const tBase = Date.now();
@@ -787,10 +780,10 @@ export async function bizPage(env: Env, u: SessionUser, L: Lang, q: Record<strin
   const curCy = a.cur ?? b.cur ?? 'IDR';
 
   // KPI
-  const kpi = (label: string, v: string, d: string) => `<div><div class="v">${v}</div><div class="l">${esc(label)} ${d}</div></div>`;
-  const kpis = `<div class="card kpi"><div class="grid">
+  const kpi = (label: string, v: string, d: string) => `<div class="card kpi"><div class="l">${esc(label)}</div><div class="v">${v}</div><div class="meta">${d || '&nbsp;'}</div></div>`;
+  const kpis = `<div class="grid">
 ${kpi(bt(L, 'gmv'), money(a.gmv, curCy), delta(a.gmv, b.gmv))}
-${kpi(bt(L, 'orders'), String(a.n), delta(a.n, b.n))}
+${kpi(bt(L, 'orders'), a.n.toLocaleString(numLocale()), delta(a.n, b.n))}
 ${kpi(bt(L, 'aov'), money(a.n ? Math.round(a.gmv / a.n / 100) * 100 : 0, curCy), delta(a.n ? a.gmv / a.n : 0, b.n ? b.gmv / b.n : 0))}
 ${kpi(bt(L, 'cancel_rate'), pct(a.cancel, a.n), rateDelta(a.n ? a.cancel / a.n : 0, b.n ? b.cancel / b.n : 0))}
 ${kpi(bt(L, 'reject_rate'), pct(a.rejected, a.n), rateDelta(a.n ? a.rejected / a.n : 0, b.n ? b.rejected / b.n : 0))}
@@ -798,20 +791,27 @@ ${kpi(bt(L, 'post_cancel_rate'), pct(a.post, a.n), rateDelta(a.n ? a.post / a.n 
 ${kpi(bt(L, 'creator_share'), pct(a.creator_gmv, a.gmv), rateDelta(a.gmv ? a.creator_gmv / a.gmv : 0, b.gmv ? b.creator_gmv / b.gmv : 0, false))}
 ${kpi(bt(L, 'refunds'), money(rfCur.refunded, curCy), delta(rfCur.refunded, rfPrev.refunded))}
 ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.refunded / a.gmv : 0, b.gmv ? rfPrev.refunded / b.gmv : 0))}
-</div></div>`;
+</div>`;
 
   // 走势：补齐没有订单的日子
   const days = Array.from({ length: P.len }, (_, i) => addDays(P.from, i));
   const byDay = new Map(cur.map((r) => [r.day, r]));
   const byPrevDay = new Map(prev.map((r) => [r.day, r]));
-  const curSeries = days.map((d) => byDay.get(d)?.gmv ?? 0);
-  const prevSeries = days.map((_, i) => byPrevDay.get(addDays(P.prevFrom, i))?.gmv ?? 0);
+  // 本期 / 上期按第几天对齐；上期那天的日期放在悬停读数里
+  const lab = (i: number) => `${days[i].slice(5)}${bt(L, 'vs_prev_short') ? ` · ${bt(L, 'vs_prev_short')} ${addDays(P.prevFrom, i).slice(5)}` : ''}`;
+  const pairSeries = (f: (r: any) => number) => [
+    { name: bt(L, 'this_period'), pts: days.map((d, i) => ({ x: i, y: f(byDay.get(d)), label: lab(i) })) },
+    { name: bt(L, 'prev_period'), dashed: true, pts: days.map((_, i) => ({ x: i, y: f(byPrevDay.get(addDays(P.prevFrom, i))), label: lab(i) })) },
+  ];
+  const xd = (i: number) => (days[i] ?? '').slice(5).replace('-', '/');
   const dayRows = [...days].reverse().map((d) => {
     const r = byDay.get(d);
     const n = r?.n ?? 0;
     return `<tr>${td(d, d)}${td(String(n), n)}${td(money(r?.gmv ?? 0, curCy), r?.gmv ?? 0)}${td(pct(r?.cancel ?? 0, n), n ? (r!.cancel / n) : 0)}${td(pct(r?.rejected ?? 0, n), n ? r!.rejected / n : 0)}${td(pct(r?.post ?? 0, n), n ? r!.post / n : 0)}</tr>`;
   });
-  const trend = `<div class="card"><h2>${esc(bt(L, 'trend'))}</h2>${trendSvg(curSeries, prevSeries, days)}<p class="muted" style="font-size:12px">${esc(bt(L, 'trend_note'))}</p>
+  const gmvChart = lineChart({ series: pairSeries((r) => (r?.gmv ?? 0) / 100), yFmt: compactIdr, xFmt: xd, height: 230, aria: 'GMV' });
+  const ordChart = lineChart({ series: pairSeries((r) => r?.n ?? 0), xFmt: xd, height: 230, aria: bt(L, 'orders') });
+  const trend = `<div class="card"><h2>${esc(bt(L, 'trend'))}</h2><div class="lc-grid">${chartBlock('GMV', gmvChart)}${chartBlock(bt(L, 'orders'), ordChart)}</div><p class="meta" style="margin:10px 0 0">${esc(bt(L, 'trend_note'))}</p>
 <details><summary class="muted">${esc(bt(L, 'day'))}</summary>${sortTable([bt(L, 'day'), bt(L, 'orders'), bt(L, 'gmv'), bt(L, 'cancel_rate'), bt(L, 'reject_rate'), bt(L, 'post_cancel_rate')], dayRows, '—')}</details></div>`;
 
   // 来源
@@ -847,15 +847,22 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
     (r) => `<tr>${td(ts(r.create_time), r.create_time ?? 0)}${shopIds.length > 1 ? td(esc(shops.find((s) => s.id === r.shop_id)?.name ?? ''), r.shop_id) : ''}${td(esc(r.order_id), r.order_id)}${td(esc(kindLabel(r.kind)), r.kind)}${td(`<span class="pill">${esc(bucketLabel(r.b))}</span> <span class="muted" style="font-size:12px">${esc(r.status ?? '')}</span>`, r.b)}${td(esc(r.reason ?? ''), r.reason ?? '')}${td(money(r.refund_minor, r.currency ?? curCy), r.refund_minor ?? 0)}</tr>`,
   );
   const afterSalesCard = `<div class="card"><h2>${esc(bt(L, 'aftersales'))}</h2>
-<p>${esc(bt(L, 'as_requests'))} <b>${asTotal}</b> · ${esc(bt(L, 'as_done'))} ${as.buckets.done ?? 0} · ${esc(bt(L, 'as_pending'))} ${as.buckets.pending ?? 0} · ${esc(bt(L, 'as_closed'))} ${as.buckets.closed ?? 0}
- · ${esc(bt(L, 'refunds'))} <b>${money(rfCur.refunded, curCy)}</b>（${esc(bt(L, 'refund_rate'))} ${pct(rfCur.refunded, a.gmv)}）</p>
+<div class="stats" style="margin-bottom:18px">${[
+    [bt(L, 'as_requests'), String(asTotal)],
+    [bt(L, 'as_done'), String(as.buckets.done ?? 0)],
+    [bt(L, 'as_pending'), String(as.buckets.pending ?? 0)],
+    [bt(L, 'as_closed'), String(as.buckets.closed ?? 0)],
+    [bt(L, 'refunds'), `${money(rfCur.refunded, curCy)}<small>${pct(rfCur.refunded, a.gmv)}</small>`],
+  ]
+    .map(([l, v]) => `<div><div class="l">${esc(l)}</div><div class="v">${v}</div></div>`)
+    .join('')}</div>
 <h3>${esc(bt(L, 'as_by_reason'))}</h3>${sortTable([bt(L, 'reason'), bt(L, 'kind'), bt(L, 'as_requests'), bt(L, 'share'), bt(L, 'refunds')], reasonRows, '—')}
 <details><summary>${esc(bt(L, 'as_latest'))}</summary>${sortTable(
     [bt(L, 'day'), ...(shopIds.length > 1 ? [bt(L, 'shop')] : []), bt(L, 'order_id'), bt(L, 'kind'), bt(L, 'status_col'), bt(L, 'reason'), bt(L, 'refund_amt')],
     latestRows,
     '—',
   )}</details>
-<p class="muted" style="font-size:12px">${esc(bt(L, 'as_note'))}</p></div>`;
+<p class="meta" style="margin:10px 0 0">${esc(bt(L, 'as_note'))}</p></div>`;
 
   // 地区
   const regRows = regions.slice(0, 15).map(
@@ -902,10 +909,11 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
   const cols = shopIds.length > 1 ? [...profits, total] : profits;
   const colName = (p: ShopProfit) => (p.shopId ? shops.find((s) => s.id === p.shopId)?.name ?? String(p.shopId) : bt(L, 'all'));
   const prow = (label: string, f: (p: ShopProfit) => string, strong = false) =>
-    `<tr><td>${strong ? `<b>${esc(label)}</b>` : esc(label)}</td>${cols.map((p) => `<td>${strong ? `<b>${f(p)}</b>` : f(p)}</td>`).join('')}</tr>`;
+    `<tr${strong ? ' class="total"' : ''}><td>${esc(label)}</td>${cols.map((p) => `<td>${f(p)}</td>`).join('')}</tr>`;
+  const psec = (label: string) => `<tr class="sec"><th colspan="${cols.length + 1}">${esc(label)}</th></tr>`;
   const neg = (v: number, cy: string | null) => (v ? `−${money(v, cy)}` : money(0, cy));
   // 金额旁边的占比（分母 = 本列 GMV；扣费项显示负号）
-  const sh = (v: number, p: ShopProfit) => (p.gmv && v ? ` <span class="muted" style="font-size:12px">${((v / p.gmv) * 100).toFixed(1)}%</span>` : '');
+  const sh = (v: number, p: ShopProfit) => (p.gmv && v ? `<span class="pc">${((v / p.gmv) * 100).toFixed(1)}%</span>` : '<span class="pc" style="visibility:hidden">0.0%</span>');
   const notes: string[] = [];
   shopIds.forEach((id, i) => {
     const run = finRuns[i].results[0] as any;
@@ -914,27 +922,31 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
     else if (!run) notes.push(`<div class="muted">${esc(name)}：${esc(bt(L, 'p_no_fin'))}</div>`);
   });
   for (const p of profits) if (p.missingUnits) notes.push(`<div class="bad">${esc(colName(p))}：${p.missingUnits} ${esc(bt(L, 'p_missing'))} · <a href="/orders/costs">${esc(bt(L, 'costs'))}</a></div>`);
-  const profitCard = `<div class="card"><h2>${esc(bt(L, 'profit'))}</h2><div style="overflow-x:auto"><table>
-<tr><th class="muted" style="font-weight:400;font-size:12px">${esc(bt(L, 'p_share'))}</th>${cols.map((p) => `<th>${esc(colName(p))}</th>`).join('')}</tr>
-${prow(bt(L, 'gmv'), (p) => money(p.gmv, p.currency))}
+  const profitCard = `<div class="card"><div class="lc-head"><h2>${esc(bt(L, 'profit'))}</h2><span class="meta">${esc(bt(L, 'p_share'))}</span></div><div style="overflow-x:auto"><table class="rpt">
+<thead><tr><th></th>${cols.map((p) => `<th>${esc(colName(p))}</th>`).join('')}</tr></thead><tbody>
+${psec(bt(L, 'p_sec_in'))}
+${prow(bt(L, 'gmv'), (p) => `${money(p.gmv, p.currency)}${sh(0, p)}`)}
 ${prow(bt(L, 'p_settled'), (p) => `${money(p.settled, p.currency)}${sh(p.settled, p)}`)}
 ${prow(bt(L, 'p_est'), (p) => `${money(p.estimated, p.currency)}${sh(p.estimated, p)}`)}
 ${prow(bt(L, 'p_pend'), (p) => `${money(p.pendingEst, p.currency)}${sh(p.pendingEst, p)}${p.pendingOrders ? ` <span class="muted" style="font-size:12px">${esc(bt(L, 'p_pend_n').replace('{n}', String(p.pendingOrders)))}</span>` : ''}`)}
 ${prow(bt(L, 'p_rej_est'), (p) => `${money(p.rejectEst, p.currency)}${sh(p.rejectEst, p)}`)}
 ${prow(bt(L, 'p_adj'), (p) => `${money(p.adjustments, p.currency)}${sh(p.adjustments, p)}`)}
+${psec(bt(L, 'p_sec_cost'))}
 ${prow(bt(L, 'p_cogs'), (p) => `${neg(p.cogs, p.currency)}${sh(-p.cogs, p)}`)}
 ${prow(bt(L, 'p_samples'), (p) => `${neg(p.samples, p.currency)}${sh(-p.samples, p)}${p.sampleUnits ? ` <span class="muted" style="font-size:12px">${esc(bt(L, 'p_units').replace('{n}', String(p.sampleUnits)))}</span>` : ''}`)}
 ${prow(bt(L, 'p_ads'), (p) => (p.adsSrc === 'none' ? `<span class="muted">${esc(bt(L, 'p_ads_none'))}</span>` : `${neg(p.ads, p.currency)}${sh(-p.ads, p)} <span class="muted" style="font-size:12px">${esc(bt(L, `p_ads_${p.adsSrc}` as BK))}</span>`))}
 ${prow(bt(L, 'p_kol'), (p) => `<span class="muted">${money(p.kol, p.currency)}${sh(p.kol, p)}</span>`)}
+${psec(bt(L, 'p_sec_res'))}
 ${prow(bt(L, 'p_profit'), (p) => `<span class="${p.profit < 0 ? 'bad' : ''}">${money(p.profit, p.currency)}</span>`, true)}
 ${prow(bt(L, 'p_margin_eff'), (p) => pct(p.profit, p.effGmv), true)}
 ${prow(bt(L, 'p_margin'), (p) => pct(p.profit, p.gmv))}
+${psec(bt(L, 'p_sec_basis'))}
 ${prow(bt(L, 'p_eff_gmv'), (p) => `${money(p.effGmv, p.currency)}${sh(p.effGmv, p)}`)}
 ${prow(bt(L, 'p_cover'), (p) => `${p.settledOrders} / ${p.orders}`)}
 ${prow(bt(L, 'p_ratio'), (p) => (p.shopId ? (p.ratio === null ? '—' : `${(p.ratio * 100).toFixed(1)}%`) : ''))}
 ${prow(bt(L, 'p_dlv_rate'), (p) => (p.shopId ? `${p.deliverRate === null ? '—' : `${(p.deliverRate * 100).toFixed(1)}%`}${p.preRate === null ? '' : ` <span class="muted" style="font-size:12px">${esc(bt(L, 'p_pre_rate'))} ${(p.preRate * 100).toFixed(1)}%</span>`}` : ''))}
 ${prow(bt(L, 'p_rej_avg'), (p) => (p.shopId ? (p.rejectAvg === null ? '—' : `${money(Math.round(p.rejectAvg / 100) * 100, p.currency)}（${p.rejectSample}）`) : ''))}
-</table></div>${notes.join('')}<p class="muted" style="font-size:12px">${esc(bt(L, 'p_note'))}</p>${canEditCosts(u) ? await adSpendForm(env, L, shops.filter((s) => shopIds.includes(s.id)), P.from, P.to) : ''}</div>`;
+</tbody></table></div>${notes.join('')}<details class="more"><summary>${esc(bt(L, 'p_note_h'))}</summary><p class="meta" style="margin:8px 0 0;max-width:900px;line-height:1.7">${esc(bt(L, 'p_note'))}</p></details>${canEditCosts(u) ? await adSpendForm(env, L, shops.filter((s) => shopIds.includes(s.id)), P.from, P.to) : ''}</div>`;
 
   const timing = `<!-- base ${baseMs}ms profit ${Date.now() - tProfit}ms -->`;
   return `${timing}${filter}${kpis}${trend}${profitCard}${afterSalesCard}${sources}${products}${regionsCard}<p class="muted">${esc(it(L, 'more_link'))} <a href="/orders/insights?shop=${shopId}&from=${P.from}&to=${P.to}">${esc(it(L, 'in_title'))} →</a></p>${sortScript}`;
@@ -948,12 +960,13 @@ export async function insightsPage(env: Env, u: SessionUser, L: Lang, q: Record<
   const shopId = Number(q.shop ?? 0);
   const shopIds = shopId && shops.some((s) => s.id === shopId) ? [shopId] : shops.map((s) => s.id);
   const P = periodOf(q);
-  const filter = `<div class="card"><h2>${esc(it(L, 'in_title'))}</h2><form class="inline" method="get" action="/orders/insights">
+  const quick = (p: number, label: string) => `<a class="pill${q.p === String(p) ? ' on' : ''}" href="/orders/insights?shop=${shopId}&p=${p}">${esc(label)}</a>`;
+  const filter = `<div class="card"><form class="fgrid" method="get" action="/orders/insights" style="grid-template-columns:repeat(auto-fill,minmax(160px,200px))">
 <label>${esc(bt(L, 'shop'))}<select name="shop"><option value="0">${esc(bt(L, 'all'))}</option>${shops
     .map((s) => `<option value="${s.id}" ${s.id === shopId ? 'selected' : ''}>${esc(s.name)}</option>`)
     .join('')}</select></label>
-<label>${esc(bt(L, 'period'))}<input type="date" name="from" value="${P.from}"></label><label>&nbsp;<input type="date" name="to" value="${P.to}"></label>
-<button class="ghost">OK</button> <a href="/orders/insights?shop=${shopId}&p=7">${esc(bt(L, 'd7'))}</a> · <a href="/orders/insights?shop=${shopId}&p=30">${esc(bt(L, 'd30'))}</a></form></div>`;
+<label>${esc(bt(L, 'period'))}<input type="date" name="from" value="${P.from}"></label><label>&nbsp;<input type="date" name="to" value="${P.to}" aria-label="to"></label>
+<label>&nbsp;<button class="ghost">OK</button></label></form><div class="fbar">${quick(7, bt(L, 'd7'))}${quick(30, bt(L, 'd30'))}</div></div>`;
   if (!shopIds.length) return filter;
   const g = await cached(env, `gmv:${shopIds.join('.')}:${P.from}:${P.to}`, async () =>
     (await env.DB.prepare(`SELECT IFNULL(SUM(IFNULL(o.total_minor, 0)), 0) AS gmv, MAX(o.currency) AS cur FROM orders o WHERE o.shop_id IN (${shopIds.map(() => '?').join(',')}) AND ${SALE} AND o.day BETWEEN ? AND ?`)
@@ -1066,12 +1079,12 @@ export async function costsPage(env: Env, u: SessionUser, L: Lang, q: Record<str
   const trs = rows
     .map(
       (r) => `<tr><td>${esc(shops.find((s) => s.id === r.shop_id)?.name ?? '')}</td><td>${esc(r.name ?? '')}${r.status && r.status !== 'ACTIVATE' ? ` <span class="pill">${esc(bt(L, 'off_sale'))}</span>` : ''}<div class="muted" style="font-size:12px">${esc(r.product ?? '')}</div></td>
-<td class="muted" style="font-size:12px">${esc(r.seller_sku ?? '')}<br>SKU ${esc(r.sku_id)}${r.product_id ? `<br>${esc(bt(L, 'f_product'))} ${esc(r.product_id)}` : ''}</td><td>${r.units}</td><td>${money(r.price, r.cur)}</td>
+<td class="muted" style="font-size:12px">${esc(r.seller_sku ?? '')}<br>SKU ${esc(r.sku_id)}${r.product_id ? `<br>${esc(bt(L, 'f_product'))} ${esc(r.product_id)}` : ''}</td><td class="num">${r.units}</td><td class="num">${money(r.price, r.cur)}</td>
 <td>${edit ? `<input name="c_${r.shop_id}_${esc(r.sku_id)}" value="${r.cost_minor != null ? r.cost_minor / 100 : ''}" style="width:110px" inputmode="decimal">` : r.cost_minor != null ? money(r.cost_minor, r.cur) : '—'}${split(r)}${r.updated_at ? `<div class="muted" style="font-size:11px">${ts(r.updated_at)}</div>` : ''}</td></tr>`,
     )
     .join('');
-  const table = `<div style="overflow-x:auto"><table><tr><th>${esc(bt(L, 'shop'))}</th><th>${esc(bt(L, 'sku'))}</th><th>ID</th><th>${esc(bt(L, 'units90'))}</th><th>${esc(bt(L, 'sales'))}</th><th>${esc(bt(L, 'cost'))}</th></tr>${trs || `<tr><td colspan="6" class="muted">—</td></tr>`}</table></div>${matched.length > MAXR ? `<p class="note">${esc(bt(L, 'max_rows').replace('{n}', String(MAXR)))}</p>` : ''}`;
-  return `<div class="card"><h2>${esc(bt(L, 'costs'))}</h2><p class="muted">${esc(bt(L, 'costs_note'))}</p>${filterForm}${
+  const table = `<div style="overflow-x:auto"><table class="list"><tr><th>${esc(bt(L, 'shop'))}</th><th>${esc(bt(L, 'sku'))}</th><th>ID</th><th class="num">${esc(bt(L, 'units90'))}</th><th class="num">${esc(bt(L, 'sales'))}</th><th>${esc(bt(L, 'cost'))}</th></tr>${trs || `<tr><td colspan="6" class="muted">—</td></tr>`}</table></div>${matched.length > MAXR ? `<p class="note">${esc(bt(L, 'max_rows').replace('{n}', String(MAXR)))}</p>` : ''}`;
+  return `<div class="card"><h2>${esc(bt(L, 'costs'))}</h2><p class="meta" style="margin:-4px 0 16px;max-width:880px">${esc(bt(L, 'costs_note'))}</p>${filterForm}${
     edit
       ? `<form class="inline" method="post" action="/orders/costs" style="margin-bottom:12px"><input type="hidden" name="back" value="${esc(curQs)}"><label>${esc(bt(L, 'fx'))}<input name="fx_rate" value="${rate}" inputmode="decimal" style="width:100px"></label><button class="ghost">${esc(bt(L, 'save'))}</button><span class="muted" style="font-size:12px">${esc(bt(L, 'fx_note'))}</span></form>
 <form method="post" action="/orders/costs"><input type="hidden" name="back" value="${esc(curQs)}">${table}<label style="display:block;margin-top:12px">${esc(bt(L, 'bulk'))}<div class="muted" style="font-size:12px">${esc(bt(L, 'bulk_fx'))}</div><textarea name="bulk" rows="4" style="width:100%" placeholder="1729384756001, 35000&#10;MG-21-10ML, 35k"></textarea></label><button>${esc(bt(L, 'save'))}</button></form>`
@@ -1398,21 +1411,21 @@ export async function dailyReportPage(env: Env, u: SessionUser, L: Lang, q: Reco
   const opt = (id: number, name: string) => `<option value="${id}" ${id === shopId ? 'selected' : ''}>${esc(name)}</option>`;
   const lag = a.latest && liveDay > a.latest ? `<p class="bad">${esc(bt(L, 'dr_lag'))}${esc(a.latest)}</p>` : '';
   const errs = a.errors.length ? `<p class="bad" style="font-size:12px">${a.errors.map(esc).join('<br>')}</p>` : '';
-  const inp = (id: string, label: string, ph = '') => `<label>${esc(label)}<input id="${id}" inputmode="decimal" placeholder="${esc(ph)}" style="width:120px" oninput="dr()"></label>`;
-  return `<div class="card"><form class="inline">
+  const inp = (id: string, label: string, ph = '') => `<label>${esc(label)}<input id="${id}" inputmode="decimal" placeholder="${esc(ph)}" oninput="dr()"></label>`;
+  return `<div class="card"><form class="fgrid">
 <label>${esc(bt(L, 'shop'))}<select name="shop">${shops.map((s) => opt(s.id, s.name)).join('')}</select></label>
 <label>${esc(bt(L, 'dr_day'))}<input type="date" name="day" value="${day}"></label>
 <label>${esc(bt(L, 'dr_live'))}<input type="date" name="live" value="${liveDay}"></label>
 <label>${esc(bt(L, 'dr_koc'))}<input type="date" name="koc" value="${kocDay}"></label>
-<button class="ghost">OK</button></form>${lag}${errs}</div>
-<div class="card"><h2>${esc(bt(L, 'dr_manual'))}</h2><div class="inline" style="display:flex;flex-wrap:wrap;gap:10px">
+<label>&nbsp;<button class="ghost">OK</button></label></form>${lag}${errs}</div>
+<div class="card"><h2>${esc(bt(L, 'dr_manual'))}</h2><div class="fgrid">
 ${inp('visitors', bt(L, 'dr_visitors'))}${inp('adSpend', bt(L, 'dr_ad_spend'), 'USD')}${inp('adRev', bt(L, 'dr_ad_rev'), 'USD')}${inp('liveRoas', bt(L, 'dr_live_roas'))}${inp('score', bt(L, 'dr_score'))}</div>
 <p class="muted" style="font-size:12px">${esc(bt(L, 'dr_manual_note'))}</p></div>
-<div class="card"><h2>${esc(bt(L, 'dr_title'))}</h2><textarea id="drText" rows="16" style="width:100%;font-family:inherit"></textarea>
-<button type="button" onclick="navigator.clipboard.writeText(document.getElementById('drText').value).then(()=>{this.textContent='✓ ${esc(bt(L, 'dr_copied'))}'})">${esc(bt(L, 'dr_copy'))}</button>
+<div class="card"><h2>${esc(bt(L, 'dr_title'))}</h2><textarea id="drText" rows="16" style="width:100%;font-family:inherit;line-height:1.7;font-size:14px;padding:14px 16px"></textarea>
+<button type="button" style="margin-top:12px" onclick="navigator.clipboard.writeText(document.getElementById('drText').value).then(()=>{this.textContent='✓ ${esc(bt(L, 'dr_copied'))}'})">${esc(bt(L, 'dr_copy'))}</button>
 <p class="muted" style="font-size:12px">${esc(bt(L, 'dr_note'))}</p></div>
-${a.live?.list.length ? `<div class="card"><h2>${esc(bt(L, 'dr_sessions'))}</h2><div style="overflow-x:auto"><table><tr><th>${esc(bt(L, 'dr_count'))}</th><th>${esc(bt(L, 'dr_session'))}</th><th>${esc(bt(L, 'dr_start'))}</th><th>${esc(bt(L, 'dr_end'))}</th><th>${esc(bt(L, 'dr_hours'))}</th><th>GMV</th><th>${esc(bt(L, 'orders'))}</th></tr>${a.live.list
-    .map((x, i) => `<tr><td><input type="checkbox" class="drS" data-i="${i}" ${x.orders > 0 ? 'checked' : ''} onchange="dr()"></td><td>${esc(x.title)}</td><td>${ts(x.start)}</td><td>${ts(x.end)}</td><td>${((x.end - x.start) / 3600).toFixed(1)}</td><td>${money(x.gmv, 'IDR')}</td><td>${x.orders}</td></tr>`)
+${a.live?.list.length ? `<div class="card"><h2>${esc(bt(L, 'dr_sessions'))}</h2><div style="overflow-x:auto"><table class="list"><tr><th>${esc(bt(L, 'dr_count'))}</th><th>${esc(bt(L, 'dr_session'))}</th><th>${esc(bt(L, 'dr_start'))}</th><th>${esc(bt(L, 'dr_end'))}</th><th class="num">${esc(bt(L, 'dr_hours'))}</th><th class="num">GMV</th><th class="num">${esc(bt(L, 'orders'))}</th></tr>${a.live.list
+    .map((x, i) => `<tr><td><input type="checkbox" class="drS" data-i="${i}" ${x.orders > 0 ? 'checked' : ''} onchange="dr()"></td><td>${esc(x.title)}</td><td class="nowrap meta">${ts(x.start)}</td><td class="nowrap meta">${ts(x.end)}</td><td class="num">${((x.end - x.start) / 3600).toFixed(1)}</td><td class="num">${money(x.gmv, 'IDR')}</td><td class="num">${x.orders}</td></tr>`)
     .join('')}</table></div><p class="muted" style="font-size:12px">${esc(bt(L, 'dr_hours_note'))}</p></div>` : ''}
 <script>
 const D=${JSON.stringify(data).replace(/</g, '\\u003c')};

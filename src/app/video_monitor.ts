@@ -11,6 +11,7 @@ import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import { ingest, pullSource, type VerifyItem } from '../hub/video_monitor';
 import { BASE_DAYS, cycleEnd, dayOf, extendTrack, isActive, MAX_DAYS, resolveUrl, stopTrack, watchVideo, type Kind, type WatchTrack } from '../hub/video_watch';
 import { canSeeKol, seesAllCollabs } from '../kol/rules';
+import { chartBlock, lineChart } from './charts';
 import { registerVideoLark } from './video_lark';
 import { registerCollector } from './video_collector';
 import type { Lang } from './i18n';
@@ -145,7 +146,7 @@ const plus = (v: number | null | undefined) => (v == null ? '—' : `${v >= 0 ? 
 const opt = (v: string, cur: string, label: string) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
 const nextQuarter = () => (Math.floor(now() / 900) + 1) * 900;
 const DAY = 86400;
-const COLORS = ['var(--accent)', '#d9822b', 'var(--ok)', '#8e44ad'];
+const COLORS = ['var(--accent)', 'var(--heat)', 'var(--ok)', 'var(--text-3)'];
 const METRICS = ['views', 'likes', 'comments', 'shares'] as const;
 const MLABEL = ['plays', 'likes', 'comments', 'shares'] as const;
 
@@ -159,77 +160,46 @@ function canOp(u: SessionUser, tr: { kind: string | null }, bd: number | null) {
 }
 
 type Pt = { at: number; v: number | null; ok: boolean };
+const fmtAt = (t: number) => {
+  const d = new Date((t + 7 * 3600) * 1000);
+  return `${d.getUTCMonth() + 1}/${d.getUTCDate()} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+};
+const fmtDay = (t: number) => {
+  const d = new Date((t + 7 * 3600) * 1000);
+  return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
+};
 /** 一条累计曲线：失败 / 空值 / 间隔 > 30 分钟处断开，失败点在底部画红色刻度 */
 function chart(title: string, pts: Pt[], color: string, t0: number, t1: number) {
-  const w = 720;
-  const h = 200;
-  const pad = { l: 56, r: 10, t: 22, b: 22 };
   const good = pts.filter((p) => p.ok && p.v != null);
-  if (!good.length) return `<div class="card"><b>${esc(title)}</b><p class="muted">—</p></div>`;
-  const min = Math.min(...good.map((p) => p.v!));
-  const max = Math.max(...good.map((p) => p.v!));
-  const span = Math.max(1, max - min);
-  const x = (t: number) => pad.l + ((t - t0) / Math.max(1, t1 - t0)) * (w - pad.l - pad.r);
-  const y = (v: number) => pad.t + (1 - (v - min) / span) * (h - pad.t - pad.b);
-  const segs: Pt[][] = [];
-  let cur: Pt[] = [];
-  let prev: Pt | null = null;
-  for (const p of pts) {
-    const valid = p.ok && p.v != null;
-    if (!valid || (prev && p.at - prev.at > 1800)) {
-      if (cur.length) segs.push(cur);
-      cur = [];
-    }
-    if (valid) cur.push(p);
-    prev = p;
-  }
-  if (cur.length) segs.push(cur);
-  const lines = segs
-    .map((s) =>
-      s.length === 1
-        ? `<circle cx="${x(s[0].at).toFixed(1)}" cy="${y(s[0].v!).toFixed(1)}" r="2" fill="${color}"/>`
-        : `<polyline fill="none" stroke="${color}" stroke-width="2" points="${s.map((p) => `${x(p.at).toFixed(1)},${y(p.v!).toFixed(1)}`).join(' ')}"/>`,
-    )
-    .join('');
-  const fails = pts
-    .filter((p) => !p.ok || p.v == null)
-    .map((p) => `<line x1="${x(p.at).toFixed(1)}" y1="${h - pad.b}" x2="${x(p.at).toFixed(1)}" y2="${h - pad.b + 6}" stroke="var(--bad)" stroke-width="2"/>`)
-    .join('');
-  const fmt = (t: number) => new Date((t + 7 * 3600) * 1000).toISOString().slice(5, 16).replace('T', ' ');
-  const last = good[good.length - 1];
-  return `<div class="card"><b>${esc(title)}</b> <span class="muted">${n(last.v)}</span>
-<svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:${w}px;height:auto;display:block;margin-top:6px" role="img" aria-label="${esc(title)}">
-<line x1="${pad.l}" y1="${h - pad.b}" x2="${w - pad.r}" y2="${h - pad.b}" stroke="var(--line)"/>
-<text x="${pad.l - 4}" y="${pad.t + 4}" font-size="11" fill="var(--quiet)" text-anchor="end">${n(max)}</text>
-<text x="${pad.l - 4}" y="${h - pad.b}" font-size="11" fill="var(--quiet)" text-anchor="end">${n(min)}</text>
-${lines}${fails}
-<text x="${pad.l}" y="${h - 4}" font-size="11" fill="var(--quiet)">${fmt(t0)}</text><text x="${w - pad.r}" y="${h - 4}" font-size="11" fill="var(--quiet)" text-anchor="end">${fmt(t1)}</text></svg></div>`;
+  if (!good.length) return chartBlock(title, `<p class="empty" style="text-align:left">—</p>`);
+  const spanDays = (t1 - t0) / 86400;
+  const body = lineChart({
+    series: [{ name: title, color, pts: pts.map((p) => ({ x: p.at, y: p.ok ? p.v : null, label: fmtAt(p.at) })) }],
+    gap: 1800,
+    zero: false,
+    marks: pts.filter((p) => !p.ok || p.v == null).map((p) => p.at),
+    xFmt: spanDays > 2 ? fmtDay : fmtAt,
+    xTicks: 5,
+    height: 190,
+    aria: title,
+  });
+  return chartBlock(title, body, { sub: `<b style="color:var(--text)">${n(good[good.length - 1].v)}</b>` });
 }
-
 
 type Series = { name: string; color: string; pts: Array<{ at: number; v: number }> };
 /** 多条线的累计 / 增量图（不画断点：汇总值按时间桶连续） */
 function multiChart(title: string, series: Series[], t0: number, t1: number) {
-  const w = 720;
-  const h = 200;
-  const pad = { l: 64, r: 10, t: 22, b: 22 };
-  const all = series.flatMap((x) => x.pts.map((p) => p.v));
-  if (!all.length) return `<div class="card"><b>${esc(title)}</b><p class="muted">—</p></div>`;
-  const min = Math.min(0, ...all);
-  const max = Math.max(...all, 1);
-  const x = (t: number) => pad.l + ((t - t0) / Math.max(1, t1 - t0)) * (w - pad.l - pad.r);
-  const y = (v: number) => pad.t + (1 - (v - min) / Math.max(1, max - min)) * (h - pad.t - pad.b);
-  const fmt = (t: number) => new Date((t + 7 * 3600) * 1000).toISOString().slice(5, 16).replace('T', ' ');
-  const lines = series
-    .map((sr) => (sr.pts.length > 1 ? `<polyline fill="none" stroke="${sr.color}" stroke-width="2" points="${sr.pts.map((p) => `${x(p.at).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ')}"/>` : sr.pts.map((p) => `<circle cx="${x(p.at).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="2.5" fill="${sr.color}"/>`).join('')))
-    .join('');
-  const legend = series.map((sr) => `<span style="color:${sr.color}">● ${esc(sr.name)} ${n(sr.pts.length ? sr.pts[sr.pts.length - 1].v : 0)}</span>`).join(' &nbsp; ');
-  return `<div class="card"><b>${esc(title)}</b> <span class="muted" style="font-size:12px">${legend}</span>
-<svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:${w}px;height:auto;display:block;margin-top:6px" role="img" aria-label="${esc(title)}">
-<line x1="${pad.l}" y1="${h - pad.b}" x2="${w - pad.r}" y2="${h - pad.b}" stroke="var(--line)"/>
-<text x="${pad.l - 4}" y="${pad.t + 4}" font-size="11" fill="var(--quiet)" text-anchor="end">${n(max)}</text>
-<text x="${pad.l - 4}" y="${h - pad.b}" font-size="11" fill="var(--quiet)" text-anchor="end">${n(min)}</text>
-${lines}<text x="${pad.l}" y="${h - 4}" font-size="11" fill="var(--quiet)">${fmt(t0)}</text><text x="${w - pad.r}" y="${h - 4}" font-size="11" fill="var(--quiet)" text-anchor="end">${fmt(t1)}</text></svg></div>`;
+  if (!series.some((x) => x.pts.length)) return chartBlock(title, `<p class="empty" style="text-align:left">—</p>`);
+  const spanDays = (t1 - t0) / 86400;
+  const body = lineChart({
+    series: series.map((sr) => ({ name: sr.name, color: sr.color, pts: sr.pts.map((p) => ({ x: p.at, y: p.v, label: spanDays > 8 ? fmtDay(p.at) : fmtAt(p.at) })) })),
+    xFmt: spanDays > 2 ? fmtDay : fmtAt,
+    xTicks: 5,
+    height: 190,
+    legend: true,
+    aria: title,
+  });
+  return chartBlock(title, body);
 }
 
 /**
@@ -272,7 +242,7 @@ async function aggCharts(env: Env, L: Lang, title: string, ids: number[], t0: nu
     groupBy === 'kind'
       ? [
           ['own', wt(L, 'own_s'), 'var(--accent)'],
-          ['kol', wt(L, 'kol_s'), '#d9822b'],
+          ['kol', wt(L, 'kol_s'), 'var(--heat)'],
         ]
       : [['all', wt(L, 'filtered'), 'var(--accent)']];
   const panels = MLABEL.map((m, j) => {
@@ -290,8 +260,8 @@ async function aggCharts(env: Env, L: Lang, title: string, ids: number[], t0: nu
   // 没有任何采集点：不画 4 张空图，只留一行
   if (![...groups.values()].some((m) => m.size)) return `<div class="card">${head}<p class="empty">${esc(wt(L, 'no_samples'))}</p></div>`;
   return `<div class="card">${head}
-<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));margin-top:8px">${panels}</div>
-<p class="muted" style="font-size:12px;margin:0">${esc(wt(L, 'agg_note', { b, m: wt(L, mode === 'cum' ? 'm_cum' : 'm_step') }))}</p></div>`;
+<div class="lc-grid" style="margin-top:14px">${panels}</div>
+<p class="meta" style="margin:12px 0 0">${esc(wt(L, 'agg_note', { b, m: wt(L, mode === 'cum' ? 'm_cum' : 'm_step') }))}</p></div>`;
 }
 
 type Sample = { at: number; views: number | null; likes: number | null; comments: number | null; shares: number | null; status: string | null };
@@ -318,12 +288,12 @@ export async function watchCard(env: Env, L: Lang, u: SessionUser, tr: WatchTrac
   const when = active ? wt(L, 'until', { t: ts(tr.track_until) }) : wt(L, 'ended_at', { t: ts(tr.ended_at ?? tr.track_until) });
   const lastValid = [...rows].reverse().find((r) => okRow(r) && r.views != null);
   const kpis = lastValid
-    ? `<div class="grid" style="margin:8px 0">${METRICS.map((m, i) => `<div class="kpi"><div class="v" style="color:${COLORS[i]}">${n(lastValid[m])}</div><div class="l">${esc(wt(L, MLABEL[i]))}</div></div>`).join('')}</div>`
+    ? `<div class="stats" style="margin:10px 0 16px">${METRICS.map((m, i) => `<div><div class="l"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${COLORS[i]};margin-right:6px"></span>${esc(wt(L, MLABEL[i]))}</div><div class="v">${n(lastValid[m])}</div></div>`).join('')}</div>`
     : '';
   const charts = rows.length
-    ? `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(300px,1fr))">${METRICS.map((m, i) =>
+    ? `<div class="lc-grid">${METRICS.map((m, i) =>
         chart(wt(L, MLABEL[i]), rows.map((r) => ({ at: r.at, v: r[m], ok: okRow(r) })), COLORS[i], t0, t1),
-      ).join('')}</div><p class="muted" style="font-size:12px">${esc(wt(L, 'points'))} ${rows.length} · ${esc(wt(L, 'failed'))} ${rows.filter((r) => !okRow(r) || r.views == null).length} · ${esc(wt(L, 'gap_note'))}</p>`
+      ).join('')}</div><p class="meta" style="margin:12px 0 0">${esc(wt(L, 'points'))} ${rows.length} · ${esc(wt(L, 'failed'))} ${rows.filter((r) => !okRow(r) || r.views == null).length} · ${esc(wt(L, 'gap_note'))}</p>`
     : `<p class="muted">${esc(wt(L, 'no_data'))}</p>`;
   let snaps = '';
   if (tr.summary_json) {

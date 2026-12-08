@@ -286,7 +286,7 @@ function table(L: Lang, title: string, aggs: Agg[], opts: { sortByKey?: boolean;
   if (!list.length) return `<h3>${esc(title)}</h3><p class="muted">—</p>`;
   const head = ['group', 'orders', 'cancel', 'cancel_rate', 'shipped', 'reject', 'reject_rate', 'post_cancel_short', 'post_cancel_rate', 'sign', 'sign_rate', 'open_short', 'gmv', 'hint'] as K[];
   return `<h3 style="margin:18px 0 8px">${esc(title)}</h3><div style="overflow-x:auto"><table class="sortable"><thead><tr>${head
-    .map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(tr(L, h))} ↕</th>`)
+    .map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(tr(L, h))}</th>`)
     .join('')}</tr></thead><tbody>${list
     .map((a) => {
       const open = a.shipped - a.rejected - a.postCancel - a.delivered;
@@ -312,7 +312,8 @@ function table(L: Lang, title: string, aggs: Agg[], opts: { sortByKey?: boolean;
 }
 
 // 表头点击排序（数字按值，文字按字母）
-export const sortScript = `<script>document.querySelectorAll('table.sortable th').forEach(th=>th.addEventListener('click',()=>{const t=th.closest('table'),b=t.tBodies[0],i=+th.dataset.i,asc=th.dataset.asc!=='1';th.dataset.asc=asc?'1':'0';const rows=[...b.rows];rows.sort((x,y)=>{const a=x.cells[i].dataset.v,c=y.cells[i].dataset.v,na=parseFloat(a),nc=parseFloat(c);const r=(!isNaN(na)&&!isNaN(nc))?na-nc:String(a).localeCompare(String(c));return asc?r:-r});rows.forEach(r=>b.appendChild(r))}))</script>`;
+// 表格增强（所有 table.sortable）：点表头排序（数字按值，文字按字母，再点反向）；整列都是数字的自动右对齐
+export const sortScript = `<script>document.querySelectorAll('table.sortable').forEach(t=>{const b=t.tBodies[0];if(!b)return;const hs=[...t.querySelectorAll('thead th')];hs.forEach((th,i)=>{if(i===0)return;const cs=[...b.rows].map(r=>r.cells[i]).filter(c=>c&&c.dataset.v!==undefined&&c.dataset.v!=='');if(cs.length&&cs.every(c=>!isNaN(parseFloat(c.dataset.v))&&isFinite(c.dataset.v))){th.classList.add('num');[...b.rows].forEach(r=>r.cells[i]&&r.cells[i].classList.add('num'))}});hs.forEach(th=>th.addEventListener('click',()=>{const i=+th.dataset.i;if(isNaN(i))return;const asc=th.dataset.asc!=='1';hs.forEach(h=>delete h.dataset.asc);th.dataset.asc=asc?'1':'0';const rows=[...b.rows];rows.sort((x,y)=>{const a=x.cells[i]?.dataset.v,c=y.cells[i]?.dataset.v,na=parseFloat(a),nc=parseFloat(c);const r=(!isNaN(na)&&!isNaN(nc))?na-nc:String(a??'').localeCompare(String(c??''));return asc?r:-r});rows.forEach(r=>b.appendChild(r))}))})</script>`;
 
 export async function fulfillmentSection(env: Env, u: SessionUser, L: Lang, q: Record<string, string | undefined>) {
   const today = new Date((now() + 7 * 3600) * 1000).toISOString().slice(0, 10);
@@ -494,7 +495,7 @@ async function buyersTab(env: Env, L: Lang, rows: Row[], filtered: Row[], csvHre
     return h ? `${h.n} / <span class="${h.rej > 1 ? 'bad' : ''}">${h.rej}</span>` : '—';
   };
   const sv = (html: string, v: string | number) => `<td data-v="${esc(v)}">${html}</td>`;
-  const th = (ks: K[]) => `<thead><tr>${ks.map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(tr(L, h))} ↕</th>`).join('')}</tr></thead>`;
+  const th = (ks: K[]) => `<thead><tr>${ks.map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(tr(L, h))}</th>`).join('')}</tr></thead>`;
 
   const rejRows = rejected
     .map((r) => {
@@ -571,7 +572,7 @@ function trackTab(L: Lang, rows: Row[]) {
     const k = stageOf(r.last_track_code);
     groups.set(k, [...(groups.get(k) ?? []), r]);
   }
-  const th = (ks: K[]) => `<thead><tr>${ks.map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(tr(L, h))} ↕</th>`).join('')}</tr></thead>`;
+  const th = (ks: K[]) => `<thead><tr>${ks.map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(tr(L, h))}</th>`).join('')}</tr></thead>`;
   const sv = (html: string, v: string | number) => `<td data-v="${esc(v)}">${html}</td>`;
   const stageRows = STAGE_ORDER.filter((k) => groups.has(k))
     .map((k, i) => {

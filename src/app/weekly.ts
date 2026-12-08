@@ -67,6 +67,7 @@ const W = {
   aov: ['客单价', 'Avg order value', 'Rata-rata pesanan'],
   save: ['保存目标和手填项', 'Save targets & manual cells', 'Simpan target & isian manual'],
   saved: ['已保存', 'Saved', 'Tersimpan'],
+  note_h: ['口径说明', 'How numbers are computed', 'Cara perhitungan'],
   copy: ['复制表格（可直接粘到周报）', 'Copy table (paste into the report)', 'Salin tabel (tempel ke laporan)'],
   copied: ['已复制', 'Copied', 'Tersalin'],
   asof: ['接口数据截至', 'Analytics data up to', 'Data analitik sampai'],
@@ -571,7 +572,7 @@ export async function weeklyPage(env: Env, u: SessionUser, L: Lang, q: Record<st
 
   const edit = canEdit(u);
   const tInput = (m: Metric) =>
-    edit ? `<input name="t_${m.key}" value="${esc(inputVal(m.fmt, saved.t[m.key]))}" inputmode="decimal" placeholder="${m.fmt === 'pct' ? '%' : ''}" style="width:110px">` : esc(fmtVal(m.fmt, saved.t[m.key]));
+    edit ? `<input name="t_${m.key}" value="${esc(inputVal(m.fmt, saved.t[m.key]))}" inputmode="decimal" placeholder="${m.fmt === 'pct' ? '%' : ''}" style="width:120px">` : esc(fmtVal(m.fmt, saved.t[m.key]));
   const mInput = (m: Metric, wk: string) =>
     edit ? `<input name="m_${m.key}_${wk}" value="${esc(inputVal(m.fmt, saved.m[m.key]?.[wk]))}" inputmode="decimal" style="width:80px">` : esc(fmtVal(m.fmt, saved.m[m.key]?.[wk]));
 
@@ -587,26 +588,26 @@ export async function weeklyPage(env: Env, u: SessionUser, L: Lang, q: Record<st
         const vals = weeks.map((_, i) => cell(m, i));
         tsv.push([wt(L, m.label), fmtVal(m.fmt, saved.t[m.key]), dyn === null ? '' : `${(dyn * 100).toFixed(1)}%`, fmtVal(m.fmt, cell(m, 'month')), ...vals.map((x) => fmtVal(m.fmt, x))]);
         const cls = dyn === null ? '' : dyn >= 1 ? (m.key === 'cancel' ? 'bad' : 'ok') : m.key === 'cancel' ? 'ok' : 'bad';
-        return `<tr${m.muted ? ' class="muted"' : ''}><td${m.sub ? ' style="padding-left:20px"' : ''}>${esc(wt(L, m.label))}</td><td>${tInput(m)}</td><td class="${cls}">${dyn === null ? '' : `${(dyn * 100).toFixed(1)}%`}</td>
+        return `<tr${m.muted ? ' class="muted"' : ''}><td${m.sub ? ' class="sub"' : ''}>${esc(wt(L, m.label))}</td><td>${tInput(m)}</td><td class="${cls}">${dyn === null ? '' : `${(dyn * 100).toFixed(1)}%`}</td>
 <td><b>${m.manual ? mInput(m, 'month') : esc(fmtVal(m.fmt, cell(m, 'month')))}</b></td>${weeks.map((_, i) => `<td>${m.manual ? mInput(m, wkeys[i]) : esc(fmtVal(m.fmt, vals[i]))}</td>`).join('')}</tr>`;
       })
       .join('');
-    return `<tr><th colspan="${4 + weeks.length}" style="text-align:left">${esc(wt(L, s.sec))}</th></tr>${rows}`;
+    return `<tr class="sec"><th colspan="${4 + weeks.length}">${esc(wt(L, s.sec))}</th></tr>${rows}`;
   }).join('');
 
   const tsvText = tsv.map((r) => r.join('\t')).join('\n');
   const opt = (v: string, name: string) => `<option value="${v}" ${v === shop ? 'selected' : ''}>${esc(name)}</option>`;
-  return `<div class="card"><form class="inline">
+  return `<div class="card"><form class="fgrid" style="grid-template-columns:repeat(auto-fill,minmax(170px,220px))">
 <label>${esc(wt(L, 'shop'))}<select name="shop">${shops.map((s) => opt(String(s.id), s.name)).join('')}${shops.length > 1 ? opt('all', 'All') : ''}</select></label>
-<label>${esc(wt(L, 'month'))}<input type="month" name="month" value="${month}"></label><button class="ghost">OK</button></form>
-${latest ? `<p class="muted">${esc(wt(L, 'asof'))} ${esc(latest)}</p>` : ''}
+<label>${esc(wt(L, 'month'))}<input type="month" name="month" value="${month}"></label><label>&nbsp;<button class="ghost">OK</button></label></form>
+${latest ? `<p class="meta" style="margin:10px 0 0">${esc(wt(L, 'asof'))} ${esc(latest)}</p>` : ''}
 ${errs.length ? `<p class="bad" style="font-size:12px">${esc(wt(L, 'errs'))}<br>${errs.map(esc).join('<br>')}</p>` : ''}</div>
 <div class="card"><form method="post" action="/orders/weekly"><input type="hidden" name="shop" value="${esc(shop)}"><input type="hidden" name="month" value="${esc(month)}">
-<div style="overflow-x:auto"><table>${head}${body}</table></div>
-<p>${edit ? `<button>${esc(wt(L, 'save'))}</button> ` : `<span class="muted">${esc(wt(L, 'readonly'))}</span> `}
+<div style="overflow-x:auto"><table class="rpt"><thead>${head}</thead><tbody>${body}</tbody></table></div>
+<p style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap">${edit ? `<button>${esc(wt(L, 'save'))}</button> ` : `<span class="muted">${esc(wt(L, 'readonly'))}</span> `}
 <button type="button" class="ghost" onclick="navigator.clipboard.writeText(document.getElementById('wrTsv').value).then(()=>{this.textContent='✓ ${esc(wt(L, 'copied'))}'})">${esc(wt(L, 'copy'))}</button></p></form>
 <textarea id="wrTsv" hidden>${esc(tsvText)}</textarea>
-<p class="muted" style="font-size:12px">${esc(wt(L, 'note'))}</p></div>`;
+<details class="more" style="margin-top:14px"><summary>${esc(wt(L, 'note_h'))}</summary><p class="meta" style="margin:8px 0 0;max-width:900px;line-height:1.7">${esc(wt(L, 'note'))}</p></details></div>`;
 }
 
 export const weeklyTitle = (L: Lang) => wt(L, 'title');

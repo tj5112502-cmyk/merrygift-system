@@ -59,6 +59,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 - 时间存 unix 秒（`now()`），金额存最小单位（×100）。
 - **页面设计一律用 Apple 风格（机主 2026-12-04 定，现有页面和以后的页面都按这个）**：做页面先读 `.claude/skills/apple-liquid-glass`（tokens、组件、自检清单），颜色 / 圆角 / 阴影只用 layout.ts 里照搬的 token（`--bg --surface --text --text-2 --hairline --accent --bad --ok --sel --track --r-* --sh-*`），同类内容放一块白面板加细分隔线、不堆小卡片、颜色只做强调；上线前用 `.claude/skills/apple-design` 按 Apple HIG 审一遍（对比度、44pt 触控、层级、反馈），再用 `.claude/skills/web-design-guidelines` 按网页界面清单审一遍（React / hydration 条目跳过）。大功能做完用 `.claude/skills/webapp-testing` 写 Playwright 验收脚本跑一遍（服务：`node scripts/mock-tts.mjs` + `npx wrangler dev --port 8787`，本地账号 boss）。来源见 `.claude/skills/SOURCES.md`。
 - 界面设计决策见 `.interface-design/system.md`；改页面时沿用，新决策补进去。
+- 写 / 审 Worker 代码参考 `.claude/skills/workers-best-practices`（Cloudflare 官方）；大改动或碰权限、密钥、管理员接口、TikTok 写接口的提交，上线前用 `.claude/skills/differential-review` 做一遍安全审查；排查线上问题用 `systematic-debugging`，汇报「好了」前按 `verification-before-completion` 拿到验证证据。
 
 ## 常用命令
 ```bash

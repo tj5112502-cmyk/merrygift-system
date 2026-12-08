@@ -160,6 +160,7 @@ export function registerKolImport(app: Hono<any>, render: (c: any, title: string
         if (r.publish_url) {
           const w = await watchVideo(env, { url: r.publish_url, kind: 'kol', origin: 'import', shopId, collabId, account: handleOf(r.publish_url) ?? handle, userId: u.id }); // 采集用视频链接里的账号（达人可能改过名）
           trackIds.push(w.id);
+          await env.DB.prepare('UPDATE video_tracks SET collect_once = 1 WHERE id = ?').bind(w.id).run(); // 历史存档：采一次就停
         }
       }
       out.push({ row: r.row, handle, result: 'added', collab: collabId });

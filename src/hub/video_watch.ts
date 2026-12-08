@@ -193,6 +193,20 @@ async function finalizeOne(env: Env, id: number) {
   await env.DB.prepare('UPDATE video_tracks SET ended_at = COALESCE(ended_at, ?), summary_json = ? WHERE id = ?').bind(now(), JSON.stringify(s), id).run();
 }
 
+/** 只采一次的视频：有了第一条带播放量的采集就停（下次维护写快照） */
+export async function stopCollectOnce(env: Env) {
+  const t = now();
+  return (
+    await env.DB.prepare(
+      `UPDATE video_tracks SET paused = 1, track_until = MIN(track_until, ?)
+        WHERE collect_once = 1 AND paused = 0 AND ended_at IS NULL
+          AND EXISTS (SELECT 1 FROM video_samples s WHERE s.track_id = video_tracks.id AND s.views IS NOT NULL)`,
+    )
+      .bind(t)
+      .run()
+  ).meta.changes;
+}
+
 /** 每小时：到期的写快照、标结束；补齐缺账号的自营链接；系统爆款判断（规则待补） */
 export async function cycleMaintenance(env: Env) {
   const t = now();
@@ -205,6 +219,7 @@ export async function cycleMaintenance(env: Env) {
     `UPDATE video_tracks SET collect_url = 'https://www.tiktok.com/@' || account || '/video/' || video_id WHERE collect_url IS NULL AND account IS NOT NULL AND video_id IS NOT NULL`,
   ).run();
   await autoHot(env);
+  await stopCollectOnce(env);
   const due = (await env.DB.prepare('SELECT id FROM video_tracks WHERE ended_at IS NULL AND cycle_start IS NOT NULL AND (track_until <= ? OR paused = 1) LIMIT 200').bind(t).all<{ id: number }>()).results;
   for (const d of due) await finalizeOne(env, d.id);
   await refreshRecentStats(env);

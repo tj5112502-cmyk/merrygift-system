@@ -32,7 +32,7 @@ import {
   DUE_MODES,
   type DueMode,
 } from '../kol/service';
-import { dueOf, listProjects, signedAtMap } from '../kol/payplan';
+import { dueOf, listProjects, projectBudget, signedAtMap } from '../kol/payplan';
 import { registerPayBoard } from './kol_pay';
 import { DIMENSIONS, latestScores, scoreCreator, type ScoreDetail } from '../kol/scoring';
 import { fetchMessages, listConversations, markRead, openConversation, sendMessage, type MsgType } from '../kol/messages';
@@ -172,7 +172,7 @@ type NavCounts = { pending: number; unread: number } | number;
 const subnav = (L: Lang, on: string, counts: NavCounts) => {
   const pendingCount = typeof counts === 'number' ? counts : counts.pending;
   const unread = typeof counts === 'number' ? 0 : counts.unread;
-  const isOn = (key: string) => on === key || (key === 'recover' && RECOVER_TABS.includes(on)) || (key === 'collabs' && on === 'quotes');
+  const isOn = (key: string) => on === key || (key === 'recover' && RECOVER_TABS.includes(on)) || (key === 'collabs' && on === 'quotes') || (key === 'payments' && on === 'projects');
   const tab = (href: string, key: string, label: string, badge = 0): NavItem => ({ href, label, on: isOn(key), badge });
   const main = segNav([
     tab('/kol/approvals', 'approvals', k(L, 'todo'), pendingCount),
@@ -778,6 +778,17 @@ kol.get('/c/:id', async (c) => {
 
   // 我能处理的待审批
   const mine = approvals.filter((a) => a.status === 'pending' && canActAs(u, a.role));
+  // 合同审批时给审批人看项目预算：已占用 + 本单 → 通过后剩余
+  const pb = mine.some((a) => a.step === 'contract') && col.project_id ? await projectBudget(c.env, col.project_id) : null;
+  const budgetLine = pb
+    ? (() => {
+        const thisOne = Number(col.gross_minor ?? col.quote_minor ?? 0);
+        const after = pb.budget_minor != null ? pb.budget_minor - pb.used - thisOne : null;
+        return `<div class="card" style="background:var(--hover)">${k(L, 'project')}：<b>${esc(pb.name)}</b> · ${k(L, 'pb_budget')} ${pb.budget_minor != null ? money(pb.budget_minor, 'IDR') : '—'} · ${k(L, 'pb_used')} ${money(pb.used, 'IDR')} · ${k(L, 'pb_this')} ${money(thisOne, 'IDR')}${
+          after != null ? ` · <span class="${after < 0 ? 'bad' : ''}">${k(L, after < 0 ? 'pb_over' : 'pb_after')} ${money(Math.abs(after), 'IDR')}</span>` : ''
+        }</div>`;
+      })()
+    : '';
   const approveBox = mine.length
     ? `<div class="card" id="approve" style="border-color:var(--accent)"><h2>${k(L, 'pending')}</h2>${mine
         .map((a) => {
@@ -792,6 +803,8 @@ kol.get('/c/:id', async (c) => {
                 ? `<div class="card" style="background:var(--hover);white-space:pre-wrap">${esc(pl.items)}${pl.note ? `<div class="muted">${esc(pl.note)}</div>` : ''}</div>`
                 : a.step === 'change'
                 ? `<div class="card" style="background:var(--hover)">${k(L, 'see_change_below')}</div>`
+                : a.step === 'contract'
+                ? budgetLine
                 : '';
           return `${ver ? `<div class="card" style="background:var(--hover)">${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" class="inline" style="margin-bottom:8px"><b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
 <span class="muted">（${esc(roleNames[a.role]?.[L] ?? a.role)}）</span><input name="comment" placeholder="${esc(k(L, 'comment'))}" style="min-width:260px">

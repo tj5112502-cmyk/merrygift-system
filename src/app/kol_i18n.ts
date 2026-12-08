@@ -161,7 +161,12 @@ const d = {
   save_fields: { zh: '保存报价和合同要点', en: 'Save quote & terms', id: 'Simpan harga & poin kontrak' },
   // 项目、含税、付款时间（2026-12-08）
   project: { zh: '项目', en: 'Project', id: 'Proyek' },
-  pay_board: { zh: '付款看板', en: 'Payments', id: 'Pembayaran' },
+  pb_budget: { zh: '项目预算', en: 'Project budget', id: 'Anggaran proyek' },
+  pb_used: { zh: '已占用', en: 'committed', id: 'terpakai' },
+  pb_this: { zh: '本单含税', en: 'this contract', id: 'kontrak ini' },
+  pb_after: { zh: '通过后剩余', en: 'remaining after approval', id: 'sisa setelah disetujui' },
+  pb_over: { zh: '通过后超出预算', en: 'over budget after approval', id: 'melebihi anggaran setelah disetujui' },
+  pay_board: { zh: '项目与付款', en: 'Projects & payments', id: 'Proyek & pembayaran' },
   project_pick: { zh: '选择项目', en: 'Choose a project', id: 'Pilih proyek' },
   projects: { zh: '项目管理', en: 'Projects', id: 'Proyek' },
   gross: { zh: '合同含税总额 (IDR)', en: 'Contract total incl. tax (IDR)', id: 'Total kontrak termasuk pajak (IDR)' },

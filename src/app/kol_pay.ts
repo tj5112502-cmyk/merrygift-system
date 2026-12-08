@@ -4,15 +4,37 @@
 import type { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
-import { audit, inShopScope } from '../lib/db';
-import { seesAllCollabs } from '../kol/rules';
-import { dueOf, listProjects, signedAtMap } from '../kol/payplan';
+import { allIn, audit, inShopScope } from '../lib/db';
+import { JT, seesAllCollabs, STAGES } from '../kol/rules';
+import { dueOf, listProjects, signedAtMap, type Project } from '../kol/payplan';
+import { stageName } from './kol_i18n';
 import type { Lang } from './i18n';
-import { esc, money, page } from './layout';
+import { esc, money, page, subnav as segNav } from './layout';
 
 const T = {
   title: ['付款看板', 'Payments', 'Pembayaran'],
-  projects: ['项目管理', 'Projects', 'Proyek'],
+  projects: ['项目看板', 'Projects', 'Proyek'],
+  board: ['项目看板', 'Project board', 'Papan proyek'],
+  budget: ['预算', 'Budget', 'Anggaran'],
+  budget_jt: ['预算（jt，空 = 不设）', 'Budget (jt, blank = none)', 'Anggaran (jt, kosong = tidak ada)'],
+  used: ['已占用', 'Committed', 'Terpakai'],
+  remain: ['剩余', 'Remaining', 'Sisa'],
+  over: ['超出预算', 'Over budget', 'Melebihi anggaran'],
+  in_review: ['合同审批中', 'Contracts in approval', 'Kontrak dalam persetujuan'],
+  in_review_hint: ['通过后计入占用', 'Counts once approved', 'Dihitung setelah disetujui'],
+  progress: ['达人进度', 'Creator progress', 'Progres kreator'],
+  pay: ['头款 / 尾款', 'First / later payments', 'DP / pelunasan'],
+  head: ['头款', 'First payment', 'DP'],
+  tail: ['尾款 / 中款', 'Later payments', 'Pelunasan'],
+  no_budget: ['没设预算', 'No budget', 'Tanpa anggaran'],
+  show_closed: ['已结束的项目', 'Closed projects', 'Proyek selesai'],
+  edit: ['编辑项目', 'Edit project', 'Ubah proyek'],
+  pay_link: ['看这个项目的付款日程 →', 'Payment schedule for this project →', 'Jadwal pembayaran proyek ini →'],
+  board_note: [
+    '每个项目一个总预算，可以跨月。已占用 = 合同审批通过的合作的含税总额（没填含税用税前报价；签约后取消的仍计入，和达人数据看板一致）；合同审批中的单独列出，通过后才占用。头款 = 每个合作的第 1 笔款。达人进度按合作当前阶段计数，只统计已选了项目的合作。全团队月预算仍在达人数据看板里单独填。',
+    'Each project has one total budget and may span months. Committed = tax-inclusive total of collabs with an approved contract (pre-tax quote if gross missing; cancelled after signing still counts, as on the data board). Contracts in approval are listed separately. First payment = milestone #1. Progress counts collabs by current stage, only those assigned to a project. The whole-team monthly budget stays on the data board.',
+    'Setiap proyek punya satu anggaran total, bisa lintas bulan. Terpakai = total termasuk pajak dari kolaborasi dengan kontrak disetujui. Kontrak dalam persetujuan dicatat terpisah. DP = termin #1. Anggaran bulanan tim tetap di papan data.',
+  ],
   project: ['项目', 'Project', 'Proyek'],
   no_project: ['未归项目', 'No project', 'Tanpa proyek'],
   all: ['全部', 'All', 'Semua'],
@@ -94,6 +116,16 @@ export interface PayDeps {
 }
 
 export function registerPayBoard(kol: Hono<{ Bindings: Env; Variables: any }>, deps: PayDeps) {
+  const nav2 = async (c: any, on: 'payments' | 'projects') => {
+    const u: SessionUser = c.get('user');
+    const L: Lang = c.get('lang');
+    const top = await deps.nav(c, on);
+    if (!isLead(u)) return top;
+    return top + segNav([
+      { href: '/kol/projects', label: t(L, 'board'), on: on === 'projects' },
+      { href: '/kol/payments', label: t(L, 'title'), on: on === 'payments' },
+    ], 2);
+  };
   const flashOf = (c: any) => (c.req.query('m') ? { msg: c.req.query('m') as string, err: c.req.query('err') === '1' } : undefined);
 
   // ================= 付款看板 =================
@@ -223,19 +255,129 @@ ${total.grossMissing ? `<p class="bad" style="font-size:13px">${total.grossMissi
 <label>${t(L, 'project')}<select name="project">${opt('', pSel, t(L, 'all'))}${projects.map((p) => opt(String(p.id), pSel, p.name)).join('')}${opt('none', pSel, t(L, 'no_project'))}</select></label>
 ${seesAllCollabs(u) ? `<label>${t(L, 'bd')}<select name="bd">${opt('', bdSel, t(L, 'all'))}${users.map((x) => opt(String(x.id), bdSel, x.display_name)).join('')}</select></label>` : ''}
 ${shops.length > 1 ? `<label>${t(L, 'shop')}<select name="shop">${opt('', shopSel, t(L, 'all'))}${shops.map((s) => opt(String(s.id), shopSel, s.name)).join('')}</select></label>` : ''}
-<label>&nbsp;<button>${t(L, 'query')}</button></label>${isLead(u) ? `<label>&nbsp;<a href="/kol/projects">${esc(t(L, 'projects'))} →</a></label>` : ''}</form></div>`;
-    return c.html(page(u, L, '/kol', t(L, 'title'), `${await deps.nav(c, 'payments')}${filter}${summary}${schedule}`, flashOf(c)));
+<label>&nbsp;<button>${t(L, 'query')}</button></label></form></div>`;
+    return c.html(page(u, L, '/kol', t(L, 'title'), `${await nav2(c, 'payments')}${filter}${summary}${schedule}`, flashOf(c)));
   });
 
-  // ================= 项目管理 =================
+  // ================= 项目看板（板块） =================
   kol.get('/projects', async (c) => {
     const u: SessionUser = c.get('user');
     const L: Lang = c.get('lang');
     const env = c.env as Env;
-    if (!isLead(u)) return c.html(page(u, L, '/kol', t(L, 'projects'), `${await deps.nav(c, 'payments')}<div class="card">${esc(t(L, 'no_perm'))}</div>`));
+    if (!isLead(u)) return c.html(page(u, L, '/kol', t(L, 'board'), `${await deps.nav(c, 'projects')}<div class="card">${esc(t(L, 'no_perm'))}</div>`));
     const projects = await listProjects(env);
     const shops = (await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results;
-    const counts = new Map((await env.DB.prepare(`SELECT project_id AS p, COUNT(*) AS n FROM kol_collabs WHERE project_id IS NOT NULL GROUP BY project_id`).all<{ p: number; n: number }>()).results.map((r) => [r.p, r.n]));
+    const cols = (
+      await env.DB.prepare(`SELECT id, project_id, stage, shop_id, quote_minor, gross_minor, published_at FROM kol_collabs WHERE project_id IS NOT NULL AND IFNULL(is_koc, 0) = 0`).all<any>()
+    ).results.filter((r) => inShopScope(u.shop_scope, r.shop_id));
+    const ids = cols.map((x) => x.id);
+    const signed = await signedAtMap(env, ids);
+    const pays = await allIn<any>(env.DB, ids, (ph) => `SELECT collab_id, seq, amount_minor, status, due_mode, due_days, due_date FROM kol_payments WHERE collab_id IN (${ph}) ORDER BY collab_id, seq`);
+    const byCollab = new Map<number, any[]>();
+    for (const p of pays) (byCollab.get(p.collab_id) ?? byCollab.set(p.collab_id, []).get(p.collab_id)!).push(p);
+    const today = jakToday();
+    const soonEnd = addDays(today, 7);
+
+    interface Part { paid: number; unpaid: number; overdue: number; soon: number }
+    interface PAgg { n: number; stages: Map<string, number>; used: number; review: number; head: Part; tail: Part; noPlan: number; grossMissing: number }
+    const part = (): Part => ({ paid: 0, unpaid: 0, overdue: 0, soon: 0 });
+    const agg = new Map<number, PAgg>();
+    for (const col of cols) {
+      const a = agg.get(col.project_id) ?? agg.set(col.project_id, { n: 0, stages: new Map(), used: 0, review: 0, head: part(), tail: part(), noPlan: 0, grossMissing: 0 }).get(col.project_id)!;
+      a.n++;
+      a.stages.set(col.stage, (a.stages.get(col.stage) ?? 0) + 1);
+      const gross = Number(col.gross_minor ?? col.quote_minor ?? 0);
+      if (signed.has(col.id)) {
+        a.used += gross;
+        if (col.gross_minor == null) a.grossMissing++;
+      } else if (col.stage === 'contract_review') a.review += gross;
+      const ps = byCollab.get(col.id) ?? [];
+      if (signed.has(col.id) && !ps.length) a.noPlan += gross;
+      const headSeq = ps.length ? Math.min(...ps.map((x) => x.seq)) : 0;
+      for (const p of ps) {
+        const b = p.seq === headSeq ? a.head : a.tail;
+        const amt = Number(p.amount_minor);
+        if (p.status === 'paid') {
+          b.paid += amt;
+          continue;
+        }
+        if (!signed.has(col.id) || ['rejected', 'cancelled'].includes(col.stage)) continue; // 合同没批的还不算欠款；取消的合作没付的款不再算待付
+        b.unpaid += amt;
+        const due = dueOf(p, signed.get(col.id), col.published_at);
+        if (due && due < today) b.overdue += amt;
+        else if (due && due <= soonEnd) b.soon += amt;
+      }
+    }
+    const cur = 'IDR';
+    const sub = (v: string) => `<div class="muted" style="font-size:12px">${v}</div>`;
+    const shopName = (id: number | null) => (id ? shops.find((s) => s.id === id)?.name ?? `#${id}` : '');
+    const period = (p: Project) => (p.start_month || p.end_month ? `${p.start_month ?? '…'} ~ ${p.end_month ?? '…'}` : '');
+    const empty = (): PAgg => ({ n: 0, stages: new Map(), used: 0, review: 0, head: part(), tail: part(), noPlan: 0, grossMissing: 0 });
+    const pct = (x: number, y: number) => (y > 0 ? Math.round((x / y) * 100) : 0);
+
+    // 总览：每个项目一行
+    const active = projects.filter((p) => p.status === 'active');
+    const closed = projects.filter((p) => p.status === 'closed');
+    const sumRow = (p: Project) => {
+      const a = agg.get(p.id) ?? empty();
+      const remain = p.budget_minor != null ? p.budget_minor - a.used : null;
+      const paid = a.head.paid + a.tail.paid;
+      const unpaid = a.head.unpaid + a.tail.unpaid;
+      const overdue = a.head.overdue + a.tail.overdue;
+      return `<tr><td><a href="#p${p.id}">${esc(p.name)}</a>${period(p) ? sub(esc(period(p))) : ''}</td><td>${a.n}</td>
+<td>${p.budget_minor != null ? money(p.budget_minor, cur) : `<span class="muted">${esc(t(L, 'no_budget'))}</span>`}</td>
+<td>${money(a.used, cur)}${p.budget_minor ? `<div class="bar"><i style="width:${Math.min(pct(a.used, p.budget_minor), 100)}%${a.used > p.budget_minor ? ';background:var(--bad)' : ''}"></i></div>` : ''}</td>
+<td class="${remain != null && remain < 0 ? 'bad' : ''}">${remain != null ? money(remain, cur) : '—'}</td><td>${money(paid, cur)}</td><td>${money(unpaid, cur)}</td><td class="${overdue ? 'bad' : ''}">${money(overdue, cur)}</td></tr>`;
+    };
+    const sumHead = `<thead><tr><th>${t(L, 'project')}</th><th>${t(L, 'collabs')}</th><th>${t(L, 'budget')}</th><th>${t(L, 'used')}</th><th>${t(L, 'remain')}</th><th>${t(L, 'paid')}</th><th>${t(L, 'unpaid')}</th><th>${t(L, 'overdue')}</th></tr></thead>`;
+    const overview = projects.length
+      ? `<div class="card"><h2>${esc(t(L, 'board'))}</h2><div style="overflow-x:auto"><table>${sumHead}<tbody>${active.map(sumRow).join('')}</tbody></table></div>${
+          closed.length ? `<details style="margin-top:8px"><summary class="muted">${esc(t(L, 'show_closed'))}（${closed.length}）</summary><div style="overflow-x:auto"><table>${sumHead}<tbody>${closed.map(sumRow).join('')}</tbody></table></div></details>` : ''
+        }<p class="note">${esc(t(L, 'board_note'))}</p></div>`
+      : '';
+
+    // 每个项目一块
+    const shopOpts = (cur2: number | null) => `<option value="">—</option>${shops.map((s) => `<option value="${s.id}" ${s.id === cur2 ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}`;
+    const jtVal = (m: number | null) => (m == null ? '' : String(Math.round((m / JT) * 100) / 100));
+    const form = (p: Project | null) =>
+      `<form method="post" action="/kol/projects${p ? `/${p.id}` : ''}" class="fgrid">
+<label>${t(L, 'p_name')}<input name="name" value="${esc(p?.name ?? '')}" required maxlength="60"></label>
+<label>${t(L, 'budget_jt')}<input name="budget_jt" type="number" min="0" step="0.01" inputmode="decimal" value="${esc(jtVal(p?.budget_minor ?? null))}"></label>
+<label>${t(L, 'p_shop')}<select name="shop_id">${shopOpts(p?.shop_id ?? null)}</select></label>
+<label>${t(L, 'p_start')}<input type="month" name="start_month" value="${esc(p?.start_month ?? '')}"></label>
+<label>${t(L, 'p_end')}<input type="month" name="end_month" value="${esc(p?.end_month ?? '')}"></label>
+${p ? `<label>${t(L, 'p_status')}<select name="status"><option value="active" ${p.status === 'active' ? 'selected' : ''}>${t(L, 'p_active')}</option><option value="closed" ${p.status === 'closed' ? 'selected' : ''}>${t(L, 'p_closed')}</option></select></label>` : ''}
+<label>${t(L, 'p_note')}<input name="note" value="${esc(p?.note ?? '')}" maxlength="200"></label>
+<label>&nbsp;<button${p ? ' class="ghost"' : ''}>${t(L, p ? 'p_save' : 'p_add')}</button></label></form>`;
+    const kpi = (label: string, v: string, extra = '', cls = '') => `<div class="card kpi"><div class="l">${esc(label)}</div><div class="v ${cls}">${v}</div>${extra}</div>`;
+    const panel = (p: Project) => {
+      const a = agg.get(p.id) ?? empty();
+      const b = p.budget_minor;
+      const remain = b != null ? b - a.used : null;
+      const stagePills = STAGES.filter((s) => a.stages.get(s))
+        .map((s) => `<span class="pill${s === 'rejected' || s === 'cancelled' ? '' : ['published', 'accepted', 'closed'].includes(s) ? ' ok' : ''}">${esc(stageName(L, s))} ${a.stages.get(s)}</span>`)
+        .join(' ');
+      const payRow = (label: string, x: Part) =>
+        `<tr><td>${esc(label)}</td><td>${money(x.paid, cur)}</td><td>${money(x.unpaid, cur)}</td><td class="${x.overdue ? 'bad' : ''}">${money(x.overdue, cur)}</td><td>${money(x.soon, cur)}</td></tr>`;
+      const tot: Part = { paid: a.head.paid + a.tail.paid, unpaid: a.head.unpaid + a.tail.unpaid, overdue: a.head.overdue + a.tail.overdue, soon: a.head.soon + a.tail.soon };
+      const meta = [period(p), shopName(p.shop_id), p.note ?? ''].filter(Boolean).map(esc).join(' · ');
+      return `<div class="card" id="p${p.id}">
+<div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap"><h2 style="margin:0">${esc(p.name)} <span class="pill${p.status === 'active' ? ' ok' : ''}">${t(L, p.status === 'active' ? 'p_active' : 'p_closed')}</span></h2><span class="muted">${meta}</span></div>
+<div class="grid" style="margin-top:12px">
+${kpi(t(L, 'budget'), b != null ? money(b, cur) : `<span class="muted">${esc(t(L, 'no_budget'))}</span>`)}
+${kpi(t(L, 'used'), money(a.used, cur), b ? `<div class="bar"><i style="width:${Math.min(pct(a.used, b), 100)}%${a.used > b ? ';background:var(--bad)' : ''}"></i></div>${sub(`${pct(a.used, b)}%`)}` : a.grossMissing ? sub(`${a.grossMissing} ${esc(t(L, 'gross_missing'))}`) : '')}
+${kpi(remain != null && remain < 0 ? t(L, 'over') : t(L, 'remain'), remain != null ? money(Math.abs(remain), cur) : '—', '', remain != null && remain < 0 ? 'bad' : '')}
+${kpi(t(L, 'in_review'), money(a.review, cur), sub(esc(t(L, 'in_review_hint'))))}
+</div>
+<h3>${esc(t(L, 'progress'))} <span class="muted" style="font-weight:400;font-size:13px">${a.n}</span></h3>
+<p style="line-height:2">${stagePills || `<span class="muted">${esc(t(L, 'none'))}</span>`}</p>
+<h3>${esc(t(L, 'pay'))}</h3>
+<div style="overflow-x:auto"><table><thead><tr><th></th><th>${t(L, 'paid')}</th><th>${t(L, 'unpaid')}</th><th>${t(L, 'overdue')}</th><th>${t(L, 'soon')}</th></tr></thead><tbody>
+${payRow(t(L, 'head'), a.head)}${payRow(t(L, 'tail'), a.tail)}<tr style="font-weight:600">${payRow(t(L, 'total'), tot).slice(4)}</tbody></table></div>
+${a.noPlan ? `<p class="bad" style="font-size:13px">${esc(t(L, 'no_plan'))} ${money(a.noPlan, cur)}</p>` : ''}
+<p><a href="/kol/payments?project=${p.id}">${esc(t(L, 'pay_link'))}</a></p>
+<details><summary class="muted">${esc(t(L, 'edit'))}</summary>${form(p)}</details></div>`;
+    };
     const unassigned = (
       await env.DB.prepare(
         `SELECT strftime('%Y-%m', MAX(a.decided_at) + 7 * 3600, 'unixepoch') AS m, COUNT(DISTINCT k.id) AS n FROM kol_collabs k
@@ -243,28 +385,14 @@ ${shops.length > 1 ? `<label>${t(L, 'shop')}<select name="shop">${opt('', shopSe
           WHERE k.project_id IS NULL AND k.stage NOT IN ('rejected','cancelled') GROUP BY k.id`,
       ).all<{ m: string | null; n: number }>()
     ).results.reduce((m, r) => m.set(r.m ?? '—', (m.get(r.m ?? '—') ?? 0) + 1), new Map<string, number>());
-    const shopOpts = (cur2: number | null) => `<option value="">—</option>${shops.map((s) => `<option value="${s.id}" ${s.id === cur2 ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}`;
-    const form = (p: (typeof projects)[number] | null) =>
-      `<form method="post" action="/kol/projects${p ? `/${p.id}` : ''}" class="fgrid">
-<label>${t(L, 'p_name')}<input name="name" value="${esc(p?.name ?? '')}" required maxlength="60"></label>
-<label>${t(L, 'p_shop')}<select name="shop_id">${shopOpts(p?.shop_id ?? null)}</select></label>
-<label>${t(L, 'p_start')}<input type="month" name="start_month" value="${esc(p?.start_month ?? '')}"></label>
-<label>${t(L, 'p_end')}<input type="month" name="end_month" value="${esc(p?.end_month ?? '')}"></label>
-${p ? `<label>${t(L, 'p_status')}<select name="status"><option value="active" ${p.status === 'active' ? 'selected' : ''}>${t(L, 'p_active')}</option><option value="closed" ${p.status === 'closed' ? 'selected' : ''}>${t(L, 'p_closed')}</option></select></label>` : ''}
-<label>${t(L, 'p_note')}<input name="note" value="${esc(p?.note ?? '')}" maxlength="200"></label>
-<label>&nbsp;<button${p ? ' class="ghost"' : ''}>${t(L, p ? 'p_save' : 'p_add')}</button></label></form>`;
-    const list = projects.length
-      ? projects
-          .map((p) => `<div style="padding:12px 0;border-top:1px solid var(--hairline)"><div><b>${esc(p.name)}</b> <span class="pill${p.status === 'active' ? ' ok' : ''}">${t(L, p.status === 'active' ? 'p_active' : 'p_closed')}</span> <span class="muted">${t(L, 'collabs')} ${counts.get(p.id) ?? 0}</span></div>${form(p)}</div>`)
-          .join('')
-      : `<p class="empty">${esc(t(L, 'none'))}</p>`;
     const assign = unassigned.size
       ? `<div class="card"><h3>${esc(t(L, 'p_assign'))}</h3><p class="muted" style="font-size:13px">${esc(t(L, 'p_unassigned'))}：${[...unassigned.entries()].sort().map(([m, n]) => `${esc(m)} · ${n}`).join('　')}</p>
 <form method="post" action="/kol/projects/assign" class="fgrid"><label>${t(L, 'p_assign_month')}<select name="month">${[...unassigned.keys()].filter((m) => m !== '—').sort().map((m) => `<option>${esc(m)}</option>`).join('')}</select></label>
-<label>${t(L, 'project')}<select name="project_id">${projects.filter((p) => p.status === 'active').map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label><label>&nbsp;<button>${t(L, 'p_save')}</button></label></form><p class="note">${esc(t(L, 'p_assign_hint'))}</p></div>`
+<label>${t(L, 'project')}<select name="project_id">${active.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label><label>&nbsp;<button>${t(L, 'p_save')}</button></label></form><p class="note">${esc(t(L, 'p_assign_hint'))}</p></div>`
       : '';
+    const create = `<div class="card"><details${projects.length ? '' : ' open'}><summary><b>${esc(t(L, 'p_add'))}</b></summary>${form(null)}</details></div>`;
     return c.html(
-      page(u, L, '/kol', t(L, 'projects'), `${await deps.nav(c, 'payments')}<div class="card"><h2>${esc(t(L, 'p_add'))}</h2>${form(null)}</div><div class="card"><h2>${esc(t(L, 'projects'))}</h2>${list}</div>${assign}`, flashOf(c)),
+      page(u, L, '/kol', t(L, 'board'), `${await nav2(c, 'projects')}${overview}${active.map(panel).join('')}${create}${assign}${closed.map(panel).join('')}`, flashOf(c)),
     );
   });
 
@@ -272,7 +400,17 @@ ${p ? `<label>${t(L, 'p_status')}<select name="status"><option value="active" ${
     const name = String(b.name ?? '').trim().slice(0, 60);
     const m = (v: unknown) => (/^\d{4}-\d{2}$/.test(String(v ?? '')) ? String(v) : null);
     const shop = b.shop_id ? Number(b.shop_id) : null;
-    return { name, shop_id: shop && Number.isFinite(shop) ? shop : null, start_month: m(b.start_month), end_month: m(b.end_month), note: String(b.note ?? '').trim().slice(0, 200) || null, status: b.status === 'closed' ? 'closed' : 'active' };
+    const jt = String(b.budget_jt ?? '').trim() === '' ? null : Number(b.budget_jt);
+    return {
+      name,
+      shop_id: shop && Number.isFinite(shop) ? shop : null,
+      start_month: m(b.start_month),
+      end_month: m(b.end_month),
+      note: String(b.note ?? '').trim().slice(0, 200) || null,
+      status: b.status === 'closed' ? 'closed' : 'active',
+      budget_minor: jt != null && Number.isFinite(jt) && jt >= 0 ? Math.round(jt * JT) : null,
+      bad: jt != null && !(Number.isFinite(jt) && jt >= 0),
+    };
   };
   const go = (c: any, msg: string, err = false) => c.redirect(`/kol/projects?m=${encodeURIComponent(msg)}${err ? '&err=1' : ''}`);
 
@@ -281,9 +419,9 @@ ${p ? `<label>${t(L, 'p_status')}<select name="status"><option value="active" ${
     const L: Lang = c.get('lang');
     if (!isLead(u)) return go(c, t(L, 'no_perm'), true);
     const p = parseProject(await c.req.parseBody());
-    if (!p.name) return go(c, t(L, 'bad'), true);
-    const r = await (c.env as Env).DB.prepare(`INSERT INTO kol_projects (name, shop_id, start_month, end_month, status, note, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?)`)
-      .bind(p.name, p.shop_id, p.start_month, p.end_month, p.note, u.id, now(), now())
+    if (!p.name || p.bad) return go(c, t(L, 'bad'), true);
+    const r = await (c.env as Env).DB.prepare(`INSERT INTO kol_projects (name, shop_id, start_month, end_month, status, note, budget_minor, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)`)
+      .bind(p.name, p.shop_id, p.start_month, p.end_month, p.note, p.budget_minor, u.id, now(), now())
       .run();
     await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'kol.project.create', target: String(r.meta.last_row_id), after: p });
     return go(c, t(L, 'saved'));
@@ -310,10 +448,10 @@ ${p ? `<label>${t(L, 'p_status')}<select name="status"><option value="active" ${
     const L: Lang = c.get('lang');
     if (!isLead(u)) return go(c, t(L, 'no_perm'), true);
     const p = parseProject(await c.req.parseBody());
-    if (!p.name) return go(c, t(L, 'bad'), true);
+    if (!p.name || p.bad) return go(c, t(L, 'bad'), true);
     const id = Number(c.req.param('id'));
-    await (c.env as Env).DB.prepare(`UPDATE kol_projects SET name = ?, shop_id = ?, start_month = ?, end_month = ?, status = ?, note = ?, updated_at = ? WHERE id = ?`)
-      .bind(p.name, p.shop_id, p.start_month, p.end_month, p.status, p.note, now(), id)
+    await (c.env as Env).DB.prepare(`UPDATE kol_projects SET name = ?, shop_id = ?, start_month = ?, end_month = ?, status = ?, note = ?, budget_minor = ?, updated_at = ? WHERE id = ?`)
+      .bind(p.name, p.shop_id, p.start_month, p.end_month, p.status, p.note, p.budget_minor, now(), id)
       .run();
     await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'kol.project.update', target: String(id), after: p });
     return go(c, t(L, 'saved'));

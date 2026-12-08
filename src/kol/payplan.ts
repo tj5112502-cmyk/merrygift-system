@@ -43,7 +43,22 @@ export interface Project {
   end_month: string | null;
   status: 'active' | 'closed';
   note: string | null;
+  budget_minor: number | null;
 }
 export async function listProjects(env: Env, activeOnly = false) {
-  return (await env.DB.prepare(`SELECT id, name, shop_id, start_month, end_month, status, note FROM kol_projects ${activeOnly ? `WHERE status = 'active'` : ''} ORDER BY status, COALESCE(start_month, '') DESC, id DESC`).all<Project>()).results;
+  return (await env.DB.prepare(`SELECT id, name, shop_id, start_month, end_month, status, note, budget_minor FROM kol_projects ${activeOnly ? `WHERE status = 'active'` : ''} ORDER BY status, COALESCE(start_month, '') DESC, id DESC`).all<Project>()).results;
+}
+
+/** 项目预算占用：合同审批通过的合作的含税总额（没填含税用税前报价），和项目看板同一口径 */
+export async function projectBudget(env: Env, projectId: number) {
+  const r = await env.DB.prepare(
+    `SELECT p.name, p.budget_minor,
+            (SELECT COALESCE(SUM(COALESCE(k.gross_minor, k.quote_minor, 0)), 0) FROM kol_collabs k
+              WHERE k.project_id = p.id AND IFNULL(k.is_koc, 0) = 0
+                AND EXISTS (SELECT 1 FROM kol_approvals a WHERE a.collab_id = k.id AND a.step = 'contract' AND a.status = 'approved')) AS used
+       FROM kol_projects p WHERE p.id = ?`,
+  )
+    .bind(projectId)
+    .first<{ name: string; budget_minor: number | null; used: number }>();
+  return r ?? null;
 }

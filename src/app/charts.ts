@@ -91,13 +91,21 @@ export function lineChart(o: LineChartOpts): string {
     const mx = Math.max(...ys);
     if (mx === mn) [lo, hi, step] = mx === 0 ? [0, 1, 1] : niceScale(mn - Math.abs(mn) * 0.1, mx + Math.abs(mx) * 0.1, 4);
     else [lo, hi, step] = niceScale(mn, mx, 4);
+    // 全是整数（播放、点赞、订单）：刻度步长至少 1，不出现 3.5 这种
+    if (ys.every((v) => Number.isInteger(v)) && step < 1) {
+      step = 1;
+      lo = Math.floor(lo);
+      hi = Math.max(Math.ceil(hi), lo + 1);
+    }
   }
   const ticksY: number[] = [];
   if (!own) for (let v = lo; v <= hi + step / 2; v += step) ticksY.push(Number(v.toPrecision(12)));
   // 数据全是 0：只画一条 0 线
   const flatZero = !own && ys.every((v) => v === 0);
   const ticks = flatZero ? [0] : ticksY;
-  const tickTxt = ticks.map((v) => yFmt(v));
+  // 紧凑格式把相邻刻度写成一样（1.64K、1.64K）时，改用完整数字
+  let tickTxt = ticks.map((v) => yFmt(v));
+  if (new Set(tickTxt).size < tickTxt.length) tickTxt = ticks.map((v) => Math.round(v).toLocaleString('en-US'));
   const gutter = own ? 0 : Math.max(26, Math.max(...tickTxt.map((t) => t.length)) * 7 + 10);
   const X = (x: number) => (x1 === x0 ? 500 : ((x - x0) / (x1 - x0)) * 1000);
   const Y = (v: number, s?: { max: number }) => (flatZero ? 100 : 100 * (1 - (s ? v / Math.max(s.max, 1e-9) : (v - lo) / (hi - lo))));

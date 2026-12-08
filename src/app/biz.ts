@@ -82,6 +82,7 @@ const T = {
   p_kol: ['达人合作费（本期付款，系统里登记的）', 'Creator fees (paid this period, recorded in system)', 'Biaya kreator (dibayar periode ini, tercatat di sistem)'],
   p_pend: ['在途 / 未发货（按签收率预估到账）', 'In transit / unshipped (est. by delivery rate)', 'Dalam perjalanan / belum dikirim (estimasi tingkat terkirim)'],
   p_pend_n: ['{n} 单', '{n} orders', '{n} pesanan'],
+  p_share: ['灰色百分比 = 占 GMV', 'Grey % = share of GMV', '% abu-abu = porsi dari GMV'],
   p_samples: ['样品成本（寄样）', 'Sample cost', 'Biaya sampel'],
   p_units: ['{n} 件', '{n} units', '{n} unit'],
   p_ads: ['广告费', 'Ad spend', 'Biaya iklan'],
@@ -903,6 +904,8 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
   const prow = (label: string, f: (p: ShopProfit) => string, strong = false) =>
     `<tr><td>${strong ? `<b>${esc(label)}</b>` : esc(label)}</td>${cols.map((p) => `<td>${strong ? `<b>${f(p)}</b>` : f(p)}</td>`).join('')}</tr>`;
   const neg = (v: number, cy: string | null) => (v ? `−${money(v, cy)}` : money(0, cy));
+  // 金额旁边的占比（分母 = 本列 GMV；扣费项显示负号）
+  const sh = (v: number, p: ShopProfit) => (p.gmv && v ? ` <span class="muted" style="font-size:12px">${((v / p.gmv) * 100).toFixed(1)}%</span>` : '');
   const notes: string[] = [];
   shopIds.forEach((id, i) => {
     const run = finRuns[i].results[0] as any;
@@ -912,21 +915,21 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
   });
   for (const p of profits) if (p.missingUnits) notes.push(`<div class="bad">${esc(colName(p))}：${p.missingUnits} ${esc(bt(L, 'p_missing'))} · <a href="/orders/costs">${esc(bt(L, 'costs'))}</a></div>`);
   const profitCard = `<div class="card"><h2>${esc(bt(L, 'profit'))}</h2><div style="overflow-x:auto"><table>
-<tr><th></th>${cols.map((p) => `<th>${esc(colName(p))}</th>`).join('')}</tr>
+<tr><th class="muted" style="font-weight:400;font-size:12px">${esc(bt(L, 'p_share'))}</th>${cols.map((p) => `<th>${esc(colName(p))}</th>`).join('')}</tr>
 ${prow(bt(L, 'gmv'), (p) => money(p.gmv, p.currency))}
-${prow(bt(L, 'p_settled'), (p) => money(p.settled, p.currency))}
-${prow(bt(L, 'p_est'), (p) => money(p.estimated, p.currency))}
-${prow(bt(L, 'p_pend'), (p) => `${money(p.pendingEst, p.currency)}${p.pendingOrders ? ` <span class="muted" style="font-size:12px">${esc(bt(L, 'p_pend_n').replace('{n}', String(p.pendingOrders)))}</span>` : ''}`)}
-${prow(bt(L, 'p_rej_est'), (p) => money(p.rejectEst, p.currency))}
-${prow(bt(L, 'p_adj'), (p) => money(p.adjustments, p.currency))}
-${prow(bt(L, 'p_cogs'), (p) => neg(p.cogs, p.currency))}
-${prow(bt(L, 'p_samples'), (p) => `${neg(p.samples, p.currency)}${p.sampleUnits ? ` <span class="muted" style="font-size:12px">${esc(bt(L, 'p_units').replace('{n}', String(p.sampleUnits)))}</span>` : ''}`)}
-${prow(bt(L, 'p_ads'), (p) => (p.adsSrc === 'none' ? `<span class="muted">${esc(bt(L, 'p_ads_none'))}</span>` : `${neg(p.ads, p.currency)} <span class="muted" style="font-size:12px">${esc(bt(L, `p_ads_${p.adsSrc}` as BK))}</span>`))}
-${prow(bt(L, 'p_kol'), (p) => neg(p.kol, p.currency))}
+${prow(bt(L, 'p_settled'), (p) => `${money(p.settled, p.currency)}${sh(p.settled, p)}`)}
+${prow(bt(L, 'p_est'), (p) => `${money(p.estimated, p.currency)}${sh(p.estimated, p)}`)}
+${prow(bt(L, 'p_pend'), (p) => `${money(p.pendingEst, p.currency)}${sh(p.pendingEst, p)}${p.pendingOrders ? ` <span class="muted" style="font-size:12px">${esc(bt(L, 'p_pend_n').replace('{n}', String(p.pendingOrders)))}</span>` : ''}`)}
+${prow(bt(L, 'p_rej_est'), (p) => `${money(p.rejectEst, p.currency)}${sh(p.rejectEst, p)}`)}
+${prow(bt(L, 'p_adj'), (p) => `${money(p.adjustments, p.currency)}${sh(p.adjustments, p)}`)}
+${prow(bt(L, 'p_cogs'), (p) => `${neg(p.cogs, p.currency)}${sh(-p.cogs, p)}`)}
+${prow(bt(L, 'p_samples'), (p) => `${neg(p.samples, p.currency)}${sh(-p.samples, p)}${p.sampleUnits ? ` <span class="muted" style="font-size:12px">${esc(bt(L, 'p_units').replace('{n}', String(p.sampleUnits)))}</span>` : ''}`)}
+${prow(bt(L, 'p_ads'), (p) => (p.adsSrc === 'none' ? `<span class="muted">${esc(bt(L, 'p_ads_none'))}</span>` : `${neg(p.ads, p.currency)}${sh(-p.ads, p)} <span class="muted" style="font-size:12px">${esc(bt(L, `p_ads_${p.adsSrc}` as BK))}</span>`))}
+${prow(bt(L, 'p_kol'), (p) => `${neg(p.kol, p.currency)}${sh(-p.kol, p)}`)}
 ${prow(bt(L, 'p_profit'), (p) => `<span class="${p.profit < 0 ? 'bad' : ''}">${money(p.profit, p.currency)}</span>`, true)}
 ${prow(bt(L, 'p_margin_eff'), (p) => pct(p.profit, p.effGmv), true)}
 ${prow(bt(L, 'p_margin'), (p) => pct(p.profit, p.gmv))}
-${prow(bt(L, 'p_eff_gmv'), (p) => money(p.effGmv, p.currency))}
+${prow(bt(L, 'p_eff_gmv'), (p) => `${money(p.effGmv, p.currency)}${sh(p.effGmv, p)}`)}
 ${prow(bt(L, 'p_cover'), (p) => `${p.settledOrders} / ${p.orders}`)}
 ${prow(bt(L, 'p_ratio'), (p) => (p.shopId ? (p.ratio === null ? '—' : `${(p.ratio * 100).toFixed(1)}%`) : ''))}
 ${prow(bt(L, 'p_dlv_rate'), (p) => (p.shopId ? `${p.deliverRate === null ? '—' : `${(p.deliverRate * 100).toFixed(1)}%`}${p.preRate === null ? '' : ` <span class="muted" style="font-size:12px">${esc(bt(L, 'p_pre_rate'))} ${(p.preRate * 100).toFixed(1)}%</span>`}` : ''))}

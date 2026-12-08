@@ -256,7 +256,7 @@ media.get('/assets', async (c) => {
 <div id="upRights" style="display:none;margin-top:10px;font-size:13px">${esc(ft(L, 'rights'))}：${esc(ft(L, 'r_edit'))} ${rightsSel('edit')}　${esc(ft(L, 'r_post'))} ${rightsSel('post')}　${esc(ft(L, 'r_ads'))} ${rightsSel('ads')}</div>
 <p style="margin:12px 0 4px">${esc(ft(L, 'scents'))}　<label style="display:inline"><input type="checkbox" name="generic" value="1"> ${esc(ft(L, 'generic'))}</label></p>
 <div style="display:flex;flex-wrap:wrap;gap:2px 14px;font-size:13px">${scents.map((x) => `<label style="display:inline;white-space:nowrap"><input type="checkbox" name="scent" value="${esc(x)}"> ${esc(x)}</label>`).join('')}</div>
-<p style="margin:12px 0 4px">${esc(ft(L, 'tags'))}${canReviewCut(u) ? ` <a href="/own/tags" style="font-size:12px;font-weight:400">${esc(ft(L, 'tags_page'))}</a>` : ''}</p>${tagChecks(groups, null)}
+<p style="margin:12px 0 4px">${esc(ft(L, 'tags'))}${canReviewCut(u) ? ` <a href="/own/tags" style="font-size:12px;font-weight:400">${esc(ft(L, 'tags_page'))}</a>` : ''}</p>${tagChecks(groups, null, 'tag', L)}
 <div class="inline" style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px"><label>${esc(mt(L, 'products_hint'))}<select name="products" multiple size="3" style="min-width:240px">${prods.map((p) => `<option value="${esc(p.product_id)}">${esc((p.title ?? p.product_id).slice(0, 60))}</option>`).join('')}</select></label>
 <label>${esc(mt(L, 'note'))}<input name="note" style="width:200px"></label></div>
 <p class="muted" style="font-size:12px">${esc(ft(L, 'up_hint'))}</p><button>${esc(mt(L, 'upload'))}</button></form><p id="upAMsg" class="muted" role="status" aria-live="polite"></p>${BIG_UPLOAD_JS}

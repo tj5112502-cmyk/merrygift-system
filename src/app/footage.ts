@@ -43,6 +43,9 @@ const F = {
   group: ['分组', 'Group', 'Grup'],
   removed_note: ['删掉的标签只是不再出现在选项里；已经打过这个标签的镜头保留不变（显示在「其他」里）。', 'Removing a tag only hides it from the options; clips already tagged keep it (shown under "Other").', 'Tag yang dihapus hanya hilang dari opsi; klip lama tetap.'],
   dup_tag: ['这个标签已经有了', 'That tag already exists', 'Tag sudah ada'],
+  i18n_note: ['标签存中文，英文 / 印尼文只影响显示，改翻译不影响已打的标签。', 'Tags are stored in Chinese; English / Indonesian only change how they display, so editing a translation never affects tagged clips.', 'Tag disimpan dalam bahasa Mandarin; terjemahan Inggris / Indonesia hanya untuk tampilan dan tidak mengubah klip yang sudah ditandai.'],
+  edit_i18n: ['改英文 / 印尼文', 'Edit English / Indonesian', 'Ubah Inggris / Indonesia'],
+  no_i18n: ['缺翻译', 'No translation', 'Belum diterjemahkan'],
   full_pos: ['在完整视频中的位置（选填）', 'Position in full video (optional)', 'Posisi di video penuh (opsional)'],
   mark_done: ['标记完成', 'Tagging done', 'Tag selesai'],
   untagged: ['待标记', 'Not tagged', 'Belum di-tag'],
@@ -98,7 +101,9 @@ type FK = keyof typeof F;
 export const ft = (L: Lang, k: FK, v: Record<string, string | number> = {}) =>
   (F[k][L === 'en' ? 1 : L === 'id' ? 2 : 0] as string).replace(/\{(\w+)\}/g, (_, x) => String(v[x] ?? ''));
 
-// 镜头标签：固定选项，分组显示，上传和标镜头时只勾选不手填（管理员可在镜头检索页底部改，setting `clip_tags`，每行「组名：标签、标签」）
+// 镜头标签：固定选项，分组显示，上传和标镜头时只勾选不手填（管理员 / 主管在 /own/tags 改，setting `clip_tags`）
+// 三语（2026-12-08）：库里 clips.tags 只存中文原值（兼容旧数据），显示时按语言换成英文 / 印尼文。
+// setting 每行「组名|英文|印尼文：标签|英文|印尼文、标签…」，英文 / 印尼文可省略（旧格式照常读）。
 export const DEFAULT_TAG_GROUPS: Array<[string, string[]]> = [
   ['产品', ['瓶身特写', '礼盒开箱', '多瓶陈列', '包装细节']],
   ['动作', ['喷香动作', '闻香反应', '喷手腕 / 颈部', '香味对比']],
@@ -107,27 +112,86 @@ export const DEFAULT_TAG_GROUPS: Array<[string, string[]]> = [
   ['口播与文字', ['印尼语口播', '字幕卖点', '价格机制', '真实评价']],
   ['用途', ['开头钩子', '卖点介绍', '结尾引导下单']],
 ];
+/** 默认标签 / 分组的英文、印尼文 */
+const DEFAULT_TAG_I18N: Record<string, [string, string]> = {
+  产品: ['Product', 'Produk'],
+  瓶身特写: ['Bottle close-up', 'Close-up botol'],
+  礼盒开箱: ['Gift box unboxing', 'Unboxing gift box'],
+  多瓶陈列: ['Multi-bottle display', 'Display banyak botol'],
+  包装细节: ['Packaging details', 'Detail kemasan'],
+  动作: ['Action', 'Aksi'],
+  喷香动作: ['Spraying', 'Menyemprot parfum'],
+  闻香反应: ['Smell reaction', 'Reaksi mencium wangi'],
+  '喷手腕 / 颈部': ['Spray wrist / neck', 'Semprot pergelangan / leher'],
+  香味对比: ['Scent comparison', 'Perbandingan aroma'],
+  人物: ['People', 'Orang'],
+  达人出镜: ['Creator on camera', 'Kreator tampil'],
+  手部特写: ['Hand close-up', 'Close-up tangan'],
+  无人物: ['No people', 'Tanpa orang'],
+  场景: ['Setting', 'Lokasi'],
+  居家: ['At home', 'Di rumah'],
+  户外: ['Outdoor', 'Luar ruangan'],
+  '通勤 / 办公': ['Commute / office', 'Perjalanan / kantor'],
+  '约会 / 聚会': ['Date / party', 'Kencan / pesta'],
+  口播与文字: ['Voice & text', 'Narasi & teks'],
+  印尼语口播: ['Indonesian voiceover', 'Narasi bahasa Indonesia'],
+  字幕卖点: ['Caption selling points', 'Keunggulan di teks'],
+  价格机制: ['Price / promo', 'Harga / promo'],
+  真实评价: ['Real review', 'Ulasan asli'],
+  用途: ['Use', 'Fungsi'],
+  开头钩子: ['Opening hook', 'Hook pembuka'],
+  卖点介绍: ['Selling points', 'Penjelasan keunggulan'],
+  结尾引导下单: ['Closing CTA', 'Ajakan beli di akhir'],
+  其他: ['Other', 'Lainnya'],
+};
+/** 当前标签翻译（每次 tagGroups() 读设置时刷新；默认值总在） */
+let TAG_I18N: Record<string, [string, string]> = { ...DEFAULT_TAG_I18N };
+/** 标签 / 分组按语言显示（库里存中文原值） */
+export const tagLabel = (L: Lang, zh: string) => {
+  if (L === 'zh') return zh;
+  const x = TAG_I18N[zh];
+  return (x && x[L === 'en' ? 0 : 1]) || zh;
+};
+/** 逗号分隔的标签串按语言显示 */
+export const tagsLabel = (L: Lang, s: string | null | undefined) =>
+  (s ?? '').split(',').map((x) => x.trim()).filter(Boolean).map((x) => tagLabel(L, x)).join(L === 'zh' ? '、' : ', ');
+const splitName = (x: string): [string, string, string] => {
+  const [zh, en, id] = x.split('|').map((y) => y.trim());
+  return [zh ?? '', en ?? '', id ?? ''];
+};
 export async function tagGroups(env: Env): Promise<Array<[string, string[]]>> {
   const raw = ((await getSetting(env, 'clip_tags')) ?? '').trim();
-  if (!raw) return DEFAULT_TAG_GROUPS;
+  const i18n: Record<string, [string, string]> = { ...DEFAULT_TAG_I18N };
   const out: Array<[string, string[]]> = [];
-  for (const line of raw.split('\n')) {
+  for (const line of raw ? raw.split('\n') : []) {
     const m = line.match(/^\s*([^:：]+)[:：](.*)$/);
     if (!m) continue;
-    const tags = m[2].split(/[、,，]/).map((x) => x.trim()).filter(Boolean);
-    if (tags.length) out.push([m[1].trim(), tags]);
+    const take = (x: string) => {
+      const [zh, en, id] = splitName(x);
+      if (zh && (en || id)) i18n[zh] = [en || i18n[zh]?.[0] || '', id || i18n[zh]?.[1] || ''];
+      return zh;
+    };
+    const g = take(m[1]);
+    const tags = m[2].split(/[、,，]/).map((x) => x.trim()).filter(Boolean).map(take).filter(Boolean);
+    if (g && tags.length) out.push([g, tags]);
   }
+  TAG_I18N = i18n;
   return out.length ? out : DEFAULT_TAG_GROUPS;
 }
+/** 写回 setting 用：中文|英文|印尼文（没有翻译就只写中文） */
+const withI18n = (zh: string) => {
+  const x = TAG_I18N[zh];
+  return x && (x[0] || x[1]) ? `${zh}|${x[0]}|${x[1]}` : zh;
+};
 const flatTags = (g: Array<[string, string[]]>) => g.flatMap(([, t]) => t);
-/** 分组勾选框（name 默认 tag）；cur 为已选（逗号分隔） */
-export const tagChecks = (groups: Array<[string, string[]]>, cur: string | null, name = 'tag') => {
+/** 分组勾选框（name 默认 tag）；cur 为已选（逗号分隔）；value 存中文原值，文字按语言显示 */
+export const tagChecks = (groups: Array<[string, string[]]>, cur: string | null, name = 'tag', L: Lang = 'zh') => {
   const have = (cur ?? '').split(',').map((x) => x.trim()).filter(Boolean);
   const legacy = have.filter((x) => !flatTags(groups).includes(x)); // 旧的自由标签：保留显示，可取消
   return `<div style="display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:13px;align-items:baseline">${[...groups, ...(legacy.length ? ([['其他', legacy]] as Array<[string, string[]]>) : [])]
     .map(
       ([g, tags]) =>
-        `<span class="muted">${esc(g)}</span><div style="display:flex;flex-wrap:wrap;gap:2px 14px">${tags.map((t) => `<label style="display:inline;white-space:nowrap"><input type="checkbox" name="${name}" value="${esc(t)}" ${have.includes(t) ? 'checked' : ''}> ${esc(t)}</label>`).join('')}</div>`,
+        `<span class="muted">${esc(tagLabel(L, g))}</span><div style="display:flex;flex-wrap:wrap;gap:2px 14px">${tags.map((t) => `<label style="display:inline;white-space:nowrap"><input type="checkbox" name="${name}" value="${esc(t)}" ${have.includes(t) ? 'checked' : ''}> ${esc(tagLabel(L, t))}</label>`).join('')}</div>`,
     )
     .join('')}</div>`;
 };
@@ -271,7 +335,7 @@ const clipRange = (L: Lang, c: Pick<ClipRow, 'start_s' | 'end_s' | 'fdur' | 'is_
   c.is_full ? `${ft(L, 'full_clip')} · ${sec1(clipEnd(c))}s` : ft(L, 'clip_of', { a: sec1(c.start_s), b: sec1(clipEnd(c)) });
 const clipScents = (c: Pick<ClipRow, 'scent' | 'scents' | 'generic'>) => (c.scent ? [c.scent] : parseList(c.scents));
 const clipLabel = (L: Lang, c: ClipRow) =>
-  `${c.person ? `@${c.person.replace(/^@/, '')} · ` : ''}${c.fname.slice(0, 50)} · ${clipRange(L, c)}${c.tags ? ` · ${c.tags}` : ''}`;
+  `${c.person ? `@${c.person.replace(/^@/, '')} · ` : ''}${c.fname.slice(0, 50)} · ${clipRange(L, c)}${c.tags ? ` · ${tagsLabel(L, c.tags)}` : ''}`;
 
 async function scopedIds(env: Env, u: SessionUser) {
   return (await env.DB.prepare(`SELECT id FROM shops WHERE status = 'active'`).all<{ id: number }>()).results.map((s) => s.id).filter((id) => inShopScope(u.shop_scope, id));
@@ -279,6 +343,7 @@ async function scopedIds(env: Env, u: SessionUser) {
 
 /** 成片的用料登记控件（上传成片和成片详情页共用）；勾选结果放在隐藏字段 name="clips"（逗号分隔） */
 export async function clipPicker(env: Env, u: SessionUser, L: Lang, selected: number[], formId: string) {
+  if (L !== 'zh') await tagGroups(env); // 刷新标签翻译
   const ids = await scopedIds(env, u);
   if (!ids.length) return '';
   const rows = (
@@ -328,12 +393,13 @@ export async function saveCutClips(env: Env, u: SessionUser, cutId: number, clip
 
 /** 成片详情：用到的镜头（可点开预览） */
 export async function cutClipsHtml(env: Env, L: Lang, cutId: number) {
+  if (L !== 'zh') await tagGroups(env);
   const rows = (await env.DB.prepare(`${CLIP_SQL} AND c.id IN (SELECT clip_id FROM cut_clips WHERE cut_id = ?) ORDER BY c.source, c.asset_id, c.start_s`).bind(cutId).all<ClipRow>()).results;
   if (!rows.length) return '';
   return rows
     .map(
       (c) =>
-        `<div style="display:flex;gap:10px;align-items:center;padding:6px 0;border-top:1px solid var(--hairline)">${thumbImg(c.source, c.asset_id, c.thumb_key, 44)}<div style="font-size:13px"><a href="/own/clips/${c.id}">${esc(clipRange(L, c))}</a>${c.tags ? ` · ${esc(c.tags)}` : ''}${
+        `<div style="display:flex;gap:10px;align-items:center;padding:6px 0;border-top:1px solid var(--hairline)">${thumbImg(c.source, c.asset_id, c.thumb_key, 44)}<div style="font-size:13px"><a href="/own/clips/${c.id}">${esc(clipRange(L, c))}</a>${c.tags ? ` · ${esc(tagsLabel(L, c.tags))}` : ''}${
           clipScents(c).length ? ` · <span class="muted">${esc(clipScents(c).join(' / '))}</span>` : ''
         }<div class="muted">${esc(ft(L, c.origin === 'creator' ? 'o_creator' : 'o_brand'))}${c.person ? ` · @${esc(c.person.replace(/^@/, ''))}` : ''} · <a href="${detailUrl(c.source, c.asset_id)}">${esc(c.fname.slice(0, 60))}</a></div></div></div>`,
     )
@@ -451,7 +517,7 @@ export function registerFootage(app: Hono<{ Bindings: Env; Variables: { user: Se
 <div class="inline" style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px"><label>${esc(ft(L, 'full_url'))}<input name="full_url" value="${esc(f.full_url ?? '')}" ${dis} style="width:240px"></label><label>${esc(ft(L, 'full_pos'))}<input name="full_pos" value="${esc(f.full_pos ?? '')}" ${dis} style="width:160px"></label></div>
 ${edit ? `<p><label style="display:inline"><input type="checkbox" name="done" value="1" ${f.tagged_at ? 'checked' : ''}> ${esc(ft(L, 'mark_done'))}</label>　<button>${esc(ft(L, 'save'))}</button></p>` : ''}</form>`;
     const groups = await tagGroups(c.env);
-    const tagBoxes = (cur: string | null, name: string) => tagChecks(groups, cur, name);
+    const tagBoxes = (cur: string | null, name: string) => tagChecks(groups, cur, name, L);
     const scentSel = (cur: string | null) => `<select name="scent"><option value="">—</option>${[...new Set([...fs, ...scents])].map((s) => opt(s, cur ?? '', s)).join('')}</select>`;
     const clipRows = clips
       .map(
@@ -461,7 +527,7 @@ ${edit ? `<p><label style="display:inline"><input type="checkbox" name="done" va
             ? `<form method="post" action="/own/clips/${cl.id}" class="clipf">${cl.is_full ? '' : `<input name="start" value="${sec1(cl.start_s)}" style="width:64px" inputmode="decimal"> – <input name="end" value="${sec1(cl.end_s)}" style="width:64px" inputmode="decimal"><br>`}${tagBoxes(cl.tags, 'tag')}<div style="margin-top:4px">${esc(ft(L, 'clip_scent'))} ${scentSel(cl.scent)}</div><input name="quote" value="${esc(cl.quote ?? '')}" placeholder="${esc(ft(L, 'quote'))}" style="width:100%;margin-top:4px"><p style="margin:6px 0 0"><button class="ghost">${esc(ft(L, 'save'))}</button>${
                 cl.is_full ? '' : ` <button class="ghost" formaction="/own/clips/${cl.id}/delete" data-q="${esc(`${ft(L, 'del')} #${cl.id}（${clipRange(L, cl)}）？`)}" onclick="return confirm(this.dataset.q)">${esc(ft(L, 'del'))}</button>`
               }</p></form>`
-            : `${esc(cl.tags ?? '')}${cl.scent ? ` · ${esc(cl.scent)}` : ''}${cl.quote ? `<div class="muted">“${esc(cl.quote)}”</div>` : ''}`
+            : `${esc(tagsLabel(L, cl.tags))}${cl.scent ? ` · ${esc(cl.scent)}` : ''}${cl.quote ? `<div class="muted">“${esc(cl.quote)}”</div>` : ''}`
         }</td></tr>`,
       )
       .join('');
@@ -608,6 +674,7 @@ v.addEventListener('seeked',once);v.currentTime=t});${clips.some((x) => x.id ===
     const L = c.get('lang') as Lang;
     const cl = await loadClip(c);
     if (!cl) return deps.render(c, 'assets', ft(L, 'clips'), `<div class="card">${esc(ft(L, 'not_found'))}</div>`);
+    if (L !== 'zh') await tagGroups(c.env);
     const cuts = (
       await c.env.DB.prepare(
         `SELECT x.id, x.title, x.status, x.video_id, x.shop_id, us.display_name AS editor,
@@ -631,7 +698,7 @@ v.addEventListener('seeked',once);v.currentTime=t});${clips.some((x) => x.id ===
 <div class="card"><h2>#${cl.id} · ${esc(clipRange(L, cl))}</h2>
 <div style="display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap">${thumbImg(cl.source, cl.asset_id, cl.thumb_key, 96)}<div>
 <p>${esc(ft(L, 'file_info'))}：<a href="${detailUrl(cl.source, cl.asset_id)}?play=${cl.id}">${esc(cl.fname)}</a> · ${esc(ft(L, cl.origin === 'creator' ? 'o_creator' : 'o_brand'))}${cl.person ? ` · @${esc(cl.person.replace(/^@/, ''))}` : ''} · ${esc(ft(L, `f_${cl.form}` as FK))}</p>
-<p>${cl.tags ? esc(cl.tags) : ''}${clipScents(cl).length ? ` · ${esc(clipScents(cl).join(' / '))}` : cl.generic ? ` · ${esc(ft(L, 'generic'))}` : ''}</p>
+<p>${cl.tags ? esc(tagsLabel(L, cl.tags)) : ''}${clipScents(cl).length ? ` · ${esc(clipScents(cl).join(' / '))}` : cl.generic ? ` · ${esc(ft(L, 'generic'))}` : ''}</p>
 ${cl.quote ? `<p class="muted">“${esc(cl.quote)}”</p>` : ''}<p>${esc(ft(L, 'rights'))}：${rightsPills(L, r)}${RIGHTS.map(([k]) => (r[k].exp ? ` <span class="muted">${esc(ft(L, 'exp'))} ${esc(r[k].exp)}</span>` : '')).join('')}</p>
 <p><a href="${detailUrl(cl.source, cl.asset_id)}?play=${cl.id}">▶ ${esc(ft(L, 'preview'))}</a></p></div></div></div>
 <div class="card"><h3>${esc(ft(L, 'used_in'))}（${cuts.length}）</h3>${cuts.length ? `<table><thead><tr><th>${esc(ft(L, 'cut'))}</th><th></th><th>${esc(ft(L, 'status'))}</th><th>${esc(ft(L, 'published'))}</th></tr></thead><tbody>${rows}</tbody></table>` : `<p class="muted">${esc(ft(L, 'none'))}</p>`}</div>`;
@@ -645,6 +712,7 @@ ${cl.quote ? `<p class="muted">“${esc(cl.quote)}”</p>` : ''}<p>${esc(ft(L, '
     const q = c.req.query();
     const ids = await scopedIds(c.env, u);
     const scents = await scentList(c.env);
+    const tagG = await tagGroups(c.env);
     const where: string[] = [];
     const args: unknown[] = [];
     if (ids.length) {
@@ -676,15 +744,18 @@ ${cl.quote ? `<p class="muted">“${esc(cl.quote)}”</p>` : ''}<p>${esc(ft(L, '
     if (/^\d{4}-\d{2}-\d{2}$/.test(q.to ?? '')) (where.push('m.shot_date <= ?'), args.push(q.to));
     if (['edit', 'post', 'ads'].includes(q.rights ?? '')) where.push(`json_extract(IFNULL(m.rights_json, '{}'), '$.${q.rights}.s') = 'yes'`);
     if (q.q) {
-      where.push(`(LOWER(COALESCE(ma.name, ka.name)) LIKE ? OR LOWER(IFNULL(c.quote, '')) LIKE ? OR LOWER(IFNULL(c.tags, '')) LIKE ?)`);
-      const s = `%${q.q.toLowerCase()}%`;
-      args.push(s, s, s);
+      // 关键词也能搜英文 / 印尼文标签名：命中的翻译换回中文原值一起查
+      const kw = q.q.toLowerCase();
+      const zhHits = tagG.flatMap(([, ts]) => ts).filter((t) => (TAG_I18N[t] ?? []).some((x) => x && x.toLowerCase().includes(kw))).slice(0, 10);
+      where.push(`(LOWER(COALESCE(ma.name, ka.name)) LIKE ? OR LOWER(IFNULL(c.quote, '')) LIKE ? OR LOWER(IFNULL(c.tags, '')) LIKE ?${zhHits.map(() => ` OR (',' || IFNULL(c.tags, '') || ',') LIKE ?`).join('')})`);
+      const s = `%${kw}%`;
+      args.push(s, s, s, ...zhHits.map((t) => `%,${t},%`));
     }
     const rows = (await c.env.DB.prepare(`${CLIP_SQL} ${where.map((w) => `AND ${w}`).join(' ')} ORDER BY c.id DESC LIMIT 300`).bind(...args).all<ClipRow>()).results;
     const opt = (v: string, cur: string | undefined, label: string) => `<option value="${esc(v)}" ${v === (cur ?? '') ? 'selected' : ''}>${esc(label)}</option>`;
     const form = `<div class="card"><form class="inline" style="display:flex;flex-wrap:wrap;gap:10px">
 <label>${esc(ft(L, 'scents'))}<select name="scent">${opt('', q.scent, ft(L, 'any'))}${scents.map((s) => opt(s, q.scent, s)).join('')}</select></label>
-<label>${esc(ft(L, 'tags'))}<select name="tag">${opt('', q.tag, ft(L, 'any'))}${(await tagGroups(c.env)).map(([g, ts]) => `<optgroup label="${esc(g)}">${ts.map((s) => opt(s, q.tag, s)).join('')}</optgroup>`).join('')}</select></label>
+<label>${esc(ft(L, 'tags'))}<select name="tag">${opt('', q.tag, ft(L, 'any'))}${tagG.map(([g, ts]) => `<optgroup label="${esc(tagLabel(L, g))}">${ts.map((s) => opt(s, q.tag, tagLabel(L, s))).join('')}</optgroup>`).join('')}</select></label>
 <label>${esc(ft(L, 'person'))}<input name="person" value="${esc(q.person ?? '')}" placeholder="@" style="width:120px"></label>
 <label>${esc(ft(L, 'origin'))}<select name="origin">${opt('', q.origin, ft(L, 'any'))}${opt('creator', q.origin, ft(L, 'o_creator'))}${opt('brand', q.origin, ft(L, 'o_brand'))}</select></label>
 <label>${esc(ft(L, 'form'))}<select name="form">${opt('', q.form, ft(L, 'any'))}${opt('clip', q.form, ft(L, 'f_clip'))}${opt('full', q.form, ft(L, 'f_full'))}${opt('unknown', q.form, ft(L, 'f_unknown'))}</select></label>
@@ -694,7 +765,7 @@ ${cl.quote ? `<p class="muted">“${esc(cl.quote)}”</p>` : ''}<p>${esc(ft(L, '
     const list = rows
       .map(
         (cl) => `<tr><td><a href="${detailUrl(cl.source, cl.asset_id)}?play=${cl.id}">${thumbImg(cl.source, cl.asset_id, cl.thumb_key, 56)}</a></td>
-<td><a href="/own/clips/${cl.id}">${esc(clipRange(L, cl))}</a>${cl.tags ? `<div style="font-size:13px">${esc(cl.tags)}</div>` : ''}${cl.quote ? `<div class="muted" style="font-size:12px">“${esc(cl.quote.slice(0, 80))}”</div>` : ''}</td>
+<td><a href="/own/clips/${cl.id}">${esc(clipRange(L, cl))}</a>${cl.tags ? `<div style="font-size:13px">${esc(tagsLabel(L, cl.tags))}</div>` : ''}${cl.quote ? `<div class="muted" style="font-size:12px">“${esc(cl.quote.slice(0, 80))}”</div>` : ''}</td>
 <td style="font-size:13px">${esc(clipScents(cl).join(' / ') || (cl.generic ? ft(L, 'generic') : '—'))}</td>
 <td style="font-size:13px">${esc(ft(L, cl.origin === 'creator' ? 'o_creator' : 'o_brand'))}${cl.person ? `<div class="muted">@${esc(cl.person.replace(/^@/, ''))}</div>` : ''}<div class="muted"><a href="${detailUrl(cl.source, cl.asset_id)}">${esc(cl.fname.slice(0, 40))}</a></div>${cl.shot_date ? `<div class="muted">${esc(cl.shot_date)}</div>` : ''}</td>
 <td>${cl.origin === 'creator' ? rightsPills(L, parseRights(cl.rights_json)) : '—'}</td><td>${esc(ft(L, 'uses', { n: cl.uses }))}</td></tr>`,
@@ -714,11 +785,25 @@ ${cl.quote ? `<p class="muted">“${esc(cl.quote)}”</p>` : ''}<p>${esc(ft(L, '
   // 标签选项管理（管理员 / 电商主管）：按组增删，改动写 setting `clip_tags`
   const isLead = (u: SessionUser) => u.role === 'admin' || u.role === 'supervisor';
   const saveGroups = async (env: Env, u: SessionUser, g: Array<[string, string[]]>, what: unknown) => {
-    const list = g.filter(([, t]) => t.length).map(([n, t]) => `${n}：${t.join('、')}`).join('\n');
+    const list = g.filter(([, t]) => t.length).map(([n, t]) => `${withI18n(n)}：${t.map(withI18n).join('、')}`).join('\n');
     await setSetting(env, 'clip_tags', list);
     await audit(env, { actor_type: 'user', actor_id: u.id, action: 'media.clip_tags', target: 'clip_tags', after: { change: what, list } });
   };
-  const clean = (x: unknown) => String(x ?? '').trim().replace(/[:：、,，|]/g, ' ').replace(/\s+/g, ' ').slice(0, 30);
+  const clean = (x: unknown, max = 30) => String(x ?? '').trim().replace(/[:：、,，|]/g, ' ').replace(/\s+/g, ' ').slice(0, max);
+  /** 记一条翻译（空的不覆盖原有翻译） */
+  const setI18n = (zh: string, en: unknown, id: unknown) => {
+    const e = clean(en, 40);
+    const i = clean(id, 40);
+    if (!e && !i) return;
+    const old = TAG_I18N[zh] ?? ['', ''];
+    TAG_I18N[zh] = [e || old[0], i || old[1]];
+  };
+  const trio = (L: Lang, zh: string) => {
+    const x = TAG_I18N[zh];
+    return x && (x[0] || x[1]) ? `<span class="muted" style="font-size:12px">${esc(x[0] || '—')} / ${esc(x[1] || '—')}</span>` : `<span class="bad" style="font-size:12px">${esc(ft(L, 'no_i18n'))}</span>`;
+  };
+  const i18nInputs = (L: Lang, pre = '', en = '', id = '', full = false) =>
+    `<input name="${pre}en" value="${esc(en)}" maxlength="40" placeholder="English" aria-label="English" style="width:${full ? '100%' : '150px'}"><input name="${pre}id" value="${esc(id)}" maxlength="40" placeholder="Bahasa Indonesia" aria-label="Bahasa Indonesia" style="width:${full ? '100%' : '170px'}">`;
 
   app.get('/tags', async (c) => {
     const u = c.get('user')!;
@@ -728,20 +813,24 @@ ${cl.quote ? `<p class="muted">“${esc(cl.quote)}”</p>` : ''}<p>${esc(ft(L, '
     const used = new Map(
       (await c.env.DB.prepare(`SELECT j.value AS t, COUNT(*) AS n FROM clips c, json_each('["' || REPLACE(IFNULL(c.tags, ''), ',', '","') || '"]') j WHERE c.deleted_at IS NULL AND c.tags IS NOT NULL GROUP BY j.value`).all<{ t: string; n: number }>()).results.map((r) => [r.t, r.n]),
     );
-    const body = `<p><a href="/own/assets">${esc(ft(L, 'file'))}</a> · <a href="/own/clips">${esc(ft(L, 'clips'))}</a> · <b>${esc(ft(L, 'tags_page'))}</b></p>
-<div class="card"><h2>${esc(ft(L, 'tags_page'))}</h2><p class="muted" style="font-size:13px">${esc(ft(L, 'removed_note'))}</p>
+    const tr = (zh: string) => TAG_I18N[zh] ?? ['', ''];
+    const body = `<div class="card"><h2>${esc(ft(L, 'tags_page'))}</h2><p class="muted" style="font-size:13px">${esc(ft(L, 'removed_note'))} ${esc(ft(L, 'i18n_note'))}</p>
 <table><tbody>${groups
       .map(
-        ([g, tags], gi) => `<tr><td style="white-space:nowrap;vertical-align:top"><b>${esc(g)}</b></td><td><div style="display:flex;flex-wrap:wrap;gap:6px 8px">${tags
+        ([g, tags], gi) => `<tr><td style="white-space:nowrap;vertical-align:top"><b>${esc(g)}</b><br>${trio(L, g)}</td><td><div style="display:flex;flex-wrap:wrap;gap:6px 8px">${tags
           .map(
             (t, ti) =>
-              `<form method="post" action="/own/tags/remove" style="display:inline"><input type="hidden" name="g" value="${gi}"><input type="hidden" name="t" value="${ti}"><span class="pill">${esc(t)} <span class="muted">${used.get(t) ?? 0}</span> <button class="ghost" style="padding:0 6px;min-height:0;border:0" title="${esc(ft(L, 'del'))}" aria-label="${esc(ft(L, 'del'))} ${esc(t)}" onclick="return confirm('${esc(ft(L, 'del'))}：${esc(t)}？')">✕</button></span></form>`,
+              `<form method="post" action="/own/tags/remove" style="display:inline"><input type="hidden" name="g" value="${gi}"><input type="hidden" name="t" value="${ti}"><span class="pill">${esc(t)} ${tr(t)[0] || tr(t)[1] ? `<span class="muted">${esc(tr(t)[0] || '—')} · ${esc(tr(t)[1] || '—')}</span>` : `<span class="bad">${esc(ft(L, 'no_i18n'))}</span>`} <span class="muted">${used.get(t) ?? 0}</span> <button class="ghost" style="padding:0 6px;min-height:0;border:0" title="${esc(ft(L, 'del'))}" aria-label="${esc(ft(L, 'del'))} ${esc(t)}" onclick="return confirm('${esc(ft(L, 'del'))}：${esc(t)}？')">✕</button></span></form>`,
           )
           .join('')}</div>
-<form method="post" action="/own/tags/add" class="inline" style="margin-top:8px"><input type="hidden" name="g" value="${gi}"><input name="t" required maxlength="30" placeholder="${esc(ft(L, 'add_tag'))}" style="width:160px"><button class="ghost">+</button></form></td></tr>`,
+<details style="margin-top:8px"><summary style="font-size:13px">${esc(ft(L, 'add_tag'))} · ${esc(ft(L, 'edit_i18n'))}</summary>
+<form method="post" action="/own/tags/add" class="inline" style="margin-top:8px"><input type="hidden" name="g" value="${gi}"><input name="t" required maxlength="30" placeholder="${esc(ft(L, 'add_tag'))}（中文）" aria-label="${esc(ft(L, 'add_tag'))}" style="width:150px">${i18nInputs(L)}<button class="ghost">+</button></form>
+<form method="post" action="/own/tags/i18n" style="margin-top:10px"><input type="hidden" name="g" value="${gi}">
+<div style="display:grid;grid-template-columns:minmax(90px,max-content) minmax(0,220px) minmax(0,220px);align-items:center;gap:6px 10px;font-size:13px"><b>${esc(g)}</b>${i18nInputs(L, 'g', tr(g)[0], tr(g)[1], true)}${tags.map((t, ti) => `<span>${esc(t)}</span>${i18nInputs(L, `t${ti}_`, tr(t)[0], tr(t)[1], true)}`).join('')}</div>
+<p style="margin:8px 0 0"><button>${esc(ft(L, 'save'))}</button></p></form></details></td></tr>`,
       )
       .join('')}</tbody></table>
-<form method="post" action="/own/tags/group" class="inline" style="margin-top:14px"><label>${esc(ft(L, 'add_group'))}<input name="g" required maxlength="20" style="width:140px"></label><label>${esc(ft(L, 'add_tag'))}<input name="t" required maxlength="30" style="width:160px"></label><button>${esc(ft(L, 'save'))}</button></form></div>`;
+<form method="post" action="/own/tags/group" class="inline" style="margin-top:14px;flex-wrap:wrap"><label>${esc(ft(L, 'add_group'))}<input name="g" required maxlength="20" placeholder="中文" style="width:120px"></label>${i18nInputs(L, 'g')}<label>${esc(ft(L, 'add_tag'))}<input name="t" required maxlength="30" placeholder="中文" style="width:140px"></label>${i18nInputs(L)}<button>${esc(ft(L, 'save'))}</button></form></div>`;
     return deps.render(c, 'assets', ft(L, 'tags_page'), `${assetsNav(L, 'tags', true)}${body}`);
   });
   app.post('/tags/add', async (c) => {
@@ -755,6 +844,7 @@ ${cl.quote ? `<p class="muted">“${esc(cl.quote)}”</p>` : ''}<p>${esc(ft(L, '
     if (!groups[gi] || !t) return back(c, '/own/tags', ft(L, 'no_perm'), true);
     if (groups.some(([, ts]) => ts.includes(t))) return back(c, '/own/tags', ft(L, 'dup_tag'), true);
     groups[gi][1].push(t);
+    setI18n(t, b.en, b.id);
     await saveGroups(c.env, u, groups, { add: t, group: groups[gi][0] });
     return back(c, '/own/tags', ft(L, 'saved'));
   });
@@ -785,7 +875,27 @@ ${cl.quote ? `<p class="muted">“${esc(cl.quote)}”</p>` : ''}<p>${esc(ft(L, '
     const ex = groups.find(([n]) => n === g);
     if (ex) ex[1].push(t);
     else groups.push([g, [t]]);
+    setI18n(g, b.gen, b.gid);
+    setI18n(t, b.en, b.id);
     await saveGroups(c.env, u, groups, { add: t, group: g });
+    return back(c, '/own/tags', ft(L, 'saved'));
+  });
+  // 改一组的英文 / 印尼文（中文原值不变，已打的标签不受影响）
+  app.post('/tags/i18n', async (c) => {
+    const u = c.get('user')!;
+    const L = c.get('lang');
+    if (!isLead(u)) return back(c, '/own/tags', ft(L, 'no_perm'), true);
+    const b = await c.req.parseBody();
+    const groups = await tagGroups(c.env);
+    const gi = Number(b.g);
+    const grp = groups[gi];
+    if (!grp) return back(c, '/own/tags', ft(L, 'no_perm'), true);
+    const put = (zh: string, en: unknown, id: unknown) => {
+      TAG_I18N[zh] = [clean(en, 40), clean(id, 40)];
+    };
+    put(grp[0], b.gen, b.gid);
+    grp[1].forEach((t, ti) => put(t, b[`t${ti}_en`], b[`t${ti}_id`]));
+    await saveGroups(c.env, u, groups, { i18n: grp[0] });
     return back(c, '/own/tags', ft(L, 'saved'));
   });
 

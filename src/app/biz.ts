@@ -78,10 +78,28 @@ const T = {
   p_settled: ['已结算到账', 'Settled payout', 'Pembayaran terselesaikan'],
   p_est: ['未结算（预估到账）', 'Unsettled (estimated)', 'Belum diselesaikan (estimasi)'],
   p_adj: ['结算调整', 'Settlement adjustments', 'Penyesuaian'],
-  p_cogs: ['商品成本', 'Cost of goods', 'HPP'],
-  p_kol: ['达人合作费（本期付款）', 'Creator fees (paid this period)', 'Biaya kreator (dibayar periode ini)'],
+  p_cogs: ['商品成本（在途单按签收率折算）', 'Cost of goods (in-transit prorated)', 'HPP (dalam perjalanan diprorata)'],
+  p_kol: ['达人合作费（本期付款，系统里登记的）', 'Creator fees (paid this period, recorded in system)', 'Biaya kreator (dibayar periode ini, tercatat di sistem)'],
+  p_pend: ['在途 / 未发货（按签收率预估到账）', 'In transit / unshipped (est. by delivery rate)', 'Dalam perjalanan / belum dikirim (estimasi tingkat terkirim)'],
+  p_pend_n: ['{n} 单', '{n} orders', '{n} pesanan'],
+  p_samples: ['样品成本（寄样）', 'Sample cost', 'Biaya sampel'],
+  p_units: ['{n} 件', '{n} units', '{n} unit'],
+  p_ads: ['广告费', 'Ad spend', 'Biaya iklan'],
+  p_ads_auto: ['广告接口', 'from Ads API', 'dari API iklan'],
+  p_ads_manual: ['手填月度，按天折算', 'monthly manual, prorated', 'manual bulanan, prorata'],
+  p_ads_mixed: ['接口 + 手填', 'API + manual', 'API + manual'],
+  p_ads_none: ['没有数据（下面手填）', 'No data (enter below)', 'Belum ada data (isi di bawah)'],
+  p_margin_eff: ['毛利率（占预计签收 GMV）', 'Margin (of expected delivered GMV)', 'Margin (dari GMV terkirim yang diperkirakan)'],
+  p_eff_gmv: ['预计签收 GMV', 'Expected delivered GMV', 'GMV terkirim (perkiraan)'],
+  p_dlv_rate: ['发货后签收率（近 60 天，去掉最近 10 天）', 'Delivery rate after shipping (60 days, excl. last 10)', 'Tingkat terkirim setelah dikirim (60 hari, tanpa 10 hari terakhir)'],
+  p_pre_rate: ['发货前取消', 'pre-ship cancel', 'batal sebelum kirim'],
+  ad_title: ['手填月度广告费', 'Monthly ad spend (manual)', 'Biaya iklan bulanan (manual)'],
+  ad_hint: ['广告接口没数据的月份用这里的金额，按本期天数折算；接口有数据的月份以接口为准。', 'Used for months without Ads API data, prorated by days; months with API data use the API.', 'Dipakai untuk bulan tanpa data API iklan, prorata per hari; bulan dengan data API memakai API.'],
+  ad_month: ['月份', 'Month', 'Bulan'],
+  ad_amount: ['金额（IDR，填 0 清空）', 'Amount (IDR, 0 to clear)', 'Jumlah (IDR, 0 untuk hapus)'],
+  ad_saved: ['已保存广告费', 'Ad spend saved', 'Biaya iklan disimpan'],
   p_profit: ['毛利', 'Gross profit', 'Laba kotor'],
-  p_margin: ['毛利率（占 GMV）', 'Margin (of GMV)', 'Margin (dari GMV)'],
+  p_margin: ['毛利率（占全部 GMV，含取消和拒收）', 'Margin (of all GMV, incl. cancels and rejections)', 'Margin (dari semua GMV, termasuk batal dan tolak)'],
   p_cover: ['已结算订单', 'Settled orders', 'Pesanan terselesaikan'],
   p_missing: ['件没填成本，未计入商品成本', 'units without cost, not counted in COGS', 'unit tanpa biaya, tidak dihitung'],
   p_rej_est: ['拒收 / 发货后取消的运费扣款（未结算，预估）', 'Failed-delivery shipping charges (unsettled, est.)', 'Biaya ongkir gagal kirim (belum diselesaikan, estimasi)'],
@@ -90,9 +108,9 @@ const T = {
   p_no_fin: ['还没有结算数据', 'No settlement data yet', 'Belum ada data penyelesaian'],
   p_fin_err: ['结算同步失败（多半是应用没开通 Finance 权限，需要在 Partner Center 开通后重新授权店铺）：', 'Settlement sync failed (likely the app lacks Finance scope — enable it in Partner Center and re-authorize):', 'Sinkronisasi gagal (kemungkinan aplikasi belum punya izin Finance):'],
   p_note: [
-    '到账已扣除平台佣金、交易费、联盟佣金、运费和退款。未结算订单先扣掉已完成的退款，再按预估比例估算；未结算的拒收和发货后取消订单，按近 60 天这类订单实际平均扣款估算；这两类和发货前取消都不计商品成本。广告费暂未计入。',
-    'Payout is net of platform commission, transaction fees, affiliate commission, shipping and refunds. Unsettled orders: completed refunds are deducted, then the estimate ratio applies; unsettled failed-delivery / post-ship cancelled orders use the actual average charge of such orders in the last 60 days; these and pre-ship cancels count no COGS. Ad spend not included yet.',
-    'Pembayaran sudah dipotong komisi platform, biaya transaksi, komisi afiliasi, ongkir, dan refund. Pesanan belum diselesaikan dikurangi refund selesai lalu memakai rasio estimasi; pesanan gagal kirim / batal setelah kirim yang belum diselesaikan memakai rata-rata potongan aktual 60 hari; pesanan tersebut dan batal sebelum kirim tidak dihitung HPP. Biaya iklan belum termasuk.',
+    '到账已扣除平台佣金、交易费、联盟佣金、运费和退款。已签收未结算的单扣掉已完成退款后按预估比例估算。在途和未发货的单后面还可能拒收：每单按所含商品近 60 天（去掉最近 10 天）的发货后签收率折算到账和商品成本，商品不足 20 单用店铺整体签收率，未发货的再乘（1 − 发货前取消率）。未结算的拒收和发货后取消按这类订单实际平均扣款估算，不计商品成本。样品成本按寄样记录里的订单。达人合作费只算系统里登记为已付款的。',
+    'Payout is net of platform commission, transaction fees, affiliate commission, shipping and refunds. Delivered but unsettled orders: completed refunds deducted, then the estimate ratio applies. In-transit and unshipped orders may still be rejected: payout and COGS are prorated by each product’s delivery rate after shipping (last 60 days excl. the last 10; products with fewer than 20 orders use the shop rate), unshipped orders also × (1 − pre-ship cancel rate). Unsettled failed deliveries use the actual average charge, no COGS. Sample cost comes from sample records. Creator fees only include payments recorded as paid in the system.',
+    'Pembayaran sudah dipotong komisi platform, biaya transaksi, komisi afiliasi, ongkir, dan refund. Pesanan terkirim yang belum diselesaikan dikurangi refund lalu memakai rasio estimasi. Pesanan dalam perjalanan dan belum dikirim masih bisa ditolak: pembayaran dan HPP diprorata dengan tingkat terkirim per produk (60 hari tanpa 10 hari terakhir; produk di bawah 20 pesanan memakai tingkat toko), yang belum dikirim juga × (1 − tingkat batal sebelum kirim). Gagal kirim yang belum diselesaikan memakai rata-rata potongan aktual, tanpa HPP. Biaya sampel dari catatan sampel. Biaya kreator hanya yang tercatat dibayar di sistem.',
   ],
   no_access: ['经营数据只有管理员、电商主管、品牌经理能看', 'Business data is visible to admin, supervisor and brand manager only', 'Data bisnis hanya untuk admin, supervisor, dan brand manager'],
   costs_note: [
@@ -180,6 +198,7 @@ const T = {
   to_biz: ['看经营看板', 'Open business dashboard', 'Buka dasbor bisnis'],
 } as const;
 type K = keyof typeof T;
+type BK = K;
 export const bt = (L: Lang, key: K) => T[key][L === 'en' ? 1 : L === 'id' ? 2 : 0];
 
 export const canSeeBiz = (u: SessionUser) => ['admin', 'supervisor', 'brand_manager'].includes(u.role);
@@ -379,36 +398,77 @@ async function regionAgg(env: Env, shopIds: number[], from: string, to: string) 
 export interface ShopProfit {
   shopId: number;
   gmv: number;
+  /** 预计签收 GMV = 已签收 GMV + 在途 / 未发货 GMV × 签收概率 */
+  effGmv: number;
   orders: number;
   settledOrders: number;
   settled: number;
+  /** 已签收未结算：按预估比例 */
   estimated: number;
   ratio: number | null;
+  /** 在途 / 未发货：按预估比例 × 签收概率 */
+  pendingEst: number;
+  pendingOrders: number;
+  /** 店铺整体发货后签收率（近 60 天、已有结果的订单） */
+  deliverRate: number | null;
+  /** 店铺发货前取消率（同窗口，未发货的单再乘一次） */
+  preRate: number | null;
   rejectEst: number;
   rejectAvg: number | null;
   rejectSample: number;
   adjustments: number;
   cogs: number;
   missingUnits: number;
+  samples: number;
+  sampleUnits: number;
+  ads: number;
+  /** auto = 广告接口；manual = 手填月度（按天数折算）；mixed；none = 没数据 */
+  adsSrc: 'auto' | 'manual' | 'mixed' | 'none';
   kol: number;
   profit: number;
   currency: string | null;
 }
 
+const monthDays = (ym: string) => new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0)).getUTCDate();
+/** 时间段按月拆开：[月份, 段内起, 段内止, 段内天数] */
+function monthSlices(from: string, to: string) {
+  const out: Array<[string, string, string, number]> = [];
+  let d = from;
+  while (d <= to) {
+    const ym = d.slice(0, 7);
+    const end = `${ym}-${String(monthDays(ym)).padStart(2, '0')}`;
+    const e = end < to ? end : to;
+    out.push([ym, d, e, Math.round((Date.parse(e) - Date.parse(d)) / 86400_000) + 1]);
+    d = addDays(e, 1);
+  }
+  return out;
+}
+export const adSpendKey = (shopId: number, ym: string) => `ad_spend:${shopId}:${ym}`;
+
+// 订单的「未定」：没签收、没取消、没派送失败、也还没结算（在途或未发货），后面还可能拒收
+const PENDING = `(NOT ${FATE_SQL.delivered} AND IFNULL(o.status, '') != 'CANCELLED' AND NOT ${FATE_SQL.rejected}
+  AND NOT EXISTS (SELECT 1 FROM fin_transactions t WHERE t.shop_id = o.shop_id AND t.order_id = o.order_id))`;
+const MIN_SAMPLE = 20; // 单个商品至少 20 单有结果才用它自己的签收率，否则用店铺整体
+
 /** 一家店一个时间段的利润（按下单日期归属） */
 export async function profitOf(env: Env, shopId: number, from: string, to: string): Promise<ShopProfit> {
   const DB = env.DB;
-  const ratioFrom = addDays(jakToday(), -60);
-  const [base, ratio, adj, cogs, kol, rejAvg] = await DB.batch([
-    // 本期订单：已结算的取实际到账；未结算、非拒收、非发货后取消的按比例估
+  const today = jakToday();
+  const ratioFrom = addDays(today, -60);
+  // 签收率窗口：近 60 天但去掉最近 10 天（太新的单大多还没结果，只算有结果的会偏向快的那批）
+  const rateTo = addDays(today, -10);
+  const FINAL = `(${FATE_SQL.delivered} OR ${FATE_SQL.rejected} OR ${FATE_SQL.postCancel})`;
+  const [base, ratio, adj, cogs, kol, rejAvg, pend, pendItems, prodRate, shopRate, smp, adsAuto] = await DB.batch([
+    // 本期订单：已结算取实际到账；已签收未结算按比例估；在途 / 未发货另算
     DB.prepare(
-      `WITH po AS (SELECT o.order_id, IFNULL(o.total_minor, 0) AS gmv, o.currency, ${FATE_SQL.preCancel} AS pre, (${FATE_SQL.rejected} OR ${FATE_SQL.postCancel}) AS rej
+      `WITH po AS (SELECT o.order_id, IFNULL(o.total_minor, 0) AS gmv, o.currency, ${FATE_SQL.preCancel} AS pre, (${FATE_SQL.rejected} OR ${FATE_SQL.postCancel}) AS rej, ${FATE_SQL.delivered} AS dlv
                      FROM orders o WHERE o.shop_id = ?1 AND ${SALE} AND o.day BETWEEN ?2 AND ?3),
             st AS (SELECT t.order_id, SUM(t.settlement_minor) AS s FROM fin_transactions t JOIN po ON po.order_id = t.order_id WHERE t.shop_id = ?1 GROUP BY t.order_id),
             rf AS (SELECT a.order_id, SUM(IFNULL(a.refund_minor, 0)) AS r FROM after_sales a JOIN po ON po.order_id = a.order_id WHERE a.shop_id = ?1 AND ${REFUND_DONE} GROUP BY a.order_id)
        SELECT COUNT(*) AS orders, SUM(po.gmv) AS gmv, MAX(po.currency) AS cur,
+              IFNULL(SUM(CASE WHEN po.dlv = 1 THEN po.gmv END), 0) AS dlv_gmv,
               COUNT(st.order_id) AS settled_n, IFNULL(SUM(st.s), 0) AS settled,
-              IFNULL(SUM(CASE WHEN st.order_id IS NULL AND po.pre = 0 AND po.rej = 0 THEN MAX(po.gmv - IFNULL(rf.r, 0), 0) END), 0) AS unsettled_gmv,
+              IFNULL(SUM(CASE WHEN st.order_id IS NULL AND po.dlv = 1 AND po.pre = 0 AND po.rej = 0 THEN MAX(po.gmv - IFNULL(rf.r, 0), 0) END), 0) AS unsettled_gmv,
               COUNT(CASE WHEN st.order_id IS NULL AND po.rej = 1 THEN 1 END) AS unsettled_rej
          FROM po LEFT JOIN st ON st.order_id = po.order_id LEFT JOIN rf ON rf.order_id = po.order_id`,
     ).bind(shopId, from, to),
@@ -424,29 +484,69 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
       `SELECT IFNULL(SUM(t.settlement_minor), 0) AS adj FROM fin_transactions t JOIN fin_statements s ON s.shop_id = t.shop_id AND s.statement_id = t.statement_id
         WHERE t.shop_id = ? AND t.order_id IS NULL AND s.day BETWEEN ? AND ?`,
     ).bind(shopId, from, to),
-    // 商品成本：发货前取消、拒收、发货后取消的不算（货没出去或退回来了）；每条明细 = 1 件
+    // 商品成本（确定的部分）：发货前取消、拒收、发货后取消的不算；在途 / 未发货的单下面按签收概率另算；每条明细 = 1 件
     DB.prepare(
       `SELECT IFNULL(SUM(c.cost_minor), 0) AS cogs, SUM(c.cost_minor IS NULL) AS missing
          FROM order_items i JOIN orders o ON o.shop_id = i.shop_id AND o.order_id = i.order_id
          LEFT JOIN sku_costs c ON c.shop_id = i.shop_id AND c.sku_id = i.sku_id
-        WHERE o.shop_id = ? AND ${SALE} AND o.day BETWEEN ? AND ? AND NOT ${FATE_SQL.preCancel} AND NOT ${FATE_SQL.rejected} AND NOT ${FATE_SQL.postCancel}`,
+        WHERE o.shop_id = ? AND ${SALE} AND o.day BETWEEN ? AND ? AND NOT ${FATE_SQL.preCancel} AND NOT ${FATE_SQL.rejected} AND NOT ${FATE_SQL.postCancel} AND NOT ${PENDING}`,
     ).bind(shopId, from, to),
     // 达人合作费：本期确认付款的（按打款日期）
     DB.prepare(
       `SELECT IFNULL(SUM(p.amount_minor), 0) AS kol FROM kol_payments p JOIN kol_collabs k ON k.id = p.collab_id
         WHERE k.shop_id = ? AND p.status = 'paid' AND p.paid_date BETWEEN ? AND ?`,
     ).bind(shopId, from, to),
-    // 拒收 / 发货后取消的订单平台实际扣多少（近 60 天已结算的这类订单，每单平均到账，通常是负数 = 运费扣款）
+    // 拒收 / 发货后取消的订单平台实际扣多少（近 60 天已结算的这类订单，每单平均到账）
     DB.prepare(
       `WITH ro AS (SELECT o.order_id FROM orders o WHERE o.shop_id = ?1 AND ${SALE} AND o.day >= ?2 AND (${FATE_SQL.rejected} OR ${FATE_SQL.postCancel}))
        , x AS (SELECT t.order_id, SUM(t.settlement_minor) AS s FROM ro JOIN fin_transactions t ON t.shop_id = ?1 AND t.order_id = ro.order_id GROUP BY t.order_id)
        SELECT COUNT(*) AS n, AVG(x.s) AS avg FROM ro JOIN x ON x.order_id = ro.order_id`,
     ).bind(shopId, ratioFrom),
+    // 在途 / 未发货的订单（扣掉已完成退款后的 GMV）
+    DB.prepare(
+      `SELECT o.order_id, ${FATE_SQL.shipped} AS shipped,
+              MAX(IFNULL(o.total_minor, 0) - IFNULL((SELECT SUM(IFNULL(a.refund_minor, 0)) FROM after_sales a WHERE a.shop_id = o.shop_id AND a.order_id = o.order_id AND ${REFUND_DONE}), 0), 0) AS gmv
+         FROM orders o WHERE o.shop_id = ? AND ${SALE} AND o.day BETWEEN ? AND ? AND ${PENDING}`,
+    ).bind(shopId, from, to),
+    DB.prepare(
+      `SELECT i.order_id, i.product_id, c.cost_minor AS cost
+         FROM order_items i JOIN orders o ON o.shop_id = i.shop_id AND o.order_id = i.order_id
+         LEFT JOIN sku_costs c ON c.shop_id = i.shop_id AND c.sku_id = i.sku_id
+        WHERE o.shop_id = ? AND ${SALE} AND o.day BETWEEN ? AND ? AND ${PENDING}`,
+    ).bind(shopId, from, to),
+    // 每个商品的发货后签收率：近 60 天（去掉最近 10 天）已发货且有结果的订单
+    DB.prepare(
+      `SELECT i.product_id, COUNT(DISTINCT o.order_id) AS n, COUNT(DISTINCT CASE WHEN ${FATE_SQL.delivered} THEN o.order_id END) AS d
+         FROM orders o JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id
+        WHERE o.shop_id = ? AND ${SALE} AND o.day BETWEEN ? AND ? AND ${FATE_SQL.shipped} AND ${FINAL}
+        GROUP BY i.product_id`,
+    ).bind(shopId, ratioFrom, rateTo),
+    // 店铺整体：发货后签收率、发货前取消率
+    DB.prepare(
+      `SELECT COUNT(CASE WHEN ${FATE_SQL.shipped} AND ${FINAL} THEN 1 END) AS n, COUNT(CASE WHEN ${FATE_SQL.delivered} THEN 1 END) AS d,
+              COUNT(*) AS all_n, COUNT(CASE WHEN ${FATE_SQL.preCancel} THEN 1 END) AS pre
+         FROM orders o WHERE o.shop_id = ? AND ${SALE} AND o.day BETWEEN ? AND ?`,
+    ).bind(shopId, ratioFrom, rateTo),
+    // 样品成本：寄样记录里有订单号的订单（和经营分析「样品单」同口径）
+    DB.prepare(
+      `WITH so AS (SELECT DISTINCT o.order_id FROM kol_samples s JOIN orders o ON o.shop_id = s.shop_id AND o.order_id = s.order_id
+                    WHERE s.shop_id = ?1 AND s.order_id IS NOT NULL AND o.day BETWEEN ?2 AND ?3)
+       SELECT COUNT(i.line_id) AS units, IFNULL(SUM(c.cost_minor), 0) AS cost
+         FROM so JOIN order_items i ON i.shop_id = ?1 AND i.order_id = so.order_id LEFT JOIN sku_costs c ON c.shop_id = i.shop_id AND c.sku_id = i.sku_id`,
+    ).bind(shopId, from, to),
+    // 广告费（接口）：GMV Max 按店铺；普通竞价广告只在该广告账户只对应这一家店时算进来；只取本币
+    DB.prepare(
+      `SELECT substr(d.day, 1, 7) AS ym, SUM(d.cost_minor) AS cost FROM ads_days d
+        WHERE d.day BETWEEN ?2 AND ?3 AND IFNULL(d.currency, 'IDR') = 'IDR' AND (
+              (d.source = 'gmvmax' AND d.store_id IN (SELECT store_id FROM ads_stores WHERE shop_id = ?1))
+           OR (d.source = 'auction' AND d.advertiser_id IN (SELECT advertiser_id FROM ads_stores GROUP BY advertiser_id HAVING COUNT(DISTINCT shop_id) = 1 AND MAX(shop_id) = ?1)))
+        GROUP BY substr(d.day, 1, 7)`,
+    ).bind(shopId, from, to),
   ]);
   const b = (base.results[0] ?? {}) as any;
   const r = (ratio.results[0] ?? {}) as any;
   const rt = r.gmv ? Number(r.s) / Number(r.gmv) : null;
-  const estimated = rt === null ? 0 : Math.round((Number(b.unsettled_gmv ?? 0) * rt) / 100) * 100; // 估算值取整到元，不显示小数
+  const estimated = rt === null ? 0 : Math.round((Number(b.unsettled_gmv ?? 0) * rt) / 100) * 100; // 估算值取整到元
   const ra = (rejAvg.results[0] ?? {}) as any;
   const rejectAvg = Number(ra.n) >= 5 && ra.avg != null ? Number(ra.avg) : null; // 样本太少不估
   const rejectEst = rejectAvg === null ? 0 : Math.round((Number(b.unsettled_rej ?? 0) * rejectAvg) / 100) * 100;
@@ -454,24 +554,110 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
   const cg = (cogs.results[0] ?? {}) as any;
   const kolFee = Number((kol.results[0] as any)?.kol ?? 0);
   const settled = Number(b.settled ?? 0);
+
+  // 在途 / 未发货：每单签收概率 = 单内商品签收率的平均（商品样本不够用店铺整体）；未发货的再乘 (1 − 发货前取消率)
+  const sr = (shopRate.results[0] ?? {}) as any;
+  const deliverRate = Number(sr.n) >= MIN_SAMPLE ? Number(sr.d) / Number(sr.n) : null;
+  const preRate = Number(sr.all_n) >= MIN_SAMPLE ? Number(sr.pre) / Number(sr.all_n) : null;
+  const pr = new Map((prodRate.results as any[]).filter((x) => Number(x.n) >= MIN_SAMPLE).map((x) => [String(x.product_id), Number(x.d) / Number(x.n)]));
+  const items = new Map<string, Array<{ product_id: string; cost: number | null }>>();
+  for (const it of pendItems.results as any[]) {
+    const l = items.get(it.order_id) ?? items.set(it.order_id, []).get(it.order_id)!;
+    l.push({ product_id: String(it.product_id), cost: it.cost == null ? null : Number(it.cost) });
+  }
+  let pendGmvP = 0; // Σ GMV × 概率
+  let pendCogs = 0;
+  let pendMissing = 0;
+  const pendRows = pend.results as any[];
+  for (const o of pendRows) {
+    const its = items.get(o.order_id) ?? [];
+    const rates = its.map((x) => pr.get(x.product_id) ?? deliverRate).filter((x): x is number => x != null);
+    let p = rates.length ? rates.reduce((a, c) => a + c, 0) / rates.length : deliverRate ?? 1;
+    if (!Number(o.shipped) && preRate != null) p *= 1 - preRate;
+    pendGmvP += Number(o.gmv) * p;
+    for (const x of its) {
+      if (x.cost == null) pendMissing++;
+      else pendCogs += x.cost * p;
+    }
+  }
+  const pendingEst = rt === null ? 0 : Math.round((pendGmvP * rt) / 100) * 100;
+  const cogsTotal = Math.round((Number(cg.cogs ?? 0) + pendCogs) / 100) * 100; // 成本取整到元
+
+  const sm = (smp.results[0] ?? {}) as any;
+  const samples = Math.round(Number(sm.cost ?? 0) / 100) * 100;
+
+  // 广告费：每个月有接口数据用接口（只算本段内的天），没有就用手填的月度金额按天数折算
+  const auto = new Map((adsAuto.results as any[]).map((x) => [String(x.ym), Number(x.cost ?? 0)]));
+  let ads = 0;
+  const srcs = new Set<string>();
+  for (const [ym, , , days] of monthSlices(from, to)) {
+    const a = auto.get(ym) ?? 0;
+    if (a > 0) {
+      ads += a;
+      srcs.add('auto');
+      continue;
+    }
+    const m = Number((await getSetting(env, adSpendKey(shopId, ym))) ?? 0);
+    if (m > 0) {
+      ads += (m * days) / monthDays(ym);
+      srcs.add('manual');
+    }
+  }
+  ads = Math.round(ads / 100) * 100;
+  const adsSrc = srcs.size === 0 ? 'none' : srcs.size > 1 ? 'mixed' : (([...srcs][0]) as 'auto' | 'manual');
+
   return {
     shopId,
     gmv: Number(b.gmv ?? 0),
+    effGmv: Math.round((Number(b.dlv_gmv ?? 0) + pendGmvP) / 100) * 100,
     orders: Number(b.orders ?? 0),
     settledOrders: Number(b.settled_n ?? 0),
     settled,
     estimated,
     ratio: rt,
+    pendingEst,
+    pendingOrders: pendRows.length,
+    deliverRate,
+    preRate,
     rejectEst,
     rejectAvg,
     rejectSample: Number(ra.n ?? 0),
     adjustments,
-    cogs: Number(cg.cogs ?? 0),
-    missingUnits: Number(cg.missing ?? 0),
+    cogs: cogsTotal,
+    missingUnits: Number(cg.missing ?? 0) + pendMissing,
+    samples,
+    sampleUnits: Number(sm.units ?? 0),
+    ads,
+    adsSrc,
     kol: kolFee,
-    profit: settled + estimated + rejectEst + adjustments - Number(cg.cogs ?? 0) - kolFee,
+    profit: settled + estimated + pendingEst + rejectEst + adjustments - cogsTotal - samples - ads - kolFee,
     currency: b.cur ?? 'IDR',
   };
+}
+
+/** 手填月度广告费（管理员 / 主管），本期涉及的月份逐个列出 */
+async function adSpendForm(env: Env, L: Lang, shops: Array<{ id: number; name: string }>, from: string, to: string) {
+  const months = monthSlices(from, to).map(([ym]) => ym);
+  const vals = await Promise.all(shops.flatMap((s) => months.map(async (ym) => [s.id, ym, Number((await getSetting(env, adSpendKey(s.id, ym))) ?? 0)] as const)));
+  const cur = vals.filter(([, , v]) => v > 0).map(([id, ym, v]) => `${esc(shops.find((s) => s.id === id)?.name ?? '')} ${ym}：${money(v, 'IDR')}`);
+  return `<details class="more" style="margin-top:10px"><summary>${esc(bt(L, 'ad_title'))}${cur.length ? ` · ${cur.join(' · ')}` : ''}</summary>
+<form method="post" action="/orders/adspend" class="fgrid" style="margin-top:8px"><input type="hidden" name="back" value="/orders?from=${from}&to=${to}">
+<label>${esc(bt(L, 'shop'))}<select name="shop">${shops.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>
+<label>${esc(bt(L, 'ad_month'))}<input type="month" name="ym" value="${months[months.length - 1]}" required></label>
+<label>${esc(bt(L, 'ad_amount'))}<input name="amount" inputmode="numeric" required placeholder="0"></label>
+<label>&nbsp;<button>${esc(bt(L, 'save'))}</button></label></form><p class="note">${esc(bt(L, 'ad_hint'))}</p></details>`;
+}
+export async function saveAdSpend(env: Env, u: SessionUser, L: Lang, f: Record<string, unknown>): Promise<{ msg: string; err: boolean }> {
+  if (!canEditCosts(u)) return { msg: bt(L, 'readonly'), err: true };
+  const shop = Number(f.shop);
+  const ym = String(f.ym ?? '');
+  const amt = Number(String(f.amount ?? '').replace(/[,.\s]/g, ''));
+  if (!inShopScope(u.shop_scope, shop) || !/^\d{4}-\d{2}$/.test(ym) || !Number.isFinite(amt) || amt < 0) return { msg: bt(L, 'bad_cost'), err: true };
+  const key = adSpendKey(shop, ym);
+  await setSetting(env, key, amt > 0 ? String(Math.round(amt) * 100) : '');
+  await audit(env, { actor_type: 'user', actor_id: u.id, action: 'biz.ad_spend', target: key, after: amt });
+  await env.DB.prepare(`DELETE FROM api_cache WHERE key LIKE ?`).bind(`biz:profit2:${shop}:%`).run();
+  return { msg: bt(L, 'ad_saved'), err: false };
 }
 
 // ---------- 经营页 ----------
@@ -595,13 +781,33 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
   const tProfit = Date.now();
   // 利润每店依次算，结果缓存 10 分钟（每次要扫本期全部订单和结算明细）
   const profits: ShopProfit[] = [];
-  for (const id of shopIds) profits.push(await cached(env, `profit:${id}:${P.from}:${P.to}`, () => profitOf(env, id, P.from, P.to)));
+  for (const id of shopIds) profits.push(await cached(env, `profit2:${id}:${P.from}:${P.to}`, () => profitOf(env, id, P.from, P.to)));
   const finRuns = await env.DB.batch(
     shopIds.map((id) => env.DB.prepare(`SELECT status, error, finished_at FROM sync_runs WHERE shop_id = ? AND resource = 'finance' ORDER BY id DESC LIMIT 1`).bind(id)),
   );
   const total = profits.reduce(
-    (s, p) => ({ ...s, gmv: s.gmv + p.gmv, orders: s.orders + p.orders, settledOrders: s.settledOrders + p.settledOrders, settled: s.settled + p.settled, estimated: s.estimated + p.estimated, rejectEst: s.rejectEst + p.rejectEst, adjustments: s.adjustments + p.adjustments, cogs: s.cogs + p.cogs, missingUnits: s.missingUnits + p.missingUnits, kol: s.kol + p.kol, profit: s.profit + p.profit }),
-    { shopId: 0, gmv: 0, orders: 0, settledOrders: 0, settled: 0, estimated: 0, ratio: null, rejectEst: 0, rejectAvg: null, rejectSample: 0, adjustments: 0, cogs: 0, missingUnits: 0, kol: 0, profit: 0, currency: curCy } as ShopProfit,
+    (s, p) => ({
+      ...s,
+      gmv: s.gmv + p.gmv,
+      effGmv: s.effGmv + p.effGmv,
+      orders: s.orders + p.orders,
+      settledOrders: s.settledOrders + p.settledOrders,
+      settled: s.settled + p.settled,
+      estimated: s.estimated + p.estimated,
+      pendingEst: s.pendingEst + p.pendingEst,
+      pendingOrders: s.pendingOrders + p.pendingOrders,
+      rejectEst: s.rejectEst + p.rejectEst,
+      adjustments: s.adjustments + p.adjustments,
+      cogs: s.cogs + p.cogs,
+      missingUnits: s.missingUnits + p.missingUnits,
+      samples: s.samples + p.samples,
+      sampleUnits: s.sampleUnits + p.sampleUnits,
+      ads: s.ads + p.ads,
+      adsSrc: s.adsSrc === p.adsSrc || s.adsSrc === 'none' ? p.adsSrc : p.adsSrc === 'none' ? s.adsSrc : 'mixed',
+      kol: s.kol + p.kol,
+      profit: s.profit + p.profit,
+    }),
+    { shopId: 0, gmv: 0, effGmv: 0, orders: 0, settledOrders: 0, settled: 0, estimated: 0, ratio: null, pendingEst: 0, pendingOrders: 0, deliverRate: null, preRate: null, rejectEst: 0, rejectAvg: null, rejectSample: 0, adjustments: 0, cogs: 0, missingUnits: 0, samples: 0, sampleUnits: 0, ads: 0, adsSrc: 'none', kol: 0, profit: 0, currency: curCy } as ShopProfit,
   );
   const cols = shopIds.length > 1 ? [...profits, total] : profits;
   const colName = (p: ShopProfit) => (p.shopId ? shops.find((s) => s.id === p.shopId)?.name ?? String(p.shopId) : bt(L, 'all'));
@@ -621,16 +827,22 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
 ${prow(bt(L, 'gmv'), (p) => money(p.gmv, p.currency))}
 ${prow(bt(L, 'p_settled'), (p) => money(p.settled, p.currency))}
 ${prow(bt(L, 'p_est'), (p) => money(p.estimated, p.currency))}
+${prow(bt(L, 'p_pend'), (p) => `${money(p.pendingEst, p.currency)}${p.pendingOrders ? ` <span class="muted" style="font-size:12px">${esc(bt(L, 'p_pend_n').replace('{n}', String(p.pendingOrders)))}</span>` : ''}`)}
 ${prow(bt(L, 'p_rej_est'), (p) => money(p.rejectEst, p.currency))}
 ${prow(bt(L, 'p_adj'), (p) => money(p.adjustments, p.currency))}
 ${prow(bt(L, 'p_cogs'), (p) => neg(p.cogs, p.currency))}
+${prow(bt(L, 'p_samples'), (p) => `${neg(p.samples, p.currency)}${p.sampleUnits ? ` <span class="muted" style="font-size:12px">${esc(bt(L, 'p_units').replace('{n}', String(p.sampleUnits)))}</span>` : ''}`)}
+${prow(bt(L, 'p_ads'), (p) => (p.adsSrc === 'none' ? `<span class="muted">${esc(bt(L, 'p_ads_none'))}</span>` : `${neg(p.ads, p.currency)} <span class="muted" style="font-size:12px">${esc(bt(L, `p_ads_${p.adsSrc}` as BK))}</span>`))}
 ${prow(bt(L, 'p_kol'), (p) => neg(p.kol, p.currency))}
 ${prow(bt(L, 'p_profit'), (p) => `<span class="${p.profit < 0 ? 'bad' : ''}">${money(p.profit, p.currency)}</span>`, true)}
+${prow(bt(L, 'p_margin_eff'), (p) => pct(p.profit, p.effGmv), true)}
 ${prow(bt(L, 'p_margin'), (p) => pct(p.profit, p.gmv))}
+${prow(bt(L, 'p_eff_gmv'), (p) => money(p.effGmv, p.currency))}
 ${prow(bt(L, 'p_cover'), (p) => `${p.settledOrders} / ${p.orders}`)}
 ${prow(bt(L, 'p_ratio'), (p) => (p.shopId ? (p.ratio === null ? '—' : `${(p.ratio * 100).toFixed(1)}%`) : ''))}
+${prow(bt(L, 'p_dlv_rate'), (p) => (p.shopId ? `${p.deliverRate === null ? '—' : `${(p.deliverRate * 100).toFixed(1)}%`}${p.preRate === null ? '' : ` <span class="muted" style="font-size:12px">${esc(bt(L, 'p_pre_rate'))} ${(p.preRate * 100).toFixed(1)}%</span>`}` : ''))}
 ${prow(bt(L, 'p_rej_avg'), (p) => (p.shopId ? (p.rejectAvg === null ? '—' : `${money(Math.round(p.rejectAvg / 100) * 100, p.currency)}（${p.rejectSample}）`) : ''))}
-</table></div>${notes.join('')}<p class="muted" style="font-size:12px">${esc(bt(L, 'p_note'))}</p></div>`;
+</table></div>${notes.join('')}<p class="muted" style="font-size:12px">${esc(bt(L, 'p_note'))}</p>${canEditCosts(u) ? await adSpendForm(env, L, shops.filter((s) => shopIds.includes(s.id)), P.from, P.to) : ''}</div>`;
 
   const timing = `<!-- base ${baseMs}ms profit ${Date.now() - tProfit}ms -->`;
   return `${timing}${filter}${kpis}${trend}${profitCard}${afterSalesCard}${sources}${products}${regionsCard}<p class="muted">${esc(it(L, 'more_link'))} <a href="/orders/insights?shop=${shopId}&from=${P.from}&to=${P.to}">${esc(it(L, 'in_title'))} →</a></p>${sortScript}`;

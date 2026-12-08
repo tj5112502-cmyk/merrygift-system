@@ -239,3 +239,64 @@ export function registerEnrichMissing(app: Hono<any>) {
     return c.json({ queued: r.meta.changes, in_queue: q?.n ?? 0 });
   });
 }
+
+/**
+ * 9 月存档补付款（2026-12-08 机主定）：表格成交价是不含税价，含税 = 税前 ×（1 + 税率），税金标「估算未核对」；
+ * 按表格两次打款日期补成已付清（两次各 50%，一次 100%，没写日期的也记已付、日期空）；全部归到一个项目。
+ * 打款日期取导入时写进时间线的「打款 1 / 打款 2」。幂等：已有付款记录的合作跳过。
+ */
+export function registerSeptBackfill(app: Hono<any>) {
+  app.post('/admin/import/backfill-payments', async (c) => {
+    const u = c.get('user') as SessionUser | undefined;
+    if (!u || u.role !== 'admin') return c.json({ error: 'admin only' }, 403);
+    const b = (await c.req.json().catch(() => null)) as { batch?: string; rate_bp?: number; project?: string; dry?: boolean } | null;
+    const batch = String(b?.batch ?? '');
+    const rate = Number(b?.rate_bp);
+    const pname = String(b?.project ?? '').trim();
+    if (!/^[\w-]{3,40}$/.test(batch) || !(rate >= 0 && rate <= 5000) || !pname) return c.json({ error: 'batch, rate_bp(0-5000), project required' }, 400);
+    const env = c.env as Env;
+    const tag = `[导入:${batch}]`;
+    const cols = (await env.DB.prepare(`SELECT id, stage, quote_minor, project_id FROM kol_collabs WHERE quote_note LIKE ?`).bind(`${tag}%`).all<any>()).results;
+    const day = (s: string | undefined) => (s && /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null);
+    const plan: Array<{ id: number; gross: number; pays: Array<{ label: string; pct: number; date: string | null }> }> = [];
+    let skipped = 0;
+    for (const col of cols) {
+      if (col.stage !== 'accepted' || !col.quote_minor) continue;
+      if ((await env.DB.prepare('SELECT 1 FROM kol_payments WHERE collab_id = ? LIMIT 1').bind(col.id).first())) {
+        skipped++;
+        continue;
+      }
+      const ev = await env.DB.prepare(`SELECT text FROM kol_events WHERE collab_id = ? AND kind = 'import' ORDER BY id LIMIT 1`).bind(col.id).first<{ text: string }>();
+      const d1 = day(ev?.text.match(/打款 1：(\S+)/)?.[1]);
+      const d2 = day(ev?.text.match(/打款 2：(\S+)/)?.[1]);
+      const gross = Math.round((col.quote_minor * (10000 + rate)) / 10000);
+      const pays = d1 && d2 ? [{ label: '头款', pct: 5000, date: d1 }, { label: '尾款', pct: 5000, date: d2 }] : [{ label: '全款', pct: 10000, date: d1 ?? d2 }];
+      plan.push({ id: col.id, gross, pays });
+    }
+    const sum = plan.reduce((s, p) => s + p.gross, 0);
+    if (b?.dry) return c.json({ dry: true, collabs: plan.length, skipped, gross_total: sum / 100, two_payments: plan.filter((p) => p.pays.length === 2).length, no_date: plan.filter((p) => p.pays.some((x) => !x.date)).length });
+    const t = now();
+    let pid = (await env.DB.prepare('SELECT id FROM kol_projects WHERE name = ?').bind(pname).first<{ id: number }>())?.id;
+    if (!pid) pid = Number((await env.DB.prepare(`INSERT INTO kol_projects (name, status, note, created_by, created_at, updated_at) VALUES (?, 'closed', ?, ?, ?, ?)`).bind(pname, `${tag} 历史存档`, u.id, t, t).run()).meta.last_row_id);
+    await env.DB.prepare(`UPDATE kol_collabs SET project_id = ? WHERE quote_note LIKE ? AND project_id IS NULL`).bind(pid, `${tag}%`).run();
+    for (const p of plan) {
+      const stmts = [env.DB.prepare('UPDATE kol_collabs SET gross_minor = ?, tax_unverified = 1, updated_at = ? WHERE id = ?').bind(p.gross, t, p.id)];
+      let seq = 1;
+      let left = p.gross;
+      for (const x of p.pays) {
+        const amt = seq === p.pays.length ? left : Math.round((p.gross * x.pct) / 10000);
+        left -= amt;
+        stmts.push(
+          env.DB.prepare(
+            `INSERT INTO kol_payments (collab_id, seq, label, percent_bp, amount_minor, trigger, status, paid_note, paid_at, paid_date, due_mode, due_date, confirmed_by, confirmed_at, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ).bind(p.id, seq, x.label, x.pct, amt, seq === 1 ? 'signing' : 'published', `${tag} 按表格补记，金额按比例估算`, t, x.date, x.date ? 'date' : null, x.date, u.id, t, t, t),
+        );
+        seq++;
+      }
+      await env.DB.batch(stmts);
+    }
+    await audit(env, { actor_type: 'user', actor_id: u.id, action: 'kol.backfill_payments', target: batch, after: { collabs: plan.length, rate_bp: rate, project: pname } });
+    return c.json({ done: plan.length, skipped, gross_total: sum / 100, project_id: pid });
+  });
+}

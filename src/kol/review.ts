@@ -52,7 +52,7 @@ export async function r2Text(env: Env, key: string | null) {
 }
 
 export const DEFAULT_RULES = `1. 甲乙双方名称、达人 TikTok 账号、品牌和商品名称是否与我方信息一致。
-2. 合作费用（税前报价）、付款比例、付款节点是否与系统记录一致；金额只和发票核对，不自行计算税费。
+2. 合作费用（税前报价、含税总额）、付款比例、付款节点和每笔的付款时间是否与系统记录一致；金额只和发票核对，不自行计算税费。
 3. 尾款必须在视频发布后支付；如合同写成发布前支付全款或尾款，列为高风险。
 4. 交付内容：视频条数或直播场次、时长、发布日期、挂车商品是否写清。
 5. 修改轮次（脚本、初稿）是否写明；没写明列为中风险。
@@ -155,11 +155,16 @@ export async function runContractReview(env: Env, user: SessionUser, collabId: n
     const rules = (await getSetting(env, 'kol_review_rules')) || DEFAULT_RULES;
     const products: Array<{ product_id: string; commission_bp: number }> = c.products ? JSON.parse(c.products) : [];
 
+    const payPlan = (await env.DB.prepare('SELECT label, percent_bp, amount_minor, due_mode, due_days, due_date FROM kol_payments WHERE collab_id = ? ORDER BY seq').bind(c.id).all<any>()).results
+      .map((p) => `${p.label} ${p.percent_bp / 100}% Rp ${(p.amount_minor / 100).toLocaleString('en-US')}，${p.due_mode === 'date' ? `付款日 ${p.due_date}` : p.due_mode === 'signing' ? `签约后 ${p.due_days} 天` : p.due_mode === 'published' ? `发布后 ${p.due_days} 天` : '付款时间未填'}`)
+      .join('；');
     const prompt = `【我方系统记录】
 店铺：${shop?.name ?? ''}
 达人账号：@${cr?.handle ?? ''}${cr?.nickname ? `（${cr.nickname}）` : ''}
 合作形式：${c.kind === 'live' ? '直播' : '短视频'}
 系统里的税前报价：${c.quote_minor ? `Rp ${(c.quote_minor / 100).toLocaleString('en-US')}` : '未填'}
+系统里的合同含税总额（BD 填）：${(c as any).gross_minor ? `Rp ${((c as any).gross_minor / 100).toLocaleString('en-US')}` : '未填'}
+系统里的付款节点：${payPlan || '未填'}
 系统里的商品与佣金：${products.length ? products.map((p) => `${p.product_id} ${p.commission_bp / 100}%`).join('；') : '未填'}
 ${invoiceAmountMinor ? `BD 手填的发票金额：Rp ${(invoiceAmountMinor / 100).toLocaleString('en-US')}` : ''}
 

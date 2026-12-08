@@ -38,6 +38,10 @@ export interface Collab {
   is_koc?: number;
   closed_at?: number | null;
   views_manual?: number | null;
+  project_id?: number | null;
+  gross_minor?: number | null; // 合同含税总额
+  shipping_minor?: number | null; // 寄样运费
+  tax_unverified?: number;
   created_at: number;
   updated_at: number;
 }
@@ -165,8 +169,14 @@ export interface ContractFields {
   live_requirement?: string | null;
   video_count?: number | null; // 短视频合作要交几条视频（直播用 live_sessions 当场数）
   products?: Array<{ product_id: string; commission_bp: number }>;
-  payments: Array<{ label: string; percent_bp: number; trigger: Trigger }>;
+  payments: Array<{ label: string; percent_bp: number; trigger: Trigger; due_mode: DueMode | null; due_days: number | null; due_date: string | null }>;
+  project_id?: number | null;
+  gross_minor?: number | null; // 合同含税总额；空 = 还没填（提交合同审批时必须填）
 }
+
+/** 付款时间：固定日期 / 签约（合同审批通过）后 N 天 / 发布后 N 天 */
+export type DueMode = 'date' | 'signing' | 'published';
+export const DUE_MODES: DueMode[] = ['date', 'signing', 'published'];
 
 // 保存报价和合同字段（谈判阶段可反复改）
 export async function saveContractFields(env: Env, user: SessionUser, c: Collab, f: ContractFields) {
@@ -174,10 +184,12 @@ export async function saveContractFields(env: Env, user: SessionUser, c: Collab,
   if (!(f.quote_minor > 0)) throw new KolError('请填写税前报价');
   const total = f.payments.reduce((s, p) => s + p.percent_bp, 0);
   if (f.payments.length && total !== 10000) throw new KolError(`付款节点比例合计应为 100%，现在是 ${total / 100}%`);
-  const before = { quote_minor: c.quote_minor };
+  if (f.gross_minor != null && f.gross_minor < f.quote_minor) throw new KolError('含税总额不能小于税前报价');
+  if (f.project_id != null && !(await env.DB.prepare(`SELECT 1 FROM kol_projects WHERE id = ? AND status = 'active'`).bind(f.project_id).first())) throw new KolError('项目不存在或已结束');
+  const before = { quote_minor: c.quote_minor, gross_minor: c.gross_minor ?? null, project_id: c.project_id ?? null };
   await env.DB.prepare(
     `UPDATE kol_collabs SET quote_minor = ?, quote_note = ?, script_rounds = ?, draft_rounds = ?, need_ad_code = ?, delivery_date = ?,
-        live_sessions = ?, live_minutes = ?, live_requirement = ?, products = ?, updated_at = ? WHERE id = ?`,
+        live_sessions = ?, live_minutes = ?, live_requirement = ?, products = ?, project_id = ?, gross_minor = ?, updated_at = ? WHERE id = ?`,
   )
     .bind(
       f.quote_minor,
@@ -190,32 +202,41 @@ export async function saveContractFields(env: Env, user: SessionUser, c: Collab,
       f.live_minutes ?? null,
       f.live_requirement ?? null,
       f.products?.length ? JSON.stringify(f.products) : null,
+      f.project_id ?? null,
+      f.gross_minor ?? null,
       now(),
       c.id,
     )
     .run();
-  // 付款节点：合同审批通过前可以整体重建
+  // 付款节点：合同审批通过前可以整体重建；金额按含税总额算（没填含税时先按税前）
   await env.DB.prepare(`DELETE FROM kol_payments WHERE collab_id = ? AND status = 'waiting'`).bind(c.id).run();
   const t = now();
   let seq = 1;
   for (const p of f.payments) {
     await env.DB.prepare(
-      `INSERT INTO kol_payments (collab_id, seq, label, percent_bp, amount_minor, trigger, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO kol_payments (collab_id, seq, label, percent_bp, amount_minor, trigger, due_mode, due_days, due_date, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-      .bind(c.id, seq++, p.label, p.percent_bp, paymentAmount(f.quote_minor, p.percent_bp), p.trigger, t, t)
+      .bind(c.id, seq++, p.label, p.percent_bp, paymentAmount(f.gross_minor ?? f.quote_minor, p.percent_bp), p.trigger, p.due_mode, p.due_days, p.due_date, t, t)
       .run();
   }
   await syncDeliverables(env, c, c.kind === 'live' ? f.live_sessions || 1 : f.video_count || 1);
-  await event(env, c.id, user.id, 'contract_fields', `报价 ${f.quote_minor / 100}，付款节点 ${f.payments.length} 个`);
-  await audit(env, { actor_type: 'user', actor_id: user.id, action: 'kol.contract.fields', target: String(c.id), shop_id: c.shop_id, before, after: { quote_minor: f.quote_minor } });
+  await event(env, c.id, user.id, 'contract_fields', `报价 ${f.quote_minor / 100}${f.gross_minor ? `，含税 ${f.gross_minor / 100}` : ''}，付款节点 ${f.payments.length} 个`);
+  await audit(env, { actor_type: 'user', actor_id: user.id, action: 'kol.contract.fields', target: String(c.id), shop_id: c.shop_id, before, after: { quote_minor: f.quote_minor, gross_minor: f.gross_minor ?? null, project_id: f.project_id ?? null } });
 }
 
 export async function submitContract(env: Env, user: SessionUser, c: Collab) {
   if (c.stage !== 'negotiating') throw new KolError('当前阶段不能提交合同审批');
   if (!c.quote_minor) throw new KolError('请先填写税前报价并保存');
   if (!c.contract_key) throw new KolError('请先上传达人返回的合同');
-  const pays = await env.DB.prepare('SELECT COUNT(*) AS n FROM kol_payments WHERE collab_id = ?').bind(c.id).first<{ n: number }>();
-  if (!pays?.n) throw new KolError('请先填写付款节点');
+  if (!c.project_id) throw new KolError('请先选择项目并保存');
+  if (!c.gross_minor) throw new KolError('请先填写合同含税总额并保存');
+  const ps = (await env.DB.prepare('SELECT percent_bp, amount_minor, due_mode, due_days, due_date FROM kol_payments WHERE collab_id = ?').bind(c.id).all<any>()).results;
+  if (!ps.length) throw new KolError('请先填写付款节点');
+  // 各笔加起来必须等于含税总额、每笔都要有付款时间（机主 2026-12-08 定：填对才能提交审批）
+  const sum = ps.reduce((a, p) => a + Number(p.amount_minor ?? 0), 0);
+  if (Math.abs(sum - c.gross_minor) > ps.length) throw new KolError(`付款节点合计 ${sum / 100} 和含税总额 ${c.gross_minor / 100} 对不上，请重新保存`);
+  if (ps.some((p) => !(p.due_mode === 'date' ? /^\d{4}-\d{2}-\d{2}$/.test(p.due_date ?? '') : (p.due_mode === 'signing' || p.due_mode === 'published') && p.due_days != null)))
+    throw new KolError('每笔款都要填付款时间（固定日期，或签约 / 发布后几天）');
   await openApprovals(env, c, 'contract', null, approverRoles('contract', c.quote_minor));
   await setStage(env, c, 'contract_review', user);
 }
@@ -578,12 +599,14 @@ async function applyChange(env: Env, user: SessionUser, c: Collab, changeId: num
     await env.DB.prepare(`UPDATE kol_approvals SET status = 'void' WHERE collab_id = ? AND status = 'pending'`).bind(c.id).run();
     await setStage(env, c, 'cancelled', user, ch.reason);
   } else if (ch.kind === 'quote') {
-    await env.DB.prepare('UPDATE kol_collabs SET quote_minor = ?, updated_at = ? WHERE id = ?').bind(ch.new_quote_minor, now(), c.id).run();
-    // 还没付的节点按新报价重算金额
+    // 含税总额按同比例跟着改（变更只填了税前报价）
+    const gross = c.gross_minor && c.quote_minor ? Math.round((c.gross_minor * ch.new_quote_minor) / c.quote_minor) : null;
+    await env.DB.prepare('UPDATE kol_collabs SET quote_minor = ?, gross_minor = COALESCE(?, gross_minor), updated_at = ? WHERE id = ?').bind(ch.new_quote_minor, gross, now(), c.id).run();
+    // 还没付的节点按新金额重算
     const ps = (await env.DB.prepare(`SELECT id, percent_bp FROM kol_payments WHERE collab_id = ? AND status IN ('waiting','pending_approval')`).bind(c.id).all<any>()).results;
     for (const p of ps) {
       if (p.percent_bp == null) continue;
-      await env.DB.prepare('UPDATE kol_payments SET amount_minor = ?, updated_at = ? WHERE id = ?').bind(paymentAmount(ch.new_quote_minor, p.percent_bp), now(), p.id).run();
+      await env.DB.prepare('UPDATE kol_payments SET amount_minor = ?, updated_at = ? WHERE id = ?').bind(paymentAmount(gross ?? ch.new_quote_minor, p.percent_bp), now(), p.id).run();
     }
     await event(env, c.id, user.id, 'change', `报价已改为 ${ch.new_quote_minor / 100}，未付节点 ${ps.length} 个已按新报价重算`);
   } else if (ch.kind === 'delivery') {

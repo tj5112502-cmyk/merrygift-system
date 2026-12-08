@@ -29,7 +29,11 @@ import {
   requestChange,
   upsertCreator,
   type Collab,
+  DUE_MODES,
+  type DueMode,
 } from '../kol/service';
+import { dueOf, listProjects, signedAtMap } from '../kol/payplan';
+import { registerPayBoard } from './kol_pay';
 import { DIMENSIONS, latestScores, scoreCreator, type ScoreDetail } from '../kol/scoring';
 import { fetchMessages, listConversations, markRead, openConversation, sendMessage, type MsgType } from '../kol/messages';
 import { recordManualSample, REJECT_REASONS, reviewSample, setManualStatus, syncSamples, ACTIVE_STATUSES, type RejectReason, createSamplePlan, shipSamplePlan, receiveSamplePlan } from '../kol/samples';
@@ -127,6 +131,36 @@ function parsePayments(text: string) {
   return out;
 }
 
+// 付款节点表格行：名称、比例、进入审批的时机、付款时间（固定日期 / 签约或发布后 N 天）
+function parsePayRows(f: Record<string, unknown>) {
+  const out: Array<{ label: string; percent_bp: number; trigger: Trigger; due_mode: DueMode | null; due_days: number | null; due_date: string | null }> = [];
+  for (let i = 0; i < 12; i++) {
+    const label = String(f[`pay_label_${i}`] ?? '').trim();
+    const pctRaw = String(f[`pay_pct_${i}`] ?? '').trim();
+    if (!label && !pctRaw) continue;
+    const pct = Number(pctRaw.replace('%', '').replace(',', '.'));
+    if (!label) throw new KolError(`第 ${i + 1} 行付款节点没填名称`);
+    if (!(pct > 0 && pct <= 100)) throw new KolError(`「${label}」的比例不对`);
+    const trigger = String(f[`pay_trig_${i}`] ?? '') as Trigger;
+    if (!TRIGGERS.includes(trigger)) throw new KolError(`「${label}」的审批时机不对`);
+    const mode = String(f[`pay_due_${i}`] ?? '') as DueMode | '';
+    const dv = String(f[`pay_dv_${i}`] ?? '').trim();
+    let due_mode: DueMode | null = null, due_days: number | null = null, due_date: string | null = null;
+    if (mode === 'date') {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dv)) throw new KolError(`「${label}」的付款日期格式是 2026-12-20`);
+      due_mode = 'date';
+      due_date = dv;
+    } else if (mode === 'signing' || mode === 'published') {
+      const n = Number(dv);
+      if (!Number.isInteger(n) || n < 0 || n > 365) throw new KolError(`「${label}」请填几天（0–365）`);
+      due_mode = mode;
+      due_days = n;
+    } else if (dv) throw new KolError(`「${label}」先选付款时间的方式`);
+    out.push({ label, percent_bp: Math.round(pct * 100), trigger, due_mode, due_days, due_date });
+  }
+  return out;
+}
+
 async function userNames(env: Env) {
   const r = await env.DB.prepare('SELECT id, display_name FROM users').all<{ id: number; display_name: string }>();
   return new Map(r.results.map((x) => [x.id, x.display_name]));
@@ -145,6 +179,7 @@ const subnav = (L: Lang, on: string, counts: NavCounts) => {
     tab('/kol', 'collabs', k(L, 'collabs')),
     tab('/kol/overview', 'overview', k(L, 'board_overview')),
     tab('/kol/analytics', 'analytics', k(L, 'board_analytics')),
+    tab('/kol/payments', 'payments', k(L, 'pay_board')),
     tab('/kol/creators', 'creators', k(L, 'creators')),
     tab('/kol/samples', 'samples', k(L, 'samples')),
     tab('/kol/inbox', 'inbox', k(L, 'inbox'), unread),
@@ -167,6 +202,7 @@ const subnav = (L: Lang, on: string, counts: NavCounts) => {
 // 批量触达（筛选 → 批量邀约 / 私信）页面在 outreach.ts
 registerOutreach(kol, async (c) => subnav(c.get('lang'), 'outreach', await myPending(c.env, c.get('user')!)));
 // 达人看板（合作进度总览 / 达人数据看板）在 kol_board.ts；nextStep 定义在本文件下方（函数声明会提升）
+registerPayBoard(kol, { nav: async (c, on) => subnav(c.get('lang'), on, await myPending(c.env, c.get('user')!)) });
 registerBoard(kol, { nav: async (c, on) => subnav(c.get('lang'), on, await myPending(c.env, c.get('user')!)), nextStep: (L, col, a, p, v) => nextStep(L, col, a, p, v) });
 registerLives(kol, { header: async (c) => subnav(c.get('lang'), 'lives', await myPending(c.env, c.get('user')!)), loadForOp: (c) => loadForOp(c), back: (c, p, m, e) => back(c, p, m, e) });
 // 视频监测搬到 /videos（自营 + 达人）；旧地址跳过去
@@ -780,6 +816,23 @@ kol.get('/c/:id', async (c) => {
 <label>${k(L, 'invoice_amount')}<input name="invoice_amount" placeholder="5000000" size="12"></label><button>${k(L, 'upload_and_review')}</button></form>`
     : '';
 
+  // 付款节点编辑行：已有的未付节点 + 空行，合计 4 行起
+  const projects = await listProjects(c.env);
+  const payRows = () => {
+    const src: Array<{ label: string; pct: number | string; trigger: string; due_mode: string | null; due_days: number | null; due_date: string | null }> = payments.length
+      ? payments.filter((p) => p.status === 'waiting').map((p) => ({ label: p.label, pct: p.percent_bp / 100, trigger: p.trigger, due_mode: p.due_mode, due_days: p.due_days, due_date: p.due_date }))
+      : (prefill?.payments ?? []).map((p: any) => ({ label: String(p.label), pct: p.percent, trigger: p.trigger, due_mode: null, due_days: null, due_date: null }));
+    while (src.length < 4) src.push({ label: '', pct: '', trigger: src.length ? 'published' : 'signing', due_mode: null, due_days: null, due_date: null });
+    return src
+      .map(
+        (r, i) => `<tr><td><input name="pay_label_${i}" value="${esc(r.label)}" placeholder="${i === 0 ? '头款 / DP' : i === 1 ? '尾款 / Pelunasan' : ''}" style="width:130px"></td>
+<td><input name="pay_pct_${i}" value="${esc(String(r.pct))}" inputmode="decimal" style="width:70px"></td>
+<td><select name="pay_trig_${i}">${TRIGGERS.map((t) => `<option value="${t}" ${t === r.trigger ? 'selected' : ''}>${k(L, `trig_${t}` as any)}</option>`).join('')}</select></td>
+<td><select name="pay_due_${i}"><option value=""></option>${DUE_MODES.map((m) => `<option value="${m}" ${m === r.due_mode ? 'selected' : ''}>${k(L, `due_${m}` as any)}</option>`).join('')}</select></td>
+<td><input name="pay_dv_${i}" value="${esc(r.due_mode === 'date' ? r.due_date ?? '' : r.due_days != null ? String(r.due_days) : '')}" placeholder="2026-12-20 / 7" style="width:120px"></td></tr>`,
+      )
+      .join('');
+  };
   const contractCard =
     ['draft', 'list_review'].includes(col.stage) || (col as any).is_koc
       ? ''
@@ -792,6 +845,12 @@ ${
 ${prefill ? `<p class="flash" style="grid-column:1/-1">${k(L, 'ai_prefilled')}</p>` : ''}
 <label>${k(L, 'quote')} (IDR)<br><input name="quote" value="${col.quote_minor ? col.quote_minor / 100 : prefill?.quote_idr ?? ''}" placeholder="5000000 / 5jt" required></label>
 <label>${k(L, 'quote_note')}<br><input name="quote_note" value="${esc(col.quote_note ?? '')}"></label>
+<label>${k(L, 'project')}<br><select name="project_id"><option value="">${k(L, 'project_pick')}</option>${projects
+  .filter((p) => p.status === 'active' || p.id === col.project_id)
+  .filter((p) => p.shop_id == null || p.shop_id === col.shop_id)
+  .map((p) => `<option value="${p.id}" ${p.id === col.project_id ? 'selected' : ''}>${esc(p.name)}</option>`)
+  .join('')}</select></label>
+<label>${k(L, 'gross')}<br><input name="gross" value="${col.gross_minor ? col.gross_minor / 100 : ''}" placeholder="5550000 / 5.55jt" inputmode="decimal"><span class="muted" style="font-size:12px">${k(L, 'gross_hint')}</span></label>
 <label>${k(L, 'delivery_date')}<br><input type="date" name="delivery_date" value="${esc(pv(col.delivery_date, rf?.delivery_date) ?? '')}"></label>
 <label>${k(L, 'script_rounds')}<br><input type="number" min="0" name="script_rounds" value="${pv(col.script_rounds, rf?.script_rounds) ?? ''}"></label>
 <label>${k(L, 'draft_rounds')}<br><input type="number" min="0" name="draft_rounds" value="${pv(col.draft_rounds, rf?.draft_rounds) ?? ''}"></label>
@@ -805,14 +864,8 @@ ${
     : ''
 }</div>
 <label style="display:block;margin-top:10px">${k(L, 'products')}<br><textarea name="products" style="min-height:70px" placeholder="${esc(k(L, 'products_hint'))}">${esc(products.map((p) => `${p.product_id} ${p.commission_bp / 100}`).join('\n'))}</textarea></label>
-<label style="display:block;margin-top:10px">${k(L, 'payments')}<br><textarea name="payments" style="min-height:70px" placeholder="头款 50 signing\n尾款 50 published">${esc(
-  payments.length
-    ? payments.filter((p) => p.status === 'waiting').map((p) => `${p.label} ${p.percent_bp / 100} ${p.trigger}`).join('\n')
-    : prefill?.payments?.length
-      ? prefill.payments.map((p) => `${String(p.label).replace(/\s+/g, '_')} ${p.percent} ${p.trigger}`).join('\n')
-      : '',
-)}</textarea>
-<span class="muted">${k(L, 'payments_hint')}</span></label>
+<div style="margin-top:12px"><div class="muted" style="margin-bottom:6px">${k(L, 'payments')}</div><div style="overflow-x:auto"><table><thead><tr><th>${k(L, 'pay_name')}</th><th>${k(L, 'pay_pct')}</th><th>${k(L, 'pay_trigger')}</th><th>${k(L, 'pay_due')}</th><th>${k(L, 'due_value')}</th></tr></thead><tbody>${payRows()}</tbody></table></div>
+<span class="muted" style="font-size:12px">${k(L, 'pay_rows_hint')}</span></div>
 <p><button>${k(L, 'save_fields')}</button></p></form>
 ${col.stage === 'negotiating' ? `<form method="post" action="/kol/c/${col.id}/submit-contract"><button>${k(L, 'submit_contract')}</button></form>` : ''}`
     : `<table style="margin-top:10px"><tr><th>${k(L, 'quote')}</th><td>${money(col.quote_minor, col.currency)}${col.quote_note ? ` · ${esc(col.quote_note)}` : ''}</td></tr>
@@ -823,11 +876,22 @@ ${col.kind === 'live' ? `<tr><th>${k(L, 'live_sessions')}</th><td>${col.live_ses
 <tr><th>${k(L, 'products')}</th><td>${products.map((p) => `${esc(p.product_id)} · ${p.commission_bp / 100}%`).join('<br>') || '—'}</td></tr></table>`
 }</div>`;
 
+  const signedAt = payments.length ? (await signedAtMap(c.env, [col.id])).get(col.id) ?? null : null;
+  const dueCell = (p: any) => {
+    const d = dueOf(p, signedAt, col.published_at);
+    const rule = p.due_mode === 'signing' || p.due_mode === 'published' ? `<div class="muted" style="font-size:12px">${k(L, `due_${p.due_mode}` as any).replace('N', String(p.due_days))}</div>` : '';
+    const today = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
+    return d ? `<span class="${p.status !== 'paid' && d < today ? 'bad' : ''}">${esc(d)}</span>${rule}` : p.due_mode ? `<span class="muted">${k(L, 'due_pending')}</span>${rule}` : '—';
+  };
+  const taxLine =
+    col.gross_minor != null && col.quote_minor != null
+      ? `<p class="muted" style="font-size:13px">${k(L, 'gross')}：${money(col.gross_minor, col.currency)} · ${k(L, 'tax')} ${money(col.gross_minor - col.quote_minor, col.currency)}${col.tax_unverified ? ` · <span class="bad">${k(L, 'tax_unverified')}</span>` : ''}</p>`
+      : '';
   const payCard = payments.length
-    ? `<div class="card"><h2>${k(L, 'payments')}</h2><table><tr><th>#</th><th>${k(L, 'payments')}</th><th>%</th><th>${k(L, 'amount')}</th><th>${k(L, 'status')}</th><th></th></tr>
+    ? `<div class="card"><h2>${k(L, 'payments')}</h2>${taxLine}<table><tr><th>#</th><th>${k(L, 'payments')}</th><th>%</th><th>${k(L, 'amount')}</th><th>${k(L, 'due_at')}</th><th>${k(L, 'status')}</th><th></th></tr>
 ${payments
   .map(
-    (p) => `<tr><td>${p.seq}</td><td>${esc(p.label)} <span class="muted">${esc(p.trigger)}</span></td><td>${p.percent_bp / 100}%</td><td>${money(p.amount_minor, col.currency)}</td>
+    (p) => `<tr><td>${p.seq}</td><td>${esc(p.label)} <span class="muted">${k(L, `trig_${p.trigger}` as any)}</span></td><td>${p.percent_bp / 100}%</td><td>${money(p.amount_minor, col.currency)}</td><td>${dueCell(p)}</td>
 <td>${esc(k(L, p.status))}${p.paid_at ? `<div class="muted">${ts(p.paid_at)} ${esc(p.paid_note ?? '')}</div>` : ''}</td>
 <td>${
       p.status === 'paid'
@@ -1897,7 +1961,9 @@ kol.post('/c/:id/fields', async (c) => {
       live_requirement: String(f.live_requirement ?? '').trim() || null,
       video_count: int(f.video_count),
       products: parseProducts(String(f.products ?? '')),
-      payments: parsePayments(String(f.payments ?? '')),
+      payments: f.payments !== undefined ? parsePayments(String(f.payments ?? '')).map((p) => ({ ...p, due_mode: null, due_days: null, due_date: null })) : parsePayRows(f),
+      project_id: f.project_id ? Number(f.project_id) : null,
+      gross_minor: String(f.gross ?? '').trim() ? (parseIdr(f.gross) ?? (() => { throw new KolError('含税总额格式不对，例如 5550000 或 5.55jt'); })()) : null,
     });
     return back(c, path, '已保存');
   } catch (e) {
@@ -2295,9 +2361,14 @@ const fmtRoi = (v: number | null) => (v == null ? '-' : v.toFixed(2));
 function roiKpis(L: Lang, r: Roi, cur: string) {
   const kp = (v: string, l: string, sub = '') => `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div>${sub ? `<div class="muted" style="font-size:12px">${sub}</div>` : ''}</div>`;
   return `<div class="grid">
-${kp(money(r.cost, cur), k(L, 'roi_cost'), `${k(L, 'roi_fee')} ${money(r.fee, cur)} · ${k(L, 'roi_ad')} ${money(r.ad, cur)} · ${k(L, 'roi_commission')} ${money(r.commission, cur)}`)}
-${kp(money(r.gmv, cur), k(L, 'roi_gmv'), `${k(L, 'orders_n')} ${r.orders}`)}
-${kp(fmtRoi(r.roi), k(L, 'roi_ratio'))}
+${kp(
+  money(r.cost, cur),
+  k(L, 'roi_cost'),
+  `${k(L, r.feeIsGross ? 'roi_fee_gross' : 'roi_fee')} ${money(r.fee, cur)} · ${k(L, 'roi_samples')} ${money(r.samples, cur)}${r.sampleMissing ? ` <span class="bad">(${r.sampleMissing} ${k(L, 'roi_no_cost')})</span>` : ''} · ${k(L, 'shipping')} ${r.shipping == null ? '—' : money(r.shipping, cur)} · ${k(L, 'roi_ad')} ${money(r.ad, cur)} · ${k(L, 'roi_commission')} ${money(r.commission, cur)}`,
+)}
+${kp(money(r.gmv, cur), k(L, 'roi_gmv'), `${k(L, 'orders_n')} ${r.orders} · ${k(L, 'roi_net_gmv')} ${money(r.netGmv, cur)}`)}
+${kp(fmtRoi(r.netRoi), k(L, 'roi_net_ratio'), `${k(L, 'roi_ratio')} ${fmtRoi(r.roi)}`)}
+${kp(money(r.perOrder, cur), k(L, 'roi_per_order'), `${k(L, 'roi_valid_orders')} ${r.validOrders}`)}
 ${kp(r.views == null ? '-' : fmtN(r.views), k(L, 'views'), r.viewsSource ? k(L, r.viewsSource === 'track' ? 'roi_views_track' : 'roi_views_manual') : '')}
 ${kp(money(r.cpm, cur), k(L, 'roi_cpm'))}
 </div>`;
@@ -2307,7 +2378,7 @@ async function roiCard(env: Env, L: Lang, col: any, canOp: boolean) {
   const r = await collabRoi(env, col);
   const form = canOp
     ? `<form method="post" action="/kol/c/${col.id}/roi" class="inline" style="margin-top:12px"><label>${k(L, 'roi_ad')}<input name="ad" value="${col.ad_spend_minor != null ? col.ad_spend_minor / 100 : ''}" placeholder="例如 500k / 1,5jt"></label>
-<label>${k(L, 'roi_views_manual_label')}<input name="views" value="${col.views_manual ?? ''}" inputmode="numeric"></label><button class="ghost">${k(L, 'roi_edit')}</button></form>`
+<label>${k(L, 'roi_views_manual_label')}<input name="views" value="${col.views_manual ?? ''}" inputmode="numeric"></label><label>${k(L, 'shipping')}<input name="shipping" value="${col.shipping_minor != null ? col.shipping_minor / 100 : ''}" placeholder="25000"></label><button class="ghost">${k(L, 'roi_edit')}</button></form>`
     : '';
   return `<div class="card"><h2>${k(L, 'roi')}</h2>${roiKpis(L, r, col.currency)}
 <p class="muted" style="margin-top:10px">${k(L, r.scope === 'video' ? 'roi_scope_video' : 'roi_scope_creator')} · ${k(L, 'roi_paid')} ${money(r.paid, col.currency)}<br>${k(L, 'roi_note')}</p>${form}</div>`;
@@ -2323,10 +2394,13 @@ kol.post('/c/:id/roi', async (c) => {
     const ad = adRaw ? parseIdr(adRaw) : null;
     if (adRaw && ad == null) throw new KolError('广告费格式不对，例如 500000、500k、1,5jt');
     if (viewsRaw && !/^\d+$/.test(viewsRaw)) throw new KolError('播放量请填数字');
-    await c.env.DB.prepare('UPDATE kol_collabs SET ad_spend_minor = ?, views_manual = ?, updated_at = ? WHERE id = ?')
-      .bind(ad, viewsRaw ? Number(viewsRaw) : null, Math.floor(Date.now() / 1000), col.id)
+    const shipRaw = String(f.shipping ?? '').trim();
+    const ship = shipRaw ? parseIdr(shipRaw) : null;
+    if (shipRaw && ship == null) throw new KolError('运费格式不对，例如 25000 或 25k');
+    await c.env.DB.prepare('UPDATE kol_collabs SET ad_spend_minor = ?, views_manual = ?, shipping_minor = ?, updated_at = ? WHERE id = ?')
+      .bind(ad, viewsRaw ? Number(viewsRaw) : null, ship, Math.floor(Date.now() / 1000), col.id)
       .run();
-    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'kol.roi', target: String(col.id), after: { ad, views: viewsRaw || null } });
+    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'kol.roi', target: String(col.id), after: { ad, views: viewsRaw || null, shipping: ship } });
     return back(c, path, '已保存');
   } catch (e) {
     return back(c, path, (e as Error).message, true);

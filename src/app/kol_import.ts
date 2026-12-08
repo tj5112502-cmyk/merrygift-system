@@ -9,7 +9,7 @@ import { now } from '../env';
 import { audit } from '../lib/db';
 import { normHandle } from '../kol/service';
 import { refreshStats } from '../hub/video_stats';
-import { videoIdOf, watchVideo } from '../hub/video_watch';
+import { handleOf, videoIdOf, watchVideo } from '../hub/video_watch';
 
 interface Row {
   row: number;
@@ -158,7 +158,7 @@ export function registerKolImport(app: Hono<any>, render: (c: any, title: string
           .bind(collabId, u.id, `${tag} 历史合作，按表格补记`, conf, conf)
           .run();
         if (r.publish_url) {
-          const w = await watchVideo(env, { url: r.publish_url, kind: 'kol', origin: 'import', shopId, collabId, account: handle, userId: u.id });
+          const w = await watchVideo(env, { url: r.publish_url, kind: 'kol', origin: 'import', shopId, collabId, account: handleOf(r.publish_url) ?? handle, userId: u.id }); // 采集用视频链接里的账号（达人可能改过名）
           trackIds.push(w.id);
         }
       }

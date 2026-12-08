@@ -36,7 +36,7 @@ import { registerAds } from './ads_admin';
 import { readR2Usage, usageCard } from '../ops/r2usage';
 import { saveWeekly, weeklyPage, weeklyTitle } from './weekly';
 import { fulfillmentSection, sortScript } from './fulfillment';
-import { bizPage, bizSubnav, bt, canSeeBiz, costsPage, dailyReportPage, financeCheckPage, homeDigest, insightsPage, saveAdSpend, saveCosts } from './biz';
+import { bizPage, bizSubnav, bt, canSeeBiz, costsPage, dailyReportPage, financeCheckPage, homeDigest, insightsPage, deleteAdSpend, saveAdSpend, saveCosts, saveUsdRate } from './biz';
 import { funnelPage, it } from './biz_insights';
 import { esc, money, page, ts } from './layout';
 
@@ -262,13 +262,16 @@ web.post('/orders/costs', requireUser, async (c) => {
   const b = typeof f.back === 'string' && /^\/orders\/costs(\?[\w=&%.\-+]*)?$/.test(f.back) ? f.back : '/orders/costs';
   return c.redirect(`${b}${b.includes('?') ? '&' : '?'}m=${encodeURIComponent(r.msg)}${r.err ? '&err=1' : ''}`);
 });
-web.post('/orders/adspend', requireUser, async (c) => {
-  const u = c.get('user')!;
-  const f = await c.req.parseBody();
-  const r = await saveAdSpend(c.env, u, c.get('lang'), f);
-  const b = typeof f.back === 'string' && /^\/orders(\?[\w=&%.\-+]*)?$/.test(f.back) ? f.back : '/orders';
-  return c.redirect(`${b}${b.includes('?') ? '&' : '?'}m=${encodeURIComponent(r.msg)}${r.err ? '&err=1' : ''}`);
-});
+// 手填广告费：保存 / 删除 / 美金汇率
+for (const [path, fn] of [['/orders/adspend', saveAdSpend], ['/orders/adspend/del', deleteAdSpend], ['/orders/adspend/fx', saveUsdRate]] as const) {
+  web.post(path, requireUser, async (c) => {
+    const u = c.get('user')!;
+    const f = await c.req.parseBody();
+    const r = await fn(c.env, u, c.get('lang'), f);
+    const b = typeof f.back === 'string' && /^\/orders(\?[\w=&%.\-+]*)?$/.test(f.back) ? f.back : '/orders';
+    return c.redirect(`${b}${b.includes('?') ? '&' : '?'}m=${encodeURIComponent(r.msg)}${r.err ? '&err=1' : ''}`);
+  });
+}
 // 商品图片（R2 img/，hub/product_images.ts 同步进来）
 web.get('/img/:f{[a-f0-9]{24}(_t)?\\.jpg}', requireUser, async (c) => {
   const obj = await c.env.RAW.get(`img/${c.req.param('f')}`);

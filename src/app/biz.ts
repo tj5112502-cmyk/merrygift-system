@@ -86,18 +86,30 @@ const T = {
   p_units: ['{n} 件', '{n} units', '{n} unit'],
   p_ads: ['广告费', 'Ad spend', 'Biaya iklan'],
   p_ads_auto: ['广告接口', 'from Ads API', 'dari API iklan'],
-  p_ads_manual: ['手填月度，按天折算', 'monthly manual, prorated', 'manual bulanan, prorata'],
+  p_ads_manual: ['手填', 'manual', 'manual'],
   p_ads_mixed: ['接口 + 手填', 'API + manual', 'API + manual'],
   p_ads_none: ['没有数据（下面手填）', 'No data (enter below)', 'Belum ada data (isi di bawah)'],
   p_margin_eff: ['毛利率（占预计签收 GMV）', 'Margin (of expected delivered GMV)', 'Margin (dari GMV terkirim yang diperkirakan)'],
   p_eff_gmv: ['预计签收 GMV', 'Expected delivered GMV', 'GMV terkirim (perkiraan)'],
   p_dlv_rate: ['发货后签收率（近 60 天，去掉最近 10 天）', 'Delivery rate after shipping (60 days, excl. last 10)', 'Tingkat terkirim setelah dikirim (60 hari, tanpa 10 hari terakhir)'],
   p_pre_rate: ['发货前取消', 'pre-ship cancel', 'batal sebelum kirim'],
-  ad_title: ['手填月度广告费', 'Monthly ad spend (manual)', 'Biaya iklan bulanan (manual)'],
-  ad_hint: ['广告接口没数据的月份用这里的金额，按本期天数折算；接口有数据的月份以接口为准。', 'Used for months without Ads API data, prorated by days; months with API data use the API.', 'Dipakai untuk bulan tanpa data API iklan, prorata per hari; bulan dengan data API memakai API.'],
-  ad_month: ['月份', 'Month', 'Bulan'],
-  ad_amount: ['金额（IDR，填 0 清空）', 'Amount (IDR, 0 to clear)', 'Jumlah (IDR, 0 untuk hapus)'],
+  ad_title: ['手填广告费', 'Ad spend (manual)', 'Biaya iklan (manual)'],
+  ad_hint: ['可按月、周（周一到周日）、日填，日期选这个时段里任意一天即可；同一时段重填会覆盖，填 0 清空。同一天有多条时，日 > 周 > 月，越细越优先，金额按天均摊。哪天有广告接口数据就用接口，不用手填。美金按上面的汇率换算，改汇率后所有美金记录自动重算。', 'Enter by month, week (Mon–Sun) or day — pick any date in that period; re-entering the same period overwrites, 0 clears. When entries overlap, day > week > month; amounts are spread evenly per day. Days with Ads API data use the API. USD converts at the rate above; changing the rate recalculates all USD entries.', 'Isi per bulan, minggu (Sen–Min) atau hari — pilih tanggal mana saja di periode itu; isi ulang periode yang sama akan menimpa, 0 menghapus. Jika tumpang tindih, hari > minggu > bulan; jumlah dibagi rata per hari. Hari dengan data API iklan memakai API. USD dikonversi dengan kurs di atas; ubah kurs akan menghitung ulang semua entri USD.'],
+  ad_kind: ['粒度', 'Period', 'Periode'],
+  ad_k_month: ['按月', 'Month', 'Bulan'],
+  ad_k_week: ['按周', 'Week', 'Minggu'],
+  ad_k_day: ['按日', 'Day', 'Hari'],
+  ad_day: ['日期（时段内任意一天）', 'Date (any day in the period)', 'Tanggal (hari mana saja di periode)'],
+  ad_range: ['时段', 'Range', 'Rentang'],
+  ad_cur: ['币种', 'Currency', 'Mata uang'],
+  ad_amount: ['金额', 'Amount', 'Jumlah'],
+  ad_fx: ['汇率 1 USD =（IDR）', 'Rate 1 USD = (IDR)', 'Kurs 1 USD = (IDR)'],
+  ad_n: ['本期 {n} 条', '{n} entries', '{n} entri'],
+  ad_del: ['删除', 'Delete', 'Hapus'],
+  ad_bad: ['填写不对：检查店铺、日期和金额', 'Invalid input: check shop, date and amount', 'Input tidak valid: periksa toko, tanggal, dan jumlah'],
   ad_saved: ['已保存广告费', 'Ad spend saved', 'Biaya iklan disimpan'],
+  ad_deleted: ['已删除', 'Deleted', 'Dihapus'],
+  ad_fx_saved: ['已保存汇率，美金记录已重算', 'Rate saved; USD entries recalculated', 'Kurs disimpan; entri USD dihitung ulang'],
   p_profit: ['毛利', 'Gross profit', 'Laba kotor'],
   p_margin: ['毛利率（占全部 GMV，含取消和拒收）', 'Margin (of all GMV, incl. cancels and rejections)', 'Margin (dari semua GMV, termasuk batal dan tolak)'],
   p_cover: ['已结算订单', 'Settled orders', 'Pesanan terselesaikan'],
@@ -430,20 +442,53 @@ export interface ShopProfit {
 }
 
 const monthDays = (ym: string) => new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0)).getUTCDate();
-/** 时间段按月拆开：[月份, 段内起, 段内止, 段内天数] */
-function monthSlices(from: string, to: string) {
-  const out: Array<[string, string, string, number]> = [];
-  let d = from;
-  while (d <= to) {
-    const ym = d.slice(0, 7);
-    const end = `${ym}-${String(monthDays(ym)).padStart(2, '0')}`;
-    const e = end < to ? end : to;
-    out.push([ym, d, e, Math.round((Date.parse(e) - Date.parse(d)) / 86400_000) + 1]);
-    d = addDays(e, 1);
+// ---------- 手填广告费（按月 / 周 / 日，IDR 或 USD） ----------
+const AD_KINDS = ['month', 'week', 'day'] as const;
+type AdKind = (typeof AD_KINDS)[number];
+const AD_RANK: Record<string, number> = { day: 0, week: 1, month: 2 };
+export async function fxUsd(env: Env) {
+  const v = Number((await getSetting(env, 'fx_usd_idr')) ?? '');
+  return Number.isFinite(v) && v > 0 ? v : 18000; // 默认 1 USD = 18,000 IDR，可在利润表下面改
+}
+/** 任意一天落到所选粒度的时段：月 = 当月 1 号到月底；周 = 周一到周日；日 = 当天 */
+function adRange(kind: AdKind, day: string): [string, string] {
+  if (kind === 'month') {
+    const ym = day.slice(0, 7);
+    return [`${ym}-01`, `${ym}-${String(monthDays(ym)).padStart(2, '0')}`];
   }
+  if (kind === 'week') {
+    const dow = (new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7; // 周一 = 0
+    const mon = addDays(day, -dow);
+    return [mon, addDays(mon, 6)];
+  }
+  return [day, day];
+}
+const spanDays = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 86400_000) + 1;
+interface AdRow { id: number; shop_id: number; kind: AdKind; from_day: string; to_day: string; currency: 'IDR' | 'USD'; amount_minor: number }
+async function adRows(env: Env, shopIds: number[], from: string, to: string) {
+  if (!shopIds.length) return [] as AdRow[];
+  return (
+    await env.DB.prepare(
+      `SELECT id, shop_id, kind, from_day, to_day, currency, amount_minor FROM ad_spend_manual
+        WHERE deleted_at IS NULL AND shop_id IN (${shopIds.map(() => '?').join(',')}) AND from_day <= ? AND to_day >= ? ORDER BY from_day, kind`,
+    ).bind(...shopIds, to, from).all<AdRow>()
+  ).results;
+}
+/** 每天的手填广告费（IDR 最小单位）：覆盖这天的记录里取最细的一条，金额按时段天数均摊 */
+async function manualAdDaily(env: Env, shopId: number, from: string, to: string) {
+  const rows = await adRows(env, [shopId], from, to);
+  const out = new Map<string, number>();
+  if (!rows.length) return out;
+  const fx = await fxUsd(env);
+  const best = new Map<string, AdRow>();
+  for (const r of rows)
+    for (let d = r.from_day < from ? from : r.from_day; d <= (r.to_day > to ? to : r.to_day); d = addDays(d, 1)) {
+      const cur = best.get(d);
+      if (!cur || AD_RANK[r.kind] < AD_RANK[cur.kind] || (AD_RANK[r.kind] === AD_RANK[cur.kind] && r.id > cur.id)) best.set(d, r);
+    }
+  for (const [d, r] of best) out.set(d, ((r.currency === 'USD' ? r.amount_minor * fx : r.amount_minor) / spanDays(r.from_day, r.to_day)));
   return out;
 }
-export const adSpendKey = (shopId: number, ym: string) => `ad_spend:${shopId}:${ym}`;
 
 // 订单的「未定」：没签收、没取消、没派送失败、也还没结算（在途或未发货），后面还可能拒收
 const PENDING = `(NOT ${FATE_SQL.delivered} AND IFNULL(o.status, '') != 'CANCELLED' AND NOT ${FATE_SQL.rejected}
@@ -536,11 +581,11 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
     ).bind(shopId, from, to),
     // 广告费（接口）：GMV Max 按店铺；普通竞价广告只在该广告账户只对应这一家店时算进来；只取本币
     DB.prepare(
-      `SELECT substr(d.day, 1, 7) AS ym, SUM(d.cost_minor) AS cost FROM ads_days d
+      `SELECT d.day, SUM(d.cost_minor) AS cost FROM ads_days d
         WHERE d.day BETWEEN ?2 AND ?3 AND IFNULL(d.currency, 'IDR') = 'IDR' AND (
               (d.source = 'gmvmax' AND d.store_id IN (SELECT store_id FROM ads_stores WHERE shop_id = ?1))
            OR (d.source = 'auction' AND d.advertiser_id IN (SELECT advertiser_id FROM ads_stores GROUP BY advertiser_id HAVING COUNT(DISTINCT shop_id) = 1 AND MAX(shop_id) = ?1)))
-        GROUP BY substr(d.day, 1, 7)`,
+        GROUP BY d.day`,
     ).bind(shopId, from, to),
   ]);
   const b = (base.results[0] ?? {}) as any;
@@ -586,20 +631,18 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
   const sm = (smp.results[0] ?? {}) as any;
   const samples = Math.round(Number(sm.cost ?? 0) / 100) * 100;
 
-  // 广告费：每个月有接口数据用接口（只算本段内的天），没有就用手填的月度金额按天数折算
-  const auto = new Map((adsAuto.results as any[]).map((x) => [String(x.ym), Number(x.cost ?? 0)]));
+  // 广告费：逐天算。当天有广告接口数据用接口，没有就用手填（日 > 周 > 月，越细越优先，按天均摊）
+  const auto = new Map((adsAuto.results as any[]).map((x) => [String(x.day), Number(x.cost ?? 0)]));
+  const manual = await manualAdDaily(env, shopId, from, to);
   let ads = 0;
   const srcs = new Set<string>();
-  for (const [ym, , , days] of monthSlices(from, to)) {
-    const a = auto.get(ym) ?? 0;
+  for (let d = from; d <= to; d = addDays(d, 1)) {
+    const a = auto.get(d) ?? 0;
     if (a > 0) {
       ads += a;
       srcs.add('auto');
-      continue;
-    }
-    const m = Number((await getSetting(env, adSpendKey(shopId, ym))) ?? 0);
-    if (m > 0) {
-      ads += (m * days) / monthDays(ym);
+    } else if (manual.has(d)) {
+      ads += manual.get(d)!;
       srcs.add('manual');
     }
   }
@@ -635,29 +678,75 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
   };
 }
 
-/** 手填月度广告费（管理员 / 主管），本期涉及的月份逐个列出 */
+/** 手填广告费（管理员 / 主管）：本期涉及的记录列表 + 新增 + 汇率 */
 async function adSpendForm(env: Env, L: Lang, shops: Array<{ id: number; name: string }>, from: string, to: string) {
-  const months = monthSlices(from, to).map(([ym]) => ym);
-  const vals = await Promise.all(shops.flatMap((s) => months.map(async (ym) => [s.id, ym, Number((await getSetting(env, adSpendKey(s.id, ym))) ?? 0)] as const)));
-  const cur = vals.filter(([, , v]) => v > 0).map(([id, ym, v]) => `${esc(shops.find((s) => s.id === id)?.name ?? '')} ${ym}：${money(v, 'IDR')}`);
-  return `<details class="more" style="margin-top:10px"><summary>${esc(bt(L, 'ad_title'))}${cur.length ? ` · ${cur.join(' · ')}` : ''}</summary>
-<form method="post" action="/orders/adspend" class="fgrid" style="margin-top:8px"><input type="hidden" name="back" value="/orders?from=${from}&to=${to}">
+  const rows = await adRows(env, shops.map((s) => s.id), from, to);
+  const fx = await fxUsd(env);
+  const back = `/orders?from=${from}&to=${to}`;
+  const name = (id: number) => shops.find((s) => s.id === id)?.name ?? String(id);
+  const range = (r: AdRow) => (r.kind === 'month' ? r.from_day.slice(0, 7) : r.kind === 'day' ? r.from_day : `${r.from_day} ~ ${r.to_day.slice(5)}`);
+  const orig = (r: AdRow) => (r.currency === 'USD' ? `USD ${(r.amount_minor / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : money(r.amount_minor, 'IDR'));
+  const list = rows.length
+    ? `<table style="margin-top:8px"><thead><tr><th>${esc(bt(L, 'shop'))}</th><th>${esc(bt(L, 'ad_kind'))}</th><th>${esc(bt(L, 'ad_range'))}</th><th>${esc(bt(L, 'ad_amount'))}</th><th>IDR</th><th></th></tr></thead><tbody>${rows
+        .map(
+          (r) =>
+            `<tr><td>${esc(name(r.shop_id))}</td><td>${esc(bt(L, `ad_k_${r.kind}` as BK))}</td><td>${esc(range(r))}</td><td>${esc(orig(r))}</td><td>${money(Math.round((r.currency === 'USD' ? r.amount_minor * fx : r.amount_minor) / 100) * 100, 'IDR')}</td><td><form method="post" action="/orders/adspend/del" style="display:inline"><input type="hidden" name="id" value="${r.id}"><input type="hidden" name="back" value="${esc(back)}"><button class="link" onclick="return confirm('${esc(bt(L, 'ad_del'))}?')">${esc(bt(L, 'ad_del'))}</button></form></td></tr>`,
+        )
+        .join('')}</tbody></table>`
+    : '';
+  return `<details class="more" style="margin-top:10px"${rows.length ? '' : ''}><summary>${esc(bt(L, 'ad_title'))}${rows.length ? ` · ${esc(bt(L, 'ad_n').replace('{n}', String(rows.length)))}` : ''} · 1 USD = ${fx.toLocaleString('en-US')} IDR</summary>
+${list}
+<form method="post" action="/orders/adspend" class="fgrid" style="margin-top:10px"><input type="hidden" name="back" value="${esc(back)}">
 <label>${esc(bt(L, 'shop'))}<select name="shop">${shops.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>
-<label>${esc(bt(L, 'ad_month'))}<input type="month" name="ym" value="${months[months.length - 1]}" required></label>
-<label>${esc(bt(L, 'ad_amount'))}<input name="amount" inputmode="numeric" required placeholder="0"></label>
-<label>&nbsp;<button>${esc(bt(L, 'save'))}</button></label></form><p class="note">${esc(bt(L, 'ad_hint'))}</p></details>`;
+<label>${esc(bt(L, 'ad_kind'))}<select name="kind">${AD_KINDS.map((k) => `<option value="${k}">${esc(bt(L, `ad_k_${k}` as BK))}</option>`).join('')}</select></label>
+<label>${esc(bt(L, 'ad_day'))}<input type="date" name="day" value="${to}" required></label>
+<label>${esc(bt(L, 'ad_cur'))}<select name="currency"><option value="IDR">IDR</option><option value="USD">USD</option></select></label>
+<label>${esc(bt(L, 'ad_amount'))}<input name="amount" inputmode="decimal" required placeholder="0"></label>
+<label>&nbsp;<button>${esc(bt(L, 'save'))}</button></label></form>
+<form method="post" action="/orders/adspend/fx" class="inline" style="margin-top:10px"><input type="hidden" name="back" value="${esc(back)}"><label>${esc(bt(L, 'ad_fx'))}<input name="fx" inputmode="decimal" value="${fx}" style="width:120px"></label><button class="ghost">${esc(bt(L, 'save'))}</button></form>
+<p class="note">${esc(bt(L, 'ad_hint'))}</p></details>`;
 }
+const clearProfitCache = (env: Env, shop?: number) => env.DB.prepare(`DELETE FROM api_cache WHERE key LIKE ?`).bind(shop ? `biz:profit2:${shop}:%` : 'biz:profit2:%').run();
 export async function saveAdSpend(env: Env, u: SessionUser, L: Lang, f: Record<string, unknown>): Promise<{ msg: string; err: boolean }> {
   if (!canEditCosts(u)) return { msg: bt(L, 'readonly'), err: true };
   const shop = Number(f.shop);
-  const ym = String(f.ym ?? '');
-  const amt = Number(String(f.amount ?? '').replace(/[,.\s]/g, ''));
-  if (!inShopScope(u.shop_scope, shop) || !/^\d{4}-\d{2}$/.test(ym) || !Number.isFinite(amt) || amt < 0) return { msg: bt(L, 'bad_cost'), err: true };
-  const key = adSpendKey(shop, ym);
-  await setSetting(env, key, amt > 0 ? String(Math.round(amt) * 100) : '');
-  await audit(env, { actor_type: 'user', actor_id: u.id, action: 'biz.ad_spend', target: key, after: amt });
-  await env.DB.prepare(`DELETE FROM api_cache WHERE key LIKE ?`).bind(`biz:profit2:${shop}:%`).run();
+  const kind = String(f.kind ?? '') as AdKind;
+  const day = String(f.day ?? '');
+  const cur = f.currency === 'USD' ? 'USD' : 'IDR';
+  const raw = String(f.amount ?? '').trim();
+  // IDR 没有小数（逗号点号都当千分位）；USD 逗号是千分位、点是小数点
+  const amt = cur === 'IDR' ? Number(raw.replace(/[,.\s]/g, '')) : Number(raw.replace(/[,\s]/g, ''));
+  if (!inShopScope(u.shop_scope, shop) || !AD_KINDS.includes(kind) || !/^\d{4}-\d{2}-\d{2}$/.test(day) || !raw || !Number.isFinite(amt) || amt < 0) return { msg: bt(L, 'ad_bad'), err: true };
+  const [a, b] = adRange(kind, day);
+  const t = now();
+  // 同店同粒度同时段只留一条：旧的软删掉；填 0 等于清空
+  await env.DB.prepare(`UPDATE ad_spend_manual SET deleted_at = ? WHERE shop_id = ? AND kind = ? AND from_day = ? AND deleted_at IS NULL`).bind(t, shop, kind, a).run();
+  if (amt > 0)
+    await env.DB.prepare(`INSERT INTO ad_spend_manual (shop_id, kind, from_day, to_day, currency, amount_minor, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(shop, kind, a, b, cur, Math.round(amt * 100), u.id, t)
+      .run();
+  await audit(env, { actor_type: 'user', actor_id: u.id, action: 'biz.ad_spend', target: `${shop}:${kind}:${a}`, after: { currency: cur, amount: amt } });
+  await clearProfitCache(env, shop);
   return { msg: bt(L, 'ad_saved'), err: false };
+}
+export async function deleteAdSpend(env: Env, u: SessionUser, L: Lang, f: Record<string, unknown>): Promise<{ msg: string; err: boolean }> {
+  if (!canEditCosts(u)) return { msg: bt(L, 'readonly'), err: true };
+  const r = await env.DB.prepare(`SELECT id, shop_id, kind, from_day, currency, amount_minor FROM ad_spend_manual WHERE id = ? AND deleted_at IS NULL`).bind(Number(f.id)).first<AdRow>();
+  if (!r || !inShopScope(u.shop_scope, r.shop_id)) return { msg: bt(L, 'ad_bad'), err: true };
+  await env.DB.prepare(`UPDATE ad_spend_manual SET deleted_at = ? WHERE id = ?`).bind(now(), r.id).run();
+  await audit(env, { actor_type: 'user', actor_id: u.id, action: 'biz.ad_spend_delete', target: `${r.shop_id}:${r.kind}:${r.from_day}`, before: r });
+  await clearProfitCache(env, r.shop_id);
+  return { msg: bt(L, 'ad_deleted'), err: false };
+}
+export async function saveUsdRate(env: Env, u: SessionUser, L: Lang, f: Record<string, unknown>): Promise<{ msg: string; err: boolean }> {
+  if (!canEditCosts(u)) return { msg: bt(L, 'readonly'), err: true };
+  const v = Number(String(f.fx ?? '').replace(/[,\s]/g, ''));
+  if (!Number.isFinite(v) || v < 1000 || v > 100000) return { msg: bt(L, 'ad_bad'), err: true };
+  const before = await fxUsd(env);
+  await setSetting(env, 'fx_usd_idr', String(v));
+  await audit(env, { actor_type: 'user', actor_id: u.id, action: 'biz.fx_usd_idr', target: 'fx_usd_idr', before, after: v });
+  await clearProfitCache(env);
+  return { msg: bt(L, 'ad_fx_saved'), err: false };
 }
 
 // ---------- 经营页 ----------

@@ -98,6 +98,18 @@ a.chip:hover{text-decoration:none;background:rgba(0,113,227,0.14)}a.chip::after{
 /* 告警收拢、空状态 */
 details.alert{padding:10px 14px;border-radius:var(--r-thumb);background:var(--bad-bg);margin-bottom:16px;font-size:13.5px}
 details.alert>summary{color:var(--bad);font-weight:550}details.alert>div{margin-top:8px;color:var(--text-body);font-size:12.5px;max-height:240px;overflow:auto}
+/* 列表与指标：数字列右对齐、不换行；小按钮 / 文字按钮；指标网格 .stats（标签在上、数值在下） */
+th.num,td.num{text-align:right;white-space:nowrap}.nowrap{white-space:nowrap}table.list td{vertical-align:middle}
+button.sm{min-height:30px;padding:4px 12px;font-size:12.5px}
+button.link{background:none;border:none;box-shadow:none;color:var(--accent-link);padding:0;min-height:0;font-size:12.5px;font-weight:500}button.link:hover{background:none;text-decoration:underline}
+.meta{font-size:12.5px;color:var(--text-2);line-height:1.5}
+.stats{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:0;border-top:1px solid var(--hairline)}
+.stats>div{padding:14px 16px 14px 0;border-bottom:1px solid var(--hairline)}
+.stats .l{font-size:12.5px;color:var(--text-2);font-weight:500}
+.stats .v{font-size:19px;font-weight:650;letter-spacing:-0.01em;line-height:1.35;font-variant-numeric:tabular-nums;margin-top:2px}
+.stats .v small{font-size:12px;font-weight:500;color:var(--text-2);margin-left:4px}.stats .v.na{font-size:14px;font-weight:500;color:var(--text-3)}
+.bars>div{display:grid;grid-template-columns:minmax(0,1fr) 52px;gap:4px 10px;align-items:center;font-size:13px;margin-bottom:8px}
+.bars .bar{grid-column:1/-1;margin:0}.bars b{font-weight:550;text-align:right;font-variant-numeric:tabular-nums}
 .empty{padding:14px 0;color:var(--text-2);font-size:13px;text-align:center}
 .adm{display:grid;grid-template-columns:190px minmax(0,1fr);gap:20px;align-items:start}
 .toc{position:sticky;top:72px;display:flex;flex-direction:column;gap:1px;max-height:calc(100vh - 90px);overflow:auto;padding-bottom:12px}

@@ -161,6 +161,10 @@ const d = {
   save_fields: { zh: '保存报价和合同要点', en: 'Save quote & terms', id: 'Simpan harga & poin kontrak' },
   // 项目、含税、付款时间（2026-12-08）
   project: { zh: '项目', en: 'Project', id: 'Proyek' },
+  imported: { zh: '导入', en: 'Imported', id: 'Impor' },
+  collab_n: { zh: '合作', en: 'Collabs', id: 'Kerja sama' },
+  shown_n: { zh: '显示 {n} 位（最近更新的 300 位）', en: '{n} shown (latest 300)', id: '{n} ditampilkan (300 terbaru)' },
+  na_short: { zh: '未公开', en: 'Not shared', id: 'Tidak dibagikan' },
   pb_budget: { zh: '项目预算', en: 'Project budget', id: 'Anggaran proyek' },
   pb_used: { zh: '已占用', en: 'committed', id: 'terpakai' },
   pb_this: { zh: '本单含税', en: 'this contract', id: 'kontrak ini' },

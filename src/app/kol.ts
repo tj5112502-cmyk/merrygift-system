@@ -484,31 +484,51 @@ kol.get('/creators', async (c) => {
   const shops = await visibleShops(c.env, u);
   const names = await userNames(c.env);
   const scores = await latestScores(c.env, rows.map((r) => r.id));
-  const shopOpts = shops.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
   const srcName = (s: string) => k(L, `src_${s}` as any);
+  // 店铺 × 类型合成一个下拉，一行放下
+  const skOpts = shops
+    .flatMap((s) => (['video', 'live'] as const).map((kind) => `<option value="${s.id}:${kind}">${shops.length > 1 ? `${esc(s.name)} · ` : ''}${k(L, kind === 'video' ? 'kind_video' : 'kind_live')}</option>`))
+    .join('');
+  // 备注里的导入标记 [导入:批次] 第 N 行 → 小标签，不显示行号
+  const noteHtml = (n: string | null) => {
+    if (!n) return '';
+    const m = /^\[导入:([^\]]+)\]\s*(?:第\s*\d+\s*行)?\s*(.*)$/s.exec(n);
+    if (!m) return `<div class="meta">${esc(n)}</div>`;
+    return `<div class="meta"><span class="pill">${esc(k(L, 'imported'))} ${esc(m[1].replace(/-payment$/, ''))}</span>${m[2] ? ` ${esc(m[2])}` : ''}</div>`;
+  };
   const list = rows.length
-    ? `<table><tr><th>${k(L, 'handle')}</th><th>${k(L, 'source')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'ai_score')}</th><th>${k(L, 'owner')}</th><th>${k(L, 'collabs')}</th><th>${k(L, 'new_collab')}</th></tr>
+    ? `<div style="overflow-x:auto"><table class="list"><thead><tr><th>${k(L, 'handle')}</th><th>${k(L, 'source')}</th><th class="num">${k(L, 'followers')}</th><th class="num">${k(L, 'gmv30')}</th><th class="nowrap">${k(L, 'ai_score')}</th><th class="nowrap">${k(L, 'owner')}</th><th class="num">${k(L, 'collab_n')}</th><th class="nowrap">${k(L, 'new_collab')}</th></tr></thead><tbody>
 ${rows
-  .map(
-    (r) => `<tr><td>${r.open_id && shops.length ? `<a href="/kol/market/creator/${encodeURIComponent(r.open_id)}?shop=${shops[0].id}"><b>@${esc(r.handle)}</b></a>` : `<b>@${esc(r.handle)}</b>`} <a href="https://www.tiktok.com/@${encodeURIComponent(r.handle)}" target="_blank" rel="noopener" title="${esc(k(L, 'open_tiktok'))}" aria-label="TikTok">↗</a>${r.nickname ? `<div class="muted">${esc(r.nickname)}</div>` : ''}${r.notes ? `<div class="muted">${esc(r.notes)}</div>` : ''}</td>
-<td>${esc(srcName(r.source))}</td><td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}${r.creator_level ? `<div class="muted">Lv${r.creator_level}</div>` : ''}${
-      r.enrich_pending ? `<div class="muted" style="font-size:12px">${k(L, 'enrich_pending')}</div>` : shops.length ? `<form method="post" action="/kol/creators/${r.id}/enrich"><button class="ghost" style="padding:2px 8px;font-size:12px" title="${esc(r.profile_synced_at ? ts(r.profile_synced_at) : '')}">${k(L, 'enrich')}</button></form>` : ''
-    }</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}</td>
-<td>${scorePill(L, scores.get(r.id))}<form method="post" action="/kol/creators/${r.id}/score"><button class="ghost" style="padding:2px 8px;font-size:12px">${k(L, scores.get(r.id) ? 'rescore' : 'ai_score')}</button></form></td>
-<td>${esc(names.get(r.owner_user_id) ?? '—')}</td><td>${r.collabs}</td>
-<td>${shops.length ? `<form method="post" action="/kol/collabs" class="inline"><input type="hidden" name="creator_id" value="${r.id}"><select name="shop_id">${shopOpts}</select>
-<select name="kind"><option value="video">${k(L, 'kind_video')}</option><option value="live">${k(L, 'kind_live')}</option></select><button class="ghost">${k(L, 'new_collab')}</button></form>` : '—'}</td></tr>`,
-  )
-  .join('')}</table>`
-    : `<p class="muted">${esc(k(L, 'none'))}</p>`;
+  .map((r) => {
+    const sc = scores.get(r.id);
+    const gmv = toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx'));
+    const enrich = r.enrich_pending
+      ? `<span class="meta">${k(L, 'enrich_pending')}</span>`
+      : shops.length
+        ? `<form method="post" action="/kol/creators/${r.id}/enrich" style="display:inline"><button class="link" title="${esc(r.profile_synced_at ? ts(r.profile_synced_at) : '')}">${k(L, 'enrich')}</button></form>`
+        : '';
+    return `<tr><td style="min-width:220px">${r.open_id && shops.length ? `<a href="/kol/market/creator/${encodeURIComponent(r.open_id)}?shop=${shops[0].id}"><b>@${esc(r.handle)}</b></a>` : `<b>@${esc(r.handle)}</b>`} <a href="https://www.tiktok.com/@${encodeURIComponent(r.handle)}" target="_blank" rel="noopener" title="${esc(k(L, 'open_tiktok'))}" aria-label="TikTok">↗</a>
+${r.nickname && r.nickname.toLowerCase() !== String(r.handle).toLowerCase() ? `<div class="meta">${esc(r.nickname)}</div>` : ''}${noteHtml(r.notes)}</td>
+<td class="nowrap"><span class="pill">${esc(srcName(r.source))}</span></td>
+<td class="num">${r.follower_count != null ? Number(r.follower_count).toLocaleString(numLocale()) : '—'}<div class="meta">${r.creator_level ? `Lv${r.creator_level} · ` : ''}${enrich}</div></td>
+<td class="num">${gmv ? money(gmv, 'IDR') : '<span class="muted">—</span>'}</td>
+<td class="nowrap">${sc ? `${scorePill(L, sc)}<br>` : ''}<form method="post" action="/kol/creators/${r.id}/score" style="display:inline"><button class="${sc ? 'link' : 'ghost sm'}">${k(L, sc ? 'rescore' : 'ai_score')}</button></form></td>
+<td class="nowrap">${esc(names.get(r.owner_user_id) ?? '—')}</td><td class="num">${r.collabs}</td>
+<td class="nowrap">${shops.length ? `<form method="post" action="/kol/collabs" style="display:flex;gap:6px;align-items:center"><input type="hidden" name="creator_id" value="${r.id}"><select name="sk" aria-label="${esc(k(L, 'shop'))}" style="padding:5px 8px;font-size:13px">${skOpts}</select><button class="ghost sm">${k(L, 'new_collab')}</button></form>` : '—'}</td></tr>`;
+  })
+  .join('')}</tbody></table></div>`
+    : `<p class="empty">${esc(k(L, 'none'))}</p>`;
+  const unscored = rows.filter((r) => !scores.has(r.id));
   const body = `${subnav(L, 'creators', await myPending(c.env, u))}
-<div class="card"><a href="/kol/outreach/search"><b>${k(L, 'market_search')} →</b></a> <span class="muted">${k(L, 'market_hint')}</span></div>
-<div class="card"><h2>${k(L, 'add_creator')}</h2><form method="post" action="/kol/creators" class="inline">
-<label>${k(L, 'handle')}<textarea name="handles" required placeholder="@username" style="min-height:70px;width:280px"></textarea><span class="muted">${k(L, 'handle_hint')}</span></label>
+<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap"><div><h2 style="margin:0">${k(L, 'creators')}</h2><div class="meta">${esc(k(L, 'market_hint'))}</div></div>
+<a href="/kol/outreach/search"><b>${k(L, 'market_search')} →</b></a></div>
+<details class="more"><summary>${k(L, 'add_creator')}</summary><form method="post" action="/kol/creators" class="fgrid" style="margin-top:10px">
+<label class="wide">${k(L, 'handle')}<textarea name="handles" required placeholder="@username" style="min-height:76px"></textarea><span class="meta">${k(L, 'handle_hint')}</span></label>
 <label>${k(L, 'source')}<select name="source">${['bd', 'inbound', 'existing', 'marketplace'].map((s) => `<option value="${s}">${esc(srcName(s))}</option>`).join('')}</select></label>
-<label>${k(L, 'notes')}<input name="notes"></label><button>${k(L, 'add_creator')}</button></form></div>
-<div class="card"><form method="get" class="inline" style="margin-bottom:10px"><input name="q" value="${esc(q)}" placeholder="@username"><button class="ghost">🔍</button></form>
-${rows.some((r) => !scores.has(r.id)) ? `<form method="post" action="/kol/score-batch" style="margin-bottom:10px">${rows.filter((r) => !scores.has(r.id)).slice(0, 20).map((r) => `<input type="hidden" name="ids" value="${r.id}">`).join('')}<button class="ghost">${k(L, 'score_batch')}</button></form>` : ''}${list}</div>`;
+<label>${k(L, 'notes')}<input name="notes"></label><label>&nbsp;<button>${k(L, 'add_creator')}</button></label></form></details></div>
+<div class="card"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><form method="get" style="display:flex;gap:6px"><input name="q" value="${esc(q)}" placeholder="@username" aria-label="@username" style="width:220px"><button class="ghost sm">${k(L, 'search')}</button></form>
+<span class="meta">${esc(k(L, 'shown_n').replace('{n}', String(rows.length)))}</span><span style="flex:1"></span>
+${unscored.length ? `<form method="post" action="/kol/score-batch">${unscored.slice(0, 20).map((r) => `<input type="hidden" name="ids" value="${r.id}">`).join('')}<button class="ghost sm">${k(L, 'score_batch')}</button></form>` : ''}</div>${list}</div>`;
   return c.html(page(u, L, '/kol', k(L, 'creators'), body, flashOf(c)));
 });
 
@@ -543,10 +563,12 @@ kol.post('/creators', async (c) => {
 kol.post('/collabs', async (c) => {
   const u = c.get('user')!;
   const f = await c.req.parseBody();
-  const shopId = Number(f.shop_id);
+  const [skShop, skKind] = String(f.sk ?? '').split(':'); // 达人库一行的合并下拉「店铺:类型」
+  const shopId = Number(f.sk ? skShop : f.shop_id);
+  const kind = (f.sk ? skKind : f.kind) === 'live' ? 'live' : 'video';
   if (!inShopScope(u.shop_scope, shopId)) return back(c, '/kol/creators', '没有这个店铺的权限', true);
   try {
-    const id = await createCollab(c.env, u, Number(f.creator_id), shopId, f.kind === 'live' ? 'live' : 'video');
+    const id = await createCollab(c.env, u, Number(f.creator_id), shopId, kind);
     return c.redirect(`/kol/c/${id}`);
   } catch (e) {
     return back(c, '/kol/creators', (e as Error).message, true);
@@ -1162,63 +1184,83 @@ kol.get('/market/creator/:openId', async (c) => {
   if (!x?.username) return c.html(page(u, L, '/kol', k(L, 'creator_detail'), `<div class="card">${k(L, 'none')}</div>`));
   const handle = String(x.username).toLowerCase();
   const inLib = await c.env.DB.prepare('SELECT id FROM creators WHERE handle = ?').bind(handle).first<{ id: number }>();
-  const amt = (o: any) => (o?.amount != null ? `${money(Math.round((amountIdr(o, c.get('fx')) ?? 0) * 100), 'IDR')} <span class="muted" style="font-size:12px">${esc(o.currency ?? '')} ${Number(o.amount).toLocaleString(numLocale(), { maximumFractionDigits: 0 })}</span>` : `<span class="muted">${k(L, 'not_shared')}</span>`);
-  const num = (v: any) => (v == null ? '—' : Number(v).toLocaleString(numLocale()));
-  const bp = (v: any) => (v == null || v === '' ? '—' : `${(Number(v) / 100).toFixed(2)}%`);
-  const share = (v: any) => (v == null ? '—' : `${(Number(v) * 100).toFixed(1)}%`);
-  const kv = (list: any[] | undefined) =>
-    list?.length
-      ? list
-          .map((e) => ({ k: e.key ?? e.name ?? e.range ?? e.location ?? e.gender ?? '', v: Number(e.value ?? e.percentage ?? 0) }))
+  // 金额：印尼盾取整；原币另附一小行（非印尼盾保留 2 位小数）；达人没公开的显示灰色小字
+  const NA = Symbol('na');
+  type V = string | typeof NA;
+  const amt = (o: any): V => {
+    if (o?.amount == null) return NA;
+    const idr = Math.round(amountIdr(o, c.get('fx')) ?? 0) * 100;
+    const curr = String(o.currency ?? '');
+    return `${money(idr, 'IDR')}${curr && curr !== 'IDR' ? `<small>${esc(curr)} ${Number(o.amount).toLocaleString(numLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</small>` : ''}`;
+  };
+  const num = (v: any): string => (v == null || v === '' ? '—' : Number(v).toLocaleString(numLocale()));
+  const bp = (v: any): string => (v == null || v === '' ? '—' : `${(Number(v) / 100).toFixed(2)}%`);
+  const pctOf = (v: number) => v; // 比例统一在 bars() 里按整组判断（全 ≤ 1 视为小数）
+  const genderName = (g: string) => (({ male: ['男', 'Male', 'Pria'], female: ['女', 'Female', 'Wanita'], other: ['其他', 'Other', 'Lainnya'] }) as Record<string, string[]>)[g.toLowerCase()]?.[L === 'en' ? 1 : L === 'id' ? 2 : 0] ?? g;
+  const bars = (raw: Array<{ k: string; v: number }>) => {
+    const scale = raw.length && Math.max(...raw.map((e) => e.v)) <= 1.0001 ? 100 : 1;
+    const items = raw.map((e) => ({ k: e.k, v: e.v * scale }));
+    return items.length
+      ? `<div class="bars">${items
           .sort((a, b) => b.v - a.v)
           .slice(0, 8)
-          .map((e) => `<div>${esc(e.k)} <span class="muted">${e.v > 1 ? e.v.toFixed(1) : (e.v * 100).toFixed(1)}%</span></div>`)
-          .join('')
-      : '—';
+          .map((e) => `<div><span>${esc(e.k)}</span><b>${e.v.toFixed(1)}%</b><div class="bar"><i style="width:${Math.min(e.v, 100).toFixed(1)}%"></i></div></div>`)
+          .join('')}</div>`
+      : '<p class="empty" style="text-align:left">—</p>';
+  };
+  const kvBars = (list: any[] | undefined, label: (s: string) => string = (s) => s) =>
+    bars((list ?? []).map((e) => ({ k: label(String(e.key ?? e.name ?? e.range ?? e.location ?? e.gender ?? '')), v: pctOf(Number(e.value ?? e.percentage ?? 0)) })));
   const pr = x.product_original_price_range;
-  const metrics: Array<[string, string]> = [
-    [k(L, 'followers'), num(x.follower_count)],
+  const stat = ([l, v]: [string, V]) => `<div><div class="l">${esc(l)}</div><div class="v${v === NA ? ' na' : ''}">${v === NA ? esc(k(L, 'na_short')) : v}</div></div>`;
+  const group = (title: string, items: Array<[string, V]>) => `<h3 style="margin:18px 0 0">${esc(title)}</h3><div class="stats">${items.map(stat).join('')}</div>`;
+  const G = (zh: string, en: string, id: string) => (L === 'en' ? en : L === 'id' ? id : zh);
+  const sales: Array<[string, V]> = [
     [k(L, 'gmv30'), amt(x.gmv)],
     [k(L, 'video_gmv'), amt(x.video_gmv)],
     [k(L, 'live_gmv'), amt(x.live_gmv)],
     [k(L, 'units_sold'), x.units_sold != null ? num(x.units_sold) : esc(x.units_sold_range?.formatted_range ?? '—')],
-    [k(L, 'ec_videos'), num(x.ec_video_count)],
-    [k(L, 'ec_lives'), num(x.ec_live_count)],
-    [k(L, 'avg_views'), num(x.avg_ec_video_play_count)],
-    [k(L, 'avg_live_views'), num(x.avg_ec_live_view_count)],
-    [k(L, 'engagement'), bp(x.ec_video_engagement_rate)],
     [k(L, 'gpm'), amt(x.gpm)],
-    [k(L, 'avg_commission'), x.avg_commission_rate != null ? bp(x.avg_commission_rate) : x.avg_commission_rate_range ? `${bp(x.avg_commission_rate_range.minimum_amount)}–${bp(x.avg_commission_rate_range.maximum_amount)}` : '—'],
-    [k(L, 'products_promoted'), num(x.promoted_product_num)],
-    [k(L, 'brands'), num(x.brand_collaboration_count)],
-    [k(L, 'post_rate'), x.post_rate != null ? `${esc(x.post_rate)}%` : '—'],
-    ['PPS', esc(x.pps ?? x.creator_profile?.pps_score ?? '—')],
-    [k(L, 'rating'), esc(x.rating ?? '—')],
-    [k(L, 'level'), esc(x.creator_profile?.creator_level ?? '—')],
     [k(L, 'price_range'), pr ? `${esc(pr.currency)} ${Number(pr.minimum_amount).toFixed(2)}–${Number(pr.maximum_amount).toFixed(2)}` : '—'],
   ];
+  const content: Array<[string, V]> = [
+    [k(L, 'followers'), num(x.follower_count)],
+    [k(L, 'ec_videos'), num(x.ec_video_count)],
+    [k(L, 'avg_views'), num(x.avg_ec_video_play_count)],
+    [k(L, 'engagement'), bp(x.ec_video_engagement_rate)],
+    [k(L, 'ec_lives'), num(x.ec_live_count)],
+    [k(L, 'avg_live_views'), num(x.avg_ec_live_view_count)],
+  ];
+  const coop: Array<[string, V]> = [
+    [k(L, 'products_promoted'), num(x.promoted_product_num)],
+    [k(L, 'brands'), num(x.brand_collaboration_count)],
+    [k(L, 'post_rate'), bp(x.post_rate)], // 接口给的是万分比（8039 = 80.39%）
+    [k(L, 'avg_commission'), x.avg_commission_rate != null ? bp(x.avg_commission_rate) : x.avg_commission_rate_range ? `${bp(x.avg_commission_rate_range.minimum_amount)}–${bp(x.avg_commission_rate_range.maximum_amount)}` : '—'],
+    [k(L, 'level'), esc(x.creator_profile?.creator_level ?? '—')],
+    [k(L, 'rating'), esc(x.rating ?? '—')],
+    ['PPS', esc(x.pps ?? x.creator_profile?.pps_score ?? '—')],
+  ];
+  const bio = String(x.bio_description ?? '').trim();
   const body = `${subnav(L, 'creators', await myPending(c.env, u))}
-<div class="card"><div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
-${x.avatar?.url ? `<img src="${esc(x.avatar.url)}" alt="" style="width:72px;height:72px;border-radius:50%" referrerpolicy="no-referrer">` : ''}
-<div style="flex:1;min-width:220px"><h1 style="margin:0">@${esc(x.username)} <span class="muted" style="font-size:15px;font-weight:400">${esc(x.nickname ?? '')}</span></h1>
-${x.bio_description ? `<div class="muted" style="white-space:pre-wrap">${esc(x.bio_description)}</div>` : ''}
-<div style="margin-top:6px"><a href="https://www.tiktok.com/@${encodeURIComponent(x.username)}" target="_blank" rel="noopener"><b>${k(L, 'open_tiktok')} ↗</b></a>
-${x.creator_profile?.creator_bind_mcn_name ? ` · MCN ${esc(x.creator_profile.creator_bind_mcn_name)}` : ''}${x.creator_profile?.has_collaborated ? ' · <span class="pill">合作过 / Pernah kerja sama</span>' : ''}</div></div>
-<div>${
-    u.role !== 'brand_manager'
-      ? `<form method="post" action="/kol/inbox/open" style="margin-bottom:6px"><input type="hidden" name="shop_id" value="${shopId}"><input type="hidden" name="open_id" value="${esc(c.req.param('openId'))}"><button class="ghost">${k(L, 'message_creator')}</button></form>`
-      : ''
-  }${
+<div class="card"><div style="display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap">
+${x.avatar?.url ? `<img src="${esc(x.avatar.url)}" alt="" width="64" height="64" style="width:64px;height:64px;border-radius:50%;object-fit:cover;flex:none;background:var(--track)" referrerpolicy="no-referrer">` : ''}
+<div style="flex:1;min-width:240px"><h1 style="margin:0 0 2px;font-size:26px">@${esc(x.username)}</h1>${x.nickname && String(x.nickname).toLowerCase() !== String(x.username).toLowerCase() ? `<div class="muted" style="font-size:14px">${esc(x.nickname)}</div>` : ''}
+${bio ? `<div style="margin-top:10px;white-space:pre-line;font-size:13.5px;color:var(--text-body);line-height:1.55;max-width:560px">${esc(bio.replace(/\n{2,}/g, '\n'))}</div>` : ''}
+<div class="meta" style="margin-top:10px"><a href="https://www.tiktok.com/@${encodeURIComponent(x.username)}" target="_blank" rel="noopener">${k(L, 'open_tiktok')} ↗</a>
+${x.creator_profile?.creator_bind_mcn_name ? ` · MCN ${esc(x.creator_profile.creator_bind_mcn_name)}` : ''}${x.creator_profile?.has_collaborated ? ` · <span class="pill">${G('合作过', 'Worked with us', 'Pernah kerja sama')}</span>` : ''}</div></div>
+<div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end">${
     inLib
-      ? `<span class="pill">${k(L, 'in_library')}</span>`
+      ? `<span class="pill ok">${k(L, 'in_library')}</span>`
       : `<form method="post" action="/kol/market/add"><input type="hidden" name="shop_id" value="${shopId}"><input type="hidden" name="pick" value="${esc(x.username)}"><button>${k(L, 'add_selected')}</button></form>`
+  }${
+    u.role !== 'brand_manager'
+      ? `<form method="post" action="/kol/inbox/open"><input type="hidden" name="shop_id" value="${shopId}"><input type="hidden" name="open_id" value="${esc(c.req.param('openId'))}"><button class="ghost">${k(L, 'message_creator')}</button></form>`
+      : ''
   }</div></div></div>
-<div class="card"><h2>${k(L, 'last30')}</h2><div class="grid">${metrics
-    .map(([l, v]) => `<div><div class="muted" style="font-size:13px">${esc(l)}</div><div style="font-size:16px;font-weight:600">${v}</div></div>`)
-    .join('')}</div></div>
-<div class="card"><h2>${k(L, 'followers_by')}</h2><div class="grid"><div><b>${k(L, 'gender')}</b>${kv(x.follower_gender)}</div><div><b>${k(L, 'age')}</b>${kv(x.follower_age)}</div><div><b>${k(L, 'location')}</b>${kv(x.follower_location)}</div></div></div>
-<div class="card"><div class="grid"><div><h2>${k(L, 'content_mix')}</h2>${(x.content_gmv_distribution ?? []).map((d: any) => `<div>${esc(d.content_type)} <span class="muted">${share(d.value)}</span></div>`).join('') || '—'}</div>
-<div><h2>${k(L, 'category_mix')}</h2>${(x.category_gmv_distribution ?? []).map((d: any) => `<div>${d.category_id === '-1' ? '其他 / Lainnya' : esc(d.category_id)} <span class="muted">${share(d.value)}</span></div>`).join('') || '—'}</div></div></div>
+<div class="card"><h2 style="margin-bottom:0">${k(L, 'last30')}</h2>
+${group(G('带货成交', 'Sales', 'Penjualan'), sales)}${group(G('内容与粉丝', 'Content & audience', 'Konten & audiens'), content)}${group(G('合作表现', 'Collaboration', 'Kolaborasi'), coop)}</div>
+<div class="card"><h2>${k(L, 'followers_by')}</h2><div class="grid" style="gap:28px"><div><h3>${k(L, 'gender')}</h3>${kvBars(x.follower_gender, genderName)}</div><div><h3>${k(L, 'age')}</h3>${kvBars(x.follower_age)}</div><div><h3>${k(L, 'location')}</h3>${kvBars(x.follower_location)}</div></div></div>
+<div class="card"><div class="grid" style="gap:28px"><div><h2>${k(L, 'content_mix')}</h2>${bars((x.content_gmv_distribution ?? []).map((d: any) => ({ k: String(d.content_type ?? ''), v: pctOf(Number(d.value ?? 0)) })))}</div>
+<div><h2>${k(L, 'category_mix')}</h2>${bars((x.category_gmv_distribution ?? []).map((d: any) => ({ k: d.category_id === '-1' ? G('其他', 'Other', 'Lainnya') : String(d.category_id), v: pctOf(Number(d.value ?? 0)) })))}</div></div></div>
 <p><a href="javascript:history.back()">← ${k(L, 'market_search')}</a></p>`;
   return c.html(page(u, L, '/kol', `@${x.username}`, body, flashOf(c)));
 });

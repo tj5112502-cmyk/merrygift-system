@@ -226,3 +226,16 @@ export function registerCollabPurge(app: Hono<any>) {
     return c.json({ deleted: ids.length, refs: counts });
   });
 }
+
+/** 把还没有达人广场资料的达人放进补全队列（每 10 分钟补 5 个，碰到限流自动暂停） */
+export function registerEnrichMissing(app: Hono<any>) {
+  app.post('/admin/import/enrich-missing', async (c) => {
+    const u = c.get('user') as SessionUser | undefined;
+    if (!u || u.role !== 'admin') return c.json({ error: 'admin only' }, 403);
+    const env = c.env as Env;
+    const r = await env.DB.prepare('UPDATE creators SET enrich_pending = ? WHERE profile_synced_at IS NULL AND enrich_pending IS NULL').bind(now()).run();
+    const q = await env.DB.prepare('SELECT COUNT(*) AS n FROM creators WHERE enrich_pending IS NOT NULL').first<{ n: number }>();
+    await audit(env, { actor_type: 'user', actor_id: u.id, action: 'kol.enrich_queue', target: 'creators', after: { queued: r.meta.changes } });
+    return c.json({ queued: r.meta.changes, in_queue: q?.n ?? 0 });
+  });
+}

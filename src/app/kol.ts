@@ -1259,7 +1259,7 @@ ${x.creator_profile?.creator_bind_mcn_name ? ` · MCN ${esc(x.creator_profile.cr
 <div class="card"><h2 style="margin-bottom:0">${k(L, 'last30')}</h2>
 ${group(G('带货成交', 'Sales', 'Penjualan'), sales)}${group(G('内容与粉丝', 'Content & audience', 'Konten & audiens'), content)}${group(G('合作表现', 'Collaboration', 'Kolaborasi'), coop)}</div>
 <div class="card"><h2>${k(L, 'followers_by')}</h2><div class="grid" style="gap:28px"><div><h3>${k(L, 'gender')}</h3>${kvBars(x.follower_gender, genderName)}</div><div><h3>${k(L, 'age')}</h3>${kvBars(x.follower_age)}</div><div><h3>${k(L, 'location')}</h3>${kvBars(x.follower_location)}</div></div></div>
-<div class="card"><div class="grid" style="gap:28px"><div><h2>${k(L, 'content_mix')}</h2>${bars((x.content_gmv_distribution ?? []).map((d: any) => ({ k: String(d.content_type ?? ''), v: pctOf(Number(d.value ?? 0)) })))}</div>
+<div class="card"><div class="grid" style="gap:28px"><div><h2>${k(L, 'content_mix')}</h2>${bars((x.content_gmv_distribution ?? []).map((d: any) => ({ k: (({ video_gmv: G('短视频', 'Short video', 'Video'), live_gmv: G('直播', 'LIVE', 'LIVE'), showcase_gmv: G('橱窗', 'Showcase', 'Etalase'), product_card_gmv: G('商品卡', 'Product card', 'Kartu produk') }) as Record<string, string>)[String(d.content_type)] ?? String(d.content_type ?? ''), v: pctOf(Number(d.value ?? 0)) })))}</div>
 <div><h2>${k(L, 'category_mix')}</h2>${bars((x.category_gmv_distribution ?? []).map((d: any) => ({ k: d.category_id === '-1' ? G('其他', 'Other', 'Lainnya') : String(d.category_id), v: pctOf(Number(d.value ?? 0)) })))}</div></div></div>
 <p><a href="javascript:history.back()">← ${k(L, 'market_search')}</a></p>`;
   return c.html(page(u, L, '/kol', `@${x.username}`, body, flashOf(c)));

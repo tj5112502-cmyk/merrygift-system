@@ -33,10 +33,13 @@ export interface LineChartOpts {
 
 export const PALETTE = ['var(--accent)', 'var(--heat)', 'var(--ok)', 'var(--text-3)'];
 
+/** 去掉小数末尾的 0（只动小数部分：100 还是 100，1.50 → 1.5，2.00 → 2） */
+const trim = (t: string) => (t.includes('.') ? t.replace(/0+$/, '').replace(/\.$/, '') : t);
+
 /** 紧凑数字：1.2K / 3.4M / 5.6B；小于 1000 保留整数或 1 位小数 */
 export function compact(v: number) {
   const a = Math.abs(v);
-  const f = (x: number, u: string) => `${(x >= 100 ? x.toFixed(0) : x >= 10 ? x.toFixed(1) : x.toFixed(2)).replace(/\.?0+$/, '')}${u}`;
+  const f = (x: number, u: string) => `${trim(x >= 100 ? x.toFixed(0) : x >= 10 ? x.toFixed(1) : x.toFixed(2))}${u}`;
   if (a >= 1e9) return (v < 0 ? '−' : '') + f(a / 1e9, 'B');
   if (a >= 1e6) return (v < 0 ? '−' : '') + f(a / 1e6, 'M');
   if (a >= 1e3) return (v < 0 ? '−' : '') + f(a / 1e3, 'K');
@@ -46,7 +49,7 @@ export function compact(v: number) {
 export function compactIdr(v: number) {
   const a = Math.abs(v);
   const s = v < 0 ? '−' : '';
-  const f = (x: number) => (x >= 100 ? x.toFixed(0) : x >= 10 ? x.toFixed(1) : x.toFixed(2)).replace(/\.?0+$/, '');
+  const f = (x: number) => trim(x >= 100 ? x.toFixed(0) : x >= 10 ? x.toFixed(1) : x.toFixed(2));
   if (a >= 1e9) return `${s}${f(a / 1e9)}M`;
   if (a >= 1e6) return `${s}${f(a / 1e6)}jt`;
   if (a >= 1e3) return `${s}${f(a / 1e3)}rb`;

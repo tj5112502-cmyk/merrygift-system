@@ -14,9 +14,22 @@ def clean(lines):
     for u in (x.strip() for x in lines):
         if re.fullmatch(URL_RE, u) and u not in out: out.append(u)
     return out[:MAX_TARGETS]
+def env_file():
+    # 2026-12-08：定时器启动时 systemd 没把 /etc/dtk-trends.env 传进来（手动 source 能取到清单，定时跑却从没来取），
+    # 所以环境变量缺的时候脚本自己读这个文件，不再依赖 EnvironmentFile。
+    f = Path('/etc/dtk-trends.env')
+    if not f.exists(): return
+    for line in f.read_text(encoding='utf-8-sig').splitlines():
+        line = line.strip()
+        if not line or line.startswith('#') or '=' not in line: continue
+        k, v = line.split('=', 1)
+        k, v = k.strip(), v.strip().strip('"').strip("'").replace('\r', '')
+        if k and v and not os.environ.get(k): os.environ[k] = v
 def load_targets():
+    env_file()
     cache = app/'targets.txt'
     src, key = os.environ.get('DTK_TARGETS_URL'), os.environ.get('DTK_API_KEY')
+    if not (src and key): print('targets: DTK_TARGETS_URL / DTK_API_KEY missing, use cached list', flush=True)
     if src and key:
         try:
             req = urllib.request.Request(src, headers={'Authorization': 'Bearer ' + key, 'User-Agent': 'dtk-trends'})
@@ -25,6 +38,7 @@ def load_targets():
             fresh = clean(body.splitlines())
             if fresh or body.strip() == '':
                 tmp = app/'targets.txt.tmp'; tmp.write_text(''.join(u + '\n' for u in fresh)); tmp.replace(cache)
+                print('targets: fetched', len(fresh), flush=True)
                 return fresh
         except Exception as e:
             print('targets: use cached list,', type(e).__name__, flush=True)

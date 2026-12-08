@@ -28,7 +28,44 @@ interface Row {
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const tsOf = (d: string) => Math.floor(Date.parse(`${d}T12:00:00+07:00`) / 1000); // 雅加达中午
 
-export function registerKolImport(app: Hono<any>) {
+const PAGE_JS = `
+(function(){
+  var f=document.getElementById('impF'),out=document.getElementById('impOut'),go=document.getElementById('impGo'),rows=null;
+  function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+  async function run(dry){
+    var shop=+f.shop.value,batch=f.batch.value.trim(),res=[],n=0;
+    for(var i=0;i<rows.length;i+=25){
+      out.textContent=(dry?'预览中… ':'导入中… ')+i+' / '+rows.length;
+      var r=await fetch('/admin/import/kol-history',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({shop_id:shop,batch:batch,dry:dry,rows:rows.slice(i,i+25)})});
+      var j=await r.json(); if(j.error){out.textContent='出错：'+j.error;return}
+      res=res.concat(j.results);n+=j.added;
+    }
+    var c={};res.forEach(function(x){c[x.result]=(c[x.result]||0)+1});
+    out.innerHTML='<p><b>'+(dry?'预览':'导入完成')+'：</b>'+Object.keys(c).map(function(k){return esc(k)+' '+c[k]}).join(' · ')+'</p>'+
+      '<table><tr><th>行</th><th>达人</th><th>结果</th></tr>'+res.map(function(x){return '<tr><td>'+x.row+'</td><td>@'+esc(x.handle)+'</td><td>'+esc(x.result)+(x.collab?' · <a href="/kol/c/'+x.collab+'">#'+x.collab+'</a>':'')+'</td></tr>'}).join('')+'</table>';
+    go.hidden=!dry;
+  }
+  f.file.addEventListener('change',function(){var rd=new FileReader();rd.onload=function(){try{rows=JSON.parse(rd.result);if(!Array.isArray(rows))throw 0;out.textContent='读到 '+rows.length+' 行，点「预览」';}catch(e){rows=null;out.textContent='文件不是导入用的 JSON'}};rd.readAsText(f.file.files[0])});
+  f.addEventListener('submit',function(e){e.preventDefault();if(rows)run(true)});
+  go.addEventListener('click',function(){if(rows&&confirm('确认导入 '+rows.length+' 行？'))go.disabled=true,run(false)});
+})();`;
+
+export function registerKolImport(app: Hono<any>, render: (c: any, title: string, body: string) => Response | Promise<Response>) {
+  // 导入页：选 JSON 文件 → 预览（不写入）→ 确认导入
+  app.get('/admin/import/kol-history', async (c) => {
+    const u = c.get('user') as SessionUser | undefined;
+    if (!u || u.role !== 'admin') return c.text('admin only', 403);
+    const shops = (await (c.env as Env).DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results;
+    const body = `<div class="card"><h2>历史达人合作导入</h2>
+<p class="muted" style="font-size:13px">选整理好的 JSON 文件（每行一个合作），先预览，确认没问题再导入。同一批次名下已导入过的达人会跳过，可以重复执行。</p>
+<form id="impF" class="fgrid"><label>店铺<select name="shop">${shops.map((s) => `<option value="${s.id}">${s.name.replace(/[<>&"]/g, '')}</option>`).join('')}</select></label>
+<label>批次名<input name="batch" value="2026-09-payment" required></label>
+<label>文件<input type="file" name="file" accept=".json,application/json" required></label>
+<label>&nbsp;<button>预览</button></label></form>
+<p><button id="impGo" hidden>确认导入</button></p><div id="impOut" class="muted" role="status" aria-live="polite"></div></div>
+<script>${PAGE_JS}</script>`;
+    return render(c, '历史达人合作导入', body);
+  });
   app.post('/admin/import/kol-history', async (c) => {
     const u = c.get('user') as SessionUser | undefined;
     if (!u || u.role !== 'admin') return c.json({ error: 'admin only' }, 403);

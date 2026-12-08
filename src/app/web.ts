@@ -232,7 +232,7 @@ web.route('/videos', videos);
 web.route('/video', videoHub);
 // 历史达人合作导入（管理员，JSON 分批）
 web.use('/admin/import/*', requireUser);
-registerKolImport(web);
+registerKolImport(web, (c, title, body) => c.html(page(c.get('user')!, c.get('lang'), '/admin', title, body)));
 
 for (const [path, key] of [
   ['/ads', 'ads'],

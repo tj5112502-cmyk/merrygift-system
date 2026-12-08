@@ -79,7 +79,7 @@ const T = {
   p_est: ['未结算（预估到账）', 'Unsettled (estimated)', 'Belum diselesaikan (estimasi)'],
   p_adj: ['结算调整', 'Settlement adjustments', 'Penyesuaian'],
   p_cogs: ['商品成本（在途单按签收率折算）', 'Cost of goods (in-transit prorated)', 'HPP (dalam perjalanan diprorata)'],
-  p_kol: ['达人合作费（本期付款，系统里登记的）', 'Creator fees (paid this period, recorded in system)', 'Biaya kreator (dibayar periode ini, tercatat di sistem)'],
+  p_kol: ['达人合作费（本期付款，仅供参考，不计入毛利）', 'Creator fees paid this period (reference only, not in profit)', 'Biaya kreator periode ini (referensi, tidak dihitung di laba)'],
   p_pend: ['在途 / 未发货（按签收率预估到账）', 'In transit / unshipped (est. by delivery rate)', 'Dalam perjalanan / belum dikirim (estimasi tingkat terkirim)'],
   p_pend_n: ['{n} 单', '{n} orders', '{n} pesanan'],
   p_share: ['灰色百分比 = 占 GMV', 'Grey % = share of GMV', '% abu-abu = porsi dari GMV'],
@@ -121,9 +121,9 @@ const T = {
   p_no_fin: ['还没有结算数据', 'No settlement data yet', 'Belum ada data penyelesaian'],
   p_fin_err: ['结算同步失败（多半是应用没开通 Finance 权限，需要在 Partner Center 开通后重新授权店铺）：', 'Settlement sync failed (likely the app lacks Finance scope — enable it in Partner Center and re-authorize):', 'Sinkronisasi gagal (kemungkinan aplikasi belum punya izin Finance):'],
   p_note: [
-    '到账已扣除平台佣金、交易费、联盟佣金、运费和退款。已签收未结算的单扣掉已完成退款后按预估比例估算。在途和未发货的单后面还可能拒收：每单按所含商品近 60 天（去掉最近 10 天）的发货后签收率折算到账和商品成本，商品不足 20 单用店铺整体签收率，未发货的再乘（1 − 发货前取消率）。未结算的拒收和发货后取消按这类订单实际平均扣款估算，不计商品成本。样品成本按寄样记录里的订单。达人合作费只算系统里登记为已付款的。',
-    'Payout is net of platform commission, transaction fees, affiliate commission, shipping and refunds. Delivered but unsettled orders: completed refunds deducted, then the estimate ratio applies. In-transit and unshipped orders may still be rejected: payout and COGS are prorated by each product’s delivery rate after shipping (last 60 days excl. the last 10; products with fewer than 20 orders use the shop rate), unshipped orders also × (1 − pre-ship cancel rate). Unsettled failed deliveries use the actual average charge, no COGS. Sample cost comes from sample records. Creator fees only include payments recorded as paid in the system.',
-    'Pembayaran sudah dipotong komisi platform, biaya transaksi, komisi afiliasi, ongkir, dan refund. Pesanan terkirim yang belum diselesaikan dikurangi refund lalu memakai rasio estimasi. Pesanan dalam perjalanan dan belum dikirim masih bisa ditolak: pembayaran dan HPP diprorata dengan tingkat terkirim per produk (60 hari tanpa 10 hari terakhir; produk di bawah 20 pesanan memakai tingkat toko), yang belum dikirim juga × (1 − tingkat batal sebelum kirim). Gagal kirim yang belum diselesaikan memakai rata-rata potongan aktual, tanpa HPP. Biaya sampel dari catatan sampel. Biaya kreator hanya yang tercatat dibayar di sistem.',
+    '到账已扣除平台佣金、交易费、联盟佣金、运费和退款。已签收未结算的单扣掉已完成退款后按预估比例估算。在途和未发货的单后面还可能拒收：每单按所含商品近 60 天（去掉最近 10 天）的发货后签收率折算到账和商品成本，商品不足 20 单用店铺整体签收率，未发货的再乘（1 − 发货前取消率）。未结算的拒收和发货后取消按这类订单实际平均扣款估算，不计商品成本。样品成本按寄样记录里的订单。达人合作费暂不计入毛利，只单独列出本期已付金额供参考。',
+    'Payout is net of platform commission, transaction fees, affiliate commission, shipping and refunds. Delivered but unsettled orders: completed refunds deducted, then the estimate ratio applies. In-transit and unshipped orders may still be rejected: payout and COGS are prorated by each product’s delivery rate after shipping (last 60 days excl. the last 10; products with fewer than 20 orders use the shop rate), unshipped orders also × (1 − pre-ship cancel rate). Unsettled failed deliveries use the actual average charge, no COGS. Sample cost comes from sample records. Creator fees are not deducted from profit for now; the amount paid this period is shown for reference.',
+    'Pembayaran sudah dipotong komisi platform, biaya transaksi, komisi afiliasi, ongkir, dan refund. Pesanan terkirim yang belum diselesaikan dikurangi refund lalu memakai rasio estimasi. Pesanan dalam perjalanan dan belum dikirim masih bisa ditolak: pembayaran dan HPP diprorata dengan tingkat terkirim per produk (60 hari tanpa 10 hari terakhir; produk di bawah 20 pesanan memakai tingkat toko), yang belum dikirim juga × (1 − tingkat batal sebelum kirim). Gagal kirim yang belum diselesaikan memakai rata-rata potongan aktual, tanpa HPP. Biaya sampel dari catatan sampel. Biaya kreator belum dikurangkan dari laba; jumlah dibayar periode ini hanya ditampilkan sebagai referensi.',
   ],
   no_access: ['经营数据只有管理员、电商主管、品牌经理能看', 'Business data is visible to admin, supervisor and brand manager only', 'Data bisnis hanya untuk admin, supervisor, dan brand manager'],
   costs_note: [
@@ -674,7 +674,7 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
     ads,
     adsSrc,
     kol: kolFee,
-    profit: settled + estimated + pendingEst + rejectEst + adjustments - cogsTotal - samples - ads - kolFee,
+    profit: settled + estimated + pendingEst + rejectEst + adjustments - cogsTotal - samples - ads, // 达人合作费先不计入（机主 2026-12-08 定），只在下面单独显示
     currency: b.cur ?? 'IDR',
   };
 }
@@ -707,7 +707,7 @@ ${list}
 <form method="post" action="/orders/adspend/fx" class="inline" style="margin-top:10px"><input type="hidden" name="back" value="${esc(back)}"><label>${esc(bt(L, 'ad_fx'))}<input name="fx" inputmode="decimal" value="${fx}" style="width:120px"></label><button class="ghost">${esc(bt(L, 'save'))}</button></form>
 <p class="note">${esc(bt(L, 'ad_hint'))}</p></details>`;
 }
-const clearProfitCache = (env: Env, shop?: number) => env.DB.prepare(`DELETE FROM api_cache WHERE key LIKE ?`).bind(shop ? `biz:profit2:${shop}:%` : 'biz:profit2:%').run();
+const clearProfitCache = (env: Env, shop?: number) => env.DB.prepare(`DELETE FROM api_cache WHERE key LIKE ?`).bind(shop ? `biz:profit3:${shop}:%` : 'biz:profit3:%').run();
 export async function saveAdSpend(env: Env, u: SessionUser, L: Lang, f: Record<string, unknown>): Promise<{ msg: string; err: boolean }> {
   if (!canEditCosts(u)) return { msg: bt(L, 'readonly'), err: true };
   const shop = Number(f.shop);
@@ -871,7 +871,7 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
   const tProfit = Date.now();
   // 利润每店依次算，结果缓存 10 分钟（每次要扫本期全部订单和结算明细）
   const profits: ShopProfit[] = [];
-  for (const id of shopIds) profits.push(await cached(env, `profit2:${id}:${P.from}:${P.to}`, () => profitOf(env, id, P.from, P.to)));
+  for (const id of shopIds) profits.push(await cached(env, `profit3:${id}:${P.from}:${P.to}`, () => profitOf(env, id, P.from, P.to)));
   const finRuns = await env.DB.batch(
     shopIds.map((id) => env.DB.prepare(`SELECT status, error, finished_at FROM sync_runs WHERE shop_id = ? AND resource = 'finance' ORDER BY id DESC LIMIT 1`).bind(id)),
   );
@@ -925,7 +925,7 @@ ${prow(bt(L, 'p_adj'), (p) => `${money(p.adjustments, p.currency)}${sh(p.adjustm
 ${prow(bt(L, 'p_cogs'), (p) => `${neg(p.cogs, p.currency)}${sh(-p.cogs, p)}`)}
 ${prow(bt(L, 'p_samples'), (p) => `${neg(p.samples, p.currency)}${sh(-p.samples, p)}${p.sampleUnits ? ` <span class="muted" style="font-size:12px">${esc(bt(L, 'p_units').replace('{n}', String(p.sampleUnits)))}</span>` : ''}`)}
 ${prow(bt(L, 'p_ads'), (p) => (p.adsSrc === 'none' ? `<span class="muted">${esc(bt(L, 'p_ads_none'))}</span>` : `${neg(p.ads, p.currency)}${sh(-p.ads, p)} <span class="muted" style="font-size:12px">${esc(bt(L, `p_ads_${p.adsSrc}` as BK))}</span>`))}
-${prow(bt(L, 'p_kol'), (p) => `${neg(p.kol, p.currency)}${sh(-p.kol, p)}`)}
+${prow(bt(L, 'p_kol'), (p) => `<span class="muted">${money(p.kol, p.currency)}${sh(p.kol, p)}</span>`)}
 ${prow(bt(L, 'p_profit'), (p) => `<span class="${p.profit < 0 ? 'bad' : ''}">${money(p.profit, p.currency)}</span>`, true)}
 ${prow(bt(L, 'p_margin_eff'), (p) => pct(p.profit, p.effGmv), true)}
 ${prow(bt(L, 'p_margin'), (p) => pct(p.profit, p.gmv))}

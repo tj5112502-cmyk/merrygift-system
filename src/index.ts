@@ -73,6 +73,10 @@ export default {
 
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
     if (env.MAINTENANCE === '1') return; // 维护中不跑定时任务（尤其令牌续期：新令牌写进旧库就丢了）
+    // 雅加达时间（UTC+7）的小时 / 分钟，用来按时段决定低频任务跑不跑
+    const jak = new Date(event.scheduledTime + 7 * 3600_000);
+    const jh = jak.getUTCHours();
+    const jm = jak.getUTCMinutes();
     switch (event.cron) {
       case '*/10 * * * *': // 每 10 分钟：token 续期、补处理推送（订单增量改到每小时，机主 2026-11-29 定；推送来的订单变动仍即时拉）
         ctx.waitUntil(
@@ -92,27 +96,32 @@ export default {
         ctx.waitUntil(
           (async () => {
             await pullSource(env, 'cron');
-            if (!(await ttsCooling(env))) await syncAllProductImages(env, 400); // 商品图片：这一轮调用少，多补一些
+            // 寄样申请（机主 2026-12-08 定）：雅加达 9:00–18:00 每半小时，其余时间 00:00、06:00 各一次（每天 03:00 还有 45 天回看）
+            const sampleDue = jm % 30 === 0 && ((jh >= 9 && jh < 18) || (jh === 18 && jm === 0) || (jm === 0 && (jh === 0 || jh === 6)));
+            if (sampleDue && !(await ttsCooling(env))) await syncAllSamples(env, false);
           })(),
         );
         break;
       case '7 * * * *': // 每小时：订单增量（按水位线，一小时一次不漏单）；联盟订单回看 3 天（佣金结算状态会变）；在途订单查物流轨迹识别派送失败；结算单
         ctx.waitUntil(
           (async () => {
+            // 低频项（机主 2026-12-08 定，省 TikTok 额度）：物流轨迹每 6 小时；联盟订单、结算单、自营每 12 小时；商品和商品图片每天一次
+            const every6 = jh % 6 === 0; // 雅加达 00 / 06 / 12 / 18 点
+            const every12 = jh === 3 || jh === 15; // 雅加达 03 / 15 点（错开物流轨迹那一轮）
+            const daily = jh === 4; // 雅加达 04 点（夜里 03:00 大回看之后）
             await syncAllOrders(env); // 放最前，后面的物流轨迹、售后工单用到新订单
-            await syncAllTracking(env);
-            if (!(await ttsCooling(env))) {
-              await syncAllAffiliate(env, 3);
-              await syncAllSamples(env, false);
-            }
-            await syncAllFinance(env, 7); // 结算单（印尼按天出）
+            if (every6) await syncAllTracking(env);
+            if (every12 && !(await ttsCooling(env))) await syncAllAffiliate(env, 3);
+            if (every12) await syncAllFinance(env, 7); // 结算单（印尼按天出）
             await syncAllAfterSales(env); // 退货退款、取消申请（增量）
             await cycleMaintenance(env); // 视频监测：到期停采写快照、补自营账号
             await scanTickets(env); // 售后工单：建新单、关掉已解决的（放在售后和物流同步之后）
             if (!(await ttsCooling(env))) {
-              await syncAllProducts(env); // 商品和 SKU（价格、库存、状态）
-              await syncAllProductImages(env, 150); // 商品主图和 SKU 图复制进 R2（变了才拉，按调用数分批）
-              await syncAllOwn(env, 2); // 自营短视频、直播（昨天、前天）
+              if (daily) {
+                await syncAllProducts(env); // 商品和 SKU（价格、库存、状态）
+                await syncAllProductImages(env, 400); // 商品主图和 SKU 图复制进 R2（变了才拉，按调用数分批）
+              }
+              if (every12) await syncAllOwn(env, 2); // 自营短视频、直播（昨天、前天）
               await syncAllProductPerf(env); // 商品流量（按商品按天，每店每小时最多 120 次）
               await fillAllRegions(env); // 历史拒收单补省份（物流轨迹里的城市 → 省，每店每小时最多 150 单，补完就不再调用）
             }

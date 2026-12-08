@@ -14,7 +14,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 履约看板（拒收口径、SKU/省份解析） | src/app/fulfillment.ts |
 | 补省份：TikTok 对取消单不给地址；已发货缺省份的（多是 11-25 首次导入的历史拒收单）每小时从物流轨迹里派送失败城市推省份，orders.region_src（NULL=TikTok 地址 / tracking / none），城市→省表 src/lib/id_regions.ts（BPS 数据，ODbL，注明出处）；管理员诊断 /admin/diag/region | src/hub/region_fill.ts |
 | 售后工单（ORD-04）：售后待处理 / 快超时未发货 / 物流停滞 / 派送失败，每小时建单、自动关闭，派给仓库角色 | 页面 src/app/tickets.ts（/tickets）；扫描 src/hub/tickets.ts |
-| 商品管理（只读列表）、改价/改库存/上下架（发起 → 发起人确认 → TikTok）；商品图片（2026-12-07）：详情接口的主图 + SKU 图复制进 R2 `img/{k}.jpg` / `_t.jpg`（TikTok 链接带签名会过期），products.images_json、product_skus.image_k，update_time 变了才重拉，每小时 + 每 15 分钟按调用数分批；页面 `/img/:k` 读图，`imgTag()` | src/app/products.ts、product_changes.ts；同步 hub/products.ts、hub/product_images.ts |
+| 商品管理（只读列表）、改价/改库存/上下架（发起 → 发起人确认 → TikTok）；商品图片（2026-12-07）：详情接口的主图 + SKU 图复制进 R2 `img/{k}.jpg` / `_t.jpg`（TikTok 链接带签名会过期），products.images_json、product_skus.image_k，update_time 变了才重拉，每天雅加达 04 点一次（和商品同步一起）；页面 `/img/:k` 读图，`imgTag()` | src/app/products.ts、product_changes.ts；同步 hub/products.ts、hub/product_images.ts |
 | 视频工作台（2026-12-07 合并）：顶部「视频」一个入口，页签 全部视频 /video（官号 + 矩阵号 + 达人一条一行：期间播放、GMV、千次播放 GMV、成片 / 合作、认领、采集；筛选来源 / 只看未认领 / 未登记成片 / 未加入采集；单条详情 /video/v/:vid：采集曲线、每天播放和 GMV、成片用料和发布记录）/ 成片审核 /own/cuts / 素材库 /own/assets（二级：素材文件、镜头检索、高表现排行、标签）/ 采集器 /videos/collector；曲线总览 /videos。旧 /own/videos、/kol/videos 跳转到 /video；首页「今日」提示近 7 天未认领的自营视频 | src/app/video_hub.ts；子菜单 src/app/video_nav.ts（videoHead / allVideosNav / assetsNav） |
 | 自营（只剩直播和组员）：直播场次、组员产出、直播排班、主播绩效；认领接口 /own/videos/:shop/:vid/claim 仍在这里 | src/app/own.ts；同步 hub/own.ts（官方号 + 营销号，按天） |
 | 自营素材库（自拍素材 + 达人原片 kol_assets）、成片审核（≤30 秒、原声 ≤10 秒、主管审核、贴链接自动认领） | src/app/media.ts（挂在 /own） |
@@ -70,6 +70,10 @@ npx wrangler deploy                         # 需要 CLOUDFLARE_API_TOKEN
 ```
 部署：推到 main 后 GitHub Actions（.github/workflows/deploy.yml）自动类型检查 → 应用新迁移 → 部署 → 健康检查；仓库没配 `CLOUDFLARE_API_TOKEN` 时只做类型检查。迁移只能加新文件，推之前本地跑通。
 本地账号：boss / sup / bm / bd1 / bd2 / ed，密码 pass123456。
+
+## 定时同步频率（机主 2026-12-08 定，省 TikTok 额度；src/index.ts scheduled，时间按雅加达）
+- 每小时：订单增量、售后、商品流量、补省份；每 6 小时（0/6/12/18 点）：物流轨迹；每 12 小时（3/15 点）：联盟订单回看 3 天、结算单 7 天、自营视频直播；每天 4 点：商品和 SKU、商品图片
+- 寄样申请：9:00–18:00 每半小时，其余时间 0 点、6 点各一次；每天 3 点仍有 45 天大回看（联盟、寄样、结算、自营）
 
 ## 改动方式（省 token）
 - 先 grep 定位，再按行号读片段；只改需要改的地方。

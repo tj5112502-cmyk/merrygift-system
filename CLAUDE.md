@@ -39,6 +39,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 数据库结构 | migrations/000N_*.sql（新改动加新文件，不改旧文件） |
 | 本地假 TikTok 接口 | scripts/mock-tts.mjs |
 | 视频曲线 Chrome 插件（独立） | extensions/video-curve/ |
+| 暂缓的未来待办（官号 / 矩阵号系统内发视频等） | docs/BACKLOG.md |
 
 ## 硬规则（用户要求，不能破）
 - 不存买家个人信息：只存 `buyer_hash`；R2 原始数据去掉 user_id。

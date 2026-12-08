@@ -61,7 +61,7 @@ const W = {
   cvr: ['转化率', 'Conversion', 'Konversi'],
   cancel: ['取消率（发货前取消）', 'Cancel rate (before shipping)', 'Tingkat batal (sebelum kirim)'],
   rejrate: ['退货拒收率（发货后退货或者取消）', 'Return / reject rate (after shipping)', 'Tingkat retur / tolak (setelah kirim)'],
-  signrate: ['签收率', 'Delivery rate', 'Tingkat diterima'],
+  signrate: ['签收率（预估）', 'Delivery rate (est.)', 'Tingkat diterima (estimasi)'],
   aov: ['客单价', 'Avg order value', 'Rata-rata pesanan'],
   save: ['保存目标和手填项', 'Save targets & manual cells', 'Simpan target & isian manual'],
   saved: ['已保存', 'Saved', 'Tersimpan'],
@@ -71,8 +71,8 @@ const W = {
   readonly: ['目标只有管理员和电商主管能改', 'Only admin and supervisor can edit targets', 'Hanya admin dan supervisor yang bisa mengubah target'],
   errs: ['有接口没取到，这几格空着：', 'Some API calls failed; those cells are blank: ', 'Sebagian API gagal; sel tersebut kosong: '],
   note: [
-    '口径：GMV、渠道拆分、订单、转化率来自 TikTok 数据分析接口（和 Seller Center 一致，含取消单）。达人 = 达人账号视频带来的 GMV；直播 = 直播渠道 GMV；商品卡 = 商品卡渠道；自营短视频 = 短视频渠道减去达人（官号 + 营销号，GMV Max 投在营销号上的成交在这里），四行加起来等于总 GMV。接口数据只到昨天。Affiliates：曝光量 = 达人视频在这段时间的播放量；发布数 = 当周发布、之后有数据的达人视频；出单视频数 = 月初到当周累计有订单的达人视频（去重）；KOL = 系统里有合作（非 KOC）的达人，其余达人都算 KOC；爆款 = 这周发布、到昨天为止月内累计播放 ≥ 30 万；KOL 花费 = 这周合同审批通过的合作价。短视频（自营）：GMV 同上面的自营短视频；播放量 = 官号 + 营销号视频这段时间的播放；矩阵号 = 营销号；CTOR = 官号 + 营销号视频订单 ÷ 商品点击（GMV Max 广告成交不一定经过视频里的商品点击，可能超过 100%）。直播：场次指标来自自营直播场次，时长只算有订单的场次、重叠时间算一次；日均观看 = 观看人数 ÷ 天数；CTOR = 订单 ÷ 商品点击；GPM = 场次 GMV ÷ 观看次数 × 1000。运营：取消率 = 发货前取消 ÷ 全部订单；退货拒收率 = （拒收 + 发货后取消 + 签收后退货退款完成）÷ 已发货；签收率 = 签收且没退货 ÷ 已发货，口径同履约看板，按下单日期归周，最近几周还有在路上的单，两者会继续变；客单价 = GMV ÷ 订单数（接口）。动态达成率：累加类 = 整月实际 ÷（目标 × 已过天数 ÷ 整月天数），比率类 = 实际 ÷ 目标。ROAS、ROI_GMVmax 等广告接入后自动填。',
-    'GMV, channel split, orders and conversion come from the TikTok analytics API (matches Seller Center, incl. cancelled). Creators = GMV from creator-account videos; LIVE = LIVE channel; product card = product card channel; marketing/official videos = video channel minus creators (GMV Max on marketing accounts lands here) — the four add up to GMV. Analytics data runs to yesterday. Exposure = creator video views in the period; own short-video section = official + marketing (matrix) accounts, CTOR = their orders ÷ product clicks (GMV Max orders may exceed 100%); posts = creator videos posted that week; videos with orders = cumulative distinct since month start. KOL = creators with a non-KOC collaboration in the system; all other creators count as KOC. Hit = posted that week with ≥300k views since month start. KOL expense = fees of contracts approved that week. LIVE session metrics come from own sessions; hours count sessions with orders, overlaps once. Cancel rate = pre-ship cancels ÷ all orders; return/reject rate = (rejected + post-ship cancels + completed returns after delivery) ÷ shipped; delivery rate = delivered and not returned ÷ shipped (same as the fulfilment board, by order date; recent weeks still have parcels in transit); AOV = GMV ÷ orders. Pace: additive = month actual ÷ (target × elapsed ÷ days in month); ratios = actual ÷ target. ROAS and ROI fill in once ads are connected.',
+    '口径：GMV、渠道拆分、订单、转化率来自 TikTok 数据分析接口（和 Seller Center 一致，含取消单）。达人 = 达人账号视频带来的 GMV；直播 = 直播渠道 GMV；商品卡 = 商品卡渠道；自营短视频 = 短视频渠道减去达人（官号 + 营销号，GMV Max 投在营销号上的成交在这里），四行加起来等于总 GMV。接口数据只到昨天。Affiliates：曝光量 = 达人视频在这段时间的播放量；发布数 = 当周发布、之后有数据的达人视频；出单视频数 = 月初到当周累计有订单的达人视频（去重）；KOL = 系统里有合作（非 KOC）的达人，其余达人都算 KOC；爆款 = 这周发布、到昨天为止月内累计播放 ≥ 30 万；KOL 花费 = 这周合同审批通过的合作价。短视频（自营）：GMV 同上面的自营短视频；播放量 = 官号 + 营销号视频这段时间的播放；矩阵号 = 营销号；CTOR = 官号 + 营销号视频订单 ÷ 商品点击（GMV Max 广告成交不一定经过视频里的商品点击，可能超过 100%）。直播：场次指标来自自营直播场次，时长只算有订单的场次、重叠时间算一次；日均观看 = 观看人数 ÷ 天数；CTOR = 订单 ÷ 商品点击；GPM = 场次 GMV ÷ 观看次数 × 1000。运营：取消率 = 发货前取消 ÷ 全部订单；退货拒收率 = （拒收 + 发货后取消 + 签收后退货退款完成）÷ 已发货；签收率（预估）=（已签收 + 未定单 × 前 60 天签收率）÷ 全部订单，都去掉样品单；未定 = 在途或待发货、没取消没拒收；前 60 天签收率 = 这段时间开始前 60 天下单的订单里 签收 ÷ 已有结果的单；签收不扣退货；按下单日期归周，签收和退货拒收率会随物流更新继续变；客单价 = GMV ÷ 订单数（接口）。动态达成率：累加类 = 整月实际 ÷（目标 × 已过天数 ÷ 整月天数），比率类 = 实际 ÷ 目标。ROAS、ROI_GMVmax 等广告接入后自动填。',
+    'GMV, channel split, orders and conversion come from the TikTok analytics API (matches Seller Center, incl. cancelled). Creators = GMV from creator-account videos; LIVE = LIVE channel; product card = product card channel; marketing/official videos = video channel minus creators (GMV Max on marketing accounts lands here) — the four add up to GMV. Analytics data runs to yesterday. Exposure = creator video views in the period; own short-video section = official + marketing (matrix) accounts, CTOR = their orders ÷ product clicks (GMV Max orders may exceed 100%); posts = creator videos posted that week; videos with orders = cumulative distinct since month start. KOL = creators with a non-KOC collaboration in the system; all other creators count as KOC. Hit = posted that week with ≥300k views since month start. KOL expense = fees of contracts approved that week. LIVE session metrics come from own sessions; hours count sessions with orders, overlaps once. Cancel rate = pre-ship cancels ÷ all orders; return/reject rate = (rejected + post-ship cancels + completed returns after delivery) ÷ shipped; delivery rate (estimated) = (delivered + pending × prior-60-day delivery rate) ÷ all orders, sample orders excluded; pending = in transit or awaiting shipment; the prior-60-day rate = delivered ÷ orders with a known outcome in the 60 days before the period; by order date; AOV = GMV ÷ orders. Pace: additive = month actual ÷ (target × elapsed ÷ days in month); ratios = actual ÷ target. ROAS and ROI fill in once ads are connected.',
     'GMV, pembagian kanal, pesanan dan konversi dari API analitik TikTok (sama dengan Seller Center, termasuk batal). Kreator = GMV dari video akun kreator; LIVE = kanal LIVE; kartu produk = kanal kartu produk; video sendiri = kanal video dikurangi kreator — empat baris = GMV. Data affiliate dari video kreator TikTok (tayangan bertambah dalam periode). KOL = kreator dengan kerja sama non-KOC di sistem; lainnya KOC. Hit = diunggah minggu itu dengan ≥300rb tayangan sejak awal bulan. Biaya KOL = biaya kontrak yang disetujui minggu itu. Tingkat batal per jumlah pesanan. Laju: aditif = realisasi bulan ÷ (target × hari berjalan ÷ hari sebulan); rasio = realisasi ÷ target.',
   ],
 } as const;
@@ -236,7 +236,7 @@ async function shopRaw(env: Env, shopId: number, from: string, to: string, month
   return { perf, aff, own, vids, sold };
 }
 
-interface DbAgg { shipped: number; rejected: number; postCancel: number; returned: number; delivered: number; ownViews: number; mktPosted: number; orders: number; cancelled: number; liveGmv: number; liveOrders: number; liveSec: number; viewers: number; views: number; clicks: number; offPosted: number; offViews: number; kolCost: number }
+interface DbAgg { shipped: number; rejected: number; postCancel: number; returned: number; delivered: number; ownViews: number; mktPosted: number; orders: number; cancelled: number; liveGmv: number; liveOrders: number; liveSec: number; viewers: number; views: number; clicks: number; offPosted: number; offViews: number; kolCost: number; sigN: number; sigDlv: number; sigPend: number; rate60: number | null }
 async function dbAgg(env: Env, shopIds: number[], from: string, to: string): Promise<DbAgg> {
   const ph = shopIds.map(() => '?').join(',');
   const s = jakStart(from);
@@ -252,6 +252,16 @@ async function dbAgg(env: Env, shopIds: number[], from: string, to: string): Pro
             SUM(CASE WHEN po.f_dlv = 1 AND rt.order_id IS NOT NULL THEN 1 ELSE 0 END) AS ret, SUM(po.f_dlv) AS dlv
        FROM po LEFT JOIN rt ON rt.shop_id = po.shop_id AND rt.order_id = po.order_id`,
   ).bind(...shopIds, from, to).first<{ n: number; c: number; shp: number; rej: number; post: number; ret: number; dlv: number }>();
+  // 预估签收率（机主 12-08 定）：去掉样品单（寄样记录里的订单号）；本周 =（已签收 + 未定单 × 前 60 天签收率）÷ 全部订单
+  // 未定 = 没签收、没取消、没拒收（在途或待发货）；前 60 天签收率 = 签收 ÷（全部 − 未定），只用已有结果的单，有结果的不到 20 单就不估
+  const sigSql = `SELECT COUNT(*) AS n, SUM(CASE WHEN ${FATE_SQL.delivered} THEN 1 ELSE 0 END) AS dlv,
+       SUM(CASE WHEN NOT ${FATE_SQL.delivered} AND IFNULL(o.status, '') != 'CANCELLED' AND NOT ${FATE_SQL.rejected} THEN 1 ELSE 0 END) AS pend
+     FROM orders o WHERE o.shop_id IN (${ph}) AND o.order_type = 'sale' AND o.day BETWEEN ? AND ?
+      AND NOT EXISTS (SELECT 1 FROM kol_samples ks WHERE ks.shop_id = o.shop_id AND ks.order_id = o.order_id)`;
+  const sig = await env.DB.prepare(sigSql).bind(...shopIds, from, to).first<{ n: number; dlv: number; pend: number }>();
+  const pre = await env.DB.prepare(sigSql).bind(...shopIds, addDays(from, -60), addDays(from, -1)).first<{ n: number; dlv: number; pend: number }>();
+  const known = (pre?.n ?? 0) - (pre?.pend ?? 0);
+  const rate60 = known >= 20 ? (pre?.dlv ?? 0) / known : null;
   const lives = (
     await env.DB.prepare(`SELECT start_time, end_time, gmv_minor, sku_orders, viewers, views, clicks FROM own_lives WHERE shop_id IN (${ph}) AND start_time >= ? AND start_time < ?`)
       .bind(...shopIds, s, e)
@@ -297,6 +307,10 @@ async function dbAgg(env: Env, shopIds: number[], from: string, to: string): Pro
     mktPosted: mkt?.n ?? 0,
     orders: o?.n ?? 0,
     cancelled: o?.c ?? 0,
+    sigN: sig?.n ?? 0,
+    sigDlv: sig?.dlv ?? 0,
+    sigPend: sig?.pend ?? 0,
+    rate60,
     liveGmv: sum('gmv_minor'),
     liveOrders: sum('sku_orders'),
     liveSec: sec,
@@ -347,7 +361,7 @@ async function weekRaw(env: Env, shopIds: number[], from: string, to: string, mo
     }
   }
   const dTo = minDay(to, today);
-  const db = await cached(env, `wr4:db:${shopIds.join('.')}:${from}:${dTo}`, () => dbAgg(env, shopIds, from, dTo), 3600) // 签收 / 拒收会在下单后几周内继续变化，不长期缓存;
+  const db = await cached(env, `wr5:db:${shopIds.join('.')}:${from}:${dTo}`, () => dbAgg(env, shopIds, from, dTo), 3600) // 签收 / 拒收会在下单后几周内继续变化，不长期缓存;
   return { perf, aff, own, vids, sold, db, days: from <= yday ? span(from, minDay(to, yday)) : 0 };
 }
 
@@ -391,7 +405,8 @@ function derive(r: Raw, postedFrom: string, postedTo: string, soldCum: number | 
   v.cancel = db.orders ? db.cancelled / db.orders : null;
   // 发货后的去向，分母 = 已发货：退货拒收 = 拒收 + 发货后取消 + 签收后退货；签收 = 签收且没退货；剩下的是还在路上
   v.rejrate = db.shipped ? (db.rejected + db.postCancel + db.returned) / db.shipped : null;
-  v.signrate = db.shipped ? (db.delivered - db.returned) / db.shipped : null;
+  v.signrate = db.sigN ? (db.sigDlv + db.sigPend * (db.rate60 ?? 0)) / db.sigN : null;
+  if (db.sigPend && db.rate60 == null) v.signrate = null; // 前 60 天样本不够，没法估
   v.live_gph = db.liveSec ? money(db.liveGmv / (db.liveSec / 3600)) : null;
   v.live_viewers = r.days > 0 ? Math.round(db.viewers / r.days) : null;
   v.live_ctor = db.clicks ? db.liveOrders / db.clicks : null;
@@ -493,7 +508,7 @@ export async function weeklyPage(env: Env, u: SessionUser, L: Lang, q: Record<st
       own: all((r) => !!r.own || r.days === 0) && got.some((r) => r.own) ? { clicks: got.reduce((a, r) => a + (r.own?.clicks ?? 0), 0), orders: got.reduce((a, r) => a + (r.own?.orders ?? 0), 0) } : null,
       vids: got.flatMap((r) => r.vids ?? []),
       sold: null,
-      db: await cached(env, `wr4:db:${shopIds.join('.')}:${start}:${dTo}`, () => dbAgg(env, shopIds, start, dTo), 3600),
+      db: await cached(env, `wr5:db:${shopIds.join('.')}:${start}:${dTo}`, () => dbAgg(env, shopIds, start, dTo), 3600),
       days: start <= yday ? span(start, minDay(last, yday)) : 0,
     };
     monthVals = derive(mRaw, start, last, soldOk ? soldSet.size : null, hitViews, kol);

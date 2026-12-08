@@ -36,7 +36,7 @@ import { registerAds } from './ads_admin';
 import { readR2Usage, usageCard } from '../ops/r2usage';
 import { saveWeekly, weeklyPage, weeklyTitle } from './weekly';
 import { fulfillmentSection, sortScript } from './fulfillment';
-import { registerKolImport } from './kol_import';
+import { registerCollabPurge, registerKolImport } from './kol_import';
 import { bizPage, bizSubnav, bt, canSeeBiz, costsPage, dailyReportPage, financeCheckPage, homeDigest, insightsPage, deleteAdSpend, saveAdSpend, saveCosts, saveUsdRate } from './biz';
 import { funnelPage, it } from './biz_insights';
 import { esc, money, page, ts } from './layout';
@@ -232,6 +232,7 @@ web.route('/videos', videos);
 web.route('/video', videoHub);
 // 历史达人合作导入（管理员，JSON 分批）
 web.use('/admin/import/*', requireUser);
+registerCollabPurge(web);
 registerKolImport(web, (c, title, body) => c.html(page(c.get('user')!, c.get('lang'), '/admin', title, body)));
 
 for (const [path, key] of [

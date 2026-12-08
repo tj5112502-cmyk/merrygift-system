@@ -170,3 +170,58 @@ export function registerKolImport(app: Hono<any>, render: (c: any, title: string
     return c.json({ added, results: out });
   });
 }
+
+/**
+ * 清除合作（2026-12-08，机主要求清掉系统里原先的达人合作；历史导入的 [导入:*] 不动）。
+ * 达人库、寄样、私信、视频采集保留：引用合作的可空字段置空，不可空的子记录（审批、时间线、付款、内容、素材等）随合作删除。
+ * 子表靠 PRAGMA 找（引用 kol_collabs 的外键 + 名为 collab_id 的列），一个批次里执行，外键推迟到提交时检查，失败整批回滚。
+ */
+export function registerCollabPurge(app: Hono<any>) {
+  app.post('/admin/import/purge-collabs', async (c) => {
+    const u = c.get('user') as SessionUser | undefined;
+    if (!u || u.role !== 'admin') return c.json({ error: 'admin only' }, 403);
+    const body = (await c.req.json().catch(() => null)) as { dry?: boolean; confirm?: string } | null;
+    const env = c.env as Env;
+    const DB = env.DB;
+    const KEEP = `IFNULL(quote_note, '') NOT LIKE '[导入:%'`;
+    const ids = (await DB.prepare(`SELECT id FROM kol_collabs WHERE ${KEEP}`).all<{ id: number }>()).results.map((r) => r.id);
+    const tables = (await DB.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name != 'kol_collabs'`).all<{ name: string }>()).results.map((r) => r.name);
+    const refs: Array<{ table: string; col: string; notnull: boolean }> = [];
+    for (const t of tables) {
+      const cols = (await DB.prepare(`PRAGMA table_info("${t}")`).all<{ name: string; notnull: number }>()).results;
+      const fks = (await DB.prepare(`PRAGMA foreign_key_list("${t}")`).all<{ table: string; from: string }>()).results.filter((f) => f.table === 'kol_collabs').map((f) => f.from);
+      for (const col of cols) if (fks.includes(col.name) || col.name === 'collab_id') refs.push({ table: t, col: col.name, notnull: !!col.notnull });
+    }
+    const sub = `SELECT id FROM kol_collabs WHERE ${KEEP}`;
+    // 第二层：引用这些子表（会被删的）的外键，例如 video_tracks.deliverable_id → kol_deliverables
+    const delTables = refs.filter((r) => r.notnull);
+    const refs2: Array<{ table: string; col: string; notnull: boolean; parent: string; parentCol: string; parentKey: string }> = [];
+    for (const t of tables) {
+      const fks = (await DB.prepare(`PRAGMA foreign_key_list("${t}")`).all<{ table: string; from: string; to: string }>()).results;
+      const cols = (await DB.prepare(`PRAGMA table_info("${t}")`).all<{ name: string; notnull: number }>()).results;
+      for (const f of fks) {
+        const p = delTables.find((d) => d.table === f.table);
+        if (!p || refs.some((r) => r.table === t && r.notnull)) continue; // 本身也按合作删的表不用再处理
+        refs2.push({ table: t, col: f.from, notnull: !!cols.find((x) => x.name === f.from)?.notnull, parent: p.table, parentCol: p.col, parentKey: f.to || 'id' });
+      }
+    }
+    const counts: Record<string, number> = {};
+    for (const r of refs) {
+      const n = await DB.prepare(`SELECT COUNT(*) AS n FROM "${r.table}" WHERE "${r.col}" IN (${sub})`).first<{ n: number }>();
+      if (n?.n) counts[`${r.table}.${r.col}${r.notnull ? '（删除）' : '（置空）'}`] = n.n;
+    }
+    const sub2 = (r: (typeof refs2)[number]) => `SELECT "${r.parentKey}" FROM "${r.parent}" WHERE "${r.parentCol}" IN (${sub})`;
+    for (const r of refs2) {
+      const n = await DB.prepare(`SELECT COUNT(*) AS n FROM "${r.table}" WHERE "${r.col}" IN (${sub2(r)})`).first<{ n: number }>();
+      if (n?.n) counts[`${r.table}.${r.col}${r.notnull ? '（删除）' : '（置空）'}`] = n.n;
+    }
+    if (body?.dry || body?.confirm !== `DELETE ${ids.length}`) return c.json({ dry: true, collabs: ids.length, refs: counts, confirm_with: `DELETE ${ids.length}` });
+    const stmts = [DB.prepare('PRAGMA defer_foreign_keys = on')];
+    for (const r of refs2) stmts.push(r.notnull ? DB.prepare(`DELETE FROM "${r.table}" WHERE "${r.col}" IN (${sub2(r)})`) : DB.prepare(`UPDATE "${r.table}" SET "${r.col}" = NULL WHERE "${r.col}" IN (${sub2(r)})`));
+    for (const r of refs) stmts.push(r.notnull ? DB.prepare(`DELETE FROM "${r.table}" WHERE "${r.col}" IN (${sub})`) : DB.prepare(`UPDATE "${r.table}" SET "${r.col}" = NULL WHERE "${r.col}" IN (${sub})`));
+    stmts.push(DB.prepare(`DELETE FROM kol_collabs WHERE ${KEEP}`));
+    await DB.batch(stmts);
+    await audit(env, { actor_type: 'user', actor_id: u.id, action: 'kol.purge_collabs', target: `${ids.length} collabs`, before: { ids, refs: counts } });
+    return c.json({ deleted: ids.length, refs: counts });
+  });
+}

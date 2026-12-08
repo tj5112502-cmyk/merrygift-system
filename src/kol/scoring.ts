@@ -3,7 +3,7 @@
 import { runTask } from '../brain/brain';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
-import { audit, getSetting } from '../lib/db';
+import { allIn, audit, getSetting } from '../lib/db';
 import { getCollab, KolError } from './service';
 
 export const DIMENSIONS = ['sales', 'fit', 'price', 'history'] as const;
@@ -146,13 +146,11 @@ export async function scoreCreator(env: Env, user: SessionUser, creatorId: numbe
 
 export async function latestScores(env: Env, creatorIds: number[]) {
   if (!creatorIds.length) return new Map<number, { total: number | null; detail: ScoreDetail; created_at: number }>();
-  const rows = (
-    await env.DB.prepare(
-      `SELECT s.creator_id, s.total, s.detail, s.created_at FROM kol_scores s
-        WHERE s.id IN (SELECT MAX(id) FROM kol_scores WHERE creator_id IN (${creatorIds.map(() => '?').join(',')}) GROUP BY creator_id)`,
-    )
-      .bind(...creatorIds)
-      .all<any>()
-  ).results;
+  const rows = await allIn<any>(
+    env.DB,
+    creatorIds,
+    (ph) => `SELECT s.creator_id, s.total, s.detail, s.created_at FROM kol_scores s
+        WHERE s.id IN (SELECT MAX(id) FROM kol_scores WHERE creator_id IN (${ph}) GROUP BY creator_id)`,
+  );
   return new Map(rows.map((r) => [r.creator_id as number, { total: r.total, detail: JSON.parse(r.detail), created_at: r.created_at }]));
 }

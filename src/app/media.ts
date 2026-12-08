@@ -15,7 +15,7 @@ import { readR2Usage, usageCard } from '../ops/r2usage';
 import { esc, money, page, ts, subnav } from './layout';
 import { assetsNav, videoHead } from './video_nav';
 import { postsCard, registerPosts, upsertPost, pt } from './footage_posts';
-import { clipPicker, cutClipsHtml, ensureFootage, footageTodos, ft, registerFootage, saveCutClips, scentList, tagChecks, tagGroups, thumbImg, validClips } from './footage';
+import { clipPicker, cutClipsHtml, ensureFootage, footageTodos, ft, registerFootage, saveCutClips, scentList, tagChecks, tagDict, tagGroups, thumbImg, validClips } from './footage';
 import { t } from './i18n';
 
 const M = {
@@ -241,7 +241,8 @@ media.get('/assets', async (c) => {
   const table = `<div class="card">${list.length ? `<div style="overflow-x:auto"><table><thead><tr><th>${esc(mt(L, 'name'))}</th><th>${esc(mt(L, 'source'))}</th><th>${esc(mt(L, 'product'))}</th><th>${esc(mt(L, 'dur'))}</th><th>${esc(mt(L, 'used'))}</th><th>${esc(mt(L, 'by'))}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="muted">${esc(mt(L, 'none'))}</p>`}
 <p class="muted" style="font-size:12px">${esc(mt(L, 'reuse_note', { n: warn }))}</p></div>`;
   const scents = canUploadMedia(u) ? await scentList(c.env) : [];
-  const groups = canUploadMedia(u) ? await tagGroups(c.env) : [];
+  const td = canUploadMedia(u) ? await tagDict(c.env) : { groups: [] as Array<[string, string[]]>, i18n: undefined };
+  const groups = td.groups;
   const sel = (name: string, opts: Array<[string, string]>) => `<select name="${name}">${opts.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}</select>`;
   const rightsSel = (k: string) => sel(`r_${k}`, [['tbd', ft(L, 's_tbd')], ['yes', ft(L, 's_yes')], ['no', ft(L, 's_no')]]);
   const up = canUploadMedia(u)
@@ -256,7 +257,7 @@ media.get('/assets', async (c) => {
 <div id="upRights" style="display:none;margin-top:10px;font-size:13px">${esc(ft(L, 'rights'))}：${esc(ft(L, 'r_edit'))} ${rightsSel('edit')}　${esc(ft(L, 'r_post'))} ${rightsSel('post')}　${esc(ft(L, 'r_ads'))} ${rightsSel('ads')}</div>
 <p style="margin:12px 0 4px">${esc(ft(L, 'scents'))}　<label style="display:inline"><input type="checkbox" name="generic" value="1"> ${esc(ft(L, 'generic'))}</label></p>
 <div style="display:flex;flex-wrap:wrap;gap:2px 14px;font-size:13px">${scents.map((x) => `<label style="display:inline;white-space:nowrap"><input type="checkbox" name="scent" value="${esc(x)}"> ${esc(x)}</label>`).join('')}</div>
-<p style="margin:12px 0 4px">${esc(ft(L, 'tags'))}${canReviewCut(u) ? ` <a href="/own/tags" style="font-size:12px;font-weight:400">${esc(ft(L, 'tags_page'))}</a>` : ''}</p>${tagChecks(groups, null, 'tag', L)}
+<p style="margin:12px 0 4px">${esc(ft(L, 'tags'))}${canReviewCut(u) ? ` <a href="/own/tags" style="font-size:12px;font-weight:400">${esc(ft(L, 'tags_page'))}</a>` : ''}</p>${tagChecks(groups, null, 'tag', L, td.i18n)}
 <div class="inline" style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px"><label>${esc(mt(L, 'products_hint'))}<select name="products" multiple size="3" style="min-width:240px">${prods.map((p) => `<option value="${esc(p.product_id)}">${esc((p.title ?? p.product_id).slice(0, 60))}</option>`).join('')}</select></label>
 <label>${esc(mt(L, 'note'))}<input name="note" style="width:200px"></label></div>
 <p class="muted" style="font-size:12px">${esc(ft(L, 'up_hint'))}</p><button>${esc(mt(L, 'upload'))}</button></form><p id="upAMsg" class="muted" role="status" aria-live="polite"></p>${BIG_UPLOAD_JS}

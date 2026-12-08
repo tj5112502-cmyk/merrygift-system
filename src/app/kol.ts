@@ -5,7 +5,7 @@ import { ensureFootage } from './footage';
 import { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
-import { audit, inShopScope } from '../lib/db';
+import { allIn, audit, inShopScope } from '../lib/db';
 import { canActAs, canOperate, canSeeKol, seesAllCollabs, STAGES, TRIGGERS, type Trigger } from '../kol/rules';
 import {
   publish,
@@ -52,15 +52,14 @@ import { amountIdr, toIdrMinor, usdIdr } from '../lib/fx';
 import { k, stageName, stepLabel } from './kol_i18n';
 import { esc, money, page, subnav as segNav, ts, type NavItem } from './layout';
 
-type Vars = { user: SessionUser | null; lang: Lang };
+type Vars = { user: SessionUser | null; lang: Lang; fx: number };
 export const kol = new Hono<{ Bindings: Env; Variables: Vars }>();
 
 // 达人广场金额是美元，页面统一按当天汇率换成印尼盾（见 lib/fx.ts）
-let fxRate = 16500;
 kol.use('*', async (c, next) => {
   const u = c.get('user');
   if (!u) return c.redirect('/login');
-  fxRate = await usdIdr(c.env);
+  c.set('fx', await usdIdr(c.env)); // 每个请求自己的汇率，不放模块变量（会在请求之间共享）
   if (!canSeeKol(u)) return c.html(page(u, c.get('lang'), '/kol', k(c.get('lang'), 'no_kol_access'), `<div class="card">${esc(k(c.get('lang'), 'no_kol_access'))}</div>`), 403);
   await next();
 });
@@ -133,10 +132,12 @@ async function userNames(env: Env) {
   return new Map(r.results.map((x) => [x.id, x.display_name]));
 }
 
-let unreadCache = 0;
 // 达人联盟导航：待办 · 合作 · 达人 · 寄样 · 私信 · 回收（素材 / 数据 / 投入产出合在一起）
 const RECOVER_TABS = ['roi', 'videos', 'assets'];
-const subnav = (L: Lang, on: string, pendingCount: number) => {
+type NavCounts = { pending: number; unread: number } | number;
+const subnav = (L: Lang, on: string, counts: NavCounts) => {
+  const pendingCount = typeof counts === 'number' ? counts : counts.pending;
+  const unread = typeof counts === 'number' ? 0 : counts.unread;
   const isOn = (key: string) => on === key || (key === 'recover' && RECOVER_TABS.includes(on)) || (key === 'collabs' && on === 'quotes');
   const tab = (href: string, key: string, label: string, badge = 0): NavItem => ({ href, label, on: isOn(key), badge });
   const main = segNav([
@@ -146,7 +147,7 @@ const subnav = (L: Lang, on: string, pendingCount: number) => {
     tab('/kol/analytics', 'analytics', k(L, 'board_analytics')),
     tab('/kol/creators', 'creators', k(L, 'creators')),
     tab('/kol/samples', 'samples', k(L, 'samples')),
-    tab('/kol/inbox', 'inbox', k(L, 'inbox'), unreadCache),
+    tab('/kol/inbox', 'inbox', k(L, 'inbox'), unread),
     tab('/kol/lives', 'lives', k(L, 'creator_lives')),
     tab('/kol/outreach', 'outreach', k(L, 'outreach')),
     tab('/kol/roi', 'recover', k(L, 'recover')),
@@ -173,7 +174,7 @@ kol.get('/videos/monitor', (c) => c.redirect('/videos?kind=kol'));
 
 // 导航上的待办数：待我审批 + 待我登记付款（主管 / 管理员）+ 我负责、轮到我做的合作
 async function myPending(env: Env, u: SessionUser) {
-  unreadCache = (await env.DB.prepare('SELECT COUNT(*) AS n FROM kol_conversations WHERE unread_count > 0').first<{ n: number }>())?.n ?? 0;
+  const unread = (await env.DB.prepare('SELECT COUNT(*) AS n FROM kol_conversations WHERE unread_count > 0').first<{ n: number }>())?.n ?? 0;
   const roles = u.role === 'admin' ? ['supervisor', 'brand_manager'] : [u.role];
   const r = await env.DB.prepare(
     `SELECT COUNT(*) AS n FROM kol_approvals a JOIN kol_collabs c ON c.id = a.collab_id WHERE a.status = 'pending' AND a.role IN (${roles.map(() => '?').join(',')})`,
@@ -195,7 +196,7 @@ async function myPending(env: Env, u: SessionUser) {
         .first<{ n: number }>()
     )?.n ?? 0;
   }
-  return n;
+  return { pending: n, unread };
 }
 
 // 「我负责的合作」：BD 是自己负责的；主管 / 管理员另外兜底还没分配 BD 的
@@ -456,7 +457,7 @@ ${rows
     (r) => `<tr><td>${r.open_id && shops.length ? `<a href="/kol/market/creator/${encodeURIComponent(r.open_id)}?shop=${shops[0].id}"><b>@${esc(r.handle)}</b></a>` : `<b>@${esc(r.handle)}</b>`} <a href="https://www.tiktok.com/@${encodeURIComponent(r.handle)}" target="_blank" rel="noopener" title="${esc(k(L, 'open_tiktok'))}" aria-label="TikTok">↗</a>${r.nickname ? `<div class="muted">${esc(r.nickname)}</div>` : ''}${r.notes ? `<div class="muted">${esc(r.notes)}</div>` : ''}</td>
 <td>${esc(srcName(r.source))}</td><td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}${r.creator_level ? `<div class="muted">Lv${r.creator_level}</div>` : ''}${
       r.enrich_pending ? `<div class="muted" style="font-size:12px">${k(L, 'enrich_pending')}</div>` : shops.length ? `<form method="post" action="/kol/creators/${r.id}/enrich"><button class="ghost" style="padding:2px 8px;font-size:12px" title="${esc(r.profile_synced_at ? ts(r.profile_synced_at) : '')}">${k(L, 'enrich')}</button></form>` : ''
-    }</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, fxRate), 'IDR')}</td>
+    }</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}</td>
 <td>${scorePill(L, scores.get(r.id))}<form method="post" action="/kol/creators/${r.id}/score"><button class="ghost" style="padding:2px 8px;font-size:12px">${k(L, scores.get(r.id) ? 'rescore' : 'ai_score')}</button></form></td>
 <td>${esc(names.get(r.owner_user_id) ?? '—')}</td><td>${r.collabs}</td>
 <td>${shops.length ? `<form method="post" action="/kol/collabs" class="inline"><input type="hidden" name="creator_id" value="${r.id}"><select name="shop_id">${shopOpts}</select>
@@ -567,7 +568,7 @@ kol.get('/approvals', async (c) => {
   ).results.filter((r) => inShopScope(u.shop_scope, r.shop_id));
   const names = await userNames(c.env);
   const listRows = rows.filter((r) => r.step === 'list');
-  const crIds = listRows.length ? (await c.env.DB.prepare(`SELECT id, creator_id FROM kol_collabs WHERE id IN (${listRows.map(() => '?').join(',')})`).bind(...listRows.map((r) => r.collab_id)).all<{ id: number; creator_id: number }>()).results : [];
+  const crIds = listRows.length ? await allIn<{ id: number; creator_id: number }>(c.env.DB, listRows.map((r) => r.collab_id), (ph) => `SELECT id, creator_id FROM kol_collabs WHERE id IN (${ph})`) : [];
   const crOf = new Map(crIds.map((x) => [x.id, x.creator_id]));
   const lscores = await latestScores(c.env, [...new Set(crIds.map((x) => x.creator_id))]);
   const otherRows = rows.filter((r) => r.step !== 'list');
@@ -581,7 +582,7 @@ ${listRows
 <div class="muted" style="font-size:12px">${esc(r.shop_name)} · ${k(L, r.kind === 'live' ? 'kind_live' : 'kind_video')}${r.has_collaborated ? ` · ${k(L, 'collab_before')}` : ''}${r.mcn_name ? ` · MCN ${esc(r.mcn_name)}` : ''}</div>
 ${r.profile_synced_at ? '' : `<div class="bad" style="font-size:12px">${k(L, 'no_market_data')}</div>`}${r.cr_notes ? `<div class="muted" style="font-size:12px">${esc(String(r.cr_notes).slice(0, 80))}</div>` : ''}</td>
 <td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td>
-<td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, fxRate), 'IDR')}${r.video_gmv_minor != null ? `<div class="muted" style="font-size:12px">${k(L, 'kind_video')} ${money(toIdrMinor(r.video_gmv_minor, r.gmv_currency, fxRate), 'IDR')}${r.live_gmv_minor ? ` · ${k(L, 'kind_live')} ${money(toIdrMinor(r.live_gmv_minor, r.gmv_currency, fxRate), 'IDR')}` : ''}</div>` : ''}</td>
+<td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}${r.video_gmv_minor != null ? `<div class="muted" style="font-size:12px">${k(L, 'kind_video')} ${money(toIdrMinor(r.video_gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}${r.live_gmv_minor ? ` · ${k(L, 'kind_live')} ${money(toIdrMinor(r.live_gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}` : ''}</div>` : ''}</td>
 <td>${r.avg_video_views?.toLocaleString(numLocale()) ?? '—'}</td><td>${esc(r.units_sold_range ?? '—')}</td><td>${r.creator_level ?? '—'}</td>
 <td>${scorePill(L, lscores.get(crOf.get(r.collab_id) ?? 0))}</td><td>${esc(names.get(r.bd_user_id) ?? '—')}</td>
 <td><a href="/kol/c/${r.collab_id}#approve">${k(L, 'reject')}…</a></td></tr>`,
@@ -640,7 +641,7 @@ ${otherRows
     ).results.filter((r) => inShopScope(u.shop_scope, r.shop_id));
     const ids = cols.map((x) => x.id);
     const q = async (table: string, order: string) =>
-      ids.length ? (await c.env.DB.prepare(`SELECT * FROM ${table} WHERE collab_id IN (${ids.map(() => '?').join(',')}) ORDER BY ${order}`).bind(...ids).all<any>()).results : [];
+      ids.length ? await allIn<any>(c.env.DB, ids, (ph) => `SELECT * FROM ${table} WHERE collab_id IN (${ph}) ORDER BY ${order}`) : [];
     const [aps, pays, vers, sps] = await Promise.all([q('kol_approvals', 'id DESC'), q('kol_payments', 'seq'), q('kol_versions', 'kind, version DESC'), q('kol_sample_plans', 'id')]);
     for (const col of cols) col._plans = sps.filter((x) => x.collab_id === col.id).length;
     const today = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
@@ -985,7 +986,7 @@ ${col.stage === 'negotiating' ? '' : `<label>${k(L, 'new_quote')}<input name="qu
   // 标题行（整宽）+ 右栏概况
   const head = `<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 16px"><h1 style="margin:0"><a href="https://www.tiktok.com/@${encodeURIComponent(cr.handle)}" target="_blank" rel="noopener" style="color:inherit">@${esc(cr.handle)} ↗</a></h1><span class="pill">${esc(stageName(L, col.stage))}</span>${cr.open_id ? `<a href="/kol/market/creator/${encodeURIComponent(cr.open_id)}?shop=${col.shop_id}" style="font-size:14px">${k(L, 'creator_detail')}</a><form method="post" action="/kol/inbox/open" style="display:inline"><input type="hidden" name="shop_id" value="${col.shop_id}"><input type="hidden" name="open_id" value="${esc(cr.open_id)}"><button class="ghost" style="min-height:32px;padding:4px 14px;font-size:13px">${k(L, 'message_creator')}</button></form>` : ''}</div>`;
   const dl = (label: string, v: string) => `<div class="kv"><span class="muted">${label}</span><span>${v}</span></div>`;
-  const summary = `<div class="card"><h3>${k(L, 'summary')}</h3>${dl(k(L, 'shop'), esc(shop?.name ?? ''))}${dl(k(L, 'kind'), k(L, col.kind === 'live' ? 'kind_live' : 'kind_video'))}${dl(k(L, 'owner'), esc(names.get(col.bd_user_id ?? 0) ?? '—'))}${dl(k(L, 'followers'), cr.follower_count?.toLocaleString(numLocale()) ?? '—')}${dl(k(L, 'gmv30'), money(toIdrMinor(cr.gmv_minor, cr.gmv_currency, fxRate), 'IDR'))}${dl(k(L, 'quote'), money(col.quote_minor, col.currency))}${col.delivery_date ? dl(k(L, 'delivery_date'), esc(col.delivery_date)) : ''}
+  const summary = `<div class="card"><h3>${k(L, 'summary')}</h3>${dl(k(L, 'shop'), esc(shop?.name ?? ''))}${dl(k(L, 'kind'), k(L, col.kind === 'live' ? 'kind_live' : 'kind_video'))}${dl(k(L, 'owner'), esc(names.get(col.bd_user_id ?? 0) ?? '—'))}${dl(k(L, 'followers'), cr.follower_count?.toLocaleString(numLocale()) ?? '—')}${dl(k(L, 'gmv30'), money(toIdrMinor(cr.gmv_minor, cr.gmv_currency, c.get('fx')), 'IDR'))}${dl(k(L, 'quote'), money(col.quote_minor, col.currency))}${col.delivery_date ? dl(k(L, 'delivery_date'), esc(col.delivery_date)) : ''}
 ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" style="margin-top:10px"><input type="hidden" name="ids" value="${col.id}"><button>${k(L, 'submit_list')}</button></form>` : ''}</div>`;
 
   const sc = (await latestScores(c.env, [col.creator_id])).get(col.creator_id);
@@ -1034,7 +1035,7 @@ kol.get('/market', async (c) => {
       const handles = r.creators.map((x) => x.username.toLowerCase());
       const have = new Set(
         handles.length
-          ? (await c.env.DB.prepare(`SELECT handle FROM creators WHERE handle IN (${handles.map(() => '?').join(',')})`).bind(...handles).all<{ handle: string }>()).results.map((x) => x.handle)
+          ? (await allIn<{ handle: string }>(c.env.DB, handles, (ph) => `SELECT handle FROM creators WHERE handle IN (${ph})`)).map((x) => x.handle)
           : [],
       );
       const nextQs = new URLSearchParams({ shop: String(shopId), keyword: q.keyword, fmin: q.fmin, fmax: q.fmax, gmv: q.gmv, go: '1', page: r.next ?? '', sk: r.searchKey ?? '' });
@@ -1084,7 +1085,7 @@ kol.get('/market/creator/:openId', async (c) => {
   if (!x?.username) return c.html(page(u, L, '/kol', k(L, 'creator_detail'), `<div class="card">${k(L, 'none')}</div>`));
   const handle = String(x.username).toLowerCase();
   const inLib = await c.env.DB.prepare('SELECT id FROM creators WHERE handle = ?').bind(handle).first<{ id: number }>();
-  const amt = (o: any) => (o?.amount != null ? `${money(Math.round((amountIdr(o, fxRate) ?? 0) * 100), 'IDR')} <span class="muted" style="font-size:12px">${esc(o.currency ?? '')} ${Number(o.amount).toLocaleString(numLocale(), { maximumFractionDigits: 0 })}</span>` : `<span class="muted">${k(L, 'not_shared')}</span>`);
+  const amt = (o: any) => (o?.amount != null ? `${money(Math.round((amountIdr(o, c.get('fx')) ?? 0) * 100), 'IDR')} <span class="muted" style="font-size:12px">${esc(o.currency ?? '')} ${Number(o.amount).toLocaleString(numLocale(), { maximumFractionDigits: 0 })}</span>` : `<span class="muted">${k(L, 'not_shared')}</span>`);
   const num = (v: any) => (v == null ? '—' : Number(v).toLocaleString(numLocale()));
   const bp = (v: any) => (v == null || v === '' ? '—' : `${(Number(v) / 100).toFixed(2)}%`);
   const share = (v: any) => (v == null ? '—' : `${(Number(v) * 100).toFixed(1)}%`);
@@ -1227,7 +1228,7 @@ kol.get('/samples', async (c) => {
       const pick = tab === 'pending' && canWrite ? `<td>${r.status === 'PENDING' && r.is_approvable !== 0 ? `<input class="sp" type="checkbox" name="ids" value="${r.shop_id}:${esc(r.id)}">` : ''}</td>` : '';
       return `<tr>${pick}<td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ` · ${k(L, 'manual_tag')}` : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div></td>
 <td>${esc(r.product_title ?? '')}${r.sku_name ? `<div class="muted">${esc(r.sku_name)}</div>` : ''}${r.tracking_number ? `<div class="muted">${esc(r.courier ?? '')} ${esc(r.tracking_number)}</div>` : ''}</td>
-<td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, fxRate), 'IDR')}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>
+<td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>
 <td><span class="pill">${esc(r.status)}</span>${r.fulfillment_status ? `<div class="muted">${esc(r.fulfillment_status)}</div>` : ''}</td>
 <td>${tab === 'pending' ? ts(r.approve_deadline) : days(r.status_changed_at)}</td><td>${actions}</td></tr>`;
     })
@@ -1383,7 +1384,7 @@ kol.get('/inbox', async (c) => {
       const handles = r.list.map((x) => normHandleSafe(x.username)).filter(Boolean) as string[];
       const lib = new Map(
         handles.length
-          ? (await c.env.DB.prepare(`SELECT handle, id, owner_user_id, open_id FROM creators WHERE handle IN (${handles.map(() => '?').join(',')})`).bind(...handles).all<any>()).results.map((x) => [x.handle, x])
+          ? (await allIn<any>(c.env.DB, handles, (ph) => `SELECT handle, id, owner_user_id, open_id FROM creators WHERE handle IN (${ph})`)).map((x) => [x.handle, x])
           : [],
       );
       const names = await userNames(c.env);
@@ -1476,7 +1477,7 @@ kol.get('/inbox/triage', async (c) => {
   const handles = convs.map((x) => normHandleSafe(x.username)).filter(Boolean) as string[];
   const lib = new Map(
     handles.length
-      ? (await c.env.DB.prepare(`SELECT handle, owner_user_id FROM creators WHERE handle IN (${handles.map(() => '?').join(',')})`).bind(...handles).all<any>()).results.map((x) => [x.handle, x])
+      ? (await allIn<any>(c.env.DB, handles, (ph) => `SELECT handle, owner_user_id FROM creators WHERE handle IN (${ph})`)).map((x) => [x.handle, x])
       : [],
   );
   const names = await userNames(c.env);

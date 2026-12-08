@@ -10,7 +10,7 @@ import { audit, inShopScope } from '../lib/db';
 import type { Lang } from './i18n';
 import { esc, ts } from './layout';
 import { assetsNav } from './video_nav';
-import { tagGroups, tagsLabel } from './footage';
+import { tagDict, tagsLabel } from './footage';
 import { thumbImg } from './footage';
 
 const P = {
@@ -360,7 +360,7 @@ export function registerPosts(app: Hono<{ Bindings: Env; Variables: { user: Sess
     type Row = { key: string; label: string; sub: string; thumb: string; href: string; cuts: Set<number> };
     const rows = new Map<string, Row>();
     if (cutIds.length) {
-      if (L !== 'zh') await tagGroups(c.env); // 刷新标签翻译
+      const ti = L === 'zh' ? undefined : (await tagDict(c.env)).i18n;
       const links = (
         await c.env.DB.prepare(
           `SELECT cc.cut_id, cl.id AS clip_id, cl.source, cl.asset_id, cl.start_s, cl.end_s, cl.is_full, cl.tags, m.duration, m.thumb_key, m.person, COALESCE(ma.name, ka.name) AS fname
@@ -374,7 +374,7 @@ export function registerPosts(app: Hono<{ Bindings: Env; Variables: { user: Sess
         const range = l.is_full ? `整段 · ${Math.round((l.end_s ?? l.duration ?? 0) * 10) / 10}s` : `${Math.round(l.start_s * 10) / 10}–${Math.round((l.end_s ?? l.duration ?? 0) * 10) / 10}s`;
         const r = rows.get(key) ?? {
           key,
-          label: view === 'clip' ? `#${l.clip_id} · ${range}${l.tags ? ` · ${tagsLabel(L, l.tags)}` : ''}` : String(l.fname ?? key),
+          label: view === 'clip' ? `#${l.clip_id} · ${range}${l.tags ? ` · ${tagsLabel(L, l.tags, ti)}` : ''}` : String(l.fname ?? key),
           sub: `${l.person ? `@${l.person} · ` : ''}${view === 'clip' ? l.fname ?? '' : ''}`,
           thumb: thumbImg(l.source, l.asset_id, l.thumb_key, 44),
           href: view === 'clip' ? `/own/clips/${l.clip_id}` : `/own/assets/${l.source}/${l.asset_id}`,

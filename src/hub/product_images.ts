@@ -16,10 +16,11 @@ interface Img { uri: string; urls: string[]; thumbs: string[]; w: number; h: num
 const imgOf = (x: any): Img | null =>
   x?.uri ? { uri: String(x.uri), urls: (x.urls ?? []).map(String), thumbs: (x.thumb_urls ?? []).map(String), w: Number(x.width) || 0, h: Number(x.height) || 0 } : null;
 
-let used = 0; // 本次运行的外部调用数（fetch / R2 / 接口）
-async function fetchFirst(urls: string[]) {
+// 每次运行自己的计数和已见集合（不用模块变量：两轮同步同时跑会互相干扰）
+interface Run { used: number; seen: Set<string> } // used = 外部调用数（fetch / R2 / 接口）
+async function fetchFirst(run: Run, urls: string[]) {
   for (const u of urls) {
-    used++;
+    run.used++;
     if (!/^https:\/\/[a-z0-9.-]+\.(ibyteimg|tiktokcdn|byteimg)\.com\//i.test(u)) continue; // 只拉 TikTok 图床
     try {
       const r = await fetch(u);
@@ -30,18 +31,17 @@ async function fetchFirst(urls: string[]) {
 }
 
 /** 存一张图（已有就跳过），返回文件名 k */
-const seen = new Set<string>(); // 本次运行已确认存在的图（多个 SKU 共用一张图时不重复查）
-async function store(env: Env, img: Img) {
+async function store(env: Env, run: Run, img: Img) {
   const k = await hashOf(img.uri);
-  if (seen.has(k)) return k;
-  seen.add(k);
-  used++;
+  if (run.seen.has(k)) return k; // 本次运行已确认存在的图（多个 SKU 共用一张图时不重复查）
+  run.seen.add(k);
+  run.used++;
   if (!(await env.RAW.head(`img/${k}.jpg`))) {
-    used += 2;
-    const o = await fetchFirst(img.urls);
+    run.used += 2;
+    const o = await fetchFirst(run, img.urls);
     if (!o) return null;
     await env.RAW.put(`img/${k}.jpg`, o.body, { httpMetadata: { contentType: o.headers.get('content-type') ?? 'image/jpeg' } });
-    const t = await fetchFirst(img.thumbs);
+    const t = await fetchFirst(run, img.thumbs);
     if (t) await env.RAW.put(`img/${k}_t.jpg`, t.body, { httpMetadata: { contentType: t.headers.get('content-type') ?? 'image/jpeg' } });
   }
   return k;
@@ -49,8 +49,7 @@ async function store(env: Env, img: Img) {
 
 export async function syncProductImages(env: Env, shopId: number, budget = 200, budgetMs = 60_000) {
   const deadline = Date.now() + budgetMs;
-  used = 0;
-  seen.clear();
+  const run: Run = { used: 0, seen: new Set() };
   const runId = await startRun(env, shopId, 'product_images', now(), now());
   let calls = 0, imgs = 0;
   try {
@@ -67,8 +66,8 @@ export async function syncProductImages(env: Env, shopId: number, budget = 200, 
     }
     const ctx = await loadShopCtx(env, shopId);
     for (const p of todo) {
-      if (Date.now() > deadline || used > budget) break;
-      used++;
+      if (Date.now() > deadline || run.used > budget) break;
+      run.used++;
       let d: any;
       try {
         d = await ttsCall<any>(env, ctx, `/product/202309/products/${encodeURIComponent(p.product_id)}`);
@@ -86,7 +85,7 @@ export async function syncProductImages(env: Env, shopId: number, budget = 200, 
       for (const x of d?.main_images ?? []) {
         const img = imgOf(x);
         if (!img) continue;
-        const k = await store(env, img);
+        const k = await store(env, run, img);
         if (k) {
           main.push({ k, w: img.w, h: img.h });
           imgs++;
@@ -97,7 +96,7 @@ export async function syncProductImages(env: Env, shopId: number, budget = 200, 
       ];
       for (const s of d?.skus ?? []) {
         const img = imgOf((s.sales_attributes ?? []).find((a: any) => a?.sku_img?.uri)?.sku_img);
-        const k = img ? await store(env, img) : null;
+        const k = img ? await store(env, run, img) : null;
         if (k) imgs++;
         stmts.push(env.DB.prepare('UPDATE product_skus SET image_k = ? WHERE shop_id = ? AND sku_id = ?').bind(k, shopId, String(s.id)));
       }

@@ -63,3 +63,16 @@ export function inShopScope(scope: string, shopId: number): boolean {
   if (scope === '*') return true;
   return scope.split(',').map((s) => Number(s.trim())).includes(shopId);
 }
+
+/**
+ * IN 列表分批查询：D1 一条语句最多绑定 100 个参数，列表可能很长时用这个（每批 90 个）。
+ * sql(ph) 里用 ph 作为占位符串；before / after 是 IN 列表前后的其他参数。结果按批次顺序拼接。
+ */
+export async function allIn<T = any>(db: D1Database, list: readonly unknown[], sql: (ph: string) => string, before: unknown[] = [], after: unknown[] = [], size = 90): Promise<T[]> {
+  const out: T[] = [];
+  for (let i = 0; i < list.length; i += size) {
+    const part = list.slice(i, i + size);
+    out.push(...(await db.prepare(sql(part.map(() => '?').join(','))).bind(...before, ...part, ...after).all<T>()).results);
+  }
+  return out;
+}

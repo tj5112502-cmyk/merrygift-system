@@ -16,7 +16,7 @@ import { chips, esc, money, page, ts } from './layout';
 import { canClaim, canManageOwn, claimers, scopeShops } from './own';
 import { allVideosNav, videoHead } from './video_nav';
 import { watchCardFor } from './video_monitor';
-import { tagGroups, tagsLabel } from './footage';
+import { tagDict, tagsLabel } from './footage';
 
 const H = {
   shop: ['店铺', 'Shop', 'Toko'],
@@ -463,7 +463,7 @@ videoHub.get('/v/:vid', async (c) => {
     .first<any>();
   let cutCard = '';
   if (cut) {
-    if (L !== 'zh') await tagGroups(c.env); // 刷新标签翻译
+    const ti = L === 'zh' ? undefined : (await tagDict(c.env)).i18n;
     const [clips, posts] = await Promise.all([
       DB.prepare(`SELECT cl.id, cl.tags, cl.start_s, cl.end_s, cl.is_full FROM cut_clips cc JOIN clips cl ON cl.id = cc.clip_id WHERE cc.cut_id = ? AND cl.deleted_at IS NULL ORDER BY cl.id`).bind(cut.id).all<any>(),
       DB.prepare(`SELECT account, video_id, url, posted_at, traffic FROM cut_posts WHERE cut_id = ? AND deleted_at IS NULL ORDER BY posted_at DESC`).bind(cut.id).all<any>(),
@@ -472,7 +472,7 @@ videoHub.get('/v/:vid', async (c) => {
     cutCard = `<div class="card"><h2>${esc(ht(L, 'cut'))}：<a href="/own/cuts/${cut.id}">#${cut.id} ${esc(cut.title)}</a></h2>
 <h3>${esc(ht(L, 'clips_used'))}</h3>${
       clips.results.length
-        ? clips.results.map((x) => `<a class="pill" href="/own/clips/${x.id}">#${x.id}${esc(range(x))}${x.tags ? ` · ${esc(tagsLabel(L, String(x.tags).split(',').slice(0, 2).join(',')))}` : ''}</a>`).join(' ')
+        ? clips.results.map((x) => `<a class="pill" href="/own/clips/${x.id}">#${x.id}${esc(range(x))}${x.tags ? ` · ${esc(tagsLabel(L, String(x.tags).split(',').slice(0, 2).join(','), ti))}` : ''}</a>`).join(' ')
         : `<p class="muted">${esc(ht(L, 'no_clips'))}</p>`
     }
 <h3 style="margin-top:14px">${esc(ht(L, 'posts'))}</h3>${

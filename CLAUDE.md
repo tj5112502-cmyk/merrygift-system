@@ -11,7 +11,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 首页「今日」、订单、系统设置、店铺管理 | src/app/web.ts |
 | SKU 成本（/orders/costs）：筛选店铺 / SKU 编码 / 商品 ID / 范围（近 90 天卖过、全部商品 SKU 含没卖过、没填成本），一次最多列 500 行；表格逐个改或批量粘贴；成本表可粘四列「店铺ID、SKU、人民币部分、印尼盾部分」，按汇率 setting `fx_cny_idr`（默认 2800）换算，两部分分开存（sku_costs.cny_milli / idr_part_minor），改汇率自动重算；商家 SKU 比对不分大小写、忽略空格 | src/app/biz.ts（costsPage / saveCosts / fxRate / recalcFx） |
 | 经营分析页 /orders/insights（2026-12-04，参考 Maiden Anna 本机看板，口径一律用 FATE_SQL；单独一页是因为 D1 每 10 秒读取量有上限，和经营主页放一起 30 天会过载；各块依次查、`cached()` 缓存 10 分钟）：收入与扣费构成（fin_transactions.amounts_json 存全部 *_amount 字段，每组用结算单合计、明细只做「其中」）、达人订单质量（发货前取消 / 拒收 / 发货后取消 / 退货 / 有效）、疑似取消后重下单（同 buyer_hash + 同 SKU，窗口 6–72h）、岛屿取消率、样品单按周（寄样记录里的订单号才算样品，零金额未确认单列）；商品流量漏斗 /orders/funnel（product_perf_days，接口 202509 列商品 + 202405 单商品明细（MerryGift 店 202405 报 28001007，自动改用 202509 明细，按渠道相加，记 setting `pperf_ver:{shop}`），每店每小时最多 120 次，首次补 7 天；TikTok 没有加购数据） | src/app/biz_insights.ts；同步 src/hub/product_perf.ts（每小时）；结算明细 src/hub/finance.ts `amountsOf` |
-| 周报 /orders/weekly（2026-12-07，按机主周报表格）：目标手填（setting `weekly_report:{shop}:{YYYY-MM}`，管理员/主管）、动态达成率、整月、W1–W5（周一起，W1 从含 1 号那周的周一开始，最后一周截到月底）；GMV 分渠道和达人视频用 TikTok 数据分析接口（达人 = AFFILIATE_ACCOUNTS 视频），直播场次/官号视频/取消率/KOL 花费用库；ROAS、ROI_GMVmax 手填；可复制成表格粘到周报 | src/app/weekly.ts |
+| 周报 /orders/weekly（2026-12-07，按机主周报表格）：目标手填（setting `weekly_report:{shop}:{YYYY-MM}`，管理员/主管）、动态达成率、整月、W1–W5（有的月份到 W6；周一起，W1 从含 1 号那周的周一开始，最后一周截到月底）；GMV 分渠道和达人视频用 TikTok 数据分析接口（达人 = AFFILIATE_ACCOUNTS 视频），直播场次/官号视频/取消率/KOL 花费用库；ROAS、ROI_GMVmax 手填；可复制成表格粘到周报 | src/app/weekly.ts |
 | 履约看板（拒收口径、SKU/省份解析） | src/app/fulfillment.ts |
 | 补省份：TikTok 对取消单不给地址；已发货缺省份的（多是 11-25 首次导入的历史拒收单）每小时从物流轨迹里派送失败城市推省份，orders.region_src（NULL=TikTok 地址 / tracking / none），城市→省表 src/lib/id_regions.ts（BPS 数据，ODbL，注明出处）；管理员诊断 /admin/diag/region | src/hub/region_fill.ts |
 | 售后工单（ORD-04）：售后待处理 / 快超时未发货 / 物流停滞 / 派送失败，每小时建单、自动关闭，派给仓库角色 | 页面 src/app/tickets.ts（/tickets）；扫描 src/hub/tickets.ts |
@@ -68,6 +68,8 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 ## 常用命令
 ```bash
 npx tsc --noEmit -p .                       # 类型检查（每次改完必跑）
+npm test                                    # 单元测试 tests/unit（2–3 秒；CI 部署前也跑，失败不部署）
+npm run bench                               # 性能基准 tests/bench（合成一年数据，跑真实页面函数，看每条 SQL 耗时和全店扫描）
 npx wrangler dev --port 8787                # 本地，配合 node scripts/mock-tts.mjs
 npx wrangler d1 migrations apply merrygift-hub-apac --local   # / --remote
 npx wrangler deploy                         # 需要 CLOUDFLARE_API_TOKEN
@@ -78,6 +80,14 @@ npx wrangler deploy                         # 需要 CLOUDFLARE_API_TOKEN
 ## 定时同步频率（机主 2026-12-08 定，省 TikTok 额度；src/index.ts scheduled，时间按雅加达）
 - 每小时：订单增量、售后、商品流量、补省份；每 6 小时（0/6/12/18 点）：物流轨迹；每 12 小时（3/15 点）：联盟订单回看 3 天、结算单 7 天、自营视频直播；每天 4 点：商品和 SKU、商品图片
 - 寄样申请：9:00–18:00 每半小时，其余时间 0 点、6 点各一次；每天 3 点仍有 45 天大回看（联盟、寄样、结算、自营）
+
+## 测试与性能（2026-12-09 建立）
+- 单元测试用 Node 自带 `node:test` + `node:sqlite`（D1 也是 SQLite）+ fast-check 属性测试：`tests/unit/schema.ts` 按 migrations 建内存库，`d1shim.ts` 把它包成 D1 接口，真实的页面 / 查询函数能直接跑。
+- 同一规则有 JS 和 SQL 两种写法的，必须有对拍测试：`fate()` ↔ `FATE_SQL`（fate.test.ts）、`intervalOf` ↔ `intervalSql` / `dueSql`、`postFromId` ↔ `POST_FROM_ID`（video_interval.test.ts）。改其中一边先跑 `npm test`。
+- 查订单明细的聚合一律「从订单按 (shop_id, day) 取期间内的，再按主键取明细」：`FROM orders o CROSS JOIN order_items i ON ...`（CROSS JOIN 固定连接顺序）。写成 `order_items i JOIN orders o` 时 SQLite 会先扫店里全部历史明细（线上一次读 25 万行）。别对 `i.sku_id` 加 `IS NOT NULL` 之类的条件（会被拿去做索引范围扫描），要加就写 `+i.sku_id`。
+- 按明细行查退货用 `after_sale_items (shop_id, line_id, kind)` 索引（迁移 0053）。
+- 一页里多条互不依赖的查询用 `env.DB.batch([...])` 一次发出；不要在循环里逐条 await（每条一个往返，约 10–30ms）。`allIn()` 多批时也是一次 batch，并保证每条参数 ≤ 100。
+- 线上排查慢页面：管理员请求带 `x-mg-timing: 1` 头，响应头 Server-Timing 给出 D1 查询数、读取行数、最慢 5 条（src/lib/dbtiming.ts，不带头时不经过）。
 
 ## 改动方式（省 token）
 - 先 grep 定位，再按行号读片段；只改需要改的地方。

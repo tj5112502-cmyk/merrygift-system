@@ -12,6 +12,7 @@ import { seesAllCollabs } from '../kol/rules';
 import type { Lang } from './i18n';
 import { esc, page, ts } from './layout';
 import { allVideosNav, videoHead } from './video_nav';
+import { productPicker, productPickerData } from './product_picker';
 
 type Deps = {
   canOp: (u: SessionUser, tr: { kind: string | null }, bd: number | null) => boolean;
@@ -74,12 +75,14 @@ const C = {
   product_hint: ['这条视频推的商品；按店铺列出，选了之后数据汇总页可以按商品看视频数据', 'The product this video promotes (listed per shop); lets the summary show video data by product', 'Produk yang dipromosikan video ini; ringkasan bisa per produk'],
   product_saved: ['已改商品', 'Product changed', 'Produk diubah'],
   change: ['改', 'Change', 'Ubah'],
+  search_product: ['搜商品名或商品 ID', 'Search product name or ID', 'Cari nama atau ID produk'],
+  off_sale: ['已下架', 'Inactive', 'Nonaktif'],
   freq: ['采集频率', 'Frequency', 'Frekuensi'],
   freq_15m: ['每 15 分钟', 'Every 15 min', 'Tiap 15 menit'],
   freq_1h: ['每 1 小时', 'Hourly', 'Tiap 1 jam'],
   freq_4h: ['每 4 小时', 'Every 4 h', 'Tiap 4 jam'],
   freq_8h: ['每 8 小时', 'Every 8 h', 'Tiap 8 jam'],
-  freq_rule: ['采集频率：播放不到 1 万的视频，发布后第 1 天每 1 小时采一次，第 2 天每 4 小时，第 3 天起每 8 小时；播放到 1 万或还没有数据的每 15 分钟采。发布时间按视频 ID 算。', 'Frequency: videos under 10K views are collected hourly on day 1 after posting, every 4 h on day 2, every 8 h from day 3; 10K+ or no data yet: every 15 min. Post time comes from the video ID.', 'Frekuensi: video < 10K tayangan dikumpulkan tiap 1 jam di hari 1, tiap 4 jam di hari 2, tiap 8 jam mulai hari 3; ≥10K atau belum ada data: tiap 15 menit.'],
+  freq_rule: ['采集频率：播放不到 1 万的视频，发布后 24 小时内每 1 小时采一次，24–72 小时每 4 小时，72 小时后每 8 小时；播放到 1 万或还没有数据的每 15 分钟采。发布时间按视频 ID 算。', 'Frequency: videos under 10K views are collected hourly in the first 24 h after posting, every 4 h from 24–72 h, every 8 h after 72 h; 10K+ or no data yet: every 15 min. Post time comes from the video ID.', 'Frekuensi: video < 10K tayangan dikumpulkan tiap 1 jam di 24 jam pertama, tiap 4 jam di 24–72 jam, tiap 8 jam setelah 72 jam; ≥10K atau belum ada data: tiap 15 menit.'],
   proj_products: ['设置每个项目对应的店铺商品 →', 'Set shop products for each project →', 'Atur produk toko per proyek →'],
   proj_saved: ['项目名单已保存', 'Project list saved', 'Daftar proyek disimpan'],
   proj_moved: ['已改项目', 'Project changed', 'Proyek diubah'],
@@ -195,10 +198,10 @@ ${isAdmin ? `<form method="post" action="/videos/collector/switch"${paused ? '' 
     const prods = shops.length
       ? (
           await c.env.DB.prepare(
-            `SELECT shop_id, product_id, title FROM products WHERE shop_id IN (${shops.map(() => '?').join(',')}) AND IFNULL(status, '') NOT IN ('DELETED', 'DRAFT') ORDER BY shop_id, (status = 'ACTIVATE') DESC, title`,
+            `SELECT shop_id, product_id, title, status, images_json FROM products WHERE shop_id IN (${shops.map(() => '?').join(',')}) AND IFNULL(status, '') NOT IN ('DELETED', 'DRAFT') ORDER BY shop_id, (status = 'ACTIVATE') DESC, title`,
           )
             .bind(...shops.map((x) => x.id))
-            .all<{ shop_id: number; product_id: string; title: string | null }>()
+            .all<{ shop_id: number; product_id: string; title: string | null; status: string | null; images_json: string | null }>()
         ).results
       : [];
     const pTitle = (sh: number | null, pid: string | null) => (pid ? prods.find((x) => x.shop_id === sh && x.product_id === pid)?.title ?? pid : '');
@@ -213,9 +216,9 @@ ${isAdmin ? `<form method="post" action="/videos/collector/switch"${paused ? '' 
 <div class="fgrid" style="grid-template-columns:repeat(auto-fill,minmax(170px,220px))"><label>${esc(ct(L, 'project'))}<select name="project">${projects.map((p) => `<option${p === q.p ? ' selected' : ''}>${esc(p)}</option>`).join('')}</select></label>
 <label>${esc(ct(L, 'shop'))}<select name="shop">${shops.map((s) => `<option value="${s.id}"${String(s.id) === q.s ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
 <label>${esc(ct(L, 'type'))}<select name="kind">${kinds.map((k) => `<option value="${k}">${esc(ct(L, k as CKey))}</option>`).join('')}</select></label>
-<label class="wide">${esc(ct(L, 'product'))}<select name="product" id="addProduct">${prodOpts(null)}</select></label></div>
+<label class="wide">${esc(ct(L, 'product'))}${productPicker({ name: 'product', prods, shopFrom: 'select[name=shop]', noneLabel: ct(L, 'no_product') })}</label></div>
 <p class="meta" style="margin:6px 0 0">${esc(ct(L, 'product_hint'))}</p>
-<script>(function(){var f=document.getElementById('addProduct');if(!f)return;var s=f.form.querySelector('select[name=shop]');var go=function(){var v=s.value;[].forEach.call(f.options,function(o){if(!o.value)return;var on=o.getAttribute('data-s')===v;o.hidden=!on;o.disabled=!on;});if(f.selectedOptions[0]&&f.selectedOptions[0].disabled)f.value='';};s.addEventListener('change',go);go();})();</script>
+
 <textarea name="links" rows="3" required placeholder="https://www.tiktok.com/@xxx/video/123…  https://vt.tiktok.com/…" style="width:100%;font-size:13px;margin-top:12px"></textarea>
 <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:10px"><button>${esc(ct(L, 'add_btn'))}</button><span class="meta">${esc(ct(L, 'add_hint'))}</span></div></form>
 ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${esc(ct(L, 'proj_list'))}</summary><form method="post" action="/videos/collector/projects" style="margin-top:10px"><textarea name="list" rows="4" style="width:100%;max-width:420px;font-size:13px">${esc(projects.join('\n'))}</textarea><p class="meta" style="margin:6px 0 10px;max-width:640px">${esc(ct(L, 'proj_list_hint'))}</p><button class="ghost sm">${esc(ct(L, 'save'))}</button></form></details>` : ''}<p class="meta" style="margin:12px 0 0"><a href="/videos/projects">${esc(ct(L, 'proj_products'))}</a></p></div>`;
@@ -290,7 +293,7 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
         const pid = (r as any).product_id as string | null;
         const label = pid ? `<span title="${esc(pTitle(r.shop_id, pid))}">${esc(short(pTitle(r.shop_id, pid)))}</span>` : '<span class="muted">—</span>';
         if (!can || r.shop_id == null) return label;
-        return `<details class="more" style="display:inline"><summary style="font-weight:400">${label} <span class="meta">${esc(ct(L, 'change'))}</span></summary><form method="post" action="/videos/collector/${r.id}/product" style="margin-top:6px"><input type="hidden" name="f" value="${esc(qs({}))}"><select name="product" onchange="this.form.submit()" style="padding:3px 8px;font-size:12.5px;height:auto;max-width:240px">${prodOpts(r.shop_id, pid)}</select></form></details>`;
+        return `<form method="post" action="/videos/collector/${r.id}/product"><input type="hidden" name="f" value="${esc(qs({}))}">${productPicker({ name: 'product', prods, value: pid, shop: r.shop_id, autosubmit: true, compact: true, noneLabel: ct(L, 'no_product') })}</form>`;
       })()}</td>
 <td>${esc(ct(L, r.kind === 'own' ? 'own' : 'kol'))}</td><td>${active ? `<span class="pill ok">${esc(cyc)}</span>` : `<span class="pill">${esc(cyc)}</span>`}</td><td>${n(r.plays)}</td><td class="nowrap">${(() => {
         if (!active) return '<span class="muted">—</span>';
@@ -312,7 +315,8 @@ ${rows.length >= LIMIT ? `<p class="muted">${esc(ct(L, 'more', { n: LIMIT }))}</
     const pick = rows.find((r) => r.id === sel);
     if (pick) curve = `<div id="curve">${await d.watchCard(c.env, L, u, pick, { back: `/videos/collector?${qs({ v: String(pick.id) })}` })}</div>`;
 
-    const body = `${videoHead(L, 'collector')}${statusCard}${addCard}${curve}${listCard}`;
+    const picker = productPickerData(prods, { none: ct(L, 'no_product'), search: ct(L, 'search_product'), empty: '—', off: ct(L, 'off_sale') });
+    const body = `${videoHead(L, 'collector')}${statusCard}${addCard}${curve}${listCard}${picker}`;
     return c.html(page(u, L, '/video', ct(L, 'title'), body, q.m ? { msg: q.m, err: q.err === '1' } : undefined));
   });
 

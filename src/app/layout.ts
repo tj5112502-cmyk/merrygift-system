@@ -120,6 +120,16 @@ table.rpt tr.sec>th,table.rpt tr.sec>td{background:var(--bg);color:var(--text);f
 table.rpt tr.sec:hover>th{background:var(--bg)}table.rpt td.sub{padding-left:26px;color:var(--text-body)}table.rpt tr.total td{font-weight:650;border-top:1px solid var(--faint)}
 table.rpt input{height:30px;padding:4px 8px;text-align:right;font-size:13px;border-radius:8px}
 table.rpt .pc{font-size:11.5px;color:var(--text-3);margin-left:6px;font-weight:400}
+/* 带图商品选择框（product_picker.ts）：按钮 + 弹出面板（搜索 + 缩略图 + 完整商品名） */
+.pp{position:relative;min-width:0}.pp-btn{display:flex;align-items:center;gap:10px;width:100%;min-height:38px;padding:4px 12px 4px 6px;background:var(--surface);color:var(--text);border:1px solid var(--faint);border-radius:var(--r-input,10px);font-weight:400;font-size:14px;text-align:left;box-shadow:none}
+.pp-btn:hover{background:var(--surface);border-color:var(--text-3)}.pp-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pp-caret{color:var(--text-3);font-size:11px}
+.pp.sm .pp-btn{min-height:30px;padding:2px 8px 2px 4px;font-size:12.5px;gap:6px}.pp.sm{max-width:260px}
+.pp-img{width:32px;height:32px;object-fit:cover;border-radius:6px;background:var(--track);flex:none;display:inline-block}.pp.sm .pp-img{width:24px;height:24px}
+.pp-pop{position:fixed;z-index:50;max-height:420px;display:flex;flex-direction:column;background:rgba(255,255,255,0.96);backdrop-filter:saturate(180%) blur(20px);-webkit-backdrop-filter:saturate(180%) blur(20px);border:1px solid var(--hairline);border-radius:14px;box-shadow:0 12px 40px rgba(0,0,0,0.14);padding:8px}
+.pp-q{width:100%;margin-bottom:6px}.pp-list{overflow:auto;display:flex;flex-direction:column;gap:2px}
+.pp-item{display:flex;align-items:center;gap:10px;width:100%;padding:6px 8px;background:none;border:none;border-radius:8px;box-shadow:none;color:var(--text);font-weight:400;font-size:13.5px;text-align:left;min-height:44px}
+.pp-item .pp-img{width:36px;height:36px}.pp-item:hover{background:var(--track)}.pp-item.on{background:var(--sel)}.pp-t{flex:1;min-width:0;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.pp-off{font-size:11px;color:var(--text-3);flex:none}.pp-empty{padding:12px;color:var(--text-3);font-size:13px}
 /* 曲线图（charts.ts lineChart）：SVG 只画线（拉伸），刻度 / 圆点 / 读数是 HTML，字号不随宽度缩放 */
 .lc{margin-top:4px}.lc-box{position:relative;padding-top:8px;padding-bottom:24px;font-variant-numeric:tabular-nums}
 .lc-plot{position:relative;height:100%}.lc-plot svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}

@@ -123,7 +123,7 @@ export default {
                 await syncAllProductImages(env, 400); // 商品主图和 SKU 图复制进 R2（变了才拉，按调用数分批）
               }
               if (every12) await syncAllOwn(env, 2); // 自营短视频、直播（昨天、前天）
-              await syncAllProductPerf(env); // 商品流量（按商品按天，每店每小时最多 120 次）
+              await syncAllProductPerf(env, jh >= 19 || jh < 6); // 商品流量（按商品按天，每店每小时最多 120 次；夜里补历史最多 500 次）
               await fillAllRegions(env); // 历史拒收单补省份（物流轨迹里的城市 → 省，每店每小时最多 150 单，补完就不再调用）
             }
             // 新发视频（达人 + 官号 / 矩阵号）：每 4 小时（雅加达 01/05/09/13/17/21 点）发现、归类、自动加入采集；09 点那轮发 Lark 汇总

@@ -27,6 +27,8 @@ export function dayNeedsPull(day: string, doneLatest: string | null, latest: str
   return doneLatest < latest; // 没定稿：latest 往前走了就再拉一遍
 }
 const MAX_CALLS = 120;
+const NIGHT_CALLS = 500; // 夜里（雅加达 19–06 点）补历史时每店每小时最多这么多次
+export const HISTORY_FROM = '2026-10-01'; // 机主 2026-12-09 定：两店都补到 10-01
 const PARALLEL = 4; // 同时拉几个商品
 const nextDay = (d: string) => new Date(Date.parse(`${d}T00:00:00Z`) + 86400_000).toISOString().slice(0, 10);
 const prevDay = (d: string, n = 1) => new Date(Date.parse(`${d}T00:00:00Z`) - n * 86400_000).toISOString().slice(0, 10);
@@ -80,7 +82,7 @@ export function parsePerf(iv: any) {
 }
 
 /** 同步一家店：找最早一个没补完的日子，列商品、逐个拉明细 */
-export async function syncProductPerf(env: Env, shopId: number, budgetMs = 120_000) {
+export async function syncProductPerf(env: Env, shopId: number, budgetMs = 120_000, maxCalls = MAX_CALLS) {
   const deadline = Date.now() + budgetMs;
   const runId = await startRun(env, shopId, 'product_perf', now(), now());
   let calls = 0;
@@ -108,10 +110,14 @@ export async function syncProductPerf(env: Env, shopId: number, budgetMs = 120_0
     }
     // 要拉的日子：最近 BACKFILL_DAYS 天里没定稿的，最新的先做（默认看的就是最近 7 天）
     const days: string[] = [];
-    for (let i = 0; i < BACKFILL_DAYS; i++) days.push(prevDay(latest!, i));
+    for (let i = 0; i < BACKFILL_DAYS || prevDay(latest!, i) >= HISTORY_FROM; i++) days.push(prevDay(latest!, i));
+    // 完成标记一次读出来（几十天逐个读太慢）
+    const doneOf = new Map(
+      (await env.DB.prepare(`SELECT key, value FROM settings WHERE key LIKE ?`).bind(`pperf_done:${shopId}:%`).all<{ key: string; value: string }>()).results.map((r) => [r.key.slice(-10), r.value]),
+    );
     for (const day of days) {
-      if (!dayNeedsPull(day, await getSetting(env, `pperf_done:${shopId}:${day}`), latest!)) continue;
-      if (Date.now() > deadline || calls >= MAX_CALLS) break;
+      if (!dayNeedsPull(day, doneOf.get(day) ?? null, latest!)) continue;
+      if (Date.now() > deadline || calls >= maxCalls) break;
       // 这一天有数据的商品清单（缓存起来，分几个小时补也不重复列）
       // 这一轮拉取的开始时间：updated_at 早于它的行都要重拉（重拉时商品清单也重新列）
       let passAt = Number(await getSetting(env, `pperf_pass:${shopId}:${day}`)) || 0;
@@ -132,7 +138,7 @@ export async function syncProductPerf(env: Env, shopId: number, budgetMs = 120_0
           calls++;
           for (const p of d?.products ?? []) if (p?.id) ids.push(String(p.id));
           token = d?.next_page_token || undefined;
-        } while (token && calls < MAX_CALLS && Date.now() < deadline);
+        } while (token && calls < maxCalls && Date.now() < deadline);
         if (token) break; // 清单没列完，下一小时重来
         await setSetting(env, `pperf_ids:${shopId}:${day}`, JSON.stringify(ids));
       }
@@ -168,7 +174,7 @@ export async function syncProductPerf(env: Env, shopId: number, budgetMs = 120_0
       };
       // 已确定接口版本后几个商品一起拉（每批 PARALLEL 个），没确定前一个一个来
       for (let k = 0; k < todo.length; ) {
-        if (Date.now() > deadline || calls >= MAX_CALLS || (await ttsCooling(env))) break;
+        if (Date.now() > deadline || calls >= maxCalls || (await ttsCooling(env))) break;
         const batch = todo.slice(k, k + (use2509 ? PARALLEL : 1));
         k += batch.length;
         let ds: any[];
@@ -211,6 +217,6 @@ export async function syncProductPerf(env: Env, shopId: number, budgetMs = 120_0
   }
 }
 
-export async function syncAllProductPerf(env: Env) {
-  for (const s of await activeShops(env)) await syncProductPerf(env, s.id);
+export async function syncAllProductPerf(env: Env, night = false) {
+  for (const s of await activeShops(env)) await syncProductPerf(env, s.id, night ? 150_000 : 120_000, night ? NIGHT_CALLS : MAX_CALLS);
 }

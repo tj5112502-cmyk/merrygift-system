@@ -9,7 +9,7 @@ import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import { ingest, pullSource, type VerifyItem } from '../hub/video_monitor';
-import { BASE_DAYS, cycleEnd, dayOf, extendTrack, isActive, MAX_DAYS, resolveUrl, stopTrack, watchVideo, type Kind, type WatchTrack } from '../hub/video_watch';
+import { BASE_DAYS, cycleEnd, dayOf, extendTrack, isActive, MAX_DAYS, resolveUrl, stopTrack, videoProjects, watchVideo, type Kind, type WatchTrack } from '../hub/video_watch';
 import { canSeeKol, seesAllCollabs } from '../kol/rules';
 import { chartBlock, lineChart } from './charts';
 import { registerVideoLark } from './video_lark';
@@ -668,6 +668,9 @@ videos.post('/add', async (c) => {
   if (!(kind === 'own' ? seesOwn(u) : seesKol(u)) || !canOp(u, { kind }, null)) return back(c, to, wt(L, 'no_perm'), true);
   const shopId = Number(f.shop) || null;
   if (shopId && !inShopScope(u.shop_scope, shopId)) return back(c, to, wt(L, 'no_perm'), true);
+  // 采集项目（常规 / 圣诞节日…）：只收名单里的，没选不动
+  const projects = await videoProjects(c.env);
+  const project = typeof f.project === 'string' && projects.includes(f.project) ? f.project : null;
   let a = 0;
   let e = 0;
   const bad: string[] = [];
@@ -680,12 +683,14 @@ videos.post('/add', async (c) => {
     }
     let account = r.handle;
     if (!account && kind === 'own') account = (await c.env.DB.prepare('SELECT LOWER(username) AS a FROM own_videos WHERE video_id = ?').bind(r.videoId).first<{ a: string | null }>())?.a ?? null;
-    const w = await watchVideo(c.env, { url: r.url, kind, origin: 'manual', shopId: kind === 'own' ? shopId : null, account, userId: u.id });
+    const w = await watchVideo(c.env, { url: r.url, kind, origin: 'manual', shopId, account, userId: u.id });
+    // 手动加入时选的店铺和项目以这次为准（已在清单里的也改过来）
+    if (shopId || project) await c.env.DB.prepare('UPDATE video_tracks SET shop_id = COALESCE(?, shop_id), project = COALESCE(?, project) WHERE id = ?').bind(shopId, project, w.id).run();
     if (w.created) a++;
     else e++;
     if (!w.collectable) noAcct = true;
   }
-  await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'video.add', target: kind, after: { added: a, existed: e, bad: bad.length } });
+  await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'video.add', target: kind, after: { added: a, existed: e, bad: bad.length, shop: shopId, project } });
   return back(c, to, wt(L, 'added', { a, e, b: bad.length, x: (bad.length ? `（${bad.slice(0, 3).join(' ')}）` : '') + (noAcct ? wt(L, 'no_acct') : '') }), !a && bad.length > 0);
 });
 

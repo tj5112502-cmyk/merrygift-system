@@ -7,7 +7,7 @@ import { numLocale } from '../lib/fmt';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
-import { dayOf, deleteTrack, isActive, monitorPaused, resumeTrack, stopTrack, type WatchTrack } from '../hub/video_watch';
+import { DEFAULT_PROJECT, dayOf, deleteTrack, isActive, monitorPaused, resumeTrack, stopTrack, videoProjects, type WatchTrack } from '../hub/video_watch';
 import { seesAllCollabs } from '../kol/rules';
 import type { Lang } from './i18n';
 import { esc, page, ts } from './layout';
@@ -63,6 +63,15 @@ const C = {
   own: ['自营', 'Own', 'Sendiri'],
   kol: ['达人', 'Creator', 'Kreator'],
   shop: ['店铺', 'Shop', 'Toko'],
+  project: ['项目', 'Project', 'Proyek'],
+  all_projects: ['全部项目', 'All projects', 'Semua proyek'],
+  all_shops: ['全部店铺', 'All shops', 'Semua toko'],
+  no_shop: ['没选店铺', 'No shop', 'Tanpa toko'],
+  proj_list: ['项目名单', 'Project list', 'Daftar proyek'],
+  proj_list_hint: ['一行一个，第一个是默认项目（没选项目的视频、系统自动加入的视频都算它）。改名后已归到旧名字的视频不会跟着改。', 'One per line; the first is the default (videos with no project, including auto-added ones, count as it). Renaming does not move videos already filed under the old name.', 'Satu per baris; yang pertama default (video tanpa proyek, termasuk yang otomatis, dihitung ke sini). Ganti nama tidak memindahkan video lama.'],
+  proj_saved: ['项目名单已保存', 'Project list saved', 'Daftar proyek disimpan'],
+  proj_moved: ['已改项目', 'Project changed', 'Proyek diubah'],
+  save: ['保存', 'Save', 'Simpan'],
   list: ['视频清单', 'Videos', 'Daftar video'],
   f_active: ['采集中', 'Collecting', 'Dikumpulkan'],
   f_stopped: ['已停止 / 已结束', 'Stopped / ended', 'Berhenti / selesai'],
@@ -105,6 +114,17 @@ function ago(L: Lang, at: number | null | undefined) {
   if (!at) return ct(L, 'never');
   const m = Math.max(0, Math.round((now() - at) / 60));
   return m < 120 ? ct(L, 'ago', { m }) : ct(L, 'ago_h', { h: Math.round(m / 60) });
+}
+
+/** 表单回传的筛选条件，只留认得的键 */
+function cleanQs(raw: string) {
+  const p = new URLSearchParams(raw.includes('=') ? raw : `f=${raw}`);
+  const out: string[] = [];
+  for (const k of ['f', 'p', 's']) {
+    const v = p.get(k);
+    if (v) out.push(`${k}=${encodeURIComponent(v.slice(0, 40))}`);
+  }
+  return out.join('&') || 'f=active';
 }
 
 export function registerCollector(videos: Hono<{ Bindings: Env; Variables: any }>, d: Deps) {
@@ -158,11 +178,15 @@ ${isAdmin ? `<form method="post" action="/videos/collector/switch"${paused ? '' 
 
     // ---- 添加 ----
     const shops = (await c.env.DB.prepare(`SELECT id, name FROM shops ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
-    const addCard = `<div class="card"><h2>${esc(ct(L, 'add'))}</h2><form method="post" action="/videos/add" style="display:grid;gap:8px"><input type="hidden" name="back" value="/videos/collector">
-<div class="inline"><label>${esc(ct(L, 'type'))}<select name="kind">${kinds.map((k) => `<option value="${k}">${esc(ct(L, k as CKey))}</option>`).join('')}</select></label>
-<label>${esc(ct(L, 'shop'))}<select name="shop">${shops.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label></div>
-<textarea name="links" rows="2" required placeholder="https://www.tiktok.com/@xxx/video/123…  https://vt.tiktok.com/…" style="width:100%;font-size:13px"></textarea>
-<div><button>${esc(ct(L, 'add_btn'))}</button> <span class="muted" style="font-size:12px">${esc(ct(L, 'add_hint'))}</span></div></form></div>`;
+    const projects = await videoProjects(c.env);
+    const canEditProjects = u.role === 'admin' || u.role === 'supervisor';
+    const addCard = `<div class="card"><h2>${esc(ct(L, 'add'))}</h2><form method="post" action="/videos/add"><input type="hidden" name="back" value="/videos/collector">
+<div class="fgrid" style="grid-template-columns:repeat(auto-fill,minmax(170px,220px))"><label>${esc(ct(L, 'project'))}<select name="project">${projects.map((p) => `<option${p === q.p ? ' selected' : ''}>${esc(p)}</option>`).join('')}</select></label>
+<label>${esc(ct(L, 'shop'))}<select name="shop">${shops.map((s) => `<option value="${s.id}"${String(s.id) === q.s ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+<label>${esc(ct(L, 'type'))}<select name="kind">${kinds.map((k) => `<option value="${k}">${esc(ct(L, k as CKey))}</option>`).join('')}</select></label></div>
+<textarea name="links" rows="3" required placeholder="https://www.tiktok.com/@xxx/video/123…  https://vt.tiktok.com/…" style="width:100%;font-size:13px;margin-top:12px"></textarea>
+<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:10px"><button>${esc(ct(L, 'add_btn'))}</button><span class="meta">${esc(ct(L, 'add_hint'))}</span></div></form>
+${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${esc(ct(L, 'proj_list'))}</summary><form method="post" action="/videos/collector/projects" style="margin-top:10px"><textarea name="list" rows="4" style="width:100%;max-width:420px;font-size:13px">${esc(projects.join('\n'))}</textarea><p class="meta" style="margin:6px 0 10px;max-width:640px">${esc(ct(L, 'proj_list_hint'))}</p><button class="ghost sm">${esc(ct(L, 'save'))}</button></form></details>` : ''}</div>`;
 
     // ---- 清单 ----
     const f = ['active', 'stopped', 'all'].includes(q.f ?? '') ? q.f! : 'active';
@@ -175,6 +199,17 @@ ${isAdmin ? `<form method="post" action="/videos/collector/switch"${paused ? '' 
       where.push('(t.paused = 1 OR t.ended_at IS NOT NULL OR t.track_until <= ?)');
       args.push(t);
     }
+    // 项目 / 店铺筛选：没有项目的算默认项目
+    const pf = projects.includes(q.p ?? '') ? q.p! : '';
+    if (pf) {
+      where.push(`COALESCE(t.project, ?) = ?`);
+      args.push(projects[0] ?? DEFAULT_PROJECT, pf);
+    }
+    const sf = shops.some((x) => String(x.id) === q.s) ? Number(q.s) : q.s === 'none' ? -1 : 0;
+    if (sf > 0) {
+      where.push('t.shop_id = ?');
+      args.push(sf);
+    } else if (sf === -1) where.push('t.shop_id IS NULL');
     if (!seesAllCollabs(u)) {
       where.push(`(t.kind <> 'kol' OR c.bd_user_id = ?)`);
       args.push(u.id);
@@ -189,9 +224,21 @@ ${isAdmin ? `<form method="post" action="/videos/collector/switch"${paused ? '' 
         .all<WatchTrack & { bd_user_id: number | null; plays: number | null }>()
     ).results.filter((r) => r.shop_id == null || inShopScope(u.shop_scope, r.shop_id));
     const sel = Number(q.v) || 0;
+    // 当前筛选拼回链接
+    const qs = (o: Record<string, string>) => {
+      const m: Record<string, string> = { f, ...(pf ? { p: pf } : {}), ...(q.s && sf ? { s: q.s } : {}), ...o };
+      return Object.entries(m).filter(([, v]) => v !== '').map(([k2, v]) => `${k2}=${encodeURIComponent(v)}`).join('&');
+    };
     const tabs = (['active', 'stopped', 'all'] as const)
-      .map((x) => `<a class="pill${x === f ? ' on' : ''}" href="/videos/collector?f=${x}">${esc(ct(L, ('f_' + x) as CKey))}</a>`)
+      .map((x) => `<a class="pill${x === f ? ' on' : ''}" href="/videos/collector?${qs({ f: x })}">${esc(ct(L, ('f_' + x) as CKey))}</a>`)
       .join(' ');
+    const projTabs = [['', ct(L, 'all_projects')], ...projects.map((p) => [p, p])]
+      .map(([v, label]) => `<a class="pill${v === pf ? ' on' : ''}" href="/videos/collector?${qs({ p: v })}">${esc(label)}</a>`)
+      .join(' ');
+    const shopTabs = [['', ct(L, 'all_shops')], ...shops.map((x) => [String(x.id), x.name]), ['none', ct(L, 'no_shop')]]
+      .map(([v, label]) => `<a class="pill${(v === '' ? !sf : v === 'none' ? sf === -1 : String(sf) === v) ? ' on' : ''}" href="/videos/collector?${qs({ s: v })}">${esc(label)}</a>`)
+      .join(' ');
+    const shopName = (id: number | null) => (id == null ? '' : shops.find((x) => x.id === id)?.name ?? `#${id}`);
     const tr = (r: (typeof rows)[number]) => {
       const active = isActive(r, t);
       const can = d.canOp(u, r, r.bd_user_id);
@@ -200,22 +247,28 @@ ${isAdmin ? `<form method="post" action="/videos/collector/switch"${paused ? '' 
       const link = (r.collect_url ?? r.url).replace(/#.*$/, '');
       const resumable = !active && r.paused === 1 && (r.cycle_start ?? r.started_at) + r.cycle_days * 86400 > t;
       const btn = (path: string, label: string, confirmText?: string, ghost = true) =>
-        `<form method="post" action="/videos/collector/${r.id}/${path}" style="display:inline"${confirmText ? ` onsubmit="return confirm(${esc(JSON.stringify(confirmText))})"` : ''}><input type="hidden" name="f" value="${esc(f)}"><button${ghost ? ' class="ghost"' : ''} style="padding:2px 8px;font-size:12px">${esc(label)}</button></form>`;
+        `<form method="post" action="/videos/collector/${r.id}/${path}" style="display:inline"${confirmText ? ` onsubmit="return confirm(${esc(JSON.stringify(confirmText))})"` : ''}><input type="hidden" name="f" value="${esc(qs({}))}"><button${ghost ? ' class="ghost"' : ''} style="padding:2px 8px;font-size:12px">${esc(label)}</button></form>`;
       return `<tr${r.id === sel ? ' style="background:var(--sel)"' : ''}><td><b>@${esc(r.account ?? '?')}</b> <a href="${esc(link)}" target="_blank" rel="noopener" class="muted" style="font-size:12px">${esc(r.video_id ?? '')} ↗</a>${r.collect_url ? '' : ` <span class="pill bad">${esc(ct(L, 'no_url'))}</span>`}</td>
+<td class="nowrap">${
+        can
+          ? `<form method="post" action="/videos/collector/${r.id}/project" style="display:inline"><input type="hidden" name="f" value="${esc(qs({}))}"><select name="project" onchange="this.form.submit()" aria-label="${esc(ct(L, 'project'))}" style="padding:3px 8px;font-size:12.5px;height:auto">${projects.map((p) => `<option${p === ((r as any).project ?? projects[0]) ? ' selected' : ''}>${esc(p)}</option>`).join('')}${(r as any).project && !projects.includes((r as any).project) ? `<option selected>${esc((r as any).project)}</option>` : ''}</select></form>`
+          : esc((r as any).project ?? projects[0])
+      }</td><td class="nowrap">${shopName(r.shop_id) ? esc(shopName(r.shop_id)) : '<span class="muted">—</span>'}</td>
 <td>${esc(ct(L, r.kind === 'own' ? 'own' : 'kol'))}</td><td>${active ? `<span class="pill ok">${esc(cyc)}</span>` : `<span class="pill">${esc(cyc)}</span>`}</td><td>${n(r.plays)}</td>
 <td${lagging ? ' class="bad"' : ''}>${r.last_sample_at ? ts(r.last_sample_at) : '—'}${lagging ? ` · ${esc(ct(L, 'lag'))}` : ''}</td>
-<td style="white-space:nowrap"><a class="pill" href="/videos/collector?f=${esc(f)}&v=${r.id}#curve">${esc(ct(L, 'curve'))}</a> ${
+<td style="white-space:nowrap"><a class="pill" href="/videos/collector?${esc(qs({ v: String(r.id) }))}#curve">${esc(ct(L, 'curve'))}</a> ${
         can ? `${active ? btn('stop', ct(L, 'stop'), ct(L, 'stop_confirm')) : ''}${resumable ? btn('resume', ct(L, 'resume'), undefined, false) : ''} ${btn('delete', ct(L, 'del'), ct(L, 'del_confirm'))}` : ''
       }</td></tr>`;
     };
-    const listCard = `<div class="card"><h2>${esc(ct(L, 'list'))} <span class="muted" style="font-weight:400">${rows.length}</span></h2><div style="margin-bottom:10px">${tabs}</div>
-${rows.length ? `<div style="overflow:auto"><table><tr><th>${esc(ct(L, 'video'))}</th><th>${esc(ct(L, 'type'))}</th><th>${esc(ct(L, 'cycle'))}</th><th>${esc(ct(L, 'plays'))}</th><th>${esc(ct(L, 'last'))}</th><th>${esc(ct(L, 'ops'))}</th></tr>${rows.map(tr).join('')}</table></div>` : `<p class="muted">${esc(ct(L, 'empty'))}</p>`}
+    const listCard = `<div class="card"><h2>${esc(ct(L, 'list'))} <span class="muted" style="font-weight:400">${rows.length}</span></h2>
+<div style="display:grid;gap:8px;margin-bottom:14px"><div>${tabs}</div><div>${projTabs}</div><div>${shopTabs}</div></div>
+${rows.length ? `<div style="overflow:auto"><table class="list"><tr><th>${esc(ct(L, 'video'))}</th><th>${esc(ct(L, 'project'))}</th><th>${esc(ct(L, 'shop'))}</th><th>${esc(ct(L, 'type'))}</th><th>${esc(ct(L, 'cycle'))}</th><th>${esc(ct(L, 'plays'))}</th><th>${esc(ct(L, 'last'))}</th><th>${esc(ct(L, 'ops'))}</th></tr>${rows.map(tr).join('')}</table></div>` : `<p class="muted">${esc(ct(L, 'empty'))}</p>`}
 ${rows.length >= LIMIT ? `<p class="muted">${esc(ct(L, 'more', { n: LIMIT }))}</p>` : ''}</div>`;
 
     // ---- 单条曲线 ----
     let curve = `<div class="card" id="curve"><p class="muted" style="margin:0">${esc(ct(L, 'pick'))}</p></div>`;
     const pick = rows.find((r) => r.id === sel);
-    if (pick) curve = `<div id="curve">${await d.watchCard(c.env, L, u, pick, { back: `/videos/collector?f=${f}&v=${pick.id}` })}</div>`;
+    if (pick) curve = `<div id="curve">${await d.watchCard(c.env, L, u, pick, { back: `/videos/collector?${qs({ v: String(pick.id) })}` })}</div>`;
 
     const body = `${videoHead(L, 'collector')}${statusCard}${addCard}${curve}${listCard}`;
     return c.html(page(u, L, '/video', ct(L, 'title'), body, q.m ? { msg: q.m, err: q.err === '1' } : undefined));
@@ -233,20 +286,50 @@ ${rows.length >= LIMIT ? `<p class="muted">${esc(ct(L, 'more', { n: LIMIT }))}</
     return backTo(c, ct(L, on ? 'sw_on' : 'sw_off'));
   });
 
+  // 单条改项目
+  videos.post('/collector/:id{[0-9]+}/project', async (c) => {
+    const u = c.get('user') as SessionUser;
+    const L = c.get('lang') as Lang;
+    const b = await c.req.parseBody();
+    const f = cleanQs(String(b.f ?? 'f=active'));
+    const projects = await videoProjects(c.env);
+    const project = String(b.project ?? '');
+    const tr = await c.env.DB.prepare('SELECT t.*, c.bd_user_id FROM video_tracks t LEFT JOIN kol_collabs c ON c.id = t.collab_id WHERE t.id = ?')
+      .bind(Number(c.req.param('id')))
+      .first<WatchTrack & { bd_user_id: number | null; project: string | null }>();
+    if (!tr || !projects.includes(project) || !d.canOp(u, tr, tr.bd_user_id) || (tr.shop_id != null && !inShopScope(u.shop_scope, tr.shop_id))) return backTo(c, ct(L, 'no_perm'), true, f);
+    await c.env.DB.prepare('UPDATE video_tracks SET project = ? WHERE id = ?').bind(project, tr.id).run();
+    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'video.project', target: String(tr.id), shop_id: tr.shop_id, before: { project: tr.project }, after: { project } });
+    return backTo(c, `${ct(L, 'proj_moved')}：${project}`, false, f);
+  });
+
+  // 项目名单（管理员 / 主管）
+  videos.post('/collector/projects', async (c) => {
+    const u = c.get('user') as SessionUser;
+    const L = c.get('lang') as Lang;
+    if (u.role !== 'admin' && u.role !== 'supervisor') return backTo(c, ct(L, 'no_perm'), true);
+    const list = [...new Set(String((await c.req.parseBody()).list ?? '').split(/\n/).map((x) => x.trim().slice(0, 30)).filter(Boolean))].slice(0, 30);
+    if (!list.length) return backTo(c, ct(L, 'no_perm'), true);
+    const before = await videoProjects(c.env);
+    await setSetting(c.env, 'video_projects', list.join('\n'));
+    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'video.projects', target: 'video_projects', before: { list: before }, after: { list } });
+    return backTo(c, ct(L, 'proj_saved'));
+  });
+
   // 单条：停止 / 恢复 / 删除
   for (const op of ['stop', 'resume', 'delete'] as const) {
     videos.post(`/collector/:id{[0-9]+}/${op}`, async (c) => {
       const u = c.get('user') as SessionUser;
       const L = c.get('lang') as Lang;
-      const f = String((await c.req.parseBody()).f ?? 'active').replace(/[^a-z]/g, '');
+      const f = cleanQs(String((await c.req.parseBody()).f ?? 'f=active'));
       const tr = await c.env.DB.prepare('SELECT t.*, c.bd_user_id FROM video_tracks t LEFT JOIN kol_collabs c ON c.id = t.collab_id WHERE t.id = ?')
         .bind(Number(c.req.param('id')))
         .first<WatchTrack & { bd_user_id: number | null }>();
-      if (!tr || !d.canOp(u, tr, tr.bd_user_id) || (tr.shop_id != null && !inShopScope(u.shop_scope, tr.shop_id))) return backTo(c, ct(L, 'no_perm'), true, `f=${f}`);
+      if (!tr || !d.canOp(u, tr, tr.bd_user_id) || (tr.shop_id != null && !inShopScope(u.shop_scope, tr.shop_id))) return backTo(c, ct(L, 'no_perm'), true, f);
       if (op === 'stop') {
         await stopTrack(c.env, tr);
       } else if (op === 'resume') {
-        if (!(await resumeTrack(c.env, tr))) return backTo(c, ct(L, 'cant_resume'), true, `f=${f}`);
+        if (!(await resumeTrack(c.env, tr))) return backTo(c, ct(L, 'cant_resume'), true, f);
       } else {
         await deleteTrack(c.env, tr);
       }
@@ -258,7 +341,7 @@ ${rows.length >= LIMIT ? `<p class="muted">${esc(ct(L, 'more', { n: LIMIT }))}</
         shop_id: tr.shop_id,
         before: op === 'delete' ? { video_id: tr.video_id, account: tr.account, kind: tr.kind, collab_id: tr.collab_id, cycle_start: tr.cycle_start } : undefined,
       });
-      return backTo(c, ct(L, op === 'stop' ? 'done_stop' : op === 'resume' ? 'done_resume' : 'done_del'), false, `f=${f}${op === 'delete' ? '' : `&v=${tr.id}`}`, op === 'delete' ? '' : '#curve');
+      return backTo(c, ct(L, op === 'stop' ? 'done_stop' : op === 'resume' ? 'done_resume' : 'done_del'), false, `${f}${op === 'delete' ? '' : `&v=${tr.id}`}`, op === 'delete' ? '' : '#curve');
     });
   }
 }

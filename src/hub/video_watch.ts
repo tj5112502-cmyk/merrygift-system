@@ -230,3 +230,11 @@ export async function cycleMaintenance(env: Env) {
 async function autoHot(_env: Env) {
   // 规则待定（用户后续提供），先不做任何事
 }
+
+/** 采集项目名单（setting video_projects，一行一个；第一个是默认项目）。空 = 常规、圣诞节日 */
+export const DEFAULT_PROJECT = '常规';
+export async function videoProjects(env: Env): Promise<string[]> {
+  const raw = (await getSetting(env, 'video_projects')) ?? '';
+  const list = [...new Set(raw.split(/\n/).map((x) => x.trim()).filter(Boolean))].slice(0, 30);
+  return list.length ? list : [DEFAULT_PROJECT, '圣诞节日'];
+}

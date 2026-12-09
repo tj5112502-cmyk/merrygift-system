@@ -157,14 +157,42 @@ export async function monitorPaused(env: Env) {
 }
 
 /** 采集器要采的：周期内、没停、有标准链接 */
+/** TikTok 视频 ID 的高 32 位是发布时间（unix 秒） */
+export const POST_FROM_ID = (col: string) => `(CASE WHEN ${col} GLOB '[0-9]*' AND LENGTH(${col}) BETWEEN 18 AND 20 THEN (CAST(${col} AS INTEGER) >> 32) END)`;
+
+/**
+ * 采集频率（机主 2026-12-09 定）：播放 < 1 万的视频降频——
+ *   发布后第 1 天（0–24 小时）每 1 小时、第 2 天（24–48 小时）每 4 小时、第 3 天起（48 小时后）每 8 小时；
+ *   播放 ≥ 1 万或还没有数据的照常每轮（15 分钟）采。发布时间按视频 ID 算，算不出用开始采集时间。
+ * 返回这条追踪本轮之前至少要隔多少秒（SQL 片段，t = 视频表别名，s = video_stats 别名，?1 = now）。
+ */
+export const LOW_PLAYS = 10_000;
+export const intervalSql = (t = 't', s = 's') => `(CASE
+    WHEN ${s}.plays IS NULL OR ${s}.plays >= ${LOW_PLAYS} THEN 0
+    WHEN ?1 - COALESCE(${POST_FROM_ID(`${t}.video_id`)}, ${t}.cycle_start, ${t}.started_at) < 86400 THEN 3600
+    WHEN ?1 - COALESCE(${POST_FROM_ID(`${t}.video_id`)}, ${t}.cycle_start, ${t}.started_at) < 172800 THEN 14400
+    ELSE 28800 END)`;
+/** 本轮该采：从没采过，或离上次采集已过间隔（留 10 分钟余量，采集器每 15 分钟一轮、数据回传有延迟） */
+export const dueSql = (t = 't', s = 's') => `(${t}.last_sample_at IS NULL OR ?1 - ${t}.last_sample_at >= ${intervalSql(t, s)} - 600)`;
+
 export async function activeTargets(env: Env): Promise<string[]> {
   return (
     await env.DB.prepare(
-      `SELECT collect_url FROM video_tracks WHERE paused = 0 AND ended_at IS NULL AND track_until > ? AND collect_url IS NOT NULL ORDER BY cycle_start DESC LIMIT 1000`,
+      `SELECT t.collect_url FROM video_tracks t LEFT JOIN video_stats s ON s.track_id = t.id
+        WHERE t.paused = 0 AND t.ended_at IS NULL AND t.track_until > ?1 AND t.collect_url IS NOT NULL AND ${dueSql()}
+        ORDER BY t.cycle_start DESC LIMIT 1000`,
     )
       .bind(now())
       .all<{ collect_url: string }>()
   ).results.map((r) => r.collect_url);
+}
+
+/** 管理页用：这条视频现在的采集间隔（秒，0 = 每轮） */
+export function intervalOf(tr: { video_id: string | null; cycle_start: number | null; started_at: number }, plays: number | null, t = now()) {
+  if (plays == null || plays >= LOW_PLAYS) return 0;
+  const post = tr.video_id && /^\d{18,20}$/.test(tr.video_id) ? Number(BigInt(tr.video_id) >> 32n) : (tr.cycle_start ?? tr.started_at);
+  const age = t - post;
+  return age < 86400 ? 3600 : age < 172800 ? 14400 : 28800;
 }
 
 type Pt = { at: number; views: number | null; likes: number | null; comments: number | null; shares: number | null };

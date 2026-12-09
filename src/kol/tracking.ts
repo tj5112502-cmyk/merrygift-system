@@ -5,7 +5,7 @@ import { lineChart, PALETTE } from '../app/charts';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { alert } from '../ops/alerts';
-import { BASE_DAYS, extendTrack, MAX_DAYS, monitorPaused, resolveUrl, watchVideo, type WatchTrack } from '../hub/video_watch';
+import { BASE_DAYS, dueSql, extendTrack, MAX_DAYS, monitorPaused, resolveUrl, watchVideo, type WatchTrack } from '../hub/video_watch';
 
 export const TRACK_DAYS = BASE_DAYS;
 export const POTENTIAL_DAYS = MAX_DAYS;
@@ -84,8 +84,9 @@ export async function dueTracks(env: Env, shopIds: number[] | '*') {
   const scope = shopIds === '*' ? '' : ` AND (shop_id IS NULL OR shop_id IN (${shopIds.map(() => '?').join(',')}))`;
   return (
     await env.DB.prepare(
-      `SELECT id, url, video_id FROM video_tracks t WHERE paused = 0 AND ended_at IS NULL AND track_until > ? AND (last_sample_at IS NULL OR last_sample_at <= ?)
-         AND NOT EXISTS (SELECT 1 FROM video_samples s WHERE s.track_id = t.id AND s.origin = 'monitor' AND s.at > ?)${scope} ORDER BY IFNULL(last_sample_at, 0) LIMIT 200`,
+      `SELECT t.id, t.url, t.video_id FROM video_tracks t LEFT JOIN video_stats st ON st.track_id = t.id
+        WHERE t.paused = 0 AND t.ended_at IS NULL AND t.track_until > ?1 AND (t.last_sample_at IS NULL OR t.last_sample_at <= ?2) AND ${dueSql('t', 'st')}
+         AND NOT EXISTS (SELECT 1 FROM video_samples s WHERE s.track_id = t.id AND s.origin = 'monitor' AND s.at > ?3)${scope.replace(/shop_id/g, 't.shop_id')} ORDER BY IFNULL(t.last_sample_at, 0) LIMIT 200`,
     )
       .bind(t, t - MIN_GAP, t - BACKUP_AFTER, ...(shopIds === '*' ? [] : shopIds))
       .all<{ id: number; url: string; video_id: string | null }>()

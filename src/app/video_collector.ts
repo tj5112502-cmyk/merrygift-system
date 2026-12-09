@@ -7,7 +7,7 @@ import { numLocale } from '../lib/fmt';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
-import { DEFAULT_PROJECT, dayOf, deleteTrack, isActive, monitorPaused, resumeTrack, stopTrack, videoProjects, type WatchTrack } from '../hub/video_watch';
+import { DEFAULT_PROJECT, dayOf, deleteTrack, intervalOf, isActive, monitorPaused, resumeTrack, stopTrack, videoProjects, type WatchTrack } from '../hub/video_watch';
 import { seesAllCollabs } from '../kol/rules';
 import type { Lang } from './i18n';
 import { esc, page, ts } from './layout';
@@ -74,6 +74,12 @@ const C = {
   product_hint: ['这条视频推的商品；按店铺列出，选了之后数据汇总页可以按商品看视频数据', 'The product this video promotes (listed per shop); lets the summary show video data by product', 'Produk yang dipromosikan video ini; ringkasan bisa per produk'],
   product_saved: ['已改商品', 'Product changed', 'Produk diubah'],
   change: ['改', 'Change', 'Ubah'],
+  freq: ['采集频率', 'Frequency', 'Frekuensi'],
+  freq_15m: ['每 15 分钟', 'Every 15 min', 'Tiap 15 menit'],
+  freq_1h: ['每 1 小时', 'Hourly', 'Tiap 1 jam'],
+  freq_4h: ['每 4 小时', 'Every 4 h', 'Tiap 4 jam'],
+  freq_8h: ['每 8 小时', 'Every 8 h', 'Tiap 8 jam'],
+  freq_rule: ['采集频率：播放不到 1 万的视频，发布后第 1 天每 1 小时采一次，第 2 天每 4 小时，第 3 天起每 8 小时；播放到 1 万或还没有数据的每 15 分钟采。发布时间按视频 ID 算。', 'Frequency: videos under 10K views are collected hourly on day 1 after posting, every 4 h on day 2, every 8 h from day 3; 10K+ or no data yet: every 15 min. Post time comes from the video ID.', 'Frekuensi: video < 10K tayangan dikumpulkan tiap 1 jam di hari 1, tiap 4 jam di hari 2, tiap 8 jam mulai hari 3; ≥10K atau belum ada data: tiap 15 menit.'],
   proj_products: ['设置每个项目对应的店铺商品 →', 'Set shop products for each project →', 'Atur produk toko per proyek →'],
   proj_saved: ['项目名单已保存', 'Project list saved', 'Daftar proyek disimpan'],
   proj_moved: ['已改项目', 'Project changed', 'Proyek diubah'],
@@ -179,6 +185,7 @@ ${kpi(ct(L, 'newest'), esc(ago(L, newestAt)), newestAt ? ts(newestAt) : '', !pau
 ${kpi(ct(L, 'last_sync'), lastRun ? `${esc(ago(L, lastRun.finished_at ?? lastRun.started_at))} <span class="pill ${lastRun.status === 'ok' ? 'ok' : 'bad'}">${esc(lastRun.status)}</span>` : '—', lastRun ? (lastRun.error ? `<span class="bad">${esc(String(lastRun.error).slice(0, 120))}</span>` : esc(ct(L, 'rows_new', { r: n(lastRun.rows_read), a: n(lastRun.inserted) }))) : '', lastRun?.status === 'error')}
 ${kpi(ct(L, 'in_list'), n(listN), noUrlN ? `<span class="bad">${esc(ct(L, 'no_url'))} ${noUrlN}</span>` : '')}
 </div>
+<p class="meta" style="margin:0 0 12px">${esc(ct(L, 'freq_rule'))}</p>
 ${isAdmin ? `<form method="post" action="/videos/collector/switch"${paused ? '' : ` onsubmit="return confirm(${esc(JSON.stringify(ct(L, 'pause_confirm')))})"`}><input type="hidden" name="on" value="${paused ? '1' : '0'}"><button${paused ? '' : ' class="ghost"'}>${esc(ct(L, paused ? 'start' : 'pause'))}</button> <span class="muted" style="font-size:12px">${esc(ct(L, 'sw_note'))}</span></form>` : `<p class="muted" style="font-size:12px;margin:0">${esc(ct(L, 'sw_note'))}</p>`}
 </div>`;
 
@@ -285,7 +292,11 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
         if (!can || r.shop_id == null) return label;
         return `<details class="more" style="display:inline"><summary style="font-weight:400">${label} <span class="meta">${esc(ct(L, 'change'))}</span></summary><form method="post" action="/videos/collector/${r.id}/product" style="margin-top:6px"><input type="hidden" name="f" value="${esc(qs({}))}"><select name="product" onchange="this.form.submit()" style="padding:3px 8px;font-size:12.5px;height:auto;max-width:240px">${prodOpts(r.shop_id, pid)}</select></form></details>`;
       })()}</td>
-<td>${esc(ct(L, r.kind === 'own' ? 'own' : 'kol'))}</td><td>${active ? `<span class="pill ok">${esc(cyc)}</span>` : `<span class="pill">${esc(cyc)}</span>`}</td><td>${n(r.plays)}</td>
+<td>${esc(ct(L, r.kind === 'own' ? 'own' : 'kol'))}</td><td>${active ? `<span class="pill ok">${esc(cyc)}</span>` : `<span class="pill">${esc(cyc)}</span>`}</td><td>${n(r.plays)}</td><td class="nowrap">${(() => {
+        if (!active) return '<span class="muted">—</span>';
+        const iv = intervalOf(r, r.plays, t);
+        return iv ? `<span class="pill">${esc(ct(L, iv === 3600 ? 'freq_1h' : iv === 14400 ? 'freq_4h' : 'freq_8h'))}</span>` : `<span class="meta">${esc(ct(L, 'freq_15m'))}</span>`;
+      })()}</td>
 <td${lagging ? ' class="bad"' : ''}>${r.last_sample_at ? ts(r.last_sample_at) : '—'}${lagging ? ` · ${esc(ct(L, 'lag'))}` : ''}</td>
 <td style="white-space:nowrap"><a class="pill" href="/videos/collector?${esc(qs({ v: String(r.id) }))}#curve">${esc(ct(L, 'curve'))}</a> ${
         can ? `${active ? btn('stop', ct(L, 'stop'), ct(L, 'stop_confirm')) : ''}${resumable ? btn('resume', ct(L, 'resume'), undefined, false) : ''} ${btn('delete', ct(L, 'del'), ct(L, 'del_confirm'))}` : ''
@@ -293,7 +304,7 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
     };
     const listCard = `<div class="card"><h2>${esc(ct(L, 'list'))} <span class="muted" style="font-weight:400">${rows.length}</span></h2>
 <div style="display:grid;gap:8px;margin-bottom:14px"><div>${tabs}</div><div>${projTabs}</div><div>${shopTabs}</div></div>
-${rows.length ? `<div style="overflow:auto"><table class="list"><tr><th>${esc(ct(L, 'video'))}</th><th>${esc(ct(L, 'project'))}</th><th>${esc(ct(L, 'shop'))}</th><th>${esc(ct(L, 'product'))}</th><th>${esc(ct(L, 'type'))}</th><th>${esc(ct(L, 'cycle'))}</th><th>${esc(ct(L, 'plays'))}</th><th>${esc(ct(L, 'last'))}</th><th>${esc(ct(L, 'ops'))}</th></tr>${rows.map(tr).join('')}</table></div>` : `<p class="muted">${esc(ct(L, 'empty'))}</p>`}
+${rows.length ? `<div style="overflow:auto"><table class="list"><tr><th>${esc(ct(L, 'video'))}</th><th>${esc(ct(L, 'project'))}</th><th>${esc(ct(L, 'shop'))}</th><th>${esc(ct(L, 'product'))}</th><th>${esc(ct(L, 'type'))}</th><th>${esc(ct(L, 'cycle'))}</th><th>${esc(ct(L, 'plays'))}</th><th>${esc(ct(L, 'freq'))}</th><th>${esc(ct(L, 'last'))}</th><th>${esc(ct(L, 'ops'))}</th></tr>${rows.map(tr).join('')}</table></div>` : `<p class="muted">${esc(ct(L, 'empty'))}</p>`}
 ${rows.length >= LIMIT ? `<p class="muted">${esc(ct(L, 'more', { n: LIMIT }))}</p>` : ''}</div>`;
 
     // ---- 单条曲线 ----

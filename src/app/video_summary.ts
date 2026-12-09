@@ -49,6 +49,7 @@ const S = {
   cvr: ['转化率', 'Conversion', 'Konversi'],
   opk: ['1k 播放订单', 'Orders / 1k views', 'Pesanan / 1k tayangan'],
   gpk: ['1k 播放金额', 'GMV / 1k views', 'GMV / 1k tayangan'],
+  v_brought: ['视频带来', 'From these videos', 'Dari video ini'],
   card_view: ['卡片', 'Cards', 'Kartu'],
   table_view: ['表格', 'Table', 'Tabel'],
   p_note: ['商品订单 / 商品 GMV 是这个商品在期间内的全部成交（不只是这些视频带来的），期间同上方日期筛选，没填就是近 30 天；用来对照视频声量和商品卖得怎么样。', 'Product orders / GMV are all sales of the product in the period (not only from these videos); period = date filter above or last 30 days.', 'Pesanan / GMV produk = semua penjualan produk pada periode (bukan hanya dari video ini).'],
@@ -361,6 +362,7 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
       // 按商品时附上这个商品在期间内的全部成交
       const isP = f.g === 'product';
       const pSales = new Map<string, { orders: number; gmv: number; cur: string | null; visitors: number; pvOrders: number }>();
+      const vAttr = new Map<string, { n: number; gmv: number }>();
       if (isP) {
         const pTo = f.to || jakDay(Math.floor(Date.now() / 1000));
         const pFrom = f.from || jakDay(Math.floor(Date.now() / 1000) - 29 * 86400);
@@ -392,14 +394,49 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
             pSales.set(k3, { orders: x?.orders ?? 0, gmv: x?.gmv ?? 0, cur: x?.cur ?? null, visitors: pf?.v ?? 0, pvOrders: pf?.o ?? 0 });
           }
         }
+        // 视频带来的订单和金额（每 1k 播放用，2026-12-09 机主要求只算视频带来的）：
+        //   达人视频 = 订单归因到这条视频（orders.content_id）、期间内下单的买家实付，同「全部视频」页口径（含取消）；
+        //   自营视频 = TikTok 数据分析每天的视频成交（own_video_days 的 SKU 订单数、GMV），订单里没有逐单归因。
+        // 视频 ID 用一个 JSON 数组参数传（json_each），不受 100 个参数限制
+        const kolIds = [...new Set(rows.filter((r) => r.kind !== 'own' && r.video_id).map((r) => r.video_id))];
+        const ownIds = [...new Set(rows.filter((r) => r.kind === 'own' && r.video_id).map((r) => r.video_id))];
+        const [ko, ow] = await env.DB.batch([
+          env.DB.prepare(
+            `SELECT content_id AS vid, COUNT(*) AS n, SUM(IFNULL(total_minor, 0)) AS gmv FROM orders
+              WHERE order_type = 'sale' AND day BETWEEN ? AND ? AND content_id IN (SELECT value FROM json_each(?)) GROUP BY content_id`,
+          ).bind(pFrom, pTo, JSON.stringify(kolIds)),
+          env.DB.prepare(
+            `SELECT video_id AS vid, SUM(sku_orders) AS n, SUM(gmv_minor) AS gmv FROM own_video_days
+              WHERE day BETWEEN ? AND ? AND video_id IN (SELECT value FROM json_each(?)) GROUP BY video_id`,
+          ).bind(pFrom, pTo, JSON.stringify(ownIds)),
+        ]);
+        for (const r of [...(ko.results as any[]), ...(ow.results as any[])]) vAttr.set(String(r.vid), { n: Number(r.n) || 0, gmv: Number(r.gmv) || 0 });
       }
       const groupList = [...groups.entries()]
         .map(([k2, rs]) => ({ k: k2, rs, plays: sum('plays', rs) }))
         // 「没选商品 / 没选店铺」这种兜底组放最后
         .sort((a, b) => Number(a.k === 'none') - Number(b.k === 'none') || b.plays - a.plays);
-      // 每 1k 播放：订单（单）或金额（印尼盾，商品 GMV ÷ 播放 × 1000）
-      const per1k = (ps: { orders: number; gmv: number } | undefined, plays: number) =>
-        !ps || plays <= 0 ? null : pm === 'gpk' ? ((ps.gmv / 100) / plays) * 1000 : (ps.orders / plays) * 1000;
+      // 每 1k 播放：这组视频带来的订单（单）或金额（印尼盾）÷ 这组视频的播放 × 1000
+      const vSum = (rs: Row[]) => {
+        const seen = new Set<string>();
+        let n = 0, gmv = 0;
+        for (const r of rs) {
+          if (!r.video_id || seen.has(r.video_id)) continue;
+          seen.add(r.video_id);
+          const a = vAttr.get(r.video_id);
+          if (a) (n += a.n), (gmv += a.gmv);
+        }
+        return { orders: n, gmv };
+      };
+      const per1k = (rs: Row[], plays: number) => {
+        if (plays <= 0) return null;
+        const v = vSum(rs);
+        return pm === 'gpk' ? (v.gmv / 100 / plays) * 1000 : (v.orders / plays) * 1000;
+      };
+      const per1kTitle = (rs: Row[]) => {
+        const v = vSum(rs);
+        return `${st(L, 'v_brought')}: ${v.orders} · ${money(v.gmv, 'IDR')}`;
+      };
       const per1kTxt = (v: number | null) => (v == null ? '—' : pm === 'gpk' ? compactIdr(v) : v.toFixed(2));
       if (isP && pv === 'card') {
         // 卡片墙：每个商品一张卡（大图 + 关键数字）
@@ -412,7 +449,7 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
           return `<a class="pcard${pid ? '' : ' none'}" href="/videos/summary?${esc(qsOf({ pr: pid ?? 'none', g: 'video' }))}">
 <div class="pcard-img">${k3 ? `<img src="/img/${esc(k3)}.jpg" alt="" loading="lazy">` : ''}</div>
 <div class="pcard-body"><div class="pname" title="${esc(pid ? pName(pid) : st(L, 'no_product'))}">${esc(pid ? pName(pid) : st(L, 'no_product'))}</div>${shops.length > 1 && rs[0].shop_id != null ? `<div class="meta">${esc(shopName(rs[0].shop_id))}</div>` : ''}
-<div class="pcard-kv">${kv(st(L, 'videos'), N(rs.length))}${kv(st(L, 'plays'), N(plays))}${kv(st(L, 'er'), P(e))}${pid ? `${kv(st(L, pm), esc(per1kTxt(per1k(ps, plays))))}${kv(st(L, 'visitors'), ps && ps.visitors ? N(ps.visitors) : '—')}${kv(st(L, 'cvr'), ps && ps.visitors ? `<span class="hl">${P(ps.pvOrders / ps.visitors)}</span>` : '—')}${kv(st(L, 'p_orders'), ps ? N(ps.orders) : '—')}${kv(st(L, 'p_gmv'), ps ? esc(compactIdr(ps.gmv / 100)) : '—')}` : ''}</div></div></a>`;
+<div class="pcard-kv">${kv(st(L, 'videos'), N(rs.length))}${kv(st(L, 'plays'), N(plays))}${kv(st(L, 'er'), P(e))}${pid ? `${kv(st(L, pm), `<span title="${esc(per1kTitle(rs))}">${esc(per1kTxt(per1k(rs, plays)))}</span>`)}${kv(st(L, 'visitors'), ps && ps.visitors ? N(ps.visitors) : '—')}${kv(st(L, 'cvr'), ps && ps.visitors ? `<span class="hl">${P(ps.pvOrders / ps.visitors)}</span>` : '—')}${kv(st(L, 'p_orders'), ps ? N(ps.orders) : '—')}${kv(st(L, 'p_gmv'), ps ? esc(compactIdr(ps.gmv / 100)) : '—')}` : ''}</div></div></a>`;
         };
         table = `<div class="pcards">${groupList.map(card).join('')}</div>`;
       } else
@@ -429,7 +466,7 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
             f.g === 'account' ? { a: k2.replace(/^@/, ''), g: 'video' } : f.g === 'project' ? { p: k2, g: 'video' } : isP ? { pr: rs[0].product_id ?? 'none', g: 'video' } : { s: rs[0].shop_id == null ? 'none' : String(rs[0].shop_id), g: 'video' };
           const name = isP ? (rs[0].product_id ? pName(rs[0].product_id) : st(L, 'no_product')) : k2;
           const ps = isP ? pSales.get(k2) : undefined;
-          const o1k = isP ? per1k(ps, plays) : null;
+          const o1k = isP ? per1k(rs, plays) : null;
           const cvr = ps && ps.visitors ? ps.pvOrders / ps.visitors : null;
           const extra = isP ? `${td(ps && ps.visitors ? ps.visitors : null)}${td(cvr, P(cvr))}${td(ps ? ps.orders : null)}${td(ps ? ps.gmv : null, ps ? money(ps.gmv, ps.cur ?? 'IDR') : '—')}${td(o1k, per1kTxt(o1k))}` : '';
           const isNone = k2 === 'none';
@@ -483,7 +520,13 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
 
     const body = `${videoHead(L, 'summary')}${filter}
 <div class="card"><div class="lc-head"><h2>${esc(st(L, 'title'))}</h2><a href="/videos/summary?${esc(qsOf({ csv: '1' }))}">${esc(st(L, 'csv'))} ↓</a></div>${kpis}${trend ? `<div style="margin-top:20px">${trend}</div>` : ''}</div>
-${psCard}<div class="card"><div style="margin-bottom:12px">${viewTabs}</div>${rows.length ? table : `<p class="empty">${esc(st(L, 'none'))}</p>`}${f.g === 'product' ? `<p class="meta" style="margin:10px 0 0">${esc(st(L, 'p_note'))} ${esc(st(L, 'opk'))} = ${esc(st(L, 'p_orders'))} ÷ ${esc(st(L, 'plays'))} × 1000${L === 'zh' ? '（单）；' : ' (orders); '}${esc(st(L, 'gpk'))} = ${esc(st(L, 'p_gmv'))} ÷ ${esc(st(L, 'plays'))} × 1000${L === 'zh' ? '（印尼盾）。' : ' (IDR). '}${esc(L === 'en' ? 'Conversion = orders ÷ visitors from TikTok shop analytics (same as the product funnel, about 1 day late; daily unique visitors summed).' : L === 'id' ? 'Konversi = pesanan ÷ pengunjung dari analitik toko TikTok (sama dengan funnel produk, terlambat ±1 hari).' : '转化率 = 订单 ÷ 访客，来自 TikTok 店铺数据分析，口径同商品流量漏斗（约晚 1 天，访客按天去重后相加）。')}</p>` : ''}
+${psCard}<div class="card"><div style="margin-bottom:12px">${viewTabs}</div>${rows.length ? table : `<p class="empty">${esc(st(L, 'none'))}</p>`}${f.g === 'product' ? `<p class="meta" style="margin:10px 0 0">${esc(st(L, 'p_note'))} ${esc(
+  L === 'en'
+    ? 'Orders / GMV per 1k views count only sales from these videos (creator videos: orders attributed to the video, buyer paid incl. cancelled; own videos: TikTok shop analytics per video) ÷ views × 1000. '
+    : L === 'id'
+      ? 'Pesanan / GMV per 1k tayangan hanya dari video ini (video kreator: pesanan yang diatribusikan ke video; video sendiri: analitik toko TikTok) ÷ tayangan × 1000. '
+      : '1k 播放订单 / 金额只算这些视频带来的（达人视频 = 归因到视频的订单，买家实付含取消，同「全部视频」页；自营视频 = TikTok 店铺数据分析的视频成交）÷ 播放 × 1000，金额单位印尼盾；鼠标停在数字上可看视频带来的单数和金额。',
+)}${esc(L === 'en' ? 'Conversion = orders ÷ visitors from TikTok shop analytics (same as the product funnel, about 1 day late; daily unique visitors summed).' : L === 'id' ? 'Konversi = pesanan ÷ pengunjung dari analitik toko TikTok (sama dengan funnel produk, terlambat ±1 hari).' : '转化率 = 订单 ÷ 访客，来自 TikTok 店铺数据分析，口径同商品流量漏斗（约晚 1 天，访客按天去重后相加）。')}</p>` : ''}
 <details class="more" style="margin-top:14px"><summary>${esc(L === 'en' ? 'How numbers are computed' : L === 'id' ? 'Cara perhitungan' : '口径说明')}</summary><p class="meta" style="margin:8px 0 0;max-width:900px;line-height:1.7">${esc(st(L, 'note'))}</p></details></div>${sortScript}`;
     return c.html(page(u, L, '/video', st(L, 'title'), body));
   });

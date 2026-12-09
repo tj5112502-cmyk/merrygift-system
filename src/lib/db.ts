@@ -72,9 +72,11 @@ export async function allIn<T = any>(db: D1Database, list: readonly unknown[], s
   // 不变量：每条语句的参数总数 = before + 本批 + after ≤ 100（D1 上限）；调用方传了很多 before/after 时自动缩小每批
   const per = Math.min(size, D1_MAX_PARAMS - before.length - after.length);
   if (per < 1) throw new Error(`allIn: ${before.length + after.length} extra params leave no room under D1's ${D1_MAX_PARAMS}`);
+  // 先去重：重复的值落在不同批次时，原来同一行会返回两次（和一次 IN 查询的结果不同）
+  const uniq = [...new Set(list)];
   const stmts: D1PreparedStatement[] = [];
-  for (let i = 0; i < list.length; i += per) {
-    const part = list.slice(i, i + per);
+  for (let i = 0; i < uniq.length; i += per) {
+    const part = uniq.slice(i, i + per);
     stmts.push(db.prepare(sql(part.map(() => '?').join(','))).bind(...before, ...part, ...after));
   }
   if (!stmts.length) return [];

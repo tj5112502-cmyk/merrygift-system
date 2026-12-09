@@ -142,6 +142,63 @@ tr.muted .pname,tr.muted td{color:var(--text-3)}
 .tk-more{margin-top:6px}.tk-more>summary{font-size:12.5px;color:var(--accent-link)}.tk-more>div{display:grid;gap:6px;margin-top:6px;min-width:200px}
 .tk-row{display:flex;gap:6px}.tk-row>input,.tk-row>select{flex:1;min-width:0}.tk-row>button{min-height:32px;padding:4px 12px;font-size:12.5px}
 .pager{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0 0;font-size:13px;color:var(--text-2)}.pager a,.pager span.cur{min-width:36px;min-height:36px;display:inline-flex;align-items:center;justify-content:center;padding:0 10px;border-radius:var(--r-pill,999px)}.pager a{border:1px solid var(--hairline);color:var(--text)}.pager span.cur{background:var(--sel);color:var(--text);font-weight:600}.pager .sp{flex:1}
+/* ===== 2026-12-09 订单与经营：环比胶囊、比例条、面板标题、分区导航、骨架屏、动效 ===== */
+.dchip{display:inline-flex;align-items:center;gap:2px;padding:1px 8px;border-radius:var(--r-pill);font-size:12px;font-weight:600;line-height:20px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.dchip.ok{background:var(--ok-bg);color:var(--ok)}.dchip.bad{background:var(--bad-bg);color:var(--bad)}.dchip.muted{background:rgba(0,0,0,0.04);color:var(--text-2)}
+.kpi .meta{display:flex;align-items:center;gap:6px;min-height:22px}
+.stats .v{font-variant-numeric:tabular-nums}
+.rb{display:inline-flex;flex-direction:column;gap:3px;min-width:64px;vertical-align:middle}
+.rb-v{font-variant-numeric:tabular-nums}.rb.bad .rb-v{color:var(--bad);font-weight:600}
+.rb-t{display:block;height:4px;border-radius:2px;background:var(--track);overflow:hidden}
+.rb-t>i{display:block;height:100%;border-radius:2px;background:var(--text-3);transform-origin:left;animation:rbGrow .5s var(--ease-out-quart) both}
+.rb.good .rb-t>i{background:var(--ok)}.rb.bad .rb-t>i{background:var(--bad)}
+@keyframes rbGrow{from{transform:scaleX(0)}}
+.ph{display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap;margin:0 0 14px}.ph>div:first-child{flex:1;min-width:220px}.ph h2{margin:0}
+.ph-note{margin:3px 0 0;font-size:12.5px;color:var(--text-2);line-height:1.5;max-width:860px}
+.ph-act{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.secnav{position:sticky;z-index:5;display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;margin:0 0 16px;padding:6px;background:rgba(245,245,247,0.82);backdrop-filter:saturate(180%) blur(20px);-webkit-backdrop-filter:saturate(180%) blur(20px);border-radius:var(--r-pill);box-shadow:0 0 0 1px var(--hairline)}
+.secnav::-webkit-scrollbar{display:none}
+.secnav a{flex:none;min-height:32px;display:inline-flex;align-items:center;padding:4px 14px;border-radius:var(--r-pill);font-size:13px;font-weight:500;color:var(--text-2);transition:background .25s var(--ease-out-quart),color .2s}
+.secnav a:hover{text-decoration:none;color:var(--text)}.secnav a.on{background:var(--surface);color:var(--text);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,0.08)}
+[id].sec-anchor{scroll-margin-top:120px}
+.skel{position:relative;overflow:hidden}
+.skel .sk{display:block;height:14px;margin:10px 0;border-radius:6px;background:var(--track)}
+.skel .sk.h{height:22px;width:30%;margin-top:0}.skel .sk.w6{width:60%}.skel .sk.w8{width:80%}
+.skel::after{content:'';position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,0.55),transparent);transform:translateX(-100%);animation:skShine 1.4s infinite}
+@keyframes skShine{to{transform:translateX(100%)}}
+.frag-in{animation:fragIn .35s var(--ease-out-quart)}
+@keyframes fragIn{from{opacity:0;transform:translateY(6px)}}
+.rk-name{display:flex;gap:12px;align-items:center;min-width:220px;max-width:300px}
+.rk-name .t{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal;line-height:1.35;font-weight:500}
+.rk-name .s{font-size:11.5px;color:var(--text-2);margin-top:2px;white-space:normal}
+table.sticky-head thead th{position:sticky;top:0;z-index:2;background:var(--surface);box-shadow:inset 0 -1px 0 var(--hairline)}table.sticky-head thead th{white-space:normal!important;max-width:112px;line-height:1.3}
+.tbl-scroll{max-height:70vh;overflow:auto;overscroll-behavior:contain}
+.anim .lc svg{animation:lcReveal .7s var(--ease-out-quart) both}
+@keyframes lcReveal{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0 0 0 0)}}
+th[data-sort="asc"]::after{content:' ▲';font-size:9px;color:var(--accent)}th[data-sort="desc"]::after{content:' ▼';font-size:9px;color:var(--accent)}
+@view-transition{navigation:auto}
+.seg:not(.sub) a.on{view-transition-name:seg-on}.seg.sub a.on{view-transition-name:seg-sub-on}
+::view-transition-group(seg-on),::view-transition-group(seg-sub-on){animation-duration:.3s;animation-timing-function:cubic-bezier(0.25,1,0.5,1)}
+::view-transition-old(root),::view-transition-new(root){animation-duration:.18s}
+:root{interpolate-size:allow-keywords}
+details.more::details-content,details.mf::details-content{block-size:0;overflow:clip;transition:block-size .28s var(--ease-out-quart),content-visibility .28s allow-discrete}
+details.more[open]::details-content,details.mf[open]::details-content{block-size:auto}
+details.mf>summary{display:none}
+@media(max-width:680px){
+  .grid:has(>.card.kpi){grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  .kpi .v{font-size:20px}
+  details.mf>summary{display:flex;align-items:center;gap:8px;min-height:44px;padding:0 4px;font-size:14px;font-weight:600;list-style:none;cursor:pointer}
+  details.mf>summary::-webkit-details-marker{display:none}
+  details.mf>summary .muted{font-weight:400;font-size:12.5px}
+  table.sortable td:first-child,table.sortable th:first-child{position:sticky;left:0;z-index:1;background:var(--surface);box-shadow:inset -1px 0 0 var(--hairline)}
+  .rk-name{min-width:200px}
+  .secnav{position:static!important;border-radius:14px}.secnav a{min-height:44px}
+}
+@media(prefers-reduced-motion:reduce){
+  .anim .lc svg,.rb-t>i,.frag-in,.skel::after{animation:none!important}
+  ::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important}
+  details.more::details-content,details.mf::details-content{transition:none}
+}
 .seg-mini{margin-left:14px;padding-left:14px;border-left:1px solid var(--hairline)}
 .pcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:16px}
 .pcard{display:flex;flex-direction:column;border:1px solid var(--hairline);border-radius:14px;overflow:hidden;color:var(--text);background:var(--surface);transition:box-shadow .2s,transform .2s}
@@ -248,6 +305,32 @@ export function chips(items: Array<{ label: string; href: string }>, clearHref?:
   if (!items.length) return '';
   return `${items.map((i) => `<a class="chip" href="${esc(i.href)}">${esc(i.label)}</a>`).join('')}${clearHref ? `<a href="${esc(clearHref)}" style="font-size:12.5px">${esc(clearLabel)}</a>` : ''}`;
 }
+
+/** 面板标题：标题 + 一句口径说明 + 右侧操作，同一行（2026-12-09 订单与经营统一） */
+export function panelHead(title: string, note?: string, actions?: string) {
+  return `<div class="ph"><div><h2>${esc(title)}</h2>${note ? `<p class="ph-note">${esc(note)}</p>` : ''}</div>${actions ? `<div class="ph-act">${actions}</div>` : ''}</div>`;
+}
+/**
+ * 比例单元格：数字 + 迷你横条。tone：good = 越高越好（签收率），bad = 越高越差（取消、拒收）。
+ * 和本期整体比差 5 个百分点以上标红（越差越红），没有分母显示「—」
+ */
+export function rateBar(v: number | null, avg: number | null, tone: 'good' | 'bad') {
+  if (v == null || !Number.isFinite(v)) return '<span class="muted">—</span>';
+  const worse = avg != null && (tone === 'bad' ? v - avg >= 0.05 : avg - v >= 0.05);
+  const w = Math.max(0, Math.min(100, v * 100));
+  return `<span class="rb${worse ? ' bad' : tone === 'good' ? ' good' : ''}"><span class="rb-v">${(v * 100).toFixed(1)}%</span><span class="rb-t"><i style="width:${w.toFixed(1)}%"></i></span></span>`;
+}
+/** 骨架屏占位：data-frag 的地址由 FRAG_JS 依次取回替换（一块接一块，不同时打 D1） */
+export const skeleton = (href: string, id?: string, lines = 5) =>
+  `<div class="card skel"${id ? ` id="${esc(id)}"` : ''} data-frag="${esc(href)}" aria-busy="true"><span class="sk h"></span>${Array.from({ length: lines }, (_, i) => `<span class="sk${i % 3 === 1 ? ' w8' : i % 3 === 2 ? ' w6' : ''}"></span>`).join('')}</div>`;
+/** 依次加载骨架屏、出错时留一行提示；加载进来的内容里的 <script> 也执行（排序、菜单等） */
+export const FRAG_JS = `<script>(function(){var q=[].slice.call(document.querySelectorAll('[data-frag]'));function run(el,html){var t=document.createElement('div');t.innerHTML=html;var n=t.firstElementChild&&t.children.length===1?t.firstElementChild:t;if(el.id&&n!==t&&!n.id)n.id=el.id;n.classList&&n.classList.add('frag-in');el.replaceWith(n);[].slice.call(n.querySelectorAll?n.querySelectorAll('script'):[]).forEach(function(s){var x=document.createElement('script');x.textContent=s.textContent;s.replaceWith(x)});document.dispatchEvent(new Event('frag:loaded'))}function next(){var el=q.shift();if(!el)return;fetch(el.getAttribute('data-frag'),{credentials:'same-origin'}).then(function(r){if(!r.ok)throw new Error(r.status);return r.text()}).then(function(h){run(el,h)}).catch(function(){el.removeAttribute('aria-busy');el.classList.remove('skel');el.innerHTML='<p class="bad" style="margin:0">'+(document.documentElement.lang==='en'?'Failed to load, refresh to retry':document.documentElement.lang==='id'?'Gagal memuat, muat ulang':'这块没加载出来，刷新页面重试')+'</p>'}).finally(next)}next()})()</script>`;
+/** KPI 数字从 0 滚到实际值（保留原来的格式：货币前缀、千分位、小数位、百分号）；减少动态效果时不动 */
+export const COUNTUP_JS = `<script>(function(){if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;document.querySelectorAll('[data-cu]').forEach(function(el){var t=el.textContent,m=t.match(/^([^0-9\\-−]*)([0-9][0-9.,]*)(.*)$/);if(!m)return;var num=m[2],dec=num.match(/[.,](\\d{1,2})$/),grp=dec?num.slice(0,-dec[0].length):num,sep=(grp.match(/[.,]/)||[''])[0],dch=dec?dec[0][0]:'',d=dec?dec[1].length:0,v=parseFloat(grp.split(sep||'#').join('')+(dec?'.'+dec[1]:''));if(!isFinite(v)||v===0)return;var t0=performance.now(),dur=600;function fmt(x){var s=x.toFixed(d),p=s.split('.'),i=p[0].replace(/\\B(?=(\\d{3})+(?!\\d))/g,sep);return m[1]+i+(d?dch+p[1]:'')+m[3]}function f(now){var k=Math.min(1,(now-t0)/dur),e=1-Math.pow(1-k,3);el.textContent=fmt(v*e);if(k<1)requestAnimationFrame(f);else el.textContent=t}requestAnimationFrame(f)})})()</script>`;
+/** 分区导航：吸在顶栏下面（按顶栏实际高度），滚动时高亮当前区 */
+export const SECNAV_JS = `<script>(function(){var nav=document.querySelector('.secnav');if(!nav)return;var h=document.querySelector('header');function top(){nav.style.top=((h?h.getBoundingClientRect().height:0)+8)+'px'}top();addEventListener('resize',top);var links=[].slice.call(nav.querySelectorAll('a'));function on(id){links.forEach(function(a){var x=a.getAttribute('href')==='#'+id;a.classList.toggle('on',x);if(x)a.setAttribute('aria-current','true');else a.removeAttribute('aria-current')})}var vis={};var io=new IntersectionObserver(function(es){es.forEach(function(e){vis[e.target.id]=e.isIntersecting?e.intersectionRatio:0});var best=null,b=0;links.forEach(function(a){var id=a.getAttribute('href').slice(1);if((vis[id]||0)>b){b=vis[id];best=id}});if(best)on(best)},{rootMargin:'-120px 0px -45% 0px',threshold:[0,0.1,0.3,0.6]});function watch(){links.forEach(function(a){var el=document.getElementById(a.getAttribute('href').slice(1));if(el&&!el.__w){el.__w=1;io.observe(el)}})}watch();document.addEventListener('frag:loaded',watch)})()</script>`;
+/** 手机上筛选默认收起（桌面一直展开） */
+export const MF_JS = `<script>document.querySelectorAll('details.mf').forEach(function(d){if(matchMedia('(max-width:680px)').matches)d.removeAttribute('open')})</script>`;
 
 /** 长列表翻页（2026-12-09）：默认每页 100 行，?pg= 第几页（从 1 开始）。页码越界时回到最后一页 */
 export const PER_PAGE = 100;

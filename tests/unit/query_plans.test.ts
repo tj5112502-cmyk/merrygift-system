@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { seededDb, seedFinance } from '../bench/seed';
 import { d1 } from './d1shim';
-import { bizPage, costsPage, insightsPage, profitOf } from '../../src/app/biz';
+import { bizPage, costsPage, insightsCard, profitOf, profitSection } from '../../src/app/biz';
 import { productsPage, skuRows } from '../../src/app/products';
 import { projectSales } from '../../src/app/video_projects';
 
@@ -51,7 +51,8 @@ test('经营 / 商品 / 利润 / 经营分析的每条 SQL 都不做全店历史
   const env: any = { DB: d1(db), MASTER_KEY: 'x'.repeat(44) };
   const u: any = { id: 1, role: 'admin', shop_scope: '*', lang: 'zh' };
   await bizPage(env, u, 'zh', { p: '30' });
-  await insightsPage(env, u, 'zh', {});
+  for (const card of ['fee', 'creator', 'reorder', 'island', 'sample']) await insightsCard(env, u, 'zh', { card, rh: '72' });
+  await profitSection(env, u, 'zh', { p: '30' });
   await profitOf(env, 1, '2026-11-10', '2026-12-09');
   await costsPage(env, u, 'zh', {});
   await productsPage(env, u, 'zh', {});

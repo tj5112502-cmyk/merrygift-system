@@ -12,7 +12,7 @@ import { cached, creatorQualityCard, feeCard, funnelPage, islandCard, it, reorde
 import type { Lang } from './i18n';
 import { weeklyTitle } from './weekly';
 import { chartBlock, compactIdr, lineChart } from './charts';
-import { chips, esc, money, ts, subnav } from './layout';
+import { chips, COUNTUP_JS, esc, FRAG_JS, MF_JS, money, pageOf, pager, panelHead, rateBar, SECNAV_JS, skeleton, ts, subnav } from './layout';
 
 const T = {
   biz: ['经营', 'Business', 'Bisnis'],
@@ -219,6 +219,21 @@ const T = {
   v_unclaimed: ['近 7 天有 {n} 条自营视频没人认领', '{n} own videos from the last 7 days are unclaimed', '{n} video sendiri 7 hari terakhir belum diklaim'],
   a_sync_n: ['{n} 项同步失败，点开看原因', '{n} syncs failed — open for details', '{n} sinkronisasi gagal — buka untuk detail'],
   to_biz: ['看经营看板', 'Open business dashboard', 'Buka dasbor bisnis'],
+  // 2026-12-09 页面优化
+  today: ['今天', 'Today', 'Hari ini'],
+  yday: ['昨天', 'Yesterday', 'Kemarin'],
+  this_month: ['本月', 'This month', 'Bulan ini'],
+  last_month: ['上月', 'Last month', 'Bulan lalu'],
+  filters: ['筛选', 'Filters', 'Filter'],
+  sec_overview: ['概览', 'Overview', 'Ringkasan'],
+  sign_rate: ['签收率（发货后）', 'Delivery rate (shipped)', 'Tingkat terkirim (dikirim)'],
+  products_h: ['商品排行', 'Products', 'Produk'],
+  products_note: ['按销售额排序。签收率 = 已签收 ÷ 已有结果的发货件数（签收 + 拒收 + 发货后取消），在途的不算；比本期整体差 5 个百分点以上标红。', 'By sales. Delivery rate = delivered ÷ shipped items with an outcome (delivered + rejected + cancelled after shipping); in transit excluded. Red = 5+ pts worse than the period overall.', 'Urut penjualan. Tingkat terkirim = terkirim ÷ item dikirim yang sudah ada hasil (terkirim + ditolak + batal setelah kirim); dalam perjalanan tidak dihitung. Merah = 5+ poin lebih buruk dari rata-rata.'],
+  top_n: ['前 {n}', 'Top {n}', '{n} teratas'],
+  all_n: ['全部 {n}', 'All {n}', 'Semua {n}'],
+  sku_search: ['搜商品名 / SKU', 'Search product / SKU', 'Cari produk / SKU'],
+  no_match: ['没有匹配的商品', 'No matching products', 'Tidak ada produk yang cocok'],
+  profit_note: ['按店铺：已结算取实际到账，已签收未结算和在途单按近 60 天比例预估。', 'By shop: settled = actual payout; delivered-unsettled and in-transit estimated from the last 60 days.', 'Per toko: sudah settle = pembayaran aktual; terkirim belum settle & dalam perjalanan diestimasi dari 60 hari terakhir.'],
 } as const;
 type K = keyof typeof T;
 type BK = K;
@@ -251,6 +266,17 @@ export function periodOf(q: Record<string, string | undefined>) {
   if (isDay(q.from) && isDay(q.to) && q.from! <= q.to!) {
     from = q.from!;
     to = q.to! > today ? today : q.to!;
+  } else if (q.p === 'today') {
+    from = to = today;
+  } else if (q.p === 'yday') {
+    from = to = addDays(today, -1);
+  } else if (q.p === 'month') {
+    from = `${today.slice(0, 7)}-01`;
+    to = today;
+  } else if (q.p === 'lastm') {
+    const firstThis = `${today.slice(0, 7)}-01`;
+    to = addDays(firstThis, -1);
+    from = `${to.slice(0, 7)}-01`;
   } else {
     to = today;
     from = addDays(today, q.p === '30' ? -29 : -6);
@@ -259,23 +285,36 @@ export function periodOf(q: Record<string, string | undefined>) {
   return { from, to, len, prevFrom: addDays(from, -len), prevTo: addDays(from, -1) };
 }
 
+/** 店铺 + 时间段筛选（经营主页、经营分析共用）：快捷 今天 / 昨天 / 近 7 天 / 近 30 天 / 本月 / 上月；手机上收成一个按钮 */
+export function periodFilter(L: Lang, path: string, shops: Array<{ id: number; name: string }>, shopId: number, P: ReturnType<typeof periodOf>, q: Record<string, string | undefined>, extra = '') {
+  const custom = !q.p && !!q.from;
+  const cur = q.p ?? (custom ? '' : '7');
+  const quick = (p: string, label: string) => `<a class="pill${cur === p ? ' on' : ''}" href="${path}?shop=${shopId}&p=${p}">${esc(label)}</a>`;
+  return `<div class="card"><details class="mf" open><summary>${esc(bt(L, 'filters'))} <span class="muted">${esc(shops.find((s) => s.id === shopId)?.name ?? bt(L, 'all'))} · ${P.from} ~ ${P.to}</span></summary>
+<form class="fgrid" method="get" action="${path}" style="grid-template-columns:repeat(auto-fill,minmax(160px,200px))">${extra}
+<label>${esc(bt(L, 'shop'))}<select name="shop"><option value="0">${esc(bt(L, 'all'))}</option>${shops.map((s) => `<option value="${s.id}" ${s.id === shopId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+<label>${esc(bt(L, 'period'))}<input type="date" name="from" value="${P.from}"></label><label>&nbsp;<input type="date" name="to" value="${P.to}" aria-label="to"></label>
+<label>&nbsp;<button class="ghost">OK</button></label></form>
+<div class="fbar">${quick('today', bt(L, 'today'))}${quick('yday', bt(L, 'yday'))}${quick('7', bt(L, 'd7'))}${quick('30', bt(L, 'd30'))}${quick('month', bt(L, 'this_month'))}${quick('lastm', bt(L, 'last_month'))}<span class="sp"></span><span class="meta">${esc(bt(L, 'vs_prev'))} ${P.prevFrom} ~ ${P.prevTo}</span></div></details></div>`;
+}
+
 // ---------- 通用 ----------
 const pct = (n: number, d: number) => (d ? `${((n / d) * 100).toFixed(1)}%` : '—');
 function delta(cur: number, prev: number, invert = false) {
   if (!prev) return ''; // 上期没有数据，不显示涨跌
   const r = (cur - prev) / Math.abs(prev);
   const good = invert ? r < 0 : r > 0;
-  return `<span class="${Math.abs(r) < 0.005 ? 'muted' : good ? 'ok' : 'bad'}">${r > 0 ? '▲' : '▼'} ${Math.abs(r * 100).toFixed(1)}%</span>`;
+  return `<span class="dchip ${Math.abs(r) < 0.005 ? 'muted' : good ? 'ok' : 'bad'}">${r > 0 ? '▲' : '▼'} ${Math.abs(r * 100).toFixed(1)}%</span>`;
 }
 function rateDelta(cur: number, prev: number, invert = true) {
   const d = (cur - prev) * 100;
-  if (Math.abs(d) < 0.05) return '<span class="muted">±0</span>';
+  if (Math.abs(d) < 0.05) return '<span class="dchip muted">±0</span>';
   const good = invert ? d < 0 : d > 0;
-  return `<span class="${good ? 'ok' : 'bad'}">${d > 0 ? '+' : ''}${d.toFixed(1)} pt</span>`;
+  return `<span class="dchip ${good ? 'ok' : 'bad'}">${d > 0 ? '+' : ''}${d.toFixed(1)} pt</span>`;
 }
 const td = (html: string, v: string | number) => `<td data-v="${esc(v)}">${html}</td>`;
-function sortTable(head: string[], rows: string[], empty: string) {
-  return `<div style="overflow-x:auto"><table class="sortable"><thead><tr>${head
+function sortTable(head: string[], rows: string[], empty: string, cls = '') {
+  return `<div style="overflow-x:auto"${cls.includes('sticky-head') ? ' class="tbl-scroll"' : ''}><table class="sortable${cls ? ` ${cls}` : ''}"><thead><tr>${head
     .map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(h)}</th>`)
     .join('')}</tr></thead><tbody>${rows.join('') || `<tr><td colspan="${head.length}" class="muted">${esc(empty)}</td></tr>`}</tbody></table></div>`;
 }
@@ -367,7 +406,7 @@ async function skuAgg(env: Env, shopIds: number[], from: string, to: string) {
     await env.DB.prepare(
       `SELECT i.shop_id, i.sku_id, MAX(IFNULL(i.sku_name, i.product_name)) AS name, MAX(i.product_name) AS product, MAX(i.product_id) AS product_id, MAX(i.seller_sku) AS seller_sku,
               COUNT(*) AS units, SUM(IFNULL(i.sale_price_minor, 0)) AS sales, MAX(i.currency) AS cur,
-              SUM(${FATE_SQL.preCancel}) AS cancel, SUM(${FATE_SQL.rejected}) AS rejected, SUM(${FATE_SQL.postCancel}) AS post,
+              SUM(${FATE_SQL.preCancel}) AS cancel, SUM(${FATE_SQL.rejected}) AS rejected, SUM(${FATE_SQL.postCancel}) AS post, SUM(${FATE_SQL.delivered}) AS delivered,
               (SELECT cost_minor FROM sku_costs c WHERE c.shop_id = i.shop_id AND c.sku_id = i.sku_id) AS cost,
               SUM(EXISTS (SELECT 1 FROM after_sale_items x WHERE x.shop_id = i.shop_id AND x.kind = 'return' AND x.line_id = i.line_id)) AS returned
          FROM orders o CROSS JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id
@@ -375,7 +414,7 @@ async function skuAgg(env: Env, shopIds: number[], from: string, to: string) {
       // CROSS JOIN 固定从订单按 (shop_id, day) 取期间内的再取明细（SQLite 否则会先扫店里全部历史明细）；退货 EXISTS 用迁移 0053 的索引
     )
       .bind(...shopIds, from, to)
-      .all<{ shop_id: number; sku_id: string; name: string; product: string; product_id: string | null; seller_sku: string | null; units: number; sales: number; cur: string | null; cancel: number; rejected: number; post: number; cost: number | null; returned: number }>()
+      .all<{ shop_id: number; sku_id: string; name: string; product: string; product_id: string | null; seller_sku: string | null; units: number; sales: number; cur: string | null; cancel: number; rejected: number; post: number; delivered: number; cost: number | null; returned: number }>()
   ).results;
 }
 
@@ -754,14 +793,7 @@ export async function bizPage(env: Env, u: SessionUser, L: Lang, q: Record<strin
   const shopId = Number(q.shop ?? 0);
   const shopIds = shopId && shops.some((s) => s.id === shopId) ? [shopId] : shops.map((s) => s.id);
   const P = periodOf(q);
-  const quick = (p: number, label: string) => `<a class="pill${q.p === String(p) ? ' on' : ''}" href="/orders?shop=${shopId}&p=${p}">${esc(label)}</a>`;
-  const filter = `<div class="card"><form class="fgrid" style="grid-template-columns:repeat(auto-fill,minmax(160px,200px))">
-<label>${esc(bt(L, 'shop'))}<select name="shop"><option value="0">${esc(bt(L, 'all'))}</option>${shops
-    .map((s) => `<option value="${s.id}" ${s.id === shopId ? 'selected' : ''}>${esc(s.name)}</option>`)
-    .join('')}</select></label>
-<label>${esc(bt(L, 'period'))}<input type="date" name="from" value="${P.from}"></label><label>&nbsp;<input type="date" name="to" value="${P.to}" aria-label="to"></label>
-<label>&nbsp;<button class="ghost">OK</button></label></form>
-<div class="fbar">${quick(7, bt(L, 'd7'))}${quick(30, bt(L, 'd30'))}<span class="sp"></span><span class="meta">${esc(bt(L, 'vs_prev'))} ${P.prevFrom} ~ ${P.prevTo}</span></div></div>`;
+  const filter = periodFilter(L, '/orders', shops, shopId, P, q);
   if (!shopIds.length) return filter;
 
   const tBase = Date.now();
@@ -783,8 +815,8 @@ export async function bizPage(env: Env, u: SessionUser, L: Lang, q: Record<strin
   const curCy = a.cur ?? b.cur ?? 'IDR';
 
   // KPI
-  const kpi = (label: string, v: string, d: string) => `<div class="card kpi"><div class="l">${esc(label)}</div><div class="v">${v}</div><div class="meta">${d || '&nbsp;'}</div></div>`;
-  const kpis = `<div class="grid">
+  const kpi = (label: string, v: string, d: string) => `<div class="card kpi"><div class="l">${esc(label)}</div><div class="v" data-cu>${v}</div><div class="meta">${d || '&nbsp;'}</div></div>`;
+  const kpis = `<div class="grid sec-anchor" id="overview">
 ${kpi(bt(L, 'gmv'), money(a.gmv, curCy), delta(a.gmv, b.gmv))}
 ${kpi(bt(L, 'orders'), a.n.toLocaleString(numLocale()), delta(a.n, b.n))}
 ${kpi(bt(L, 'aov'), money(a.n ? Math.round(a.gmv / a.n / 100) * 100 : 0, curCy), delta(a.n ? a.gmv / a.n : 0, b.n ? b.gmv / b.n : 0))}
@@ -814,8 +846,8 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
   });
   const gmvChart = lineChart({ series: pairSeries((r) => (r?.gmv ?? 0) / 100), yFmt: compactIdr, xFmt: xd, height: 230, aria: 'GMV' });
   const ordChart = lineChart({ series: pairSeries((r) => r?.n ?? 0), xFmt: xd, height: 230, aria: bt(L, 'orders') });
-  const trend = `<div class="card"><h2>${esc(bt(L, 'trend'))}</h2><div class="lc-grid">${chartBlock('GMV', gmvChart)}${chartBlock(bt(L, 'orders'), ordChart)}</div><p class="meta" style="margin:10px 0 0">${esc(bt(L, 'trend_note'))}</p>
-<details><summary class="muted">${esc(bt(L, 'day'))}</summary>${sortTable([bt(L, 'day'), bt(L, 'orders'), bt(L, 'gmv'), bt(L, 'cancel_rate'), bt(L, 'reject_rate'), bt(L, 'post_cancel_rate')], dayRows, '—')}</details></div>`;
+  const trend = `<div class="card sec-anchor" id="trend">${panelHead(bt(L, 'trend'), bt(L, 'trend_note'))}<div class="lc-grid">${chartBlock('GMV', gmvChart)}${chartBlock(bt(L, 'orders'), ordChart)}</div>
+<details class="more"><summary>${esc(bt(L, 'day'))}</summary>${sortTable([bt(L, 'day'), bt(L, 'orders'), bt(L, 'gmv'), bt(L, 'cancel_rate'), bt(L, 'reject_rate'), bt(L, 'post_cancel_rate')], dayRows, '—')}</details></div>`;
 
   // 来源
   const srcLabel = (s: string) => (['VIDEO', 'LIVE', 'SHOWCASE', 'LINKSHARE', 'SHOP'].includes(s) ? bt(L, `src_${s}` as K) : s === 'creator' ? bt(L, 'src_creator') : s === 'own' ? bt(L, 'src_own') : s);
@@ -824,22 +856,49 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
     const p = prevSrc.get(r.src);
     return `<tr>${td(esc(srcLabel(r.src)), r.src)}${td(String(r.n), r.n)}${td(money(r.gmv, curCy), r.gmv)}${td(pct(r.gmv, a.gmv), a.gmv ? r.gmv / a.gmv : 0)}${td(money(p?.gmv ?? 0, curCy), p?.gmv ?? 0)}${td(delta(r.gmv, p?.gmv ?? 0), p?.gmv ? (r.gmv - p.gmv) / p.gmv : 0)}</tr>`;
   });
-  const sources = `<div class="card"><h2>${esc(bt(L, 'sources'))}</h2>${sortTable([bt(L, 'source'), bt(L, 'orders'), bt(L, 'gmv'), bt(L, 'share'), bt(L, 'prev'), bt(L, 'change')], srcRows, '—')}</div>`;
+  const sources = `<div class="card sec-anchor" id="sources">${panelHead(bt(L, 'sources'))}${sortTable([bt(L, 'source'), bt(L, 'orders'), bt(L, 'gmv'), bt(L, 'share'), bt(L, 'prev'), bt(L, 'change')], srcRows, '—')}</div>`;
 
-  // 商品
+  // 商品排行（2026-12-09：签收率、比例条、看全部 + 搜索、大图）
   const prevUnits = new Map(skusPrev.map((r) => [`${r.shop_id}|${r.sku_id}`, r.units]));
-  const topSkus = [...skus].sort((x, y) => y.sales - x.sales).slice(0, 30);
-  const thumb = await thumbsOf(env, topSkus);
-  const skuRows = topSkus.map((r) => {
+  const pq = String(q.pq ?? '').trim().toLowerCase().slice(0, 60);
+  const showAll = q.pall === '1' || !!pq;
+  const sorted = [...skus].sort((x, y) => y.sales - x.sales);
+  const matched = pq ? sorted.filter((r) => [r.name, r.product, r.sku_id, r.seller_sku].some((v) => String(v ?? '').toLowerCase().includes(pq))) : sorted;
+  const ppg = pageOf({ pg: q.ppg }, matched.length);
+  const list = showAll ? matched.slice(ppg.offset, ppg.offset + ppg.per) : matched.slice(0, 30);
+  const thumb = await thumbsOf(env, list);
+  // 本期全部 SKU 的整体比例（比例条标红的参照）
+  const tot = skus.reduce((t, r) => ({ u: t.u + r.units, c: t.c + r.cancel, j: t.j + r.rejected, p: t.p + r.post, d: t.d + (r.delivered ?? 0) }), { u: 0, c: 0, j: 0, p: 0, d: 0 });
+  const ratio = (n: number, d: number) => (d ? n / d : null);
+  const avg = { sign: ratio(tot.d, tot.d + tot.j + tot.p), cancel: ratio(tot.c, tot.u), rej: ratio(tot.j, tot.u), post: ratio(tot.p, tot.u) };
+  const skuRows = list.map((r) => {
     const pu = prevUnits.get(`${r.shop_id}|${r.sku_id}`) ?? 0;
-    const name = `${esc(r.name ?? r.sku_id)}${r.seller_sku ? ` <span class="muted" style="font-size:12px">${esc(r.seller_sku)}</span>` : ''}${r.cost == null ? ` <span class="pill">${esc(bt(L, 'no_cost'))}</span>` : ''}`;
-    return `<tr>${td(`<div class="pcell">${imgTag(thumb(r), 36)}<div>${name}</div></div>`, r.name ?? '')}${td(String(r.units), r.units)}${td(money(r.sales, r.cur ?? curCy), r.sales)}${td(pct(r.cancel, r.units), r.units ? r.cancel / r.units : 0)}${td(pct(r.rejected, r.units), r.units ? r.rejected / r.units : 0)}${td(pct(r.post, r.units), r.units ? r.post / r.units : 0)}${td(r.returned ? `${r.returned}（${pct(r.returned, r.units)}）` : '0', r.returned)}${td(String(pu), pu)}${td(delta(r.units, pu), pu ? (r.units - pu) / pu : 0)}</tr>`;
+    const fin = (r.delivered ?? 0) + r.rejected + r.post;
+    const sign = ratio(r.delivered ?? 0, fin);
+    const full = r.product && r.product !== r.name ? `${r.name ?? ''} · ${r.product}` : r.name ?? r.sku_id;
+    const name = `<div class="rk-name">${imgTag(thumb(r), 44)}<div><div class="t" title="${esc(full)}">${esc(r.name ?? r.sku_id)}</div><div class="s">${esc(r.seller_sku ?? r.sku_id)}${r.cost == null ? ` · <span class="pill">${esc(bt(L, 'no_cost'))}</span>` : ''}</div></div></div>`;
+    const rc = (n: number) => ratio(n, r.units);
+    return `<tr>${td(name, r.name ?? '')}${td(String(r.units), r.units)}${td(money(r.sales, r.cur ?? curCy), r.sales)}${td(rateBar(sign, avg.sign, 'good'), sign ?? -1)}${td(rateBar(rc(r.cancel), avg.cancel, 'bad'), rc(r.cancel) ?? 0)}${td(rateBar(rc(r.rejected), avg.rej, 'bad'), rc(r.rejected) ?? 0)}${td(rateBar(rc(r.post), avg.post, 'bad'), rc(r.post) ?? 0)}${td(r.returned ? `${r.returned}（${pct(r.returned, r.units)}）` : '0', r.returned)}${td(String(pu), pu)}${td(delta(r.units, pu), pu ? (r.units - pu) / pu : 0)}</tr>`;
   });
-  const products = `<div class="card"><h2>${esc(bt(L, 'products'))}</h2>${sortTable(
-    [bt(L, 'sku'), bt(L, 'units'), bt(L, 'sales'), bt(L, 'cancel_rate'), bt(L, 'reject_rate'), bt(L, 'post_cancel_rate'), bt(L, 'returned_units'), bt(L, 'units_prev'), bt(L, 'change')],
-    skuRows,
-    '—',
-  )}</div>`;
+  // 链接保留当前店铺和时间段
+  const keepQs = (o: Record<string, string>) => {
+    const m: Record<string, string> = {};
+    for (const k of ['shop', 'from', 'to', 'p']) if (q[k]) m[k] = String(q[k]);
+    return `/orders?${new URLSearchParams({ ...m, ...o }).toString()}`;
+  };
+  const keepHidden = ['shop', 'from', 'to', 'p'].filter((k) => q[k]).map((k) => `<input type="hidden" name="${k}" value="${esc(q[k])}">`).join('');
+  const prodActs = `<nav class="seg sub" style="margin:0"><a href="${esc(keepQs({}))}#products"${!showAll ? ' class="on"' : ''}>${esc(bt(L, 'top_n').replace('{n}', '30'))}</a><a href="${esc(keepQs({ pall: '1' }))}#products"${showAll && !pq ? ' class="on"' : ''}>${esc(bt(L, 'all_n').replace('{n}', String(skus.length)))}</a></nav>
+<form method="get" action="/orders#products" class="inline" style="margin:0" role="search">${keepHidden}<input name="pq" value="${esc(q.pq ?? '')}" placeholder="${esc(bt(L, 'sku_search'))}…" aria-label="${esc(bt(L, 'sku_search'))}" style="width:180px"></form>`;
+  const products = `<div class="card sec-anchor" id="products">${panelHead(bt(L, 'products_h'), bt(L, 'products_note'), prodActs)}${
+    skuRows.length || !pq
+      ? sortTable(
+          [bt(L, 'sku'), bt(L, 'units'), bt(L, 'sales'), bt(L, 'sign_rate'), bt(L, 'cancel_rate'), bt(L, 'reject_rate'), bt(L, 'post_cancel_rate'), bt(L, 'returned_units'), bt(L, 'units_prev'), bt(L, 'change')],
+          skuRows,
+          '—',
+          'sticky-head',
+        )
+      : `<p class="empty">${esc(bt(L, 'no_match'))}</p>`
+  }${showAll ? pager(L, matched.length, ppg, (n) => `${keepQs({ ...(pq ? { pq } : { pall: '1' }), ppg: String(n) })}#products`) : ''}</div>`;
 
   // 退货退款
   const kindLabel = (k: string) => bt(L, k === 'cancel' ? 'k_cancel' : 'k_return');
@@ -851,7 +910,7 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
   const latestRows = as.latest.map(
     (r) => `<tr>${td(ts(r.create_time), r.create_time ?? 0)}${shopIds.length > 1 ? td(esc(shops.find((s) => s.id === r.shop_id)?.name ?? ''), r.shop_id) : ''}${td(esc(r.order_id), r.order_id)}${td(esc(kindLabel(r.kind)), r.kind)}${td(`<span class="pill">${esc(bucketLabel(r.b))}</span> <span class="muted" style="font-size:12px">${esc(r.status ?? '')}</span>`, r.b)}${td(esc(r.reason ?? ''), r.reason ?? '')}${td(money(r.refund_minor, r.currency ?? curCy), r.refund_minor ?? 0)}</tr>`,
   );
-  const afterSalesCard = `<div class="card"><h2>${esc(bt(L, 'aftersales'))}</h2>
+  const afterSalesCard = `<div class="card sec-anchor" id="aftersales">${panelHead(bt(L, 'aftersales'), bt(L, 'as_note'))}
 <div class="stats" style="margin-bottom:18px">${[
     [bt(L, 'as_requests'), String(asTotal)],
     [bt(L, 'as_done'), String(as.buckets.done ?? 0)],
@@ -867,20 +926,36 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
     latestRows,
     '—',
   )}</details>
-<p class="meta" style="margin:10px 0 0">${esc(bt(L, 'as_note'))}</p></div>`;
+</div>`;
 
   // 地区
   const regRows = regions.slice(0, 15).map(
     (r) => `<tr>${td(esc(r.prov), r.prov)}${td(String(r.n), r.n)}${td(money(r.gmv, curCy), r.gmv)}${td(pct(r.gmv, a.gmv), a.gmv ? r.gmv / a.gmv : 0)}${td(pct(r.cod, r.n), r.n ? r.cod / r.n : 0)}${td(pct(r.rejected, r.n), r.n ? r.rejected / r.n : 0)}</tr>`,
   );
-  const regionsCard = `<div class="card"><h2>${esc(bt(L, 'regions'))} <span class="muted" style="font-size:13px;font-weight:400">${esc(bt(L, 'cod_share'))} ${pct(a.cod, a.n)}</span></h2>${sortTable(
+  const regionsCard = `<div class="card sec-anchor" id="regions">${panelHead(bt(L, 'regions'), `${bt(L, 'cod_share')} ${pct(a.cod, a.n)}`)}${sortTable(
     [bt(L, 'province'), bt(L, 'orders'), bt(L, 'gmv'), bt(L, 'share'), bt(L, 'cod_share'), bt(L, 'reject_rate')],
     regRows,
     '—',
   )}<p><a href="/?from=${P.from}&to=${P.to}${shopId ? `&shop=${shopId}` : ''}">${esc(bt(L, 'ful_link'))}</a></p></div>`;
 
-  // 利润（按店铺）
-  const tProfit = Date.now();
+  const timing = `<!-- base ${baseMs}ms -->`;
+  const secs: Array<[string, string]> = [['overview', bt(L, 'sec_overview')], ['trend', bt(L, 'trend')], ['profit', bt(L, 'profit')], ['aftersales', bt(L, 'aftersales')], ['sources', bt(L, 'sources')], ['products', bt(L, 'products_h')], ['regions', bt(L, 'regions')]];
+  const secnav = `<nav class="secnav" aria-label="${esc(bt(L, 'biz'))}">${secs.map(([id, label], i) => `<a href="#${id}"${i === 0 ? ' class="on"' : ''}>${esc(label.replace(/（.*）$/, ''))}</a>`).join('')}</nav>`;
+  // 利润先出骨架屏，单独取（每店要扫本期全部订单和结算明细，约 0.3–0.4 秒）
+  const profitFrag = skeleton(`/orders/frag/profit?${new URLSearchParams({ shop: String(shopId), from: P.from, to: P.to }).toString()}`, 'profit', 9);
+  return `${timing}${filter}${secnav}<div class="anim">${kpis}${trend}${profitFrag}${afterSalesCard}${sources}${products}${regionsCard}</div><p class="muted">${esc(it(L, 'more_link'))} <a href="/orders/insights?shop=${shopId}&from=${P.from}&to=${P.to}">${esc(it(L, 'in_title'))} →</a></p>${sortScript}${FRAG_JS}${COUNTUP_JS}${SECNAV_JS}${MF_JS}`;
+}
+
+/** 利润块（按店铺）：经营主页先出骨架屏，再从 /orders/frag/profit 单独取（2026-12-09），每店依次算、缓存 10 分钟 */
+export async function profitSection(env: Env, u: SessionUser, L: Lang, q: Record<string, string | undefined>) {
+  const shops = (await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) =>
+    inShopScope(u.shop_scope, s.id),
+  );
+  const shopId = Number(q.shop ?? 0);
+  const shopIds = shopId && shops.some((s) => s.id === shopId) ? [shopId] : shops.map((s) => s.id);
+  if (!shopIds.length) return '';
+  const P = periodOf(q);
+  const curCy = 'IDR';
   // 利润每店依次算，结果缓存 10 分钟（每次要扫本期全部订单和结算明细）
   const profits: ShopProfit[] = [];
   for (const id of shopIds) profits.push(await cached(env, `profit3:${id}:${P.from}:${P.to}`, () => profitOf(env, id, P.from, P.to)));
@@ -927,7 +1002,7 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
     else if (!run) notes.push(`<div class="muted">${esc(name)}：${esc(bt(L, 'p_no_fin'))}</div>`);
   });
   for (const p of profits) if (p.missingUnits) notes.push(`<div class="bad">${esc(colName(p))}：${p.missingUnits} ${esc(bt(L, 'p_missing'))} · <a href="/orders/costs">${esc(bt(L, 'costs'))}</a></div>`);
-  const profitCard = `<div class="card"><div class="lc-head"><h2>${esc(bt(L, 'profit'))}</h2><span class="meta">${esc(bt(L, 'p_share'))}</span></div><div style="overflow-x:auto"><table class="rpt">
+  const profitCard = `<div class="card sec-anchor" id="profit">${panelHead(bt(L, 'profit'), `${bt(L, 'profit_note')} ${bt(L, 'p_share')}`)}<div style="overflow-x:auto"><table class="rpt">
 <thead><tr><th></th>${cols.map((p) => `<th>${esc(colName(p))}</th>`).join('')}</tr></thead><tbody>
 ${psec(bt(L, 'p_sec_in'))}
 ${prow(bt(L, 'gmv'), (p) => `${money(p.gmv, p.currency)}${sh(0, p)}`)}
@@ -953,8 +1028,7 @@ ${prow(bt(L, 'p_dlv_rate'), (p) => (p.shopId ? `${p.deliverRate === null ? '—'
 ${prow(bt(L, 'p_rej_avg'), (p) => (p.shopId ? (p.rejectAvg === null ? '—' : `${money(Math.round(p.rejectAvg / 100) * 100, p.currency)}（${p.rejectSample}）`) : ''))}
 </tbody></table></div>${notes.join('')}<details class="more"><summary>${esc(bt(L, 'p_note_h'))}</summary><p class="meta" style="margin:8px 0 0;max-width:900px;line-height:1.7">${esc(bt(L, 'p_note'))}</p></details>${canEditCosts(u) ? await adSpendForm(env, L, shops.filter((s) => shopIds.includes(s.id)), P.from, P.to) : ''}</div>`;
 
-  const timing = `<!-- base ${baseMs}ms profit ${Date.now() - tProfit}ms -->`;
-  return `${timing}${filter}${kpis}${trend}${profitCard}${afterSalesCard}${sources}${products}${regionsCard}<p class="muted">${esc(it(L, 'more_link'))} <a href="/orders/insights?shop=${shopId}&from=${P.from}&to=${P.to}">${esc(it(L, 'in_title'))} →</a></p>${sortScript}`;
+  return profitCard;
 }
 
 /** 经营分析（/orders/insights）：收入与扣费构成、达人订单质量、取消后重下单、岛屿取消率、样品单。单独一页，避免和经营主页一起读太多数据（D1 每 10 秒读取量有上限） */
@@ -965,14 +1039,24 @@ export async function insightsPage(env: Env, u: SessionUser, L: Lang, q: Record<
   const shopId = Number(q.shop ?? 0);
   const shopIds = shopId && shops.some((s) => s.id === shopId) ? [shopId] : shops.map((s) => s.id);
   const P = periodOf(q);
-  const quick = (p: number, label: string) => `<a class="pill${q.p === String(p) ? ' on' : ''}" href="/orders/insights?shop=${shopId}&p=${p}">${esc(label)}</a>`;
-  const filter = `<div class="card"><form class="fgrid" method="get" action="/orders/insights" style="grid-template-columns:repeat(auto-fill,minmax(160px,200px))">
-<label>${esc(bt(L, 'shop'))}<select name="shop"><option value="0">${esc(bt(L, 'all'))}</option>${shops
-    .map((s) => `<option value="${s.id}" ${s.id === shopId ? 'selected' : ''}>${esc(s.name)}</option>`)
-    .join('')}</select></label>
-<label>${esc(bt(L, 'period'))}<input type="date" name="from" value="${P.from}"></label><label>&nbsp;<input type="date" name="to" value="${P.to}" aria-label="to"></label>
-<label>&nbsp;<button class="ghost">OK</button></label></form><div class="fbar">${quick(7, bt(L, 'd7'))}${quick(30, bt(L, 'd30'))}</div></div>`;
+  const filter = periodFilter(L, '/orders/insights', shops, shopId, P, q);
   if (!shopIds.length) return filter;
+  // 2026-12-09：每块先出骨架屏，页面打开后按顺序一块接一块取回（仍是依次查，D1 每 10 秒读取量有上限）
+  const rh = [6, 24, 48, 72].includes(Number(q.rh)) ? Number(q.rh) : 24;
+  const base = { shop: String(shopId), from: P.from, to: P.to, rh: String(rh) };
+  const frag = (card: string, lines: number) => skeleton(`/orders/insights/frag?${new URLSearchParams({ ...base, card }).toString()}`, card === 'reorder' ? 'reorder' : undefined, lines);
+  return `${filter}<div class="anim">${frag('fee', 8)}${frag('creator', 10)}${frag('reorder', 5)}${frag('island', 6)}${frag('sample', 5)}</div>${sortScript}${FRAG_JS}${MF_JS}`;
+}
+
+/** 经营分析的一块（/orders/insights/frag?card=）：fee / creator / reorder / island / sample，各自缓存 10 分钟、出错只影响这一块 */
+export async function insightsCard(env: Env, u: SessionUser, L: Lang, q: Record<string, string | undefined>) {
+  const shops = (await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) =>
+    inShopScope(u.shop_scope, s.id),
+  );
+  const shopId = Number(q.shop ?? 0);
+  const shopIds = shopId && shops.some((s) => s.id === shopId) ? [shopId] : shops.map((s) => s.id);
+  if (!shopIds.length) return '';
+  const P = periodOf(q);
   const g = await cached(env, `gmv:${shopIds.join('.')}:${P.from}:${P.to}`, async () =>
     (await env.DB.prepare(`SELECT IFNULL(SUM(IFNULL(o.total_minor, 0)), 0) AS gmv, MAX(o.currency) AS cur FROM orders o WHERE o.shop_id IN (${shopIds.map(() => '?').join(',')}) AND ${SALE} AND o.day BETWEEN ? AND ?`)
       .bind(...shopIds, P.from, P.to)
@@ -981,18 +1065,19 @@ export async function insightsPage(env: Env, u: SessionUser, L: Lang, q: Record<
   const cur = g.cur ?? 'IDR';
   const rh = [6, 24, 48, 72].includes(Number(q.rh)) ? Number(q.rh) : 24;
   const keep = `<input type="hidden" name="shop" value="${shopId}"><input type="hidden" name="from" value="${P.from}"><input type="hidden" name="to" value="${P.to}">`;
-  // 每块单独兜底、依次查、结果各自缓存 10 分钟
-  const safe = (name: string, p: Promise<string>, t0 = Date.now()) =>
-    p.then((h) => `<!-- ${name} ${Date.now() - t0}ms -->${h}`).catch((e) => {
+  const safe = (name: string, p: () => Promise<string>, t0 = Date.now()) =>
+    p().then((h) => `<!-- ${name} ${Date.now() - t0}ms -->${h}`).catch((e) => {
       console.error('[insights]', name, e);
       return `<div class="card"><h2>${esc(name)}</h2><p class="bad" style="font-size:13px">${esc(String(e).slice(0, 300))}</p></div>`;
     });
-  const fee = await safe('fee', feeCard(env, L, shopIds, P.from, P.to, cur));
-  const cq = await safe('creator', creatorQualityCard(env, L, shopIds, P.from, P.to, g.gmv, cur));
-  const ro = await safe('reorder', reorderCard(env, L, shopIds, P.from, P.to, rh, cur, keep));
-  const isl = await safe('island', islandCard(env, L, shopIds, P.from, P.to));
-  const smp = await safe('sample', sampleCard(env, L, shopIds, P.from, P.to, cur));
-  return `${filter}${fee}${cq}${ro}${isl}${smp}${sortScript}`;
+  switch (q.card) {
+    case 'fee': return safe('fee', () => feeCard(env, L, shopIds, P.from, P.to, cur));
+    case 'creator': return safe('creator', () => creatorQualityCard(env, L, shopIds, P.from, P.to, g.gmv, cur));
+    case 'reorder': return safe('reorder', () => reorderCard(env, L, shopIds, P.from, P.to, rh, cur, keep));
+    case 'island': return safe('island', () => islandCard(env, L, shopIds, P.from, P.to));
+    case 'sample': return safe('sample', () => sampleCard(env, L, shopIds, P.from, P.to, cur));
+    default: return '';
+  }
 }
 
 // ---------- SKU 成本 ----------

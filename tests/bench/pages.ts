@@ -2,7 +2,7 @@
 // 用法：PER_DAY=300 npx tsx tests/bench/pages.ts
 import { seededDb } from './seed';
 import { d1 } from '../unit/d1shim';
-import { bizPage, costsPage, insightsPage } from '../../src/app/biz';
+import { bizPage, costsPage, insightsCard, profitSection } from '../../src/app/biz';
 import { productsPage } from '../../src/app/products';
 import { projectSales } from '../../src/app/video_projects';
 
@@ -22,7 +22,8 @@ const u: any = { id: 1, username: 'boss', display_name: 'b', role: 'admin', shop
 const pages: Array<[string, () => Promise<unknown>]> = [
   ['bizPage 30d', () => bizPage(env, u, 'zh', { range: '30' })],
   ['costsPage', () => costsPage(env, u, 'zh', {})],
-  ['insightsPage 30d', () => insightsPage(env, u, 'zh', { from: '2026-11-10', to: '2026-12-09' })],
+  ['profitSection 30d', () => profitSection(env, u, 'zh', { p: '30' })],
+  ['insights cards 30d', async () => { for (const card of ['fee', 'creator', 'reorder', 'island', 'sample']) await insightsCard(env, u, 'zh', { card, from: '2026-11-10', to: '2026-12-09' }); }],
   ['productsPage', () => productsPage(env, u, 'zh', {})],
   ['projectSales 30d', () => projectSales(env, [1, 2], '2026-11-10', '2026-12-09')],
 ];

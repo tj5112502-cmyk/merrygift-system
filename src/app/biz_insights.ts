@@ -4,7 +4,7 @@ import type { Env } from '../env';
 import { numLocale } from '../lib/fmt';
 import { FATE_SQL, normProv } from './fulfillment';
 import type { Lang } from './i18n';
-import { esc, money } from './layout';
+import { esc, money, panelHead } from './layout';
 import { coverOf, imgTag } from './products';
 
 const D = {
@@ -296,7 +296,7 @@ export async function creatorQualityCard(env: Env, L: Lang, shopIds: number[], f
     return `<tr>${td(`@${esc(r.handle)}`, r.handle)}${td(String(r.n), r.n)}${td(money(r.gmv, cur), r.gmv)}${td(pct(r.gmv, totalGmv), totalGmv ? r.gmv / totalGmv : 0)}${td(money(r.commission ?? 0, cur), r.commission ?? 0)}
 ${rate(r.pre, r.n, 0.2)}${rate(r.rej, r.n, 0.1)}${rate(r.post, r.n, 0.1)}${rate(r.ret, r.n, 0.1)}${td(`<b>${pct(valid, r.n)}</b>`, r.n ? valid / r.n : 0)}${td(k ? `<a href="/kol/c/${k}">#${k}</a>` : '', k ?? 0)}</tr>`;
   });
-  return `<div class="card"><h2>${esc(it(L, 'cq_title'))}</h2>${table(
+  return `<div class="card">${panelHead(it(L, 'cq_title'))}${table(
     [it(L, 'creator'), it(L, 'orders'), it(L, 'gmv'), it(L, 'share'), it(L, 'commission'), it(L, 'pre'), it(L, 'rej'), it(L, 'post'), it(L, 'ret'), it(L, 'valid'), it(L, 'in_system')],
     trs,
   )}<p class="meta" style="margin:10px 0 0">${esc(it(L, 'cq_note'))}</p></div>`;
@@ -342,7 +342,7 @@ export async function reorderCard(env: Env, L: Lang, shopIds: number[], from: st
     .slice(-50)
     .reverse()
     .map((h) => `<tr>${td(new Date((h.old_t + 7 * 3600) * 1000).toISOString().slice(0, 16).replace('T', ' '), h.old_t)}${td(esc(h.old_id), h.old_id)}${td(esc(h.new_id), h.new_id)}${td(h.gap.toFixed(1), h.gap)}${td(money(h.gmv, cur), h.gmv)}</tr>`);
-  return `<div class="card" id="reorder"><h2>${esc(it(L, 'ro_title'))}</h2>
+  return `<div class="card" id="reorder">${panelHead(it(L, 'ro_title'))}
 <form class="inline" method="get" action="/orders/insights#reorder">${keep}<label>${esc(it(L, 'ro_window'))}<select name="rh" onchange="this.form.submit()">${sel}</select></label></form>
 <div class="grid" style="margin:12px 0"><div class="card kpi"><div class="l">${esc(it(L, 'ro_cancel'))}</div><div class="v">${num(n)}</div></div>
 <div class="card kpi"><div class="l">${esc(it(L, 'ro_hit'))}</div><div class="v">${num(hits.length)}</div><div class="muted" style="font-size:12px">${pct(hits.length, n)}</div></div>
@@ -402,7 +402,7 @@ export async function islandCard(env: Env, L: Lang, shopIds: number[], from: str
       (x) =>
         `<tr>${td(`${esc(x.isl)}${top.has(x.isl) ? ` <span class="pill bad">${esc(it(L, 'top3'))}</span>` : ''}`, x.isl)}${td(num(x.n), x.n)}${td(`<b${top.has(x.isl) ? ' class="bad"' : ''}>${pct(x.pre + x.post, x.n)}</b>`, x.cancel)}${td(pct(x.pre, x.n), x.n ? x.pre / x.n : 0)}${td(pct(x.post, x.n), x.n ? x.post / x.n : 0)}${td(pct(x.rej, x.n), x.n ? x.rej / x.n : 0)}</tr>`,
     );
-  return `<div class="card"><h2>${esc(it(L, 'is_title'))}</h2>${table([it(L, 'island'), it(L, 'orders'), it(L, 'total_cancel'), it(L, 'pre'), it(L, 'post'), it(L, 'rej')], trs)}<p class="meta" style="margin:10px 0 0">${esc(it(L, 'is_note'))}</p></div>`;
+  return `<div class="card">${panelHead(it(L, 'is_title'))}${table([it(L, 'island'), it(L, 'orders'), it(L, 'total_cancel'), it(L, 'pre'), it(L, 'post'), it(L, 'rej')], trs)}<p class="meta" style="margin:10px 0 0">${esc(it(L, 'is_note'))}</p></div>`;
 }
 
 // ================= 样品单（按周） =================
@@ -440,7 +440,7 @@ export async function sampleCard(env: Env, L: Lang, shopIds: number[], from: str
   const tot = weeks.reduce((s, [, w]) => ({ n: s.n + w.n, units: s.units + w.units, cost: s.cost + w.cost, nocost: s.nocost + w.nocost, zero: s.zero + w.zero }), { n: 0, units: 0, cost: 0, nocost: 0, zero: 0 });
   const row = (label: string, w: typeof tot, strong = false) =>
     `<tr><td>${strong ? `<b>${esc(label)}</b>` : esc(label)}</td><td>${num(w.n)}</td><td>${num(w.units)}</td><td>${money(Math.round(w.cost / 100) * 100, cur)}</td><td${w.nocost ? ' class="bad"' : ''}>${num(w.nocost)}</td><td class="muted">${num(w.zero)}</td></tr>`;
-  return `<div class="card"><h2>${esc(it(L, 'sp_title'))}</h2><div style="overflow-x:auto"><table><tr><th>${esc(it(L, 'week'))}</th><th>${esc(it(L, 'sp_orders'))}</th><th>${esc(it(L, 'sp_units'))}</th><th>${esc(it(L, 'sp_cost'))}</th><th>${esc(it(L, 'sp_nocost'))}</th><th>${esc(it(L, 'sp_zero'))}</th></tr>
+  return `<div class="card">${panelHead(it(L, 'sp_title'))}<div style="overflow-x:auto"><table><tr><th>${esc(it(L, 'week'))}</th><th>${esc(it(L, 'sp_orders'))}</th><th>${esc(it(L, 'sp_units'))}</th><th>${esc(it(L, 'sp_cost'))}</th><th>${esc(it(L, 'sp_nocost'))}</th><th>${esc(it(L, 'sp_zero'))}</th></tr>
 ${weeks.map(([w, v]) => row(w, v)).join('')}${weeks.length > 1 ? row(it(L, 'total'), tot, true) : ''}${weeks.length ? '' : `<tr><td colspan="6" class="muted">—</td></tr>`}</table></div>
 <p class="meta" style="margin:10px 0 0">${esc(it(L, 'sp_note'))}</p></div>`;
 }
@@ -501,7 +501,7 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
     const gmv = Number(t[`${c}_gmv`]) || 0;
     return `<tr>${td(esc(it(L, `ch_${c}` as DK)), c)}${td(num(imp), imp)}${td(pct(imp, Number(t.imp)), imp)}${td(num(pv), pv)}${td(pct(pv, imp), imp ? pv / imp : 0)}${td(num(vis), vis)}${td(num(units), units)}${td(pct(units, vis), vis ? units / vis : 0)}${td(money(gmv, cur), gmv)}${td(pct(gmv, Number(t.gmv)), gmv)}</tr>`;
   });
-  const channels = `<div class="card"><h2>${esc(it(L, 'channel'))}</h2>${table(
+  const channels = `<div class="card">${panelHead(it(L, 'channel'))}${table(
     [it(L, 'channel'), it(L, 'impressions'), it(L, 'share'), it(L, 'page_views'), it(L, 'ctr'), it(L, 'visitors'), it(L, 'units'), it(L, 'units_per_visitor'), it(L, 'gmv'), it(L, 'share')],
     chRows,
   )}</div>`;

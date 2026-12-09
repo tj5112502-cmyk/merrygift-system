@@ -37,7 +37,7 @@ import { readR2Usage, usageCard } from '../ops/r2usage';
 import { saveWeekly, weeklyPage, weeklyTitle } from './weekly';
 import { fulfillmentSection, sortScript } from './fulfillment';
 import { registerCollabPurge, registerEnrichMissing, registerKolImport, registerSeptBackfill } from './kol_import';
-import { bizPage, bizSubnav, bt, canSeeBiz, costsPage, dailyReportPage, financeCheckPage, homeDigest, insightsPage, deleteAdSpend, saveAdSpend, saveCosts, saveUsdRate } from './biz';
+import { bizPage, bizSubnav, bt, canSeeBiz, costsPage, insightsCard, profitSection, dailyReportPage, financeCheckPage, homeDigest, insightsPage, deleteAdSpend, saveAdSpend, saveCosts, saveUsdRate } from './biz';
 import { funnelPage, it } from './biz_insights';
 import { esc, money, page, ts } from './layout';
 
@@ -258,6 +258,18 @@ for (const [path, key] of [
 // ---------- 订单与经营 ----------
 const flashQ = (c: any) => (c.req.query('m') ? { msg: String(c.req.query('m')), err: c.req.query('err') === '1' } : undefined);
 registerAds(web, { page, requireAdmin, flashQ }); // 广告 API 连接 /admin/ads
+// 经营分析的一块（骨架屏单独取）
+web.get('/orders/insights/frag', requireUser, async (c) => {
+  const u = c.get('user')!;
+  if (!canSeeBiz(u)) return c.text('forbidden', 403);
+  return c.html(await insightsCard(c.env, u, c.get('lang'), c.req.query()));
+});
+// 经营主页的利润块（骨架屏单独取，只返回这一块 HTML）
+web.get('/orders/frag/profit', requireUser, async (c) => {
+  const u = c.get('user')!;
+  if (!canSeeBiz(u)) return c.text('forbidden', 403);
+  return c.html(await profitSection(c.env, u, c.get('lang'), c.req.query()));
+});
 web.get('/orders', requireUser, async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');

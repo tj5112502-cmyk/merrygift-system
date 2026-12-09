@@ -14,7 +14,18 @@ const LIST = '/analytics/202509/shop_products/performance';
 const detail = (id: string) => `/analytics/202405/shop_products/${encodeURIComponent(id)}/performance`;
 // MerryGift 店用 202405 查自己的商品会报 28001007（不在本店），202509 能查到但格式不同（traffic / sales 按渠道拆开）
 const detail2509 = (id: string) => `/analytics/202509/shop_products/${encodeURIComponent(id)}/performance`;
-const BACKFILL_DAYS = 7; // 第一次往回补 7 天
+const BACKFILL_DAYS = 31; // 往回补 31 天（近 30 天 / 本月 都能看全；2026-12-09 从 7 天改）
+// TikTok 最新一两天的数据会继续变（刚出时常是 0 或不全）：一天的数据要等 latest 比它晚 2 天后再拉一遍才算定稿。
+// pperf_done:{shop}:{day} 存完成时的 latest；旧值 '1' 当成未定稿。
+export function dayFinal(day: string, doneLatest: string | null) {
+  return !!doneLatest && /^\d{4}-\d{2}-\d{2}$/.test(doneLatest) && doneLatest >= nextDay(nextDay(day));
+}
+export function dayNeedsPull(day: string, doneLatest: string | null, latest: string) {
+  if (!doneLatest) return true;
+  if (dayFinal(day, doneLatest)) return false;
+  if (doneLatest === '1') return day >= prevDay(latest, 2); // 旧标记：最近 3 天重拉，更早的当定稿
+  return doneLatest < latest; // 没定稿：latest 往前走了就再拉一遍
+}
 const MAX_CALLS = 120;
 const nextDay = (d: string) => new Date(Date.parse(`${d}T00:00:00Z`) + 86400_000).toISOString().slice(0, 10);
 const prevDay = (d: string, n = 1) => new Date(Date.parse(`${d}T00:00:00Z`) - n * 86400_000).toISOString().slice(0, 10);
@@ -94,13 +105,20 @@ export async function syncProductPerf(env: Env, shopId: number, budgetMs = 120_0
       for (let i = 0; i <= BACKFILL_DAYS; i++) await env.DB.prepare('DELETE FROM settings WHERE key = ?').bind(`pperf_done:${shopId}:${prevDay(latest!, i)}`).run();
       await setSetting(env, `pperf_v2509_reset:${shopId}`, '1');
     }
-    // 要补的日子：最近 BACKFILL_DAYS 天里还没标完成的，最早的先做
+    // 要拉的日子：最近 BACKFILL_DAYS 天里没定稿的，最新的先做（默认看的就是最近 7 天）
     const days: string[] = [];
-    for (let i = BACKFILL_DAYS - 1; i >= 0; i--) days.push(prevDay(latest!, i));
+    for (let i = 0; i < BACKFILL_DAYS; i++) days.push(prevDay(latest!, i));
     for (const day of days) {
-      if ((await getSetting(env, `pperf_done:${shopId}:${day}`)) === '1') continue;
+      if (!dayNeedsPull(day, await getSetting(env, `pperf_done:${shopId}:${day}`), latest!)) continue;
       if (Date.now() > deadline || calls >= MAX_CALLS) break;
       // 这一天有数据的商品清单（缓存起来，分几个小时补也不重复列）
+      // 这一轮拉取的开始时间：updated_at 早于它的行都要重拉（重拉时商品清单也重新列）
+      let passAt = Number(await getSetting(env, `pperf_pass:${shopId}:${day}`)) || 0;
+      if (!passAt) {
+        passAt = now();
+        await setSetting(env, `pperf_pass:${shopId}:${day}`, String(passAt));
+        await env.DB.prepare('DELETE FROM settings WHERE key = ?').bind(`pperf_ids:${shopId}:${day}`).run();
+      }
       let ids: string[] | null = null;
       try {
         ids = JSON.parse((await getSetting(env, `pperf_ids:${shopId}:${day}`)) ?? 'null');
@@ -118,7 +136,7 @@ export async function syncProductPerf(env: Env, shopId: number, budgetMs = 120_0
         await setSetting(env, `pperf_ids:${shopId}:${day}`, JSON.stringify(ids));
       }
       const have = new Set(
-        (await env.DB.prepare('SELECT product_id FROM product_perf_days WHERE shop_id = ? AND day = ?').bind(shopId, day).all<{ product_id: string }>()).results.map((r) => r.product_id),
+        (await env.DB.prepare('SELECT product_id FROM product_perf_days WHERE shop_id = ? AND day = ? AND updated_at >= ?').bind(shopId, day, passAt).all<{ product_id: string }>()).results.map((r) => r.product_id),
       );
       const todo = ids.filter((id) => !have.has(id));
       const stmts: D1PreparedStatement[] = [];
@@ -166,9 +184,14 @@ export async function syncProductPerf(env: Env, shopId: number, budgetMs = 120_0
       }
       if (stmts.length) await env.DB.batch(stmts);
       const stillMissing = (
-        await env.DB.prepare('SELECT COUNT(*) AS n FROM product_perf_days WHERE shop_id = ? AND day = ?').bind(shopId, day).first<{ n: number }>()
+        await env.DB.prepare('SELECT COUNT(*) AS n FROM product_perf_days WHERE shop_id = ? AND day = ? AND updated_at >= ?').bind(shopId, day, passAt).first<{ n: number }>()
       )?.n;
-      if ((stillMissing ?? 0) >= ids.length) await setSetting(env, `pperf_done:${shopId}:${day}`, '1');
+      if ((stillMissing ?? 0) >= ids.filter((x, i) => ids!.indexOf(x) === i).length) {
+        // 这一轮没再出现的商品（之前记过、这次清单里没有）当天归零，免得留着旧的不全数据
+        await env.DB.prepare('DELETE FROM product_perf_days WHERE shop_id = ? AND day = ? AND updated_at < ?').bind(shopId, day, passAt).run();
+        await setSetting(env, `pperf_done:${shopId}:${day}`, latest!);
+        await env.DB.prepare('DELETE FROM settings WHERE key = ?').bind(`pperf_pass:${shopId}:${day}`).run();
+      }
       else break; // 这天还没补完，下一小时接着做
     }
     await finishRun(env, runId, calls, rows);

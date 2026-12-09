@@ -478,9 +478,9 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
   if (!latest) return `${filter}<div class="card"><p class="muted" style="margin:0">${esc(it(L, 'fn_wait'))}</p></div>${MF_JS}`;
   const ch = (c: string, f: string) => `IFNULL(SUM(json_extract(p.channels_json, '$.${c}.${f}')), 0)`;
   const FIN = `(${FATE_SQL.delivered} OR ${FATE_SQL.rejected} OR ${FATE_SQL.postCancel})`;
-  const [tot, prods, sTot, sProd] = await cached(env, ck('funnel5', shopIds, from, to), async () => (await env.DB.batch([
+  const [tot, prods, sTot, sProd] = await cached(env, ck('funnel6', shopIds, from, to), async () => (await env.DB.batch([
     env.DB.prepare(
-      `SELECT SUM(impressions) AS imp, SUM(page_views) AS pv, SUM(visitors) AS vis, SUM(orders) AS ord, SUM(units) AS units, SUM(gmv_minor) AS gmv,
+      `SELECT COUNT(DISTINCT p.day) AS nd, SUM(impressions) AS imp, SUM(page_views) AS pv, SUM(visitors) AS vis, SUM(orders) AS ord, SUM(units) AS units, SUM(gmv_minor) AS gmv,
               ${['VIDEO', 'PRODUCT_CARD', 'LIVE'].map((c) => ['impressions', 'page_views', 'visitors', 'units', 'gmv'].map((f) => `${ch(c, f)} AS ${c}_${f}`).join(', ')).join(', ')}
          FROM product_perf_days p WHERE p.shop_id IN (${ph(shopIds)}) AND p.day BETWEEN ? AND ?`,
     ).bind(...shopIds, from, to),
@@ -513,7 +513,14 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
   const cur = 'IDR';
   const kpi = (label: string, v: string, sub = '') => `<div class="card kpi"><div class="l">${esc(label)}</div><div class="v" data-cu>${v}</div><div class="meta">${sub || '&nbsp;'}</div></div>`;
   const chip = (txt: string) => `<span class="dchip muted">${esc(txt)}</span>`;
-  const kpis = `<div class="grid">${kpi(it(L, 'impressions'), num(t.imp))}${kpi(it(L, 'page_views'), num(t.pv), chip(`${it(L, 'ctr')} ${pct(t.pv, t.imp)}`))}${kpi(it(L, 'visitors'), num(t.vis))}${kpi(it(L, 'orders'), num(tOrd), chip(`${it(L, 'cvr')} ${pct(tOrd, t.vis)}`))}${kpi(it(L, 'units'), num(t.units))}${kpi(it(L, 'gmv'), money(Number(t.gmv) || 0, cur))}${kpi(`${it(L, 'fn_signed')} · ${it(L, 'fn_sys')}`, num(signed), signRate == null ? '' : chip(`${it(L, 'fn_sign_rate')} ${(signRate * 100).toFixed(1)}%`))}</div>`;
+  // 数据覆盖：期间内（截到 TikTok 最新日）应有几天、已拉到几天
+  const endDay = to < latest ? to : latest;
+  const wantDays = endDay >= from ? Math.round((Date.parse(endDay) - Date.parse(from)) / 86400_000) + 1 : 0;
+  const haveDays = Number(t.nd) || 0;
+  const cover = to > latest || haveDays < wantDays
+    ? `<p class="meta" style="margin:0 0 12px">${esc(L === 'en' ? `TikTok analytics available through ${latest}; ${haveDays} of ${wantDays} days in this range loaded${haveDays < wantDays ? ' (backfilling hourly)' : ''}.` : L === 'id' ? `Analitik TikTok tersedia s/d ${latest}; ${haveDays} dari ${wantDays} hari dalam rentang ini sudah dimuat${haveDays < wantDays ? ' (dilengkapi tiap jam)' : ''}.` : `TikTok 数据分析目前到 ${latest}；这段时间已拉到 ${haveDays} / ${wantDays} 天${haveDays < wantDays ? '（每小时补，补全前数字偏少）' : ''}。`)}</p>`
+    : '';
+  const kpis = `${cover}<div class="grid">${kpi(it(L, 'impressions'), num(t.imp))}${kpi(it(L, 'page_views'), num(t.pv), chip(`${it(L, 'ctr')} ${pct(t.pv, t.imp)}`))}${kpi(it(L, 'visitors'), num(t.vis))}${kpi(it(L, 'orders'), num(tOrd), chip(`${it(L, 'cvr')} ${pct(tOrd, t.vis)}`))}${kpi(it(L, 'units'), num(t.units))}${kpi(it(L, 'gmv'), money(Number(t.gmv) || 0, cur))}${kpi(`${it(L, 'fn_signed')} · ${it(L, 'fn_sys')}`, num(signed), signRate == null ? '' : chip(`${it(L, 'fn_sign_rate')} ${(signRate * 100).toFixed(1)}%`))}</div>`;
   // 漏斗条：曝光 → 浏览 → 访客 → 订单（TikTok）→ 签收订单（系统订单，标来源）；宽度按对数缩放
   const steps: Array<[string, number]> = [
     [it(L, 'impressions'), Number(t.imp) || 0],

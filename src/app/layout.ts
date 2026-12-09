@@ -136,6 +136,12 @@ details.menu>summary::-webkit-details-marker{display:none}details.menu>summary:h
 .pthumb{display:inline-block;flex:none;border-radius:8px;object-fit:cover;background:var(--track)}
 .pcell{display:flex;gap:10px;align-items:center}.pname{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.4;font-weight:550;word-break:break-word}
 tr.muted .pname,tr.muted td{color:var(--text-3)}
+/* 长表格每行重复的样式收成类（2026-12-09 页面瘦身） */
+.pthumb.s32{width:32px;height:32px}form.il{display:inline}.cv-acc{min-width:200px}.cv-prod{min-width:220px;max-width:300px}.cv-prod .pcell{margin:2px 0}.cv-prod .pname{font-weight:400}
+.f12{font-size:12px}.strike{text-decoration:line-through}.pr-name{display:flex;gap:10px;align-items:flex-start}tr.cv88{content-visibility:auto;contain-intrinsic-size:auto 88px}.f13{font-size:13px}.tk-take{margin:6px 0 0}.tk-btn{min-height:32px;padding:4px 14px;font-size:12.5px}.tk-st{min-width:150px}
+.tk-more{margin-top:6px}.tk-more>summary{font-size:12.5px;color:var(--accent-link)}.tk-more>div{display:grid;gap:6px;margin-top:6px;min-width:200px}
+.tk-row{display:flex;gap:6px}.tk-row>input,.tk-row>select{flex:1;min-width:0}.tk-row>button{min-height:32px;padding:4px 12px;font-size:12.5px}
+.pager{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0 0;font-size:13px;color:var(--text-2)}.pager a,.pager span.cur{min-width:36px;min-height:36px;display:inline-flex;align-items:center;justify-content:center;padding:0 10px;border-radius:var(--r-pill,999px)}.pager a{border:1px solid var(--hairline);color:var(--text)}.pager span.cur{background:var(--sel);color:var(--text);font-weight:600}.pager .sp{flex:1}
 .seg-mini{margin-left:14px;padding-left:14px;border-left:1px solid var(--hairline)}
 .pcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:16px}
 .pcard{display:flex;flex-direction:column;border:1px solid var(--hairline);border-radius:14px;overflow:hidden;color:var(--text);background:var(--surface);transition:box-shadow .2s,transform .2s}
@@ -241,6 +247,27 @@ export function subnav(items: NavItem[], level: 1 | 2 = 1) {
 export function chips(items: Array<{ label: string; href: string }>, clearHref?: string, clearLabel = '×') {
   if (!items.length) return '';
   return `${items.map((i) => `<a class="chip" href="${esc(i.href)}">${esc(i.label)}</a>`).join('')}${clearHref ? `<a href="${esc(clearHref)}" style="font-size:12.5px">${esc(clearLabel)}</a>` : ''}`;
+}
+
+/** 长列表翻页（2026-12-09）：默认每页 100 行，?pg= 第几页（从 1 开始）。页码越界时回到最后一页 */
+export const PER_PAGE = 100;
+export function pageOf(q: Record<string, string | undefined>, total: number, per = PER_PAGE) {
+  const last = Math.max(1, Math.ceil(total / per));
+  const pg = Math.min(last, Math.max(1, Math.floor(Number(q.pg)) || 1));
+  return { pg, last, offset: (pg - 1) * per, per };
+}
+/** 翻页条：「第 101–200 行 / 共 523」+ 页码（首页、末页、当前前后两页）。href(pg) 给出带原筛选条件的链接 */
+export function pager(L: Lang, total: number, p: { pg: number; last: number; per: number }, href: (pg: number) => string) {
+  if (total <= p.per) return '';
+  const from = (p.pg - 1) * p.per + 1;
+  const to = Math.min(total, p.pg * p.per);
+  const word = L === 'en' ? { rows: 'Rows', of: 'of', prev: 'Previous', next: 'Next' } : L === 'id' ? { rows: 'Baris', of: 'dari', prev: 'Sebelumnya', next: 'Berikutnya' } : { rows: '第', of: '共', prev: '上一页', next: '下一页' };
+  const info = L === 'zh' ? `第 ${from}–${to} 行 / 共 ${total}` : `${word.rows} ${from}–${to} ${word.of} ${total}`;
+  const nums = [...new Set([1, p.pg - 2, p.pg - 1, p.pg, p.pg + 1, p.pg + 2, p.last])].filter((n) => n >= 1 && n <= p.last).sort((a, b) => a - b);
+  const links = nums
+    .map((n, i) => `${i && n - nums[i - 1] > 1 ? '<span>…</span>' : ''}${n === p.pg ? `<span class="cur" aria-current="page">${n}</span>` : `<a href="${esc(href(n))}">${n}</a>`}`)
+    .join('');
+  return `<nav class="pager" aria-label="pagination"><span>${esc(info)}</span><span class="sp"></span>${p.pg > 1 ? `<a href="${esc(href(p.pg - 1))}" aria-label="${esc(word.prev)}">‹</a>` : ''}${links}${p.pg < p.last ? `<a href="${esc(href(p.pg + 1))}" aria-label="${esc(word.next)}">›</a>` : ''}</nav>`;
 }
 
 export function money(minor: number | null | undefined, currency?: string | null) {

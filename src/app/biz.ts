@@ -7,6 +7,7 @@ import { now } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import { parseQuote } from '../kol/quotes';
 import { FATE_SQL, normProv, sortScript } from './fulfillment';
+import { imgTag, thumbsOf } from './products';
 import { cached, creatorQualityCard, feeCard, funnelPage, islandCard, it, reorderCard, sampleCard } from './biz_insights';
 import type { Lang } from './i18n';
 import { weeklyTitle } from './weekly';
@@ -364,7 +365,7 @@ async function skuAgg(env: Env, shopIds: number[], from: string, to: string) {
   const ph = shopIds.map(() => '?').join(',');
   return (
     await env.DB.prepare(
-      `SELECT i.shop_id, i.sku_id, MAX(IFNULL(i.sku_name, i.product_name)) AS name, MAX(i.product_name) AS product, MAX(i.seller_sku) AS seller_sku,
+      `SELECT i.shop_id, i.sku_id, MAX(IFNULL(i.sku_name, i.product_name)) AS name, MAX(i.product_name) AS product, MAX(i.product_id) AS product_id, MAX(i.seller_sku) AS seller_sku,
               COUNT(*) AS units, SUM(IFNULL(i.sale_price_minor, 0)) AS sales, MAX(i.currency) AS cur,
               SUM(${FATE_SQL.preCancel}) AS cancel, SUM(${FATE_SQL.rejected}) AS rejected, SUM(${FATE_SQL.postCancel}) AS post,
               (SELECT cost_minor FROM sku_costs c WHERE c.shop_id = i.shop_id AND c.sku_id = i.sku_id) AS cost,
@@ -374,7 +375,7 @@ async function skuAgg(env: Env, shopIds: number[], from: string, to: string) {
       // CROSS JOIN 固定从订单按 (shop_id, day) 取期间内的再取明细（SQLite 否则会先扫店里全部历史明细）；退货 EXISTS 用迁移 0053 的索引
     )
       .bind(...shopIds, from, to)
-      .all<{ shop_id: number; sku_id: string; name: string; product: string; seller_sku: string | null; units: number; sales: number; cur: string | null; cancel: number; rejected: number; post: number; cost: number | null; returned: number }>()
+      .all<{ shop_id: number; sku_id: string; name: string; product: string; product_id: string | null; seller_sku: string | null; units: number; sales: number; cur: string | null; cancel: number; rejected: number; post: number; cost: number | null; returned: number }>()
   ).results;
 }
 
@@ -826,10 +827,12 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
 
   // 商品
   const prevUnits = new Map(skusPrev.map((r) => [`${r.shop_id}|${r.sku_id}`, r.units]));
-  const skuRows = [...skus].sort((x, y) => y.sales - x.sales).slice(0, 30).map((r) => {
+  const topSkus = [...skus].sort((x, y) => y.sales - x.sales).slice(0, 30);
+  const thumb = await thumbsOf(env, topSkus);
+  const skuRows = topSkus.map((r) => {
     const pu = prevUnits.get(`${r.shop_id}|${r.sku_id}`) ?? 0;
     const name = `${esc(r.name ?? r.sku_id)}${r.seller_sku ? ` <span class="muted" style="font-size:12px">${esc(r.seller_sku)}</span>` : ''}${r.cost == null ? ` <span class="pill">${esc(bt(L, 'no_cost'))}</span>` : ''}`;
-    return `<tr>${td(name, r.name ?? '')}${td(String(r.units), r.units)}${td(money(r.sales, r.cur ?? curCy), r.sales)}${td(pct(r.cancel, r.units), r.units ? r.cancel / r.units : 0)}${td(pct(r.rejected, r.units), r.units ? r.rejected / r.units : 0)}${td(pct(r.post, r.units), r.units ? r.post / r.units : 0)}${td(r.returned ? `${r.returned}（${pct(r.returned, r.units)}）` : '0', r.returned)}${td(String(pu), pu)}${td(delta(r.units, pu), pu ? (r.units - pu) / pu : 0)}</tr>`;
+    return `<tr>${td(`<div class="pcell">${imgTag(thumb(r), 36)}<div>${name}</div></div>`, r.name ?? '')}${td(String(r.units), r.units)}${td(money(r.sales, r.cur ?? curCy), r.sales)}${td(pct(r.cancel, r.units), r.units ? r.cancel / r.units : 0)}${td(pct(r.rejected, r.units), r.units ? r.rejected / r.units : 0)}${td(pct(r.post, r.units), r.units ? r.post / r.units : 0)}${td(r.returned ? `${r.returned}（${pct(r.returned, r.units)}）` : '0', r.returned)}${td(String(pu), pu)}${td(delta(r.units, pu), pu ? (r.units - pu) / pu : 0)}</tr>`;
   });
   const products = `<div class="card"><h2>${esc(bt(L, 'products'))}</h2>${sortTable(
     [bt(L, 'sku'), bt(L, 'units'), bt(L, 'sales'), bt(L, 'cancel_rate'), bt(L, 'reject_rate'), bt(L, 'post_cancel_rate'), bt(L, 'returned_units'), bt(L, 'units_prev'), bt(L, 'change')],
@@ -1077,9 +1080,10 @@ export async function costsPage(env: Env, u: SessionUser, L: Lang, q: Record<str
   const rate = await fxRate(env);
   const split = (r: any) =>
     r.cny_milli != null ? `<div class="muted" style="font-size:11px">¥${(r.cny_milli / 10000).toLocaleString(numLocale(), { maximumFractionDigits: 4 })}${r.idr_part_minor ? ` + Rp ${(r.idr_part_minor / 100).toLocaleString(numLocale())}` : ''} · @${rate}</div>` : '';
+  const thumb = await thumbsOf(env, rows);
   const trs = rows
     .map(
-      (r) => `<tr><td>${esc(shops.find((s) => s.id === r.shop_id)?.name ?? '')}</td><td>${esc(r.name ?? '')}${r.status && r.status !== 'ACTIVATE' ? ` <span class="pill">${esc(bt(L, 'off_sale'))}</span>` : ''}<div class="muted" style="font-size:12px">${esc(r.product ?? '')}</div></td>
+      (r) => `<tr><td>${esc(shops.find((s) => s.id === r.shop_id)?.name ?? '')}</td><td><div class="pcell">${imgTag(thumb(r), 36)}<div>${esc(r.name ?? '')}${r.status && r.status !== 'ACTIVATE' ? ` <span class="pill">${esc(bt(L, 'off_sale'))}</span>` : ''}<div class="muted f12">${esc(r.product ?? '')}</div></div></div></td>
 <td class="muted" style="font-size:12px">${esc(r.seller_sku ?? '')}<br>SKU ${esc(r.sku_id)}${r.product_id ? `<br>${esc(bt(L, 'f_product'))} ${esc(r.product_id)}` : ''}</td><td class="num">${r.units}</td><td class="num">${money(r.price, r.cur)}</td>
 <td>${edit ? `<input name="c_${r.shop_id}_${esc(r.sku_id)}" value="${r.cost_minor != null ? r.cost_minor / 100 : ''}" style="width:110px" inputmode="decimal">` : r.cost_minor != null ? money(r.cost_minor, r.cur) : '—'}${split(r)}${r.updated_at ? `<div class="muted" style="font-size:11px">${ts(r.updated_at)}</div>` : ''}</td></tr>`,
     )

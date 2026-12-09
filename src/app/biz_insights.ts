@@ -5,6 +5,7 @@ import { numLocale } from '../lib/fmt';
 import { FATE_SQL, normProv } from './fulfillment';
 import type { Lang } from './i18n';
 import { esc, money } from './layout';
+import { coverOf, imgTag } from './products';
 
 const D = {
   in_title: ['经营分析', 'Business analysis', 'Analisis bisnis'],
@@ -459,14 +460,14 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
 <details class="more"><summary>${esc(L === 'en' ? 'How numbers are computed' : L === 'id' ? 'Cara perhitungan' : '口径说明')}</summary><p class="meta" style="margin:8px 0 0;max-width:900px;line-height:1.7">${esc(it(L, 'fn_note'))}</p></details></div>`;
   if (!latest) return `${filter}<div class="card"><p class="muted" style="margin:0">${esc(it(L, 'fn_wait'))}</p></div>`;
   const ch = (c: string, f: string) => `IFNULL(SUM(json_extract(p.channels_json, '$.${c}.${f}')), 0)`;
-  const [tot, prods] = await cached(env, ck('funnel', shopIds, from, to), async () => (await env.DB.batch([
+  const [tot, prods] = await cached(env, ck('funnel2', shopIds, from, to), async () => (await env.DB.batch([
     env.DB.prepare(
       `SELECT SUM(impressions) AS imp, SUM(page_views) AS pv, SUM(visitors) AS vis, SUM(orders) AS ord, SUM(units) AS units, SUM(gmv_minor) AS gmv,
               ${['VIDEO', 'PRODUCT_CARD', 'LIVE'].map((c) => ['impressions', 'page_views', 'visitors', 'units', 'gmv'].map((f) => `${ch(c, f)} AS ${c}_${f}`).join(', ')).join(', ')}
          FROM product_perf_days p WHERE p.shop_id IN (${ph(shopIds)}) AND p.day BETWEEN ? AND ?`,
     ).bind(...shopIds, from, to),
     env.DB.prepare(
-      `SELECT p.shop_id, p.product_id, MAX(pr.title) AS title, SUM(p.impressions) AS imp, SUM(p.page_views) AS pv, SUM(p.visitors) AS vis, SUM(p.orders) AS ord, SUM(p.units) AS units,
+      `SELECT p.shop_id, p.product_id, MAX(pr.title) AS title, MAX(pr.images_json) AS images_json, SUM(p.impressions) AS imp, SUM(p.page_views) AS pv, SUM(p.visitors) AS vis, SUM(p.orders) AS ord, SUM(p.units) AS units,
               SUM(p.gmv_minor) AS gmv, ${ch('VIDEO', 'impressions')} AS vimp
          FROM product_perf_days p LEFT JOIN products pr ON pr.shop_id = p.shop_id AND pr.product_id = p.product_id
         WHERE p.shop_id IN (${ph(shopIds)}) AND p.day BETWEEN ? AND ? GROUP BY p.shop_id, p.product_id HAVING SUM(p.impressions) > 0 OR SUM(p.orders) > 0
@@ -506,7 +507,7 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
   const shopName = new Map(shops.map((s) => [s.id, s.name]));
   const pRows = (prods.results as any[]).map(
     (p) =>
-      `<tr>${td(`${esc(p.title ?? p.product_id)}<div class="muted" style="font-size:12px">${shopIds.length > 1 ? `${esc(shopName.get(p.shop_id) ?? '')} · ` : ''}${esc(p.product_id)}</div>`, p.title ?? p.product_id)}${td(num(p.imp), p.imp)}${td(num(p.pv), p.pv)}${td(pct(p.pv, p.imp), p.imp ? p.pv / p.imp : 0)}${td(num(p.vis), p.vis)}${td(num(p.ord), p.ord)}${td(pct(p.ord, p.vis), p.vis ? p.ord / p.vis : 0)}${td(num(p.units), p.units)}${td(money(p.gmv, cur), p.gmv)}${td(p.imp ? money(Math.round((p.gmv / p.imp) * 1000 / 100) * 100, cur) : '—', p.imp ? p.gmv / p.imp : 0)}${td(pct(p.vimp, p.imp), p.imp ? p.vimp / p.imp : 0)}</tr>`,
+      `<tr>${td(`<div class="pcell">${imgTag(coverOf(p.images_json), 36)}<div>${esc(p.title ?? p.product_id)}<div class="muted f12">${shopIds.length > 1 ? `${esc(shopName.get(p.shop_id) ?? '')} · ` : ''}${esc(p.product_id)}</div></div></div>`, p.title ?? p.product_id)}${td(num(p.imp), p.imp)}${td(num(p.pv), p.pv)}${td(pct(p.pv, p.imp), p.imp ? p.pv / p.imp : 0)}${td(num(p.vis), p.vis)}${td(num(p.ord), p.ord)}${td(pct(p.ord, p.vis), p.vis ? p.ord / p.vis : 0)}${td(num(p.units), p.units)}${td(money(p.gmv, cur), p.gmv)}${td(p.imp ? money(Math.round((p.gmv / p.imp) * 1000 / 100) * 100, cur) : '—', p.imp ? p.gmv / p.imp : 0)}${td(pct(p.vimp, p.imp), p.imp ? p.vimp / p.imp : 0)}</tr>`,
   );
   const products = `<div class="card"><h2>${esc(it(L, 'product'))} <span class="muted" style="font-weight:400">${pRows.length}</span></h2>${table(
     [it(L, 'product'), it(L, 'impressions'), it(L, 'page_views'), it(L, 'ctr'), it(L, 'visitors'), it(L, 'orders'), it(L, 'cvr'), it(L, 'units'), it(L, 'gmv'), it(L, 'per_k'), it(L, 'video_share')],

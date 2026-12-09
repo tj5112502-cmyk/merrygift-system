@@ -157,8 +157,10 @@ export async function monitorPaused(env: Env) {
 }
 
 /** 采集器要采的：周期内、没停、有标准链接 */
-/** TikTok 视频 ID 的高 32 位是发布时间（unix 秒） */
-export const POST_FROM_ID = (col: string) => `(CASE WHEN ${col} GLOB '[0-9]*' AND LENGTH(${col}) BETWEEN 18 AND 20 THEN (CAST(${col} AS INTEGER) >> 32) END)`;
+/** TikTok 视频 ID 的高 32 位是发布时间（unix 秒）。
+ *  必须整串都是数字（和 intervalOf 的 /^\d{18,20}$/ 一致）：原来 GLOB '[0-9]*' 只看第一位，「76989x…」会被 CAST 成 76989 → 发布时间 1970。
+ *  tests/unit/video_interval.test.ts 对拍两种写法。 */
+export const POST_FROM_ID = (col: string) => `(CASE WHEN ${col} NOT GLOB '*[^0-9]*' AND LENGTH(${col}) BETWEEN 18 AND 20 THEN (CAST(${col} AS INTEGER) >> 32) END)`;
 
 /**
  * 采集频率（机主 2026-12-09 定）：播放 < 1 万的视频降频——

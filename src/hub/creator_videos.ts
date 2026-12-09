@@ -10,13 +10,12 @@ import { getSetting } from '../lib/db';
 import { loadShopCtx, ttsCall } from '../lib/tts';
 import { alert } from '../ops/alerts';
 import { activeShops } from './sync';
-import { deleteTrack, watchVideo, type WatchTrack } from './video_watch';
+import { deleteTrack, POST_FROM_ID, watchVideo, type WatchTrack } from './video_watch';
 
 const PATH = '/analytics/202509/shop_videos/performance';
 const KEEP_DAYS = 30; // 只收发布 30 天内的视频（老视频不算「新发」）
 
 /** TikTok 视频 ID 的高 32 位是发布时间（unix 秒）；接口没给发布时间时用它（已和数据分析接口的发布时间核对过） */
-const POST_FROM_ID = (col: string) => `(CASE WHEN ${col} GLOB '[0-9]*' AND LENGTH(${col}) BETWEEN 18 AND 20 THEN (CAST(${col} AS INTEGER) >> 32) END)`;
 export const postFromId = (id: string) => (/^\d{18,20}$/.test(id) ? Number(BigInt(id) >> 32n) : null);
 
 const jakDay = (t: number) => new Date((t + 7 * 3600) * 1000).toISOString().slice(0, 10);

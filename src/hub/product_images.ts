@@ -56,8 +56,9 @@ export async function syncProductImages(env: Env, shopId: number, budget = 200, 
     const todo = (
       await env.DB.prepare(
         `SELECT product_id, IFNULL(update_time, 0) AS ut FROM products
-          WHERE shop_id = ? AND IFNULL(status, '') != 'DELETED' AND images_at IS NOT IFNULL(update_time, 0)
-          ORDER BY (status = 'ACTIVATE') DESC, update_time DESC LIMIT ?`,
+          WHERE shop_id = ? AND images_at IS NOT IFNULL(update_time, 0)
+          ORDER BY (status = 'ACTIVATE') DESC, IFNULL(status, '') = 'DELETED', update_time DESC LIMIT ?`,
+        // 已删除的商品也拉图（2026-12-09）：订单、成本、商品流量里还有它们的历史数据，TikTok 详情接口仍然给图；排在最后，每个只拉一次
       ).bind(shopId, MAX).all<{ product_id: string; ut: number }>()
     ).results;
     if (!todo.length) {

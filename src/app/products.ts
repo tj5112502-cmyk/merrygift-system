@@ -8,7 +8,7 @@ import { canEditProducts, pc } from './product_changes';
 import { FATE_SQL, sortScript } from './fulfillment';
 import { cached } from './biz_insights';
 import type { Lang } from './i18n';
-import { esc, money, ts } from './layout';
+import { esc, money, pageOf, pager, PER_PAGE, ts } from './layout';
 
 const P = {
   shop: ['店铺', 'Shop', 'Toko'],
@@ -29,7 +29,6 @@ const P = {
   margin: ['单件毛利（售价 − 成本）', 'Unit margin (price − cost)', 'Margin per unit (harga − biaya)'],
   synced: ['上次同步', 'Last synced', 'Terakhir sinkron'],
   none: ['还没有商品数据：等每小时的同步，或到「店铺管理」点「同步商品」', 'No products yet: wait for the hourly sync or click "Sync products" in Shops', 'Belum ada produk: tunggu sinkron per jam atau klik "Sinkron produk"'],
-  showing: ['先显示最需要关注的 {n} 行（按可售天数从少到多）。', 'Showing the {n} rows needing most attention (fewest days of stock first).', 'Menampilkan {n} baris paling perlu perhatian.'],
   show_all: ['显示全部 {n} 行', 'Show all {n} rows', 'Tampilkan semua {n} baris'],
   note: [
     '可售天数 = 库存 ÷ 近 14 天日均销量，不足 7 天标红；销量、销售额、拒收率按下单日统计（近 30 天，不含样品单）。改价、改库存、上下架由管理员和电商主管发起，发起人核对确认后才会改动店铺。',
@@ -132,11 +131,11 @@ export async function productsPage(env: Env, u: SessionUser, L: Lang, q: Record<
   if (!rows.length) return `${filter}<div class="card muted">${esc(pt(L, 'none'))}</div>`;
   // 默认：可售天数少的在前（没销量的排后）
   rows.sort((a, b) => (daysOfStock(a) ?? 1e9) - (daysOfStock(b) ?? 1e9) || b.u30 - a.u30);
-  // 行太多时（礼盒组合 SKU 上千）默认只出前 300 行，?all=1 看全部；每行 content-visibility 让屏幕外的行不渲染
-  const LIMIT = 300;
+  // 行太多时（礼盒组合 SKU 上千）每页 100 行（2026-12-09，原来默认前 300 行约 380KB），?all=1 仍可一次看全部；
+  // 排序（可售天数少的在前）在翻页前做，所以第 1 页就是最急的
   const total = rows.length;
-  const capped = q.all !== '1' && total > LIMIT;
-  if (capped) rows = rows.slice(0, LIMIT);
+  const pgi = pageOf(q, total, q.all === '1' ? Math.max(1, total) : PER_PAGE);
+  rows = rows.slice(pgi.offset, pgi.offset + pgi.per);
   const pct = (n: number, d: number) => (d ? `${((n / d) * 100).toFixed(1)}%` : '—');
   const zh = await zhLines(env, L, rows.map((r) => r.title));
   const head = [pt(L, 'product'), pt(L, 'status'), pt(L, 'price'), pt(L, 'stock'), pt(L, 'days'), pt(L, 'u7'), pt(L, 'u30'), pt(L, 's30'), pt(L, 'rej'), pt(L, 'ret'), ...(biz ? [pt(L, 'cost'), pt(L, 'margin')] : [])];
@@ -144,8 +143,8 @@ export async function productsPage(env: Env, u: SessionUser, L: Lang, q: Record<
     .map((r) => {
       const dos = daysOfStock(r);
       const price = r.sale_price_minor ?? r.list_price_minor;
-      const priceHtml = `${money(price, r.currency)}${r.list_price_minor && r.sale_price_minor && r.sale_price_minor < r.list_price_minor ? ` <span class="muted" style="text-decoration:line-through;font-size:12px">${money(r.list_price_minor, r.currency)}</span>` : ''}`;
-      const name = `<div style="display:flex;gap:10px;align-items:flex-start">${imgTag(r.image_k ?? coverOf(r.images_json))}<div>${esc(r.title ?? r.product_id)}${r.sku_name ? ` · <b>${esc(r.sku_name)}</b>` : ''}${zh(r.title, esc)}<div class="muted" style="font-size:12px">${ids.length > 1 ? `${esc(r.shop_name)} · ` : ''}${esc(r.seller_sku ?? '')} · ${esc(r.sku_id)}${edit ? ` · <a href="/products/edit/${r.shop_id}/${encodeURIComponent(r.product_id)}">${esc(pc(L, 'edit'))}</a>` : ''}</div></div></div>`;
+      const priceHtml = `${money(price, r.currency)}${r.list_price_minor && r.sale_price_minor && r.sale_price_minor < r.list_price_minor ? ` <span class="muted f12 strike">${money(r.list_price_minor, r.currency)}</span>` : ''}`;
+      const name = `<div class="pr-name">${imgTag(r.image_k ?? coverOf(r.images_json))}<div>${esc(r.title ?? r.product_id)}${r.sku_name ? ` · <b>${esc(r.sku_name)}</b>` : ''}${zh(r.title, esc)}<div class="muted f12">${ids.length > 1 ? `${esc(r.shop_name)} · ` : ''}${esc(r.seller_sku ?? '')} · ${esc(r.sku_id)}${edit ? ` · <a href="/products/edit/${r.shop_id}/${encodeURIComponent(r.product_id)}">${esc(pc(L, 'edit'))}</a>` : ''}</div></div></div>`;
       const cells: Array<[string, string | number]> = [
         [name, r.title ?? ''],
         [`<span class="pill">${esc(r.status === 'ACTIVATE' ? pt(L, 'active') : r.status ?? '—')}</span>`, r.status ?? ''],
@@ -164,15 +163,16 @@ export async function productsPage(env: Env, u: SessionUser, L: Lang, q: Record<
             ] as Array<[string, string | number]>)
           : []),
       ];
-      return `<tr style="content-visibility:auto;contain-intrinsic-size:auto 88px">${cells.map(([h, v]) => `<td data-v="${esc(v)}">${h}</td>`).join('')}</tr>`;
+      return `<tr class="cv88">${cells.map(([h, v]) => `<td data-v="${esc(v)}">${h}</td>`).join('')}</tr>`;
     })
     .join('');
   return `${filter}<div class="card"><div style="overflow-x:auto"><table class="sortable"><thead><tr>${head
     .map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(h)}</th>`)
     .join('')}</tr></thead><tbody>${body}</tbody></table></div>${
-    capped
-      ? `<p>${esc(pt(L, 'showing').replace('{n}', String(LIMIT)))} <a href="/products?${new URLSearchParams({ ...(shopId ? { shop: String(shopId) } : {}), ...(st ? { status: st } : {}), all: '1' }).toString()}">${esc(pt(L, 'show_all').replace('{n}', String(total)))}</a></p>`
-      : ''
+    pager(L, total, pgi, (n) => `/products?${new URLSearchParams({ ...(shopId ? { shop: String(shopId) } : {}), ...(st ? { status: st } : {}), pg: String(n) }).toString()}`) +
+    (q.all !== '1' && total > PER_PAGE
+      ? `<p><a href="/products?${new URLSearchParams({ ...(shopId ? { shop: String(shopId) } : {}), ...(st ? { status: st } : {}), all: '1' }).toString()}">${esc(pt(L, 'show_all').replace('{n}', String(total)))}</a></p>`
+      : '')
   }<p class="muted" style="font-size:12px">${esc(pt(L, 'note'))}</p></div>${sortScript}`;
 }
 

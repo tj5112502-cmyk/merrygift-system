@@ -9,6 +9,7 @@ import { bizPage, costsPage, insightsCard, profitOf, profitSection } from '../..
 import { productsPage, skuRows } from '../../src/app/products';
 import { projectSales } from '../../src/app/video_projects';
 import { funnelPage } from '../../src/app/biz_insights';
+import { productTrends } from '../../src/hub/product_trends';
 
 const BIG = ['orders', 'order_items', 'fin_transactions', 'after_sales', 'after_sale_items', 'kol_samples'];
 // 只用到 shop_id 一列的索引查找 = 扫这家店的全部历史
@@ -62,6 +63,7 @@ test('经营 / 商品 / 利润 / 经营分析的每条 SQL 都不做全店历史
   db.exec(`INSERT INTO product_perf_days (shop_id, product_id, day, impressions, page_views, visitors, orders, units, gmv_minor, channels_json, updated_at)
            SELECT shop_id, product_id, '2026-12-05', 100, 10, 8, 1, 1, 10000, '{}', 0 FROM products`);
   await funnelPage(env, 'zh', [{ id: 1, name: 'MG' }, { id: 2, name: 'Anna' }], { p: '30' });
+  await productTrends(env, [1, 2], '2026-12-08');
   assert.ok(checked > 40, `检查的语句太少：${checked}`);
   assert.deepEqual(bad, [], `全店历史扫描：\n${bad.join('\n')}`);
 });

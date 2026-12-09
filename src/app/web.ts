@@ -1,5 +1,6 @@
 // 工作台（app.tobiahwork.com）：登录、角色权限、三语、店铺授权、订单、AI 大脑、设置、操作日志
 import { Hono } from 'hono';
+import { trendsPage, trendsTitle } from './product_trends';
 import { numLocale } from '../lib/fmt';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { Env, Role, SessionUser } from '../env';
@@ -393,6 +394,13 @@ web.get('/orders/funnel', requireUser, async (c) => {
   if (!canSeeBiz(u)) return c.redirect('/orders/list');
   const shops = (await c.env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
   return c.html(page(u, L, '/orders', it(L, 'fn_title'), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'funnel')}${await funnelPage(c.env, L, shops, c.req.query())}${sortScript}`));
+});
+web.get('/orders/trends', requireUser, async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  if (!canSeeBiz(u)) return c.redirect('/orders/list');
+  const shops = (await c.env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
+  return c.html(page(u, L, '/orders', trendsTitle(L), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'trends')}${await trendsPage(c.env, L, shops, c.req.query())}${sortScript}`));
 });
 web.get('/orders/daily', requireUser, async (c) => {
   const u = c.get('user')!;

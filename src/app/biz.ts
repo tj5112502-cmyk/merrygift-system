@@ -2,6 +2,7 @@
 // 口径：GMV = 买家实付、不含平台补贴、含取消单（与 Seller Center 一致）；样品（0 元单）不算。
 // 取消 / 拒收 / 签收用 fulfillment.ts 的 FATE_SQL，和履约看板同一套。
 import type { Env, SessionUser } from '../env';
+import { trendsTitle } from './product_trends';
 import { numLocale } from '../lib/fmt';
 import { now } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
@@ -242,13 +243,14 @@ export const bt = (L: Lang, key: K) => T[key][L === 'en' ? 1 : L === 'id' ? 2 : 
 export const canSeeBiz = (u: SessionUser) => ['admin', 'supervisor', 'brand_manager'].includes(u.role);
 export const canEditCosts = (u: SessionUser) => ['admin', 'supervisor'].includes(u.role);
 
-export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'costs' | 'daily' | 'weekly' | 'funnel' | 'insights') {
+export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'costs' | 'daily' | 'weekly' | 'funnel' | 'insights' | 'trends') {
   const items: Array<[string, string, string]> = [];
   if (canSeeBiz(u)) items.push(['biz', '/orders', bt(L, 'biz')]);
   if (canSeeBiz(u)) items.push(['daily', '/orders/daily', bt(L, 'daily')]);
   if (canSeeBiz(u)) items.push(['weekly', '/orders/weekly', weeklyTitle(L)]);
   if (canSeeBiz(u)) items.push(['insights', '/orders/insights', it(L, 'in_title')]);
   if (canSeeBiz(u)) items.push(['funnel', '/orders/funnel', it(L, 'fn_title')]);
+  if (canSeeBiz(u)) items.push(['trends', '/orders/trends', trendsTitle(L)]);
   items.push(['list', '/orders/list', bt(L, 'list')]);
   if (canSeeBiz(u)) items.push(['costs', '/orders/costs', bt(L, 'costs')]);
   return subnav(items.map(([k, href, label]) => ({ href, label, on: k === active })));

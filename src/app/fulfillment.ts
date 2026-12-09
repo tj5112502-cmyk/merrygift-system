@@ -192,7 +192,7 @@ export const FATE_SQL = {
   // 发货后取消 = 已发货、没签收、订单取消、没有派送失败（途中被退回）
   postCancel: `(${SHIPPED_SQL} AND NOT ${DELIVERED_SQL} AND IFNULL(o.status, '') = 'CANCELLED' AND NOT ${FAILED_SQL})`,
 };
-function fate(r: Row) {
+export function fate(r: Pick<Row, "status" | "collection_time" | "delivery_failed_at" | "cancel_reason">) {
   const shipped = r.collection_time != null || SHIPPED_STATUS.has(r.status ?? '');
   const cancelled = r.status === 'CANCELLED';
   const delivered = r.status === 'DELIVERED' || r.status === 'COMPLETED';

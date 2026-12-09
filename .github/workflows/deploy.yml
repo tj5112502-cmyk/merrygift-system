@@ -1,4 +1,4 @@
-# 推到 main 自动部署：类型检查 → 应用新的数据库迁移 → 部署 Worker
+# 推到 main 自动部署：类型检查 → 单元测试 → 应用新的数据库迁移 → 部署 Worker
 # 需要在 GitHub 仓库 Settings → Secrets and variables → Actions 里加 CLOUDFLARE_API_TOKEN（用户自己加，密钥不经过任何人）
 # 没加密钥时只做类型检查，跳过部署，不会报红
 name: deploy
@@ -27,6 +27,8 @@ jobs:
       - run: npm ci
       - name: 类型检查
         run: npx tsc --noEmit -p .
+      - name: 单元测试（口径对拍、属性测试、回归，tests/unit）
+        run: npm test
       - name: 检查密钥
         id: token
         run: |

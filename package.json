@@ -7,7 +7,9 @@
     "doc": "docs"
   },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "NODE_OPTIONS='--experimental-sqlite --no-warnings --import tsx' node --test 'tests/unit/*.test.ts'",
+    "typecheck": "tsc --noEmit -p .",
+    "bench": "NODE_OPTIONS='--experimental-sqlite --no-warnings' tsx tests/bench/pages.ts && NODE_OPTIONS='--experimental-sqlite --no-warnings' tsx tests/bench/sku_rows.ts && NODE_OPTIONS='--experimental-sqlite --no-warnings' tsx tests/bench/product_sales.ts"
   },
   "repository": {
     "type": "git",
@@ -27,6 +29,8 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261125.1",
+    "fast-check": "^4.11.0",
+    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "wrangler": "^4.168.0"
   }

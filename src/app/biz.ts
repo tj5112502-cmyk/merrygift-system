@@ -502,10 +502,11 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
   const [base, ratio, adj, cogs, kol, rejAvg, pend, pendItems, prodRate, shopRate, smp, adsAuto] = await DB.batch([
     // 本期订单：已结算取实际到账；已签收未结算按比例估；在途 / 未发货另算
     DB.prepare(
-      `WITH po AS (SELECT o.order_id, IFNULL(o.total_minor, 0) AS gmv, o.currency, ${FATE_SQL.preCancel} AS pre, (${FATE_SQL.rejected} OR ${FATE_SQL.postCancel}) AS rej, ${FATE_SQL.delivered} AS dlv
+      // 2026-12-09：po 先算出来（MATERIALIZED），结算 / 售后按订单号去查（CROSS JOIN 固定顺序）；原来 st / rf 先扫全店历史结算、售后再回查订单
+      `WITH po AS MATERIALIZED (SELECT o.order_id, IFNULL(o.total_minor, 0) AS gmv, o.currency, ${FATE_SQL.preCancel} AS pre, (${FATE_SQL.rejected} OR ${FATE_SQL.postCancel}) AS rej, ${FATE_SQL.delivered} AS dlv
                      FROM orders o WHERE o.shop_id = ?1 AND ${SALE} AND o.day BETWEEN ?2 AND ?3),
-            st AS (SELECT t.order_id, SUM(t.settlement_minor) AS s FROM fin_transactions t JOIN po ON po.order_id = t.order_id WHERE t.shop_id = ?1 GROUP BY t.order_id),
-            rf AS (SELECT a.order_id, SUM(IFNULL(a.refund_minor, 0)) AS r FROM after_sales a JOIN po ON po.order_id = a.order_id WHERE a.shop_id = ?1 AND ${REFUND_DONE} GROUP BY a.order_id)
+            st AS (SELECT t.order_id, SUM(t.settlement_minor) AS s FROM po CROSS JOIN fin_transactions t ON t.shop_id = ?1 AND t.order_id = po.order_id GROUP BY t.order_id),
+            rf AS (SELECT a.order_id, SUM(IFNULL(a.refund_minor, 0)) AS r FROM po CROSS JOIN after_sales a ON a.shop_id = ?1 AND a.order_id = po.order_id WHERE ${REFUND_DONE} GROUP BY a.order_id)
        SELECT COUNT(*) AS orders, SUM(po.gmv) AS gmv, MAX(po.currency) AS cur,
               IFNULL(SUM(CASE WHEN po.dlv = 1 THEN po.gmv END), 0) AS dlv_gmv,
               COUNT(st.order_id) AS settled_n, IFNULL(SUM(st.s), 0) AS settled,
@@ -515,9 +516,9 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
     ).bind(shopId, from, to),
     // 预估比例：近 60 天已签收且已结算订单的 到账 / GMV
     DB.prepare(
-      `WITH so AS (SELECT o.order_id, IFNULL(o.total_minor, 0) AS gmv FROM orders o
+      `WITH so AS MATERIALIZED (SELECT o.order_id, IFNULL(o.total_minor, 0) AS gmv FROM orders o
                     WHERE o.shop_id = ?1 AND ${SALE} AND o.day >= ?2 AND ${FATE_SQL.delivered}),
-            x AS (SELECT t.order_id, SUM(t.settlement_minor) AS s FROM so JOIN fin_transactions t ON t.shop_id = ?1 AND t.order_id = so.order_id GROUP BY t.order_id)
+            x AS (SELECT t.order_id, SUM(t.settlement_minor) AS s FROM so CROSS JOIN fin_transactions t ON t.shop_id = ?1 AND t.order_id = so.order_id GROUP BY t.order_id)
        SELECT SUM(so.gmv) AS gmv, SUM(x.s) AS s FROM so JOIN x ON x.order_id = so.order_id`,
     ).bind(shopId, ratioFrom),
     // 不挂订单的结算调整（按结算单日期）
@@ -539,8 +540,8 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
     ).bind(shopId, from, to),
     // 拒收 / 发货后取消的订单平台实际扣多少（近 60 天已结算的这类订单，每单平均到账）
     DB.prepare(
-      `WITH ro AS (SELECT o.order_id FROM orders o WHERE o.shop_id = ?1 AND ${SALE} AND o.day >= ?2 AND (${FATE_SQL.rejected} OR ${FATE_SQL.postCancel}))
-       , x AS (SELECT t.order_id, SUM(t.settlement_minor) AS s FROM ro JOIN fin_transactions t ON t.shop_id = ?1 AND t.order_id = ro.order_id GROUP BY t.order_id)
+      `WITH ro AS MATERIALIZED (SELECT o.order_id FROM orders o WHERE o.shop_id = ?1 AND ${SALE} AND o.day >= ?2 AND (${FATE_SQL.rejected} OR ${FATE_SQL.postCancel}))
+       , x AS (SELECT t.order_id, SUM(t.settlement_minor) AS s FROM ro CROSS JOIN fin_transactions t ON t.shop_id = ?1 AND t.order_id = ro.order_id GROUP BY t.order_id)
        SELECT COUNT(*) AS n, AVG(x.s) AS avg FROM ro JOIN x ON x.order_id = ro.order_id`,
     ).bind(shopId, ratioFrom),
     // 在途 / 未发货的订单（扣掉已完成退款后的 GMV）
@@ -570,10 +571,10 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
     ).bind(shopId, ratioFrom, rateTo),
     // 样品成本：寄样记录里有订单号的订单（和经营分析「样品单」同口径）
     DB.prepare(
-      `WITH so AS (SELECT DISTINCT o.order_id FROM kol_samples s JOIN orders o ON o.shop_id = s.shop_id AND o.order_id = s.order_id
-                    WHERE s.shop_id = ?1 AND s.order_id IS NOT NULL AND o.day BETWEEN ?2 AND ?3)
+      `WITH so AS MATERIALIZED (SELECT o.order_id FROM orders o
+                    WHERE o.shop_id = ?1 AND o.day BETWEEN ?2 AND ?3 AND EXISTS (SELECT 1 FROM kol_samples s WHERE s.shop_id = o.shop_id AND s.order_id = o.order_id))
        SELECT COUNT(i.line_id) AS units, IFNULL(SUM(c.cost_minor), 0) AS cost
-         FROM so JOIN order_items i ON i.shop_id = ?1 AND i.order_id = so.order_id LEFT JOIN sku_costs c ON c.shop_id = i.shop_id AND c.sku_id = i.sku_id`,
+         FROM so CROSS JOIN order_items i ON i.shop_id = ?1 AND i.order_id = so.order_id LEFT JOIN sku_costs c ON c.shop_id = i.shop_id AND c.sku_id = i.sku_id`,
     ).bind(shopId, from, to),
     // 广告费（接口）：GMV Max 按店铺；普通竞价广告只在该广告账户只对应这一家店时算进来；只取本币
     DB.prepare(

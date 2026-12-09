@@ -86,6 +86,7 @@ npx wrangler deploy                         # 需要 CLOUDFLARE_API_TOKEN
 - 同一规则有 JS 和 SQL 两种写法的，必须有对拍测试：`fate()` ↔ `FATE_SQL`（fate.test.ts）、`intervalOf` ↔ `intervalSql` / `dueSql`、`postFromId` ↔ `POST_FROM_ID`（video_interval.test.ts）。改其中一边先跑 `npm test`。
 - 查订单明细的聚合一律「从订单按 (shop_id, day) 取期间内的，再按主键取明细」：`FROM orders o CROSS JOIN order_items i ON ...`（CROSS JOIN 固定连接顺序）。写成 `order_items i JOIN orders o` 时 SQLite 会先扫店里全部历史明细（线上一次读 25 万行）。别对 `i.sku_id` 加 `IS NOT NULL` 之类的条件（会被拿去做索引范围扫描），要加就写 `+i.sku_id`。
 - 按明细行查退货用 `after_sale_items (shop_id, line_id, kind)` 索引（迁移 0053）。
+- 结算明细 / 售后 / 寄样同理：先用 `WITH po AS MATERIALIZED (按 shop_id + day 取订单)`，再 `po CROSS JOIN fin_transactions t ON t.shop_id = … AND t.order_id = po.order_id`；不要写 `FROM fin_transactions t JOIN po`（会先扫全店历史结算，经营分析一个月读过 1,100 万行）。「有寄样记录的订单」用 `orders … AND EXISTS (kol_samples …)`，不要从寄样表出发再 DISTINCT。`tests/unit/query_plans.test.ts` 会检查经营 / 商品 / 利润 / 经营分析每条 SQL 的执行计划，出现只按 shop_id 的大表扫描就失败。
 - 一页里多条互不依赖的查询用 `env.DB.batch([...])` 一次发出；不要在循环里逐条 await（每条一个往返，约 10–30ms）。`allIn()` 多批时也是一次 batch，并保证每条参数 ≤ 100。
 - 长列表一律翻页（2026-12-09）：`pageOf(q, total)` + `pager(L, total, p, href)`（layout.ts，默认每页 100 行，?pg= 页码，越界回末页）；总数和汇总数字单独 COUNT / 聚合，不按当前页算；切换筛选的链接不带 pg（回第 1 页），行内表单回传要带 pg（操作后回同一页，采集器的 `cleanQs` 白名单已收 pg）。已用在 新发视频、采集器、售后工单、商品（商品仍可 ?all=1 看全部）。表头点击排序只排当前页。
 - 长表格每行重复的样式写成 layout.ts 的类（.f12 / .tk-* / .cv-* / tr.cv88 等），不要每行内联；每行重复的确认文字用 `data-confirm` 键 + 整页一段脚本（采集器 confirmJs）。

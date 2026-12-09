@@ -40,3 +40,29 @@ export function seededDb(perDay = 300, days = 365, seed = 42) {
   db.exec('COMMIT');
   return db;
 }
+
+/** 再补结算明细、售后、寄样（利润 / 扣费构成要用）：约 70% 已签收单有结算，3% 有退款，1% 是样品单 */
+export function seedFinance(db: any, seed = 7) {
+  let s = seed;
+  const rnd = () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  db.exec('PRAGMA foreign_keys = OFF');
+  const T = db.prepare(`INSERT INTO fin_transactions (shop_id, tx_id, statement_id, type, order_id, currency, settlement_minor, synced_at, amounts_json) VALUES (?, ?, ?, 'ORDER', ?, 'IDR', ?, 0, ?)`);
+  const ST = db.prepare(`INSERT OR IGNORE INTO fin_statements (shop_id, statement_id, statement_time, day, synced_at) VALUES (?, ?, 0, ?, 0)`);
+  const A = db.prepare(`INSERT INTO after_sales (shop_id, kind, id, order_id, status, refund_minor, synced_at) VALUES (?, 'return', ?, ?, ?, ?, 0)`);
+  const K = db.prepare(`INSERT INTO kol_samples (shop_id, id, status, order_id, first_seen_at, status_changed_at, updated_at) VALUES (?, ?, 'COMPLETED', ?, 0, 0, 0)`);
+  db.exec('BEGIN');
+  for (const o of db.prepare(`SELECT shop_id, order_id, status, day, total_minor FROM orders`).all() as any[]) {
+    const r = rnd();
+    if ((o.status === 'DELIVERED' || o.status === 'COMPLETED') && r < 0.7) {
+      ST.run(o.shop_id, `st${o.day}`, o.day);
+      T.run(o.shop_id, `t${o.order_id}`, `st${o.day}`, o.order_id, Math.round(o.total_minor * 0.8), JSON.stringify({ revenue_amount: o.total_minor, fee_amount: -o.total_minor * 0.2 }));
+      if (rnd() < 0.3) T.run(o.shop_id, `t2${o.order_id}`, `st${o.day}`, o.order_id, -500, null);
+    } else if (o.status === 'CANCELLED' && r < 0.3) {
+      ST.run(o.shop_id, `st${o.day}`, o.day);
+      T.run(o.shop_id, `t${o.order_id}`, `st${o.day}`, o.order_id, -12000, JSON.stringify({ shipping_fee_amount: -12000 }));
+    }
+    if (rnd() < 0.03) A.run(o.shop_id, `a${o.order_id}`, o.order_id, rnd() < 0.6 ? 'RETURN_OR_REFUND_REQUEST_COMPLETE' : 'RETURN_OR_REFUND_REQUEST_PENDING', 30000);
+    if (rnd() < 0.01) K.run(o.shop_id, `k${o.order_id}`, o.order_id);
+  }
+  db.exec('COMMIT');
+}

@@ -214,8 +214,9 @@ export async function feeCard(env: Env, L: Lang, shopIds: number[], from: string
         WHERE t.amounts_json IS NOT NULL GROUP BY j.key`,
     ).bind(...shopIds, from, to),
     env.DB.prepare(
-      `WITH po AS (SELECT o.shop_id, o.order_id, IFNULL(o.total_minor, 0) AS gmv FROM orders o WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ?),
-            st AS (SELECT t.shop_id, t.order_id, SUM(t.settlement_minor) AS s, MIN(t.amounts_json IS NOT NULL) AS has FROM fin_transactions t JOIN po ON po.shop_id = t.shop_id AND po.order_id = t.order_id GROUP BY t.shop_id, t.order_id)
+      // po 先算出来，结算按订单号去查（原来 st 先扫全店历史结算明细，线上一个月读 1,100 万行）
+      `WITH po AS MATERIALIZED (SELECT o.shop_id, o.order_id, IFNULL(o.total_minor, 0) AS gmv FROM orders o WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ?),
+            st AS (SELECT t.shop_id, t.order_id, SUM(t.settlement_minor) AS s, MIN(t.amounts_json IS NOT NULL) AS has FROM po CROSS JOIN fin_transactions t ON t.shop_id = po.shop_id AND t.order_id = po.order_id GROUP BY t.shop_id, t.order_id)
        SELECT COUNT(*) AS n, IFNULL(SUM(po.gmv), 0) AS gmv, IFNULL(SUM(st.s), 0) AS payout, IFNULL(SUM(CASE WHEN st.has = 1 THEN 0 ELSE 1 END), 0) AS missing,
               (SELECT COUNT(*) FROM po) AS all_n
          FROM po JOIN st ON st.shop_id = po.shop_id AND st.order_id = po.order_id`,
@@ -262,10 +263,10 @@ export async function creatorQualityCard(env: Env, L: Lang, shopIds: number[], f
   const rows = await cached(env, ck('creator', shopIds, from, to), async () =>
     (
       await env.DB.prepare(
-        `WITH po AS (SELECT o.shop_id, o.order_id, LOWER(o.creator_username) AS h, IFNULL(o.total_minor, 0) AS g,
+        `WITH po AS MATERIALIZED (SELECT o.shop_id, o.order_id, LOWER(o.creator_username) AS h, IFNULL(o.total_minor, 0) AS g,
                             ${FATE_SQL.preCancel} AS f_pre, ${FATE_SQL.rejected} AS f_rej, ${FATE_SQL.postCancel} AS f_post
                        FROM orders o WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ? AND o.creator_username IS NOT NULL),
-              rt AS (SELECT DISTINCT a.shop_id, a.order_id FROM after_sales a JOIN po ON po.shop_id = a.shop_id AND po.order_id = a.order_id WHERE ${REFUND_DONE}),
+              rt AS (SELECT DISTINCT a.shop_id, a.order_id FROM po CROSS JOIN after_sales a ON a.shop_id = po.shop_id AND a.order_id = po.order_id WHERE ${REFUND_DONE}),
               cm AS (SELECT LOWER(a.creator_username) AS h, SUM(COALESCE(a.act_paid_commission_minor, a.est_paid_commission_minor, 0)) AS c
                        FROM affiliate_orders a WHERE a.shop_id IN (${ph(shopIds)}) AND a.day BETWEEN ? AND ? AND a.creator_username IS NOT NULL GROUP BY 1)
          SELECT po.h AS handle, COUNT(*) AS n, SUM(po.g) AS gmv, SUM(po.f_pre) AS pre, SUM(po.f_rej) AS rej, SUM(po.f_post) AS post,
@@ -414,8 +415,9 @@ const monday = (day: string) => {
 export async function sampleCard(env: Env, L: Lang, shopIds: number[], from: string, to: string, cur: string) {
   const [conf, zero] = await cached(env, ck('sample', shopIds, from, to), async () => (await env.DB.batch([
     env.DB.prepare(
-      `WITH so AS (SELECT DISTINCT o.shop_id, o.order_id, o.day FROM kol_samples s JOIN orders o ON o.shop_id = s.shop_id AND o.order_id = s.order_id
-                    WHERE s.shop_id IN (${ph(shopIds)}) AND s.order_id IS NOT NULL AND o.day BETWEEN ? AND ?)
+      // 按日期取订单再查寄样记录（原来从寄样记录出发、扫全店历史订单）；订单号店内唯一，不用去重
+      `WITH so AS MATERIALIZED (SELECT o.shop_id, o.order_id, o.day FROM orders o
+                    WHERE o.shop_id IN (${ph(shopIds)}) AND o.day BETWEEN ? AND ? AND EXISTS (SELECT 1 FROM kol_samples s WHERE s.shop_id = o.shop_id AND s.order_id = o.order_id))
        SELECT so.day, COUNT(DISTINCT so.shop_id || '|' || so.order_id) AS n, COUNT(i.line_id) AS units, IFNULL(SUM(c.cost_minor), 0) AS cost, SUM(i.line_id IS NOT NULL AND c.cost_minor IS NULL) AS nocost
          FROM so LEFT JOIN order_items i ON i.shop_id = so.shop_id AND i.order_id = so.order_id LEFT JOIN sku_costs c ON c.shop_id = i.shop_id AND c.sku_id = i.sku_id
         GROUP BY so.day`,

@@ -14,6 +14,7 @@ import { canSeeKol, seesAllCollabs } from '../kol/rules';
 import { chartBlock, lineChart } from './charts';
 import { registerVideoLark } from './video_lark';
 import { registerCollector } from './video_collector';
+import { registerSummary } from './video_summary';
 import type { Lang } from './i18n';
 import { esc, page, ts, subnav } from './layout';
 import { allVideosNav, videoHead } from './video_nav';
@@ -388,6 +389,7 @@ videos.use('*', async (c, next) => {
 });
 registerVideoLark(videos);
 // 采集器管理页 /videos/collector（总开关、状态、加减视频、单条曲线）
+registerSummary(videos, { seesOwn: (u) => seesOwn(u), seesKol: (u) => seesKol(u) });
 registerCollector(videos, { canOp: (u, tr, bd) => canOp(u, tr, bd), seesOwn: (u) => seesOwn(u), seesKol: (u) => seesKol(u), watchCard: (env, L, u, tr, o) => watchCard(env, L, u, tr, o) });
 const safeBack = (v: string | undefined, d = '/videos') => (v && /^\/[\w/?=&%.\-#]*$/.test(v) && !v.startsWith('//') ? v : d);
 function back(c: any, path: string, msg: string, err = false) {

@@ -1,0 +1,325 @@
+// 视频数据汇总（2026-12-09，机主要求「把采集到的视频数据汇总，可以筛选查看」）：/videos/summary
+// 数据：video_stats（每条视频一行，最新累计 + D1/D3/D7）+ video_tracks（项目、店铺）+ video_stat_days（每天增量，画走势）。
+// 筛选：项目 / 店铺 / 类型 / 采集状态 / 开始采集日期 / 账号 / 最低播放；查看方式：按视频 / 按账号 / 按项目 / 按店铺；可导出 CSV。
+// 权限同采集器：自营看 seesOwn，达人看 seesKol；BD 只看自己负责的达人合作；店铺范围按 shop_scope。
+import type { Hono } from 'hono';
+import type { Env, SessionUser } from '../env';
+import { inShopScope } from '../lib/db';
+import { numLocale } from '../lib/fmt';
+import { DEFAULT_PROJECT, videoProjects } from '../hub/video_watch';
+import { seesAllCollabs } from '../kol/rules';
+import { chartBlock, compact, lineChart } from './charts';
+import { sortScript } from './fulfillment';
+import type { Lang } from './i18n';
+import { esc, page } from './layout';
+import { videoHead } from './video_nav';
+
+const S = {
+  title: ['视频数据汇总', 'Video data summary', 'Ringkasan data video'],
+  project: ['项目', 'Project', 'Proyek'],
+  shop: ['店铺', 'Shop', 'Toko'],
+  type: ['类型', 'Type', 'Jenis'],
+  own: ['自营', 'Own', 'Sendiri'],
+  kol: ['达人', 'Creator', 'Kreator'],
+  state: ['采集状态', 'Status', 'Status'],
+  active: ['采集中', 'Collecting', 'Dikumpulkan'],
+  ended: ['已结束', 'Ended', 'Selesai'],
+  all: ['全部', 'All', 'Semua'],
+  from: ['开始采集', 'Collection start', 'Mulai dikumpulkan'],
+  account: ['账号', 'Account', 'Akun'],
+  min_plays: ['播放至少', 'Min. views', 'Min. tayangan'],
+  go: ['筛选', 'Filter', 'Saring'],
+  clear: ['清空', 'Clear', 'Hapus'],
+  d7: ['近 7 天', 'Last 7 days', '7 hari'],
+  d30: ['近 30 天', 'Last 30 days', '30 hari'],
+  view: ['查看方式', 'View', 'Tampilan'],
+  by_video: ['按视频', 'By video', 'Per video'],
+  by_account: ['按账号', 'By account', 'Per akun'],
+  by_project: ['按项目', 'By project', 'Per proyek'],
+  by_shop: ['按店铺', 'By shop', 'Per toko'],
+  videos: ['视频数', 'Videos', 'Video'],
+  plays: ['播放', 'Views', 'Tayangan'],
+  likes: ['点赞', 'Likes', 'Suka'],
+  comments: ['评论', 'Comments', 'Komentar'],
+  shares: ['分享', 'Shares', 'Bagikan'],
+  avg_plays: ['平均播放 / 条', 'Avg views / video', 'Rata-rata tayangan'],
+  median_plays: ['播放中位数', 'Median views', 'Median tayangan'],
+  er: ['互动率', 'Engagement', 'Engagement'],
+  hits: ['爆款（30 万+）', 'Hits (300K+)', 'Hit (300K+)'],
+  hits_short: ['爆款', 'Hits', 'Hit'],
+  daily: ['每天新增播放', 'Daily new views', 'Tayangan baru per hari'],
+  daily_likes: ['每天新增点赞', 'Daily new likes', 'Suka baru per hari'],
+  video: ['视频', 'Video', 'Video'],
+  start: ['开始采集', 'Started', 'Mulai'],
+  curve: ['详情', 'Detail', 'Detail'],
+  csv: ['导出 CSV', 'Export CSV', 'Ekspor CSV'],
+  none: ['没有符合条件的视频', 'No videos match', 'Tidak ada video'],
+  no_perm: ['没有权限', 'No permission', 'Tidak ada izin'],
+  no_shop: ['没选店铺', 'No shop', 'Tanpa toko'],
+  more: ['只列出播放最高的 {n} 条，汇总数字按全部符合条件的视频算', 'Showing top {n} by views; totals cover all matching videos', 'Menampilkan {n} teratas; total mencakup semua'],
+  note: [
+    '数据来自采集器：播放、点赞、评论、分享是最新一次有效采集的累计值；D1 / D3 / D7 是开始采集后第 1 / 3 / 7 天的播放；互动率 =（点赞 + 评论 + 分享）÷ 播放；爆款 = 播放 30 万以上。日期筛选按「开始采集」的日子（雅加达时间）。没有项目的视频算默认项目；走势图是筛选出的视频每天新增的播放和点赞。',
+    'From the collector: views, likes, comments and shares are cumulative values from the latest valid sample; D1 / D3 / D7 are views on day 1 / 3 / 7 of collection; engagement = (likes + comments + shares) ÷ views; hit = 300K+ views. Date filter uses the collection start day (Jakarta). Videos without a project count as the default project; the chart shows daily new views and likes of the filtered videos.',
+    'Dari pengumpul: tayangan, suka, komentar, bagikan adalah nilai kumulatif terbaru; D1/D3/D7 = tayangan hari ke-1/3/7; engagement = (suka + komentar + bagikan) ÷ tayangan; hit = 300K+. Filter tanggal memakai hari mulai dikumpulkan (Jakarta).',
+  ],
+} as const;
+type SK = keyof typeof S;
+const st = (L: Lang, k: SK) => S[k][L === 'en' ? 1 : L === 'id' ? 2 : 0] as string;
+
+const HIT = 300_000;
+const MAX_ROWS = 2000;
+const SHOW_ROWS = 500;
+const isDay = (s?: string) => !!s && /^\d{4}-\d{2}-\d{2}$/.test(s);
+const jakDay = (t: number) => new Date((t + 7 * 3600) * 1000).toISOString().slice(0, 10);
+const dayStart = (d: string) => Date.parse(`${d}T00:00:00+07:00`) / 1000;
+
+interface Row {
+  video_id: string;
+  track_id: number;
+  kind: string;
+  account: string | null;
+  url: string | null;
+  shop_id: number | null;
+  project: string;
+  cycle_start: number | null;
+  cycle_days: number | null;
+  state: string | null;
+  last_at: number | null;
+  plays: number | null;
+  likes: number | null;
+  comments: number | null;
+  shares: number | null;
+  d1_json: string | null;
+  d3_json: string | null;
+  d7_json: string | null;
+}
+type Deps = { seesOwn: (u: SessionUser) => boolean; seesKol: (u: SessionUser) => boolean };
+
+export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>, d: Deps) {
+  videos.get('/summary', async (c) => {
+    const u = c.get('user') as SessionUser;
+    const L = c.get('lang') as Lang;
+    const q = c.req.query() as Record<string, string>;
+    const env = c.env as Env;
+    const kinds = [d.seesOwn(u) && 'own', d.seesKol(u) && 'kol'].filter(Boolean) as string[];
+    if (!kinds.length) return c.html(page(u, L, '/video', st(L, 'title'), `<div class="card">${esc(st(L, 'no_perm'))}</div>`), 403);
+
+    // ---- 筛选条件 ----
+    const projects = await videoProjects(env);
+    const defProject = projects[0] ?? DEFAULT_PROJECT;
+    const shops = (await env.DB.prepare(`SELECT id, name FROM shops ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
+    const f = {
+      p: projects.includes(q.p ?? '') ? q.p! : '',
+      s: q.s === 'none' ? 'none' : shops.some((x) => String(x.id) === q.s) ? q.s! : '',
+      k: kinds.includes(q.k ?? '') ? q.k! : '',
+      st: q.st === 'active' || q.st === 'ended' ? q.st : '',
+      from: isDay(q.from) ? q.from! : '',
+      to: isDay(q.to) ? q.to! : '',
+      a: String(q.a ?? '').trim().replace(/^@/, '').toLowerCase().slice(0, 40),
+      min: Math.max(0, Math.floor(Number(q.min) || 0)),
+      g: ['account', 'project', 'shop'].includes(q.g ?? '') ? q.g! : 'video',
+    };
+    const where: string[] = [`s.kind IN (${kinds.map(() => '?').join(',')})`];
+    const args: unknown[] = [...kinds];
+    if (f.p) {
+      where.push('COALESCE(t.project, ?) = ?');
+      args.push(defProject, f.p);
+    }
+    const shopExpr = 'COALESCE(t.shop_id, s.shop_id)';
+    if (f.s === 'none') where.push(`${shopExpr} IS NULL`);
+    else if (f.s) {
+      where.push(`${shopExpr} = ?`);
+      args.push(Number(f.s));
+    }
+    // 店铺范围：没有店铺的视频大家都能看（和采集器一致）
+    const scopeIds = shops.map((x) => x.id);
+    where.push(`(${shopExpr} IS NULL${scopeIds.length ? ` OR ${shopExpr} IN (${scopeIds.map(() => '?').join(',')})` : ''})`);
+    args.push(...scopeIds);
+    if (f.k) {
+      where.push('s.kind = ?');
+      args.push(f.k);
+    }
+    if (f.st === 'active') where.push(`s.state = 'active'`);
+    else if (f.st === 'ended') where.push(`IFNULL(s.state, '') <> 'active'`);
+    if (f.from) {
+      where.push('s.cycle_start >= ?');
+      args.push(dayStart(f.from));
+    }
+    if (f.to) {
+      where.push('s.cycle_start < ?');
+      args.push(dayStart(f.to) + 86400);
+    }
+    if (f.a) {
+      where.push(`LOWER(IFNULL(s.account, t.account)) LIKE ?`);
+      args.push(`%${f.a}%`);
+    }
+    if (f.min) {
+      where.push('IFNULL(s.plays, 0) >= ?');
+      args.push(f.min);
+    }
+    if (!seesAllCollabs(u)) {
+      where.push(`(s.kind <> 'kol' OR c.bd_user_id = ?)`);
+      args.push(u.id);
+    }
+    const from = `FROM video_stats s JOIN video_tracks t ON t.id = s.track_id LEFT JOIN kol_collabs c ON c.id = s.collab_id WHERE ${where.join(' AND ')}`;
+    const rows = (
+      await env.DB.prepare(
+        `SELECT s.video_id, s.track_id, s.kind, LOWER(IFNULL(s.account, t.account)) AS account, IFNULL(t.collect_url, s.url) AS url, ${shopExpr} AS shop_id,
+                COALESCE(t.project, ?) AS project, s.cycle_start, s.cycle_days, s.state, s.last_at, s.plays, s.likes, s.comments, s.shares, s.d1_json, s.d3_json, s.d7_json
+           ${from} ORDER BY IFNULL(s.plays, 0) DESC LIMIT ${MAX_ROWS}`,
+      )
+        .bind(defProject, ...args)
+        .all<Row>()
+    ).results;
+
+    // ---- CSV ----
+    const dv = (j: string | null) => {
+      try {
+        const o = j ? JSON.parse(j) : null;
+        return o && o.plays != null ? Number(o.plays) : null;
+      } catch {
+        return null;
+      }
+    };
+    const shopName = (id: number | null) => (id == null ? '' : shops.find((x) => x.id === id)?.name ?? `#${id}`);
+    const er = (r: { plays: number | null; likes: number | null; comments: number | null; shares: number | null }) =>
+      r.plays ? ((r.likes ?? 0) + (r.comments ?? 0) + (r.shares ?? 0)) / r.plays : null;
+    if (q.csv === '1') {
+      const head = ['video_id', 'account', 'url', st(L, 'project'), st(L, 'shop'), st(L, 'type'), st(L, 'start'), st(L, 'state'), st(L, 'plays'), st(L, 'likes'), st(L, 'comments'), st(L, 'shares'), st(L, 'er'), 'D1', 'D3', 'D7'];
+      const cell = (v: unknown) => {
+        const s2 = v == null ? '' : String(v);
+        return /[",\n]/.test(s2) ? `"${s2.replace(/"/g, '""')}"` : s2;
+      };
+      const lines = rows.map((r) =>
+        [r.video_id, r.account ? `@${r.account}` : '', (r.url ?? '').replace(/#.*$/, ''), r.project, shopName(r.shop_id), st(L, r.kind === 'own' ? 'own' : 'kol'), r.cycle_start ? jakDay(r.cycle_start) : '', st(L, r.state === 'active' ? 'active' : 'ended'), r.plays, r.likes, r.comments, r.shares, er(r) != null ? (er(r)! * 100).toFixed(2) + '%' : '', dv(r.d1_json), dv(r.d3_json), dv(r.d7_json)]
+          .map(cell)
+          .join(','),
+      );
+      return new Response('﻿' + [head.map(cell).join(','), ...lines].join('\n'), {
+        headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="video-summary-${jakDay(Math.floor(Date.now() / 1000))}.csv"` },
+      });
+    }
+
+    // ---- 汇总数字 ----
+    const sum = (k: 'plays' | 'likes' | 'comments' | 'shares', rs: Row[]) => rs.reduce((a, r) => a + (r[k] ?? 0), 0);
+    const tot = { n: rows.length, plays: sum('plays', rows), likes: sum('likes', rows), comments: sum('comments', rows), shares: sum('shares', rows), hits: rows.filter((r) => (r.plays ?? 0) >= HIT).length };
+    const sorted = rows.map((r) => r.plays ?? 0).sort((a, b) => a - b);
+    const median = sorted.length ? (sorted.length % 2 ? sorted[(sorted.length - 1) / 2] : (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2) : 0;
+    const N = (v: number | null | undefined) => (v == null ? '—' : Math.round(v).toLocaleString(numLocale()));
+    const P = (v: number | null) => (v == null ? '—' : `${(v * 100).toFixed(2)}%`);
+    const stat = (l: string, v: string) => `<div><div class="l">${esc(l)}</div><div class="v">${v}</div></div>`;
+    const kpis = `<div class="stats">${[
+      stat(st(L, 'videos'), N(tot.n)),
+      stat(st(L, 'plays'), N(tot.plays)),
+      stat(st(L, 'avg_plays'), N(tot.n ? tot.plays / tot.n : null)),
+      stat(st(L, 'median_plays'), N(median)),
+      stat(st(L, 'likes'), N(tot.likes)),
+      stat(st(L, 'comments'), N(tot.comments)),
+      stat(st(L, 'shares'), N(tot.shares)),
+      stat(st(L, 'er'), P(tot.plays ? (tot.likes + tot.comments + tot.shares) / tot.plays : null)),
+      stat(st(L, 'hits'), N(tot.hits)),
+    ].join('')}</div>`;
+
+    // ---- 每天新增（走势）：同一套筛选，按天汇总 video_stat_days 的增量 ----
+    const dayRows = (
+      await env.DB.prepare(
+        `SELECT d.day, SUM(IFNULL(d.gain_plays, 0)) AS gp, SUM(IFNULL(d.gain_likes, 0)) AS gl FROM video_stat_days d
+           JOIN (SELECT s.video_id ${from}) v ON v.video_id = d.video_id
+          WHERE d.day >= ? GROUP BY d.day ORDER BY d.day`,
+      )
+        .bind(...args, f.from || jakDay(Math.floor(Date.now() / 1000) - 60 * 86400))
+        .all<{ day: string; gp: number; gl: number }>()
+    ).results.filter((x) => !f.to || x.day <= f.to);
+    const xd = (i: number) => (dayRows[i]?.day ?? '').slice(5).replace('-', '/');
+    const trend =
+      dayRows.length > 1
+        ? `<div class="lc-grid">${chartBlock(st(L, 'daily'), lineChart({ series: [{ name: st(L, 'daily'), pts: dayRows.map((x, i) => ({ x: i, y: x.gp, label: x.day })) }], xFmt: xd, yFmt: compact, height: 200 }))}${chartBlock(
+            st(L, 'daily_likes'),
+            lineChart({ series: [{ name: st(L, 'daily_likes'), color: 'var(--heat)', pts: dayRows.map((x, i) => ({ x: i, y: x.gl, label: x.day })) }], xFmt: xd, yFmt: compact, height: 200 }),
+          )}</div>`
+        : '';
+
+    // ---- 筛选栏 ----
+    const qsOf = (o: Record<string, string | number>) => {
+      const m: Record<string, string> = {};
+      for (const [k2, v] of Object.entries({ ...f, ...o })) if (v !== '' && v !== 0 && !(k2 === 'g' && v === 'video')) m[k2] = String(v);
+      return new URLSearchParams(m).toString();
+    };
+    const sel = (name: string, cur: string, opts: Array<[string, string]>) =>
+      `<select name="${name}">${opts.map(([v, l]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+    const today = jakDay(Math.floor(Date.now() / 1000));
+    const ago = (n: number) => jakDay(Math.floor(Date.now() / 1000) - n * 86400);
+    const quick = (label: string, a: string, b: string) => `<a class="pill${f.from === a && f.to === b ? ' on' : ''}" href="/videos/summary?${qsOf({ from: a, to: b })}">${esc(label)}</a>`;
+    const filter = `<div class="card"><form method="get" action="/videos/summary"><input type="hidden" name="g" value="${esc(f.g)}"><div class="fgrid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">
+<label>${esc(st(L, 'project'))}${sel('p', f.p, [['', st(L, 'all')], ...projects.map((p) => [p, p] as [string, string])])}</label>
+<label>${esc(st(L, 'shop'))}${sel('s', f.s, [['', st(L, 'all')], ...shops.map((x) => [String(x.id), x.name] as [string, string]), ['none', st(L, 'no_shop')]])}</label>
+${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'all')], ['own', st(L, 'own')], ['kol', st(L, 'kol')]])}</label>` : ''}
+<label>${esc(st(L, 'state'))}${sel('st', f.st, [['', st(L, 'all')], ['active', st(L, 'active')], ['ended', st(L, 'ended')]])}</label>
+<label>${esc(st(L, 'from'))}<input type="date" name="from" value="${f.from}"></label><label>&nbsp;<input type="date" name="to" value="${f.to}" aria-label="to"></label>
+<label>${esc(st(L, 'account'))}<input name="a" value="${esc(f.a)}" placeholder="@username" autocomplete="off"></label>
+<label>${esc(st(L, 'min_plays'))}<input name="min" type="number" min="0" step="1000" value="${f.min || ''}" inputmode="numeric"></label>
+</div><div class="fbar">${quick(st(L, 'd7'), ago(6), today)}${quick(st(L, 'd30'), ago(29), today)}<a class="pill" href="/videos/summary">${esc(st(L, 'clear'))}</a><span class="sp"></span><button>${esc(st(L, 'go'))}</button></div></form></div>`;
+
+    // ---- 表格 ----
+    const views: Array<[string, SK]> = [['video', 'by_video'], ['account', 'by_account'], ['project', 'by_project'], ['shop', 'by_shop']];
+    const viewTabs = views.map(([g, k]) => `<a class="pill${f.g === g ? ' on' : ''}" href="/videos/summary?${qsOf({ g })}">${esc(st(L, k))}</a>`).join(' ');
+    const td = (v: number | null, txt?: string) => `<td data-v="${v ?? ''}">${txt ?? N(v)}</td>`;
+    let table: string;
+    if (f.g === 'video') {
+      const show = rows.slice(0, SHOW_ROWS);
+      table = `<div style="overflow-x:auto"><table class="sortable list"><thead><tr>${[
+        st(L, 'video'),
+        st(L, 'project'),
+        st(L, 'shop'),
+        st(L, 'type'),
+        st(L, 'start'),
+        st(L, 'plays'),
+        st(L, 'likes'),
+        st(L, 'comments'),
+        st(L, 'shares'),
+        st(L, 'er'),
+        'D1',
+        'D3',
+        'D7',
+        '',
+      ]
+        .map((h, i) => `<th data-i="${i}">${esc(h)}</th>`)
+        .join('')}</tr></thead><tbody>${show
+        .map((r) => {
+          const e = er(r);
+          const hit = (r.plays ?? 0) >= HIT;
+          return `<tr><td data-v="${esc(r.account ?? '')}" style="min-width:200px"><b>@${esc(r.account ?? '?')}</b>${hit ? ` <span class="pill ok">${esc(st(L, 'hits_short'))}</span>` : ''}${r.state === 'active' ? ` <span class="pill">${esc(st(L, 'active'))}</span>` : ''}<div class="meta"><a href="${esc((r.url ?? '').replace(/#.*$/, ''))}" target="_blank" rel="noopener">${esc(r.video_id)} ↗</a></div></td>
+<td data-v="${esc(r.project)}" class="nowrap">${esc(r.project)}</td><td data-v="${esc(shopName(r.shop_id))}" class="nowrap">${esc(shopName(r.shop_id)) || '<span class="muted">—</span>'}</td><td data-v="${r.kind}" class="nowrap">${esc(st(L, r.kind === 'own' ? 'own' : 'kol'))}</td>
+<td data-v="${r.cycle_start ?? ''}" class="nowrap meta">${r.cycle_start ? jakDay(r.cycle_start) : '—'}</td>${td(r.plays, `<b>${N(r.plays)}</b>`)}${td(r.likes)}${td(r.comments)}${td(r.shares)}${td(e, P(e))}${td(dv(r.d1_json))}${td(dv(r.d3_json))}${td(dv(r.d7_json))}
+<td class="nowrap"><a href="/video/v/${encodeURIComponent(r.video_id)}">${esc(st(L, 'curve'))} →</a></td></tr>`;
+        })
+        .join('')}</tbody></table></div>${rows.length > SHOW_ROWS ? `<p class="meta" style="margin:10px 0 0">${esc(st(L, 'more').replace('{n}', String(SHOW_ROWS)))}</p>` : ''}`;
+    } else {
+      const keyOf = (r: Row) => (f.g === 'account' ? (r.account ? `@${r.account}` : '?') : f.g === 'project' ? r.project : shopName(r.shop_id) || st(L, 'no_shop'));
+      const groups = new Map<string, Row[]>();
+      for (const r of rows) (groups.get(keyOf(r)) ?? groups.set(keyOf(r), []).get(keyOf(r))!).push(r);
+      const label = st(L, f.g === 'account' ? 'account' : f.g === 'project' ? 'project' : 'shop');
+      table = `<div style="overflow-x:auto"><table class="sortable list"><thead><tr>${[label, st(L, 'videos'), st(L, 'plays'), st(L, 'avg_plays'), st(L, 'likes'), st(L, 'comments'), st(L, 'shares'), st(L, 'er'), st(L, 'hits_short'), st(L, 'plays') + ' %']
+        .map((h, i) => `<th data-i="${i}">${esc(h)}</th>`)
+        .join('')}</tr></thead><tbody>${[...groups.entries()]
+        .map(([k2, rs]) => ({ k: k2, rs, plays: sum('plays', rs) }))
+        .sort((a, b) => b.plays - a.plays)
+        .map(({ k: k2, rs, plays }) => {
+          const likes = sum('likes', rs);
+          const comments = sum('comments', rs);
+          const shares = sum('shares', rs);
+          const e = plays ? (likes + comments + shares) / plays : null;
+          const share = tot.plays ? plays / tot.plays : null;
+          const drill: Record<string, string> = f.g === 'account' ? { a: k2.replace(/^@/, ''), g: 'video' } : f.g === 'project' ? { p: k2, g: 'video' } : { s: rs[0].shop_id == null ? 'none' : String(rs[0].shop_id), g: 'video' };
+          return `<tr><td data-v="${esc(k2)}"><a href="/videos/summary?${esc(qsOf(drill))}"><b>${esc(k2)}</b></a></td>${td(rs.length)}${td(plays, `<b>${N(plays)}</b>`)}${td(rs.length ? plays / rs.length : null)}${td(likes)}${td(comments)}${td(shares)}${td(e, P(e))}${td(rs.filter((r) => (r.plays ?? 0) >= HIT).length)}${td(share, P(share))}</tr>`;
+        })
+        .join('')}</tbody></table></div>`;
+    }
+
+    const body = `${videoHead(L, 'summary')}${filter}
+<div class="card"><div class="lc-head"><h2>${esc(st(L, 'title'))}</h2><a href="/videos/summary?${esc(qsOf({ csv: '1' }))}">${esc(st(L, 'csv'))} ↓</a></div>${kpis}${trend ? `<div style="margin-top:20px">${trend}</div>` : ''}</div>
+<div class="card"><div style="margin-bottom:12px">${viewTabs}</div>${rows.length ? table : `<p class="empty">${esc(st(L, 'none'))}</p>`}
+<details class="more" style="margin-top:14px"><summary>${esc(L === 'en' ? 'How numbers are computed' : L === 'id' ? 'Cara perhitungan' : '口径说明')}</summary><p class="meta" style="margin:8px 0 0;max-width:900px;line-height:1.7">${esc(st(L, 'note'))}</p></details></div>${sortScript}`;
+    return c.html(page(u, L, '/video', st(L, 'title'), body));
+  });
+}

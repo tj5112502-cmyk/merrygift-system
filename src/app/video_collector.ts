@@ -10,7 +10,7 @@ import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import { DEFAULT_PROJECT, dayOf, deleteTrack, intervalOf, isActive, monitorPaused, resumeTrack, stopTrack, videoProjects, type WatchTrack } from '../hub/video_watch';
 import { seesAllCollabs } from '../kol/rules';
 import type { Lang } from './i18n';
-import { esc, MENU_JS, page, ts } from './layout';
+import { esc, MENU_JS, page, pageOf, pager, ts } from './layout';
 import { allVideosNav, videoHead } from './video_nav';
 import { productPicker, productPickerData } from './product_picker';
 
@@ -140,6 +140,9 @@ function cleanQs(raw: string) {
     const v = p.get(k);
     if (v) out.push(`${k}=${encodeURIComponent(v.slice(0, 40))}`);
   }
+  // 翻页：操作后回到同一页
+  const pg = p.get('pg');
+  if (pg && /^\d{1,4}$/.test(pg) && pg !== '1') out.push(`pg=${pg}`);
   return out.join('&') || 'f=active';
 }
 
@@ -250,32 +253,38 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
       where.push(`(t.kind <> 'kol' OR c.bd_user_id = ?)`);
       args.push(u.id);
     }
-    const LIMIT = 300;
+    // 店铺权限放进 SQL（总数和翻页才对）；每页 100 行（2026-12-09，原来一次最多 300 行约 570KB）
+    where.push(`(t.shop_id IS NULL OR t.shop_id IN (${shops.length ? shops.map(() => '?').join(',') : 'NULL'}))`);
+    args.push(...shops.map((x) => x.id));
+    const FROM = `FROM video_tracks t LEFT JOIN kol_collabs c ON c.id = t.collab_id LEFT JOIN video_stats s ON s.track_id = t.id WHERE ${where.join(' AND ')}`;
+    const total = (await c.env.DB.prepare(`SELECT COUNT(*) AS n ${FROM}`).bind(...args).first<{ n: number }>())?.n ?? 0;
+    const pgi = pageOf(q, total);
+    type Row = WatchTrack & { bd_user_id: number | null; plays: number | null };
     const rows = (
       await c.env.DB.prepare(
-        `SELECT t.*, c.bd_user_id, s.plays FROM video_tracks t LEFT JOIN kol_collabs c ON c.id = t.collab_id LEFT JOIN video_stats s ON s.track_id = t.id
-          WHERE ${where.join(' AND ')} ORDER BY (t.paused = 0 AND t.ended_at IS NULL AND t.track_until > ${t}) DESC, IFNULL(t.cycle_start, t.started_at) DESC LIMIT ${LIMIT}`,
+        `SELECT t.*, c.bd_user_id, s.plays ${FROM} ORDER BY (t.paused = 0 AND t.ended_at IS NULL AND t.track_until > ${t}) DESC, IFNULL(t.cycle_start, t.started_at) DESC, t.id DESC LIMIT ? OFFSET ?`,
       )
-        .bind(...args)
-        .all<WatchTrack & { bd_user_id: number | null; plays: number | null }>()
+        .bind(...args, pgi.per, pgi.offset)
+        .all<Row>()
     ).results.filter((r) => r.shop_id == null || inShopScope(u.shop_scope, r.shop_id));
     const sel = Number(q.v) || 0;
     // 当前筛选拼回链接
+    // 带上当前页（表单提交后回到同一页）；切换筛选时传 pg: '' 回第 1 页
     const qs = (o: Record<string, string>) => {
-      const m: Record<string, string> = { f, ...(pf ? { p: pf } : {}), ...(q.s && sf ? { s: q.s } : {}), ...o };
+      const m: Record<string, string> = { f, ...(pf ? { p: pf } : {}), ...(q.s && sf ? { s: q.s } : {}), ...(pgi.pg > 1 ? { pg: String(pgi.pg) } : {}), ...o };
       return Object.entries(m).filter(([, v]) => v !== '').map(([k2, v]) => `${k2}=${encodeURIComponent(v)}`).join('&');
     };
     const tabs = (['active', 'stopped', 'all'] as const)
-      .map((x) => `<a class="pill${x === f ? ' on' : ''}" href="/videos/collector?${qs({ f: x })}">${esc(ct(L, ('f_' + x) as CKey))}</a>`)
+      .map((x) => `<a class="pill${x === f ? ' on' : ''}" href="/videos/collector?${qs({ f: x, pg: '' })}">${esc(ct(L, ('f_' + x) as CKey))}</a>`)
       .join(' ');
     const projTabs = [['', ct(L, 'all_projects')], ...projects.map((p) => [p, p])]
-      .map(([v, label]) => `<a class="pill${v === pf ? ' on' : ''}" href="/videos/collector?${qs({ p: v })}">${esc(label)}</a>`)
+      .map(([v, label]) => `<a class="pill${v === pf ? ' on' : ''}" href="/videos/collector?${qs({ p: v, pg: '' })}">${esc(label)}</a>`)
       .join(' ');
     const shopTabs = [['', ct(L, 'all_shops')], ...shops.map((x) => [String(x.id), x.name]), ['none', ct(L, 'no_shop')]]
-      .map(([v, label]) => `<a class="pill${(v === '' ? !sf : v === 'none' ? sf === -1 : String(sf) === v) ? ' on' : ''}" href="/videos/collector?${qs({ s: v })}">${esc(label)}</a>`)
+      .map(([v, label]) => `<a class="pill${(v === '' ? !sf : v === 'none' ? sf === -1 : String(sf) === v) ? ' on' : ''}" href="/videos/collector?${qs({ s: v, pg: '' })}">${esc(label)}</a>`)
       .join(' ');
     const shopName = (id: number | null) => (id == null ? '' : shops.find((x) => x.id === id)?.name ?? `#${id}`);
-    const tr = (r: (typeof rows)[number]) => {
+    const tr = (r: Row) => {
       const active = isActive(r, t);
       const can = d.canOp(u, r, r.bd_user_id);
       // 滞后：超过这条视频自己的采集间隔 + 45 分钟还没新数据才算（降频的视频 4 / 8 小时内不算滞后）
@@ -284,10 +293,11 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
       const cyc = active ? ct(L, 'day_short', { d: dayOf(r, t), n: r.cycle_days }) : r.paused ? ct(L, 'stopped') : ct(L, 'ended');
       const link = (r.collect_url ?? r.url).replace(/#.*$/, '');
       const resumable = !active && r.paused === 1 && (r.cycle_start ?? r.started_at) + r.cycle_days * 86400 > t;
-      const item = (path: string, label: string, confirmText?: string, danger = false) =>
-        `<form method="post" action="/videos/collector/${r.id}/${path}"${confirmText ? ` onsubmit="return confirm(${esc(JSON.stringify(confirmText))})"` : ''}><input type="hidden" name="f" value="${esc(qs({}))}"><button class="menu-item${danger ? ' bad' : ''}">${esc(label)}</button></form>`;
+      // 确认文字不再每行内嵌一遍（约 500 字节 / 行），表单只带键名，整页一段脚本弹同样的确认框（CONFIRM_JS）
+      const item = (path: string, label: string, confirmKey?: 'stop_confirm' | 'del_confirm', danger = false) =>
+        `<form method="post" action="/videos/collector/${r.id}/${path}"${confirmKey ? ` data-confirm="${confirmKey}"` : ''}><input type="hidden" name="f" value="${esc(qs({}))}"><button class="menu-item${danger ? ' bad' : ''}">${esc(label)}</button></form>`;
       const menu = can
-        ? `<details class="menu"><summary aria-label="${esc(ct(L, 'ops'))}">⋯</summary><div class="menu-pop">${active ? item('stop', ct(L, 'stop'), ct(L, 'stop_confirm')) : ''}${resumable ? item('resume', ct(L, 'resume')) : ''}${item('delete', ct(L, 'del'), ct(L, 'del_confirm'), true)}</div></details>`
+        ? `<details class="menu"><summary aria-label="${esc(ct(L, 'ops'))}">⋯</summary><div class="menu-pop">${active ? item('stop', ct(L, 'stop'), 'stop_confirm') : ''}${resumable ? item('resume', ct(L, 'resume')) : ''}${item('delete', ct(L, 'del'), 'del_confirm', true)}</div></details>`
         : '';
       const pid = (r as any).product_id as string | null;
       const product =
@@ -310,18 +320,22 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
 <td class="nowrap">${last}${lagging ? ` <span class="pill bad">${esc(ct(L, 'lag'))}</span>` : ''}</td>
 <td class="nowrap"><a class="pill" href="/videos/collector?${esc(qs({ v: String(r.id) }))}#curve">${esc(ct(L, 'curve'))}</a> ${menu}</td></tr>`;
     };
-    const listCard = `<div class="card"><h2>${esc(ct(L, 'list'))} <span class="muted" style="font-weight:400">${rows.length}</span></h2>
+    const listCard = `<div class="card"><h2>${esc(ct(L, 'list'))} <span class="muted" style="font-weight:400">${total}</span></h2>
 <div style="display:grid;gap:8px;margin-bottom:14px"><div>${tabs}</div><div>${projTabs}</div><div>${shopTabs}</div></div>
 ${rows.length ? `<div class="tbl-wrap"><table class="list dense sticky"><thead><tr><th class="stick">${esc(ct(L, 'video'))}</th><th>${esc(ct(L, 'project'))}</th><th>${esc(ct(L, 'shop'))}</th><th>${esc(ct(L, 'product'))}</th><th>${esc(ct(L, 'type'))}</th><th>${esc(ct(L, 'cycle'))}</th><th class="num">${esc(ct(L, 'plays'))}</th><th>${esc(ct(L, 'freq'))}</th><th>${esc(ct(L, 'last'))}</th><th></th></tr></thead><tbody>${rows.map(tr).join('')}</tbody></table></div>` : `<p class="muted">${esc(ct(L, 'empty'))}</p>`}
-${rows.length >= LIMIT ? `<p class="muted">${esc(ct(L, 'more', { n: LIMIT }))}</p>` : ''}</div>`;
+${pager(L, total, pgi, (n) => `/videos/collector?${qs({ pg: String(n) })}`)}</div>`;
 
     // ---- 单条曲线 ----
     let curve = `<div class="card" id="curve"><p class="muted" style="margin:0">${esc(ct(L, 'pick'))}</p></div>`;
-    const pick = rows.find((r) => r.id === sel);
+    // 选中的视频不一定在当前页（新发视频页的「采集中」链接直接带 v=）：不在就按同样的筛选和权限单独取
+    const pick =
+      rows.find((r) => r.id === sel) ??
+      (sel ? ((await c.env.DB.prepare(`SELECT t.*, c.bd_user_id, s.plays ${FROM} AND t.id = ?`).bind(...args, sel).first<Row>()) ?? undefined) : undefined);
     if (pick) curve = `<div id="curve">${await d.watchCard(c.env, L, u, pick, { back: `/videos/collector?${qs({ v: String(pick.id) })}` })}</div>`;
 
     const picker = productPickerData(prods, { none: ct(L, 'no_product'), search: ct(L, 'search_product'), empty: '—', off: ct(L, 'off_sale') });
-    const body = `${videoHead(L, 'collector')}${statusCard}${addCard}${curve}${listCard}${picker}${MENU_JS}`;
+    const confirmJs = `<script>(function(){var M=${JSON.stringify({ stop_confirm: ct(L, 'stop_confirm'), del_confirm: ct(L, 'del_confirm') }).replace(/</g, '\\u003c')};document.addEventListener('submit',function(e){var k=e.target&&e.target.dataset&&e.target.dataset.confirm;if(k&&M[k]&&!confirm(M[k]))e.preventDefault()},true)})()</script>`;
+    const body = `${videoHead(L, 'collector')}${statusCard}${addCard}${curve}${listCard}${picker}${MENU_JS}${confirmJs}`;
     return c.html(page(u, L, '/video', ct(L, 'title'), body, q.m ? { msg: q.m, err: q.err === '1' } : undefined));
   });
 

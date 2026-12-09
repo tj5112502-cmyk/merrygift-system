@@ -13,6 +13,8 @@ import { sortScript } from './fulfillment';
 import type { Lang } from './i18n';
 import { esc, page } from './layout';
 import { videoHead } from './video_nav';
+import { projectSales } from './video_projects';
+import { money } from './layout';
 
 const S = {
   title: ['视频数据汇总', 'Video data summary', 'Ringkasan data video'],
@@ -47,6 +49,18 @@ const S = {
   er: ['互动率', 'Engagement', 'Engagement'],
   hits: ['爆款（30 万+）', 'Hits (300K+)', 'Hit (300K+)'],
   hits_short: ['爆款', 'Hits', 'Hit'],
+  ps_title: ['项目商品成交', 'Project product sales', 'Penjualan produk proyek'],
+  ps_period: ['期间', 'Period', 'Periode'],
+  ps_manage: ['设置项目对应商品 →', 'Set project products →', 'Atur produk proyek →'],
+  ps_none: ['这些项目还没选对应商品，先去设置', 'No products set for these projects yet', 'Belum ada produk untuk proyek ini'],
+  ps_products: ['商品数', 'Products', 'Produk'],
+  ps_orders: ['订单', 'Orders', 'Pesanan'],
+  ps_units: ['件数', 'Units', 'Unit'],
+  ps_gmv: ['商品 GMV', 'Product GMV', 'GMV produk'],
+  ps_kol: ['其中达人带货', 'of which creators', 'dari kreator'],
+  ps_cancel: ['发货前取消', 'Pre-ship cancel', 'Batal sebelum kirim'],
+  ps_reject: ['拒收', 'Rejected', 'Ditolak'],
+  ps_note: ['商品 GMV = 这些商品的订单行实付合计（不含运费，含取消单），按下单日期；期间用上面的「开始采集」日期，没填就是近 30 天；达人带货 = 订单带达人归属；项目下面灰色缩进的是每个商品。', 'Product GMV = paid amount of these products’ order lines (no shipping, incl. cancelled), by order date; period = the date filter above, or the last 30 days; creator = orders attributed to a creator.', 'GMV produk = total baris pesanan produk ini (tanpa ongkir, termasuk batal), per tanggal pesanan; periode = filter tanggal di atas atau 30 hari terakhir.'],
   daily: ['每天新增播放', 'Daily new views', 'Tayangan baru per hari'],
   daily_likes: ['每天新增点赞', 'Daily new likes', 'Suka baru per hari'],
   video: ['视频', 'Video', 'Video'],
@@ -316,9 +330,46 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
         .join('')}</tbody></table></div>`;
     }
 
+    // ---- 项目商品成交 ----
+    const psTo = f.to || jakDay(Math.floor(Date.now() / 1000));
+    const psFrom = f.from || jakDay(Math.floor(Date.now() / 1000) - 29 * 86400);
+    const psShops = f.s && f.s !== 'none' ? [Number(f.s)] : f.s === 'none' ? [] : scopeIds;
+    const sales = (await projectSales(env, psShops, psFrom, psTo)).filter((x) => !f.p || x.project === f.p);
+    const setCount = new Map<string, number>(
+      (
+        await env.DB.prepare(`SELECT project, COUNT(*) AS n FROM video_project_products ${psShops.length ? `WHERE shop_id IN (${psShops.map(() => '?').join(',')})` : 'WHERE 0'} GROUP BY project`)
+          .bind(...psShops)
+          .all<{ project: string; n: number }>()
+      ).results.map((x) => [x.project, x.n]),
+    );
+    const byProj = new Map<string, typeof sales>();
+    for (const x of sales) (byProj.get(x.project) ?? byProj.set(x.project, []).get(x.project)!).push(x);
+    const cy = sales.find((x) => x.cur)?.cur ?? 'IDR';
+    const pr = (a: number, b: number) => (b ? `${((a / b) * 100).toFixed(1)}%` : '—');
+    const projSum = (p: string) => {
+      const xs = byProj.get(p) ?? [];
+      const a = (k: 'units' | 'orders' | 'gmv' | 'kol_gmv' | 'cancel' | 'rejected') => xs.reduce((m, x) => m + (x[k] ?? 0), 0);
+      return { xs, units: a('units'), orders: a('orders'), gmv: a('gmv'), kol: a('kol_gmv'), cancel: a('cancel'), rejected: a('rejected') };
+    };
+    const shownProjects = (f.p ? [f.p] : projects).filter((p) => setCount.get(p));
+    const psCard = `<div class="card"><div class="lc-head"><h2>${esc(st(L, 'ps_title'))}</h2><span class="meta">${esc(st(L, 'ps_period'))} ${psFrom} ~ ${psTo} · <a href="/videos/projects">${esc(st(L, 'ps_manage'))}</a></span></div>${
+      shownProjects.length
+        ? `<div style="overflow-x:auto"><table class="rpt"><thead><tr><th>${esc(st(L, 'project'))}</th><th>${esc(st(L, 'ps_products'))}</th><th>${esc(st(L, 'ps_orders'))}</th><th>${esc(st(L, 'ps_units'))}</th><th>${esc(st(L, 'ps_gmv'))}</th><th>${esc(st(L, 'ps_kol'))}</th><th>${esc(st(L, 'ps_cancel'))}</th><th>${esc(st(L, 'ps_reject'))}</th></tr></thead><tbody>${shownProjects
+            .map((p) => {
+              const m = projSum(p);
+              const detail = m.xs
+                .sort((a, b) => b.gmv - a.gmv)
+                .map((x) => `<tr><td class="sub" style="max-width:360px;overflow:hidden;text-overflow:ellipsis">${esc(x.name ?? x.product_id)}</td><td></td><td>${N(x.orders)}</td><td>${N(x.units)}</td><td>${money(x.gmv, x.cur ?? cy)}</td><td class="muted">${money(x.kol_gmv, x.cur ?? cy)}</td><td class="muted">${pr(x.cancel, x.units)}</td><td class="muted">${pr(x.rejected, x.units)}</td></tr>`)
+                .join('');
+              return `<tr class="total"><td>${esc(p)}</td><td>${N(setCount.get(p) ?? 0)}</td><td>${N(m.orders)}</td><td>${N(m.units)}</td><td>${money(m.gmv, cy)}</td><td>${money(m.kol, cy)}<span class="pc">${pr(m.kol, m.gmv)}</span></td><td>${pr(m.cancel, m.units)}</td><td>${pr(m.rejected, m.units)}</td></tr>${detail}`;
+            })
+            .join('')}</tbody></table></div><p class="meta" style="margin:10px 0 0">${esc(st(L, 'ps_note'))}</p>`
+        : `<p class="empty" style="text-align:left">${esc(st(L, 'ps_none'))} · <a href="/videos/projects">${esc(st(L, 'ps_manage'))}</a></p>`
+    }</div>`;
+
     const body = `${videoHead(L, 'summary')}${filter}
 <div class="card"><div class="lc-head"><h2>${esc(st(L, 'title'))}</h2><a href="/videos/summary?${esc(qsOf({ csv: '1' }))}">${esc(st(L, 'csv'))} ↓</a></div>${kpis}${trend ? `<div style="margin-top:20px">${trend}</div>` : ''}</div>
-<div class="card"><div style="margin-bottom:12px">${viewTabs}</div>${rows.length ? table : `<p class="empty">${esc(st(L, 'none'))}</p>`}
+${psCard}<div class="card"><div style="margin-bottom:12px">${viewTabs}</div>${rows.length ? table : `<p class="empty">${esc(st(L, 'none'))}</p>`}
 <details class="more" style="margin-top:14px"><summary>${esc(L === 'en' ? 'How numbers are computed' : L === 'id' ? 'Cara perhitungan' : '口径说明')}</summary><p class="meta" style="margin:8px 0 0;max-width:900px;line-height:1.7">${esc(st(L, 'note'))}</p></details></div>${sortScript}`;
     return c.html(page(u, L, '/video', st(L, 'title'), body));
   });

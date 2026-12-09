@@ -69,6 +69,7 @@ const C = {
   no_shop: ['没选店铺', 'No shop', 'Tanpa toko'],
   proj_list: ['项目名单', 'Project list', 'Daftar proyek'],
   proj_list_hint: ['一行一个，第一个是默认项目（没选项目的视频、系统自动加入的视频都算它）。改名后已归到旧名字的视频不会跟着改。', 'One per line; the first is the default (videos with no project, including auto-added ones, count as it). Renaming does not move videos already filed under the old name.', 'Satu per baris; yang pertama default (video tanpa proyek, termasuk yang otomatis, dihitung ke sini). Ganti nama tidak memindahkan video lama.'],
+  proj_products: ['设置每个项目对应的店铺商品 →', 'Set shop products for each project →', 'Atur produk toko per proyek →'],
   proj_saved: ['项目名单已保存', 'Project list saved', 'Daftar proyek disimpan'],
   proj_moved: ['已改项目', 'Project changed', 'Proyek diubah'],
   save: ['保存', 'Save', 'Simpan'],
@@ -186,7 +187,7 @@ ${isAdmin ? `<form method="post" action="/videos/collector/switch"${paused ? '' 
 <label>${esc(ct(L, 'type'))}<select name="kind">${kinds.map((k) => `<option value="${k}">${esc(ct(L, k as CKey))}</option>`).join('')}</select></label></div>
 <textarea name="links" rows="3" required placeholder="https://www.tiktok.com/@xxx/video/123…  https://vt.tiktok.com/…" style="width:100%;font-size:13px;margin-top:12px"></textarea>
 <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:10px"><button>${esc(ct(L, 'add_btn'))}</button><span class="meta">${esc(ct(L, 'add_hint'))}</span></div></form>
-${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${esc(ct(L, 'proj_list'))}</summary><form method="post" action="/videos/collector/projects" style="margin-top:10px"><textarea name="list" rows="4" style="width:100%;max-width:420px;font-size:13px">${esc(projects.join('\n'))}</textarea><p class="meta" style="margin:6px 0 10px;max-width:640px">${esc(ct(L, 'proj_list_hint'))}</p><button class="ghost sm">${esc(ct(L, 'save'))}</button></form></details>` : ''}</div>`;
+${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${esc(ct(L, 'proj_list'))}</summary><form method="post" action="/videos/collector/projects" style="margin-top:10px"><textarea name="list" rows="4" style="width:100%;max-width:420px;font-size:13px">${esc(projects.join('\n'))}</textarea><p class="meta" style="margin:6px 0 10px;max-width:640px">${esc(ct(L, 'proj_list_hint'))}</p><button class="ghost sm">${esc(ct(L, 'save'))}</button></form></details>` : ''}<p class="meta" style="margin:12px 0 0"><a href="/videos/projects">${esc(ct(L, 'proj_products'))}</a></p></div>`;
 
     // ---- 清单 ----
     const f = ['active', 'stopped', 'all'].includes(q.f ?? '') ? q.f! : 'active';

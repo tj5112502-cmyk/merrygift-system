@@ -69,10 +69,17 @@ export function inShopScope(scope: string, shopId: number): boolean {
  * sql(ph) 里用 ph 作为占位符串；before / after 是 IN 列表前后的其他参数。结果按批次顺序拼接。
  */
 export async function allIn<T = any>(db: D1Database, list: readonly unknown[], sql: (ph: string) => string, before: unknown[] = [], after: unknown[] = [], size = 90): Promise<T[]> {
-  const out: T[] = [];
-  for (let i = 0; i < list.length; i += size) {
-    const part = list.slice(i, i + size);
-    out.push(...(await db.prepare(sql(part.map(() => '?').join(','))).bind(...before, ...part, ...after).all<T>()).results);
+  // 不变量：每条语句的参数总数 = before + 本批 + after ≤ 100（D1 上限）；调用方传了很多 before/after 时自动缩小每批
+  const per = Math.min(size, D1_MAX_PARAMS - before.length - after.length);
+  if (per < 1) throw new Error(`allIn: ${before.length + after.length} extra params leave no room under D1's ${D1_MAX_PARAMS}`);
+  const stmts: D1PreparedStatement[] = [];
+  for (let i = 0; i < list.length; i += per) {
+    const part = list.slice(i, i + per);
+    stmts.push(db.prepare(sql(part.map(() => '?').join(','))).bind(...before, ...part, ...after));
   }
-  return out;
+  if (!stmts.length) return [];
+  // 多批时一次 batch 发出去（一个往返），结果按批次顺序拼接
+  const res = stmts.length === 1 ? [await stmts[0].all<T>()] : await db.batch<T>(stmts);
+  return res.flatMap((r) => r.results ?? []);
 }
+export const D1_MAX_PARAMS = 100;

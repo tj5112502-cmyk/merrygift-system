@@ -6,6 +6,7 @@ import { canSeeBiz } from './biz';
 import { zhLines } from '../brain/translate';
 import { canEditProducts, pc } from './product_changes';
 import { FATE_SQL, sortScript } from './fulfillment';
+import { cached } from './biz_insights';
 import type { Lang } from './i18n';
 import { esc, money, ts } from './layout';
 
@@ -175,11 +176,15 @@ export async function productsPage(env: Env, u: SessionUser, L: Lang, q: Record<
   }<p class="muted" style="font-size:12px">${esc(pt(L, 'note'))}</p></div>${sortScript}`;
 }
 
-/** 首页用：在售、有销量、库存不足 7 天的 SKU */
+/** 首页用：在售、有销量、库存不足 7 天的 SKU。
+ *  缓存 10 分钟（2026-12-09）：每次打开首页都要算全部 SKU 近 30 天销量，线上约 220ms；库存每天同步一次、订单每小时，晚 10 分钟无影响 */
 export async function lowStock(env: Env, shopIds: number[]) {
-  return (await skuRows(env, shopIds))
-    .filter((r) => r.status === 'ACTIVATE')
-    .map((r) => ({ r, d: daysOfStock(r) }))
-    .filter((x) => x.d !== null && x.d < 7)
-    .sort((a, b) => a.d! - b.d!);
+  if (!shopIds.length) return [];
+  return cached(env, `lowstock:${shopIds.join('.')}:${jakToday()}`, async () =>
+    (await skuRows(env, shopIds))
+      .filter((r) => r.status === 'ACTIVATE')
+      .map((r) => ({ r, d: daysOfStock(r) }))
+      .filter((x) => x.d !== null && x.d < 7)
+      .sort((a, b) => a.d! - b.d!),
+  );
 }

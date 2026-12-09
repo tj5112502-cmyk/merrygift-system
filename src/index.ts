@@ -17,6 +17,7 @@ import { syncAllFinance } from './hub/finance';
 import { syncAllAfterSales } from './hub/aftersales';
 import { syncAllProducts } from './hub/products';
 import { syncAllProductPerf } from './hub/product_perf';
+import { runCreatorRadar } from './hub/creator_radar';
 import { fillAllRegions } from './hub/region_fill';
 import { syncAllProductImages } from './hub/product_images';
 import { cleanStaged } from './app/bigupload';
@@ -126,6 +127,8 @@ export default {
               await syncAllProductPerf(env, jh >= 19 || jh < 6); // 商品流量（按商品按天，每店每小时最多 120 次；夜里补历史最多 500 次）
               await fillAllRegions(env); // 历史拒收单补省份（物流轨迹里的城市 → 省，每店每小时最多 150 单，补完就不再调用）
             }
+            // 达人雷达：每天雅加达 02 点拉一次类目达人榜快照（避开 03 点大回看、04 点商品同步）
+            if (jh === 2 && !(await ttsCooling(env))) await runCreatorRadar(env).catch((e) => console.warn('[radar]', String(e)));
             // 新发视频（达人 + 官号 / 矩阵号）：每 4 小时（雅加达 01/05/09/13/17/21 点）发现、归类、自动加入采集；09 点那轮发 Lark 汇总
             if (jh % 4 === 1 && !(await ttsCooling(env))) await runCreatorVideos(env, jh === 9).catch((e) => console.warn('[creator_videos]', String(e)));
             await translatePending(env, 120); // 新商品名、视频 / 直播标题翻成中文

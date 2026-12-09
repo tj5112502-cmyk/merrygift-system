@@ -48,6 +48,7 @@ import { curveSvg, getTrack, lastHourGain, markPotential, samplesOf, setPaused, 
 import { roleNames, type Lang } from './i18n';
 import { registerOutreach } from './outreach';
 import { registerBoard } from './kol_board';
+import { registerRadar } from './kol_radar';
 import { liveCard, registerLives } from './kol_lives';
 import { watchCard } from './video_monitor';
 import { issueCount, latestCheck, runScriptPrecheck, type CheckResult } from '../kol/precheck';
@@ -181,6 +182,7 @@ const subnav = (L: Lang, on: string, counts: NavCounts) => {
     tab('/kol/analytics', 'analytics', k(L, 'board_analytics')),
     tab('/kol/payments', 'payments', k(L, 'pay_board')),
     tab('/kol/creators', 'creators', k(L, 'creators')),
+    tab('/kol/radar', 'radar', k(L, 'radar')),
     tab('/kol/samples', 'samples', k(L, 'samples')),
     tab('/kol/inbox', 'inbox', k(L, 'inbox'), unread),
     tab('/kol/lives', 'lives', k(L, 'creator_lives')),
@@ -203,6 +205,7 @@ const subnav = (L: Lang, on: string, counts: NavCounts) => {
 registerOutreach(kol, async (c) => subnav(c.get('lang'), 'outreach', await myPending(c.env, c.get('user')!)));
 // 达人看板（合作进度总览 / 达人数据看板）在 kol_board.ts；nextStep 定义在本文件下方（函数声明会提升）
 registerPayBoard(kol, { nav: async (c, on) => subnav(c.get('lang'), on, await myPending(c.env, c.get('user')!)) });
+registerRadar(kol, { nav: async (c, on) => subnav(c.get('lang'), on, await myPending(c.env, c.get('user')!)) });
 registerBoard(kol, { nav: async (c, on) => subnav(c.get('lang'), on, await myPending(c.env, c.get('user')!)), nextStep: (L, col, a, p, v) => nextStep(L, col, a, p, v) });
 registerLives(kol, { header: async (c) => subnav(c.get('lang'), 'lives', await myPending(c.env, c.get('user')!)), loadForOp: (c) => loadForOp(c), back: (c, p, m, e) => back(c, p, m, e) });
 // 视频监测搬到 /videos（自营 + 达人）；旧地址跳过去

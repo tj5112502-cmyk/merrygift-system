@@ -3,6 +3,7 @@ import type { Lang } from './i18n';
 
 const d = {
   creators: { zh: '达人库', en: 'Creators', id: 'Kreator' },
+  radar: { zh: '达人雷达', en: 'Creator radar', id: 'Radar kreator' },
   collabs: { zh: '合作', en: 'Collaborations', id: 'Kolaborasi' },
   board_overview: { zh: '合作总览', en: 'Overview', id: 'Ringkasan' },
   board_analytics: { zh: '数据看板', en: 'Analytics', id: 'Dasbor data' },

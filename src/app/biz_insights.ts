@@ -313,16 +313,15 @@ export async function reorderCard(env: Env, L: Lang, shopIds: number[], from: st
     env.DB.prepare(
       `WITH c AS MATERIALIZED (SELECT o.shop_id, o.order_id, o.buyer_hash, o.create_time FROM orders o
                    WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ? AND IFNULL(o.status, '') = 'CANCELLED' AND o.buyer_hash IS NOT NULL),
-            n AS MATERIALIZED (SELECT o.shop_id, o.order_id, o.buyer_hash, o.create_time, IFNULL(o.total_minor, 0) AS gmv FROM orders o
-                   WHERE o.shop_id IN (${ph(shopIds)}) AND o.day BETWEEN ? AND ? AND o.order_type = 'sale' AND IFNULL(o.status, '') != 'CANCELLED'
-                     AND o.delivery_failed_at IS NULL AND o.buyer_hash IS NOT NULL),
-            p AS (SELECT c.shop_id, c.order_id AS old_id, c.create_time AS old_t, n.order_id AS new_id, n.create_time AS new_t, n.gmv
-                    FROM c JOIN n ON n.shop_id = c.shop_id AND n.buyer_hash = c.buyer_hash AND n.create_time > c.create_time AND n.create_time <= c.create_time + ?)
+            -- 新单按买家查（idx_orders_buyer_time，迁移 0054；+n.day 不让规划器改用日期索引）：原来把期间内全部订单和取消单两两比，一个月读 1,000 万行
+            p AS (SELECT c.shop_id, c.order_id AS old_id, c.create_time AS old_t, n.order_id AS new_id, n.create_time AS new_t, IFNULL(n.total_minor, 0) AS gmv
+                    FROM c CROSS JOIN orders n ON n.shop_id = c.shop_id AND n.buyer_hash = c.buyer_hash AND n.create_time > c.create_time AND n.create_time <= c.create_time + ?
+                   WHERE +n.day BETWEEN ? AND ? AND n.order_type = 'sale' AND IFNULL(n.status, '') != 'CANCELLED' AND n.delivery_failed_at IS NULL)
        SELECT p.* FROM p
         WHERE EXISTS (SELECT 1 FROM order_items a JOIN order_items b ON b.shop_id = p.shop_id AND b.order_id = p.new_id AND b.sku_id = a.sku_id
                        WHERE a.shop_id = p.shop_id AND a.order_id = p.old_id)
         ORDER BY p.old_t, p.new_t LIMIT 2000`,
-    ).bind(...shopIds, from, to, ...shopIds, from, new Date(Date.parse(`${to}T00:00:00Z`) + Math.ceil(hours / 24 + 1) * 86400_000).toISOString().slice(0, 10), hours * 3600),
+    ).bind(...shopIds, from, to, hours * 3600, from, new Date(Date.parse(`${to}T00:00:00Z`) + Math.ceil(hours / 24 + 1) * 86400_000).toISOString().slice(0, 10)),
   ])).map((r) => ({ results: r.results })));
   // 按时间先后配对：每个取消单配最早的一个新单，每个新单只配一次
   const usedNew = new Set<string>();

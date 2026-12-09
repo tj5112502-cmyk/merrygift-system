@@ -26,7 +26,18 @@ test('经营 / 商品 / 利润 / 经营分析的每条 SQL 都不做全店历史
       if (/^\s*(SELECT|WITH)/i.test(sql)) {
         checked++;
         for (const m of sql.matchAll(/\b(orders|order_items|fin_transactions|after_sales|after_sale_items|kol_samples)\s+(?:AS\s+)?([a-z]\w*)/gi)) alias.set(m[2], m[1]);
-        for (const r of prep('EXPLAIN QUERY PLAN ' + sql).all(...a) as any[]) {
+        const plan = prep('EXPLAIN QUERY PLAN ' + sql).all(...a) as any[];
+        // 嵌套循环里外层整表扫、内层再按日期范围扫（或再整表扫）= 平方级（历史：重下单配对一个月读 1,000 万行）
+        const scanned = new Set<number>();
+        for (const r of plan) {
+          if (/^SCAN \w+$/.test(r.detail)) {
+            if (scanned.has(r.parent)) bad.push(`两个整表扫描嵌套：${r.detail}\n    in: ${sql.replace(/\s+/g, ' ').slice(0, 160)}`);
+            scanned.add(r.parent);
+          } else if (scanned.has(r.parent) && /^SEARCH \w+ USING (COVERING )?INDEX \w+ \(shop_id=\? AND day[<>]/.test(r.detail)) {
+            bad.push(`逐行按日期范围扫：${r.detail}\n    in: ${sql.replace(/\s+/g, ' ').slice(0, 160)}`);
+          }
+        }
+        for (const r of plan) {
           const m = r.detail.match(BAD);
           if (!m) continue;
           const tbl = m[2] && m[2].length === 1 ? alias.get(m[2]) : m[2] ?? m[4];

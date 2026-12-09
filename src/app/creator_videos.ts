@@ -9,7 +9,7 @@ import { autotrackOn, notifyOn, runCreatorVideos, trackCreatorVideo } from '../h
 import { seesAllCollabs } from '../kol/rules';
 import { sortScript } from './fulfillment';
 import type { Lang } from './i18n';
-import { esc, money, page, ts } from './layout';
+import { esc, money, page, pageOf, pager, ts } from './layout';
 import { videoHead } from './video_nav';
 import { coverOf } from './products';
 
@@ -118,13 +118,24 @@ export function registerCreatorVideos(videos: Hono<{ Bindings: Env; Variables: a
       where.push(`(v.kind = 'own' OR v.creator_id IN (SELECT id FROM creators WHERE owner_user_id = ?) OR v.collab_id IN (SELECT id FROM kol_collabs WHERE bd_user_id = ?))`);
       args.push(u.id, u.id);
     }
+    // 汇总数字和商品下拉按全部符合条件的视频算（原来按列表最多 500 行算）；列表每页 100 行（2026-12-09，原来一次 500 行约 675KB）
+    const W = where.join(' AND ');
+    const [aggRes, prodRes] = await env.DB.batch([
+      env.DB.prepare(
+        `SELECT COUNT(*) AS n, COUNT(DISTINCT v.username) AS accounts, SUM(v.kind = 'kol') AS kol, SUM(v.collab_id IS NOT NULL) AS collab, SUM(v.track_id IS NULL) AS untracked
+           FROM creator_videos v WHERE ${W}`,
+      ).bind(...args),
+      env.DB.prepare(`SELECT DISTINCT json_extract(j.value, '$.id') AS id FROM creator_videos v, json_each(v.products_json) j WHERE ${W}`).bind(...args),
+    ]);
+    const agg = (aggRes.results[0] ?? {}) as { n: number; accounts: number; kol: number | null; collab: number | null; untracked: number | null };
+    const pgi = pageOf(q, agg.n ?? 0);
     const rows = (
       await env.DB.prepare(
         `SELECT v.*, k.stage AS collab_stage, tr.project, tr.product_id AS track_product FROM creator_videos v
            LEFT JOIN kol_collabs k ON k.id = v.collab_id LEFT JOIN video_tracks tr ON tr.id = v.track_id
-          WHERE ${where.join(' AND ')} ORDER BY IFNULL(v.post_time, v.first_seen) DESC LIMIT 500`,
+          WHERE ${W} ORDER BY IFNULL(v.post_time, v.first_seen) DESC, v.video_id LIMIT ? OFFSET ?`,
       )
-        .bind(...args)
+        .bind(...args, pgi.per, pgi.offset)
         .all<any>()
     ).results;
     const prods = sid.length
@@ -132,7 +143,7 @@ export function registerCreatorVideos(videos: Hono<{ Bindings: Env; Variables: a
       : [];
     const pImg = (id: string) => {
       const k = coverOf(prods.find((x) => x.product_id === id)?.images_json ?? null);
-      return k ? `<img src="/img/${esc(k)}_t.jpg" alt="" loading="lazy" width="32" height="32" class="pthumb" style="width:32px;height:32px">` : '<span class="pthumb" style="width:32px;height:32px"></span>';
+      return k ? `<img src="/img/${esc(k)}_t.jpg" alt="" loading="lazy" width="32" height="32" class="pthumb s32">` : '<span class="pthumb s32"></span>';
     };
     const pName = (id: string) => (prods.find((x) => x.product_id === id)?.title ?? id).replace(/^Merry\s*Gift\s*-\s*/i, '');
     const shopName = (id: number) => shops.find((x) => x.id === id)?.name ?? `#${id}`;
@@ -140,20 +151,18 @@ export function registerCreatorVideos(videos: Hono<{ Bindings: Env; Variables: a
     const isAdmin = u.role === 'admin' || u.role === 'supervisor';
 
     // 汇总
-    const accounts = new Set(rows.map((r) => r.username)).size;
-    const kolN = rows.filter((r) => r.kind === 'kol').length;
     const stat = (l: string, v: string) => `<div><div class="l">${esc(l)}</div><div class="v">${v}</div></div>`;
     const stats = `<div class="stats">${[
-      stat(t(L, 'title'), `${N(rows.length)}<small>${esc(t(L, 'n_videos'))}</small>`),
-      stat(t(L, 'account'), `${N(accounts)}<small>${esc(t(L, 'n_accounts'))}</small>`),
-      stat(t(L, 'kol'), N(kolN)),
-      stat(t(L, 'own'), N(rows.length - kolN)),
-      stat(t(L, 'only_collab'), N(rows.filter((r) => r.collab_id).length)),
-      stat(t(L, 'only_untracked'), N(rows.filter((r) => !r.track_id).length)),
+      stat(t(L, 'title'), `${N(agg.n ?? 0)}<small>${esc(t(L, 'n_videos'))}</small>`),
+      stat(t(L, 'account'), `${N(agg.accounts ?? 0)}<small>${esc(t(L, 'n_accounts'))}</small>`),
+      stat(t(L, 'kol'), N(agg.kol ?? 0)),
+      stat(t(L, 'own'), N((agg.n ?? 0) - (agg.kol ?? 0))),
+      stat(t(L, 'only_collab'), N(agg.collab ?? 0)),
+      stat(t(L, 'only_untracked'), N(agg.untracked ?? 0)),
     ].join('')}</div>`;
 
     // 筛选
-    const usedProducts = [...new Set(rows.flatMap((r) => (JSON.parse(r.products_json ?? '[]') as Array<{ id: string }>).map((p) => p.id)).concat(f.pr ? [f.pr] : []))].filter(Boolean);
+    const usedProducts = [...new Set((prodRes.results as Array<{ id: string | null }>).map((r) => r.id).concat(f.pr ? [f.pr] : []))].filter(Boolean) as string[];
     const sel = (name: string, cur: string, opts: Array<[string, string]>) => `<select name="${name}">${opts.map(([v, l]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
     const qsOf = (o: Record<string, string>) => new URLSearchParams(Object.entries({ ...f, ...o }).filter(([, v]) => v) as Array<[string, string]>).toString();
     const today = jakDay(now());
@@ -176,10 +185,10 @@ ${quick(L === 'zh' ? '近 3 天' : '3 days', jakDay(now() - 2 * 86400))}${quick(
             const ps = (JSON.parse(r.products_json ?? '[]') as Array<{ id: string; name?: string | null }>).filter((p) => p.id);
             const link = `https://www.tiktok.com/@${encodeURIComponent(r.username ?? '')}/video/${encodeURIComponent(r.video_id)}`;
             const fresh = (r.post_time ?? r.first_seen) >= now() - 3 * 86400; // 发布 3 天内
-            return `<tr><td data-v="${esc(r.username ?? '')}" style="min-width:200px"><b>@${esc(r.username ?? '?')}</b>${fresh ? ` <span class="pill ok">NEW</span>` : ''}<div class="meta"><a href="${esc(link)}" target="_blank" rel="noopener">${esc(r.video_id)} ↗</a>${r.title ? ` · ${esc(String(r.title).slice(0, 40))}` : ''}</div></td>
+            return `<tr><td data-v="${esc(r.username ?? '')}" class="cv-acc"><b>@${esc(r.username ?? '?')}</b>${fresh ? ` <span class="pill ok">NEW</span>` : ''}<div class="meta"><a href="${esc(link)}" target="_blank" rel="noopener">${esc(r.video_id)} ↗</a>${r.title ? ` · ${esc(String(r.title).slice(0, 40))}` : ''}</div></td>
 <td data-v="${r.kind}" class="nowrap"><span class="pill${r.kind === 'own' ? '' : ' ok'}">${esc(t(L, r.kind === 'own' ? 'own' : 'kol'))}</span></td>
 <td data-v="${esc(shopName(r.shop_id))}" class="nowrap">${esc(shopName(r.shop_id))}</td>
-<td data-v="${esc(ps[0]?.id ?? '')}" style="min-width:220px;max-width:300px">${ps.length ? ps.map((p) => `<div class="pcell" style="margin:2px 0">${pImg(p.id)}<span class="pname" style="font-weight:400" title="${esc(p.name ?? pName(p.id))}">${esc((p.name ?? pName(p.id)).replace(/^Merry\s*Gift\s*-\s*/i, ''))}</span></div>`).join('') : '<span class="muted">—</span>'}</td>
+<td data-v="${esc(ps[0]?.id ?? '')}" class="cv-prod">${ps.length ? ps.map((p) => `<div class="pcell">${pImg(p.id)}<span class="pname" title="${esc(p.name ?? pName(p.id))}">${esc((p.name ?? pName(p.id)).replace(/^Merry\s*Gift\s*-\s*/i, ''))}</span></div>`).join('') : '<span class="muted">—</span>'}</td>
 <td data-v="${r.post_time ?? r.first_seen}" class="nowrap meta">${r.post_time ? ts(r.post_time) : `<span title="${esc(t(L, 'found'))}">${ts(r.first_seen)} *</span>`}</td>
 <td data-v="${r.views ?? ''}">${N(r.views)}</td><td data-v="${r.orders ?? ''}">${N(r.orders)}</td><td data-v="${r.gmv_minor ?? ''}">${r.gmv_minor ? money(r.gmv_minor, 'IDR') : '—'}</td>
 <td class="nowrap">${r.collab_id ? `<a href="/kol/c/${r.collab_id}">#${r.collab_id}</a>` : '<span class="muted">—</span>'}</td>
@@ -187,11 +196,11 @@ ${quick(L === 'zh' ? '近 3 天' : '3 days', jakDay(now() - 2 * 86400))}${quick(
               r.track_id
                 ? `<a class="pill ok" href="/videos/collector?f=all&v=${r.track_id}#curve">${esc(t(L, 'tracking'))}</a>`
                 : r.username
-                  ? `<form method="post" action="/videos/creators/track" style="display:inline"><input type="hidden" name="k" value="${r.shop_id}:${esc(r.video_id)}"><input type="hidden" name="back" value="${esc(qsOf({}))}"><button class="ghost sm">${esc(t(L, 'track'))}</button></form>`
+                  ? `<form method="post" action="/videos/creators/track" class="il"><input type="hidden" name="k" value="${r.shop_id}:${esc(r.video_id)}"><input type="hidden" name="back" value="${esc(qsOf(pgi.pg > 1 ? { pg: String(pgi.pg) } : {}))}"><button class="ghost sm">${esc(t(L, 'track'))}</button></form>`
                   : '—'
             }</td></tr>`;
           })
-          .join('')}</tbody></table></div><p class="meta" style="margin:10px 0 0">${esc(t(L, 'window_note'))} * = ${esc(t(L, 'src_order'))}（${esc(t(L, 'found'))}）</p>`
+          .join('')}</tbody></table></div>${pager(L, agg.n ?? 0, pgi, (n) => `/videos/creators?${qsOf({ pg: String(n) })}`)}<p class="meta" style="margin:10px 0 0">${esc(t(L, 'window_note'))} * = ${esc(t(L, 'src_order'))}（${esc(t(L, 'found'))}）</p>`
       : `<p class="empty">${esc(t(L, 'none'))}</p>`;
 
     // 自动设置（管理员 / 主管）

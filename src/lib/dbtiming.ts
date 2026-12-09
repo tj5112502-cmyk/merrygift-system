@@ -7,9 +7,12 @@ export interface DbTiming {
   ms: number;
   rows: number;
   slow: Array<{ sql: string; ms: number }>;
+  /** 读取行数最多的几条（批次里每条单独记） */
+  heavy: Array<{ sql: string; rows: number }>;
 }
 
-export const newTiming = (): DbTiming => ({ n: 0, ms: 0, rows: 0, slow: [] });
+export const newTiming = (): DbTiming => ({ n: 0, ms: 0, rows: 0, slow: [], heavy: [] });
+const SQL_OF = new WeakMap<object, string>();
 
 function note(acc: DbTiming, sql: string, ms: number, rows: number) {
   acc.n++;
@@ -18,11 +21,19 @@ function note(acc: DbTiming, sql: string, ms: number, rows: number) {
   acc.slow.push({ sql: sql.replace(/\s+/g, ' ').trim().slice(0, 60), ms });
   acc.slow.sort((a, b) => b.ms - a.ms);
   if (acc.slow.length > 5) acc.slow.length = 5;
+  heavy(acc, sql, rows);
+}
+function heavy(acc: DbTiming, sql: string, rows: number) {
+  if (!rows) return;
+  acc.heavy.push({ sql: sql.replace(/\s+/g, ' ').trim().slice(0, 60), rows });
+  acc.heavy.sort((a, b) => b.rows - a.rows);
+  if (acc.heavy.length > 3) acc.heavy.length = 3;
 }
 
 const rowsRead = (r: any) => Number(r?.meta?.rows_read) || 0;
 
 function wrapStmt(stmt: D1PreparedStatement, sql: string, acc: DbTiming): D1PreparedStatement {
+  SQL_OF.set(stmt, sql);
   const timed = (name: 'first' | 'all' | 'run' | 'raw') =>
     async (...args: any[]) => {
       const t = Date.now();
@@ -49,8 +60,14 @@ export function timedDb(db: D1Database, acc: DbTiming): D1Database {
       if (prop === 'batch')
         return async (stmts: D1PreparedStatement[]) => {
           const t = Date.now();
-          const r = await target.batch(stmts.map((s) => (s as any).__raw ?? s));
-          note(acc, `batch×${stmts.length}`, Date.now() - t, r.reduce((a, x) => a + rowsRead(x), 0));
+          const raws = stmts.map((s) => (s as any).__raw ?? s);
+          const r = await target.batch(raws);
+          note(acc, `batch×${stmts.length}`, Date.now() - t, 0);
+          // 批次里每条语句的读取行数单独记
+          r.forEach((x, i) => {
+            acc.rows += rowsRead(x);
+            heavy(acc, SQL_OF.get(raws[i]) ?? `batch[${i}]`, rowsRead(x));
+          });
           return r;
         };
       const v = (target as any)[prop];
@@ -66,5 +83,6 @@ export function serverTiming(acc: DbTiming, totalMs: number) {
     `total;dur=${totalMs}`,
     `db;dur=${acc.ms};desc="${acc.n} queries, ${acc.rows} rows read"`,
     ...acc.slow.map((s, i) => `q${i + 1};dur=${s.ms};desc="${q(s.sql)}"`),
+    ...acc.heavy.map((s, i) => `r${i + 1};desc="${s.rows} rows: ${q(s.sql)}"`),
   ].join(', ');
 }

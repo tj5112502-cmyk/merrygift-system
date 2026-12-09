@@ -4,8 +4,9 @@ import type { Env } from '../env';
 import { numLocale } from '../lib/fmt';
 import { FATE_SQL, normProv } from './fulfillment';
 import type { Lang } from './i18n';
-import { esc, money, panelHead } from './layout';
+import { COUNTUP_JS, esc, FRAG_JS, MF_JS, money, pageOf, pager, panelHead, rateBar } from './layout';
 import { coverOf, imgTag } from './products';
+import { periodFilter, periodOf } from './biz';
 
 const D = {
   in_title: ['经营分析', 'Business analysis', 'Analisis bisnis'],
@@ -95,6 +96,14 @@ const D = {
   ],
   fn_wait: ['商品流量正在首次补拉（最近 7 天，每小时每店约 120 个商品），稍后再看。', 'Product traffic is being back-filled (last 7 days, ~120 products per shop per hour).', 'Trafik produk sedang diisi (7 hari terakhir, ±120 produk per toko per jam).'],
   fn_latest: ['数据最新到', 'Data up to', 'Data hingga'],
+  fn_signed: ['签收订单', 'Delivered orders', 'Pesanan terkirim'],
+  fn_sign_rate: ['签收率（发货后）', 'Delivery rate (shipped)', 'Tingkat terkirim (dikirim)'],
+  fn_sign_short: ['签收率', 'Delivered %', 'Terkirim %'],
+  fn_funnel: ['漏斗', 'Funnel', 'Corong'],
+  fn_funnel_note: ['曝光 → 浏览 → 访客 → 订单来自 TikTok 数据分析（约晚 1 天）；签收订单来自系统订单（同期下单、已签收），最近几天下单的大多还在路上。', 'Impressions → views → visitors → orders from TikTok analytics (~1 day late); delivered orders from our order sync (ordered in the period and delivered) — recent orders are mostly still in transit.', 'Tayangan → kunjungan → pengunjung → pesanan dari analitik TikTok (±1 hari terlambat); pesanan terkirim dari sinkron pesanan (dipesan di periode & sudah terkirim) — pesanan terbaru kebanyakan masih dikirim.'],
+  fn_prod_note: ['按 GMV 排序。签收订单 = 期间内下单、含这个商品、已签收的订单；签收率 = 已签收 ÷ 有结果的发货单（签收 + 拒收 + 发货后取消），比全部商品差 5 个百分点以上标红。', 'By GMV. Delivered orders = orders in the period containing the product and delivered; delivery rate = delivered ÷ shipped orders with an outcome. Red = 5+ pts worse than all products.', 'Urut GMV. Pesanan terkirim = pesanan di periode yang berisi produk ini dan sudah terkirim; tingkat terkirim = terkirim ÷ pesanan dikirim yang sudah ada hasil. Merah = 5+ poin lebih buruk.'],
+  fn_search: ['搜商品名 / 商品 ID', 'Search product / ID', 'Cari produk / ID'],
+  fn_none: ['没有匹配的商品', 'No matching products', 'Tidak ada produk yang cocok'],
   impressions: ['曝光', 'Impressions', 'Tayangan'],
   page_views: ['浏览', 'Page views', 'Kunjungan halaman'],
   visitors: ['访客', 'Visitors', 'Pengunjung'],
@@ -452,16 +461,22 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
   if (!shopIds.length) return '';
   const latest = (await env.DB.prepare(`SELECT MAX(day) AS d FROM product_perf_days WHERE shop_id IN (${ph(shopIds)})`).bind(...shopIds).first<{ d: string | null }>())?.d ?? null;
   const isDay = (v?: string) => /^\d{4}-\d{2}-\d{2}$/.test(v ?? '');
-  const to = isDay(q.to) ? q.to! : latest ?? new Date().toISOString().slice(0, 10);
-  const from = isDay(q.from) ? q.from! : new Date(Date.parse(`${to}T00:00:00Z`) - 6 * 86400_000).toISOString().slice(0, 10);
-  const filter = `<div class="card"><form class="fgrid" method="get" action="/orders/funnel" style="grid-template-columns:repeat(auto-fill,minmax(160px,200px))">
-<label>${esc(it(L, 'shop'))}<select name="shop"><option value="0">${esc(it(L, 'all'))}</option>${shops.map((s) => `<option value="${s.id}"${s.id === shopId ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
-<label>${esc(it(L, 'period'))}<input type="date" name="from" value="${from}"></label><label>&nbsp;<input type="date" name="to" value="${to}" aria-label="to"></label><label>&nbsp;<button class="ghost">OK</button></label></form>
-<div class="fbar">${latest ? `<span class="meta">${esc(it(L, 'fn_latest'))} ${esc(latest)}</span>` : ''}<span class="sp"></span></div>
-<details class="more"><summary>${esc(L === 'en' ? 'How numbers are computed' : L === 'id' ? 'Cara perhitungan' : '口径说明')}</summary><p class="meta" style="margin:8px 0 0;max-width:900px;line-height:1.7">${esc(it(L, 'fn_note'))}</p></details></div>`;
-  if (!latest) return `${filter}<div class="card"><p class="muted" style="margin:0">${esc(it(L, 'fn_wait'))}</p></div>`;
+  // 时间段：快捷键（今天 / 昨天 / 近 7 / 近 30 / 本月 / 上月）按雅加达今天；默认是数据最新一天往前 7 天（数据分析约晚 1 天）
+  let from: string, to: string;
+  if (q.p || (isDay(q.from) && isDay(q.to))) ({ from, to } = periodOf(q));
+  else {
+    to = latest ?? new Date().toISOString().slice(0, 10);
+    from = new Date(Date.parse(`${to}T00:00:00Z`) - 6 * 86400_000).toISOString().slice(0, 10);
+  }
+  const P = { ...periodOf({ from, to }), from, to };
+  const filter = periodFilter(L, '/orders/funnel', shops, shopId, P, q).replace(
+    /<span class="meta">[^<]*<\/span><\/div><\/details><\/div>$/,
+    `${latest ? `<span class="meta">${esc(it(L, 'fn_latest'))} ${esc(latest)}</span>` : ''}</div><details class="more"><summary>${esc(L === 'en' ? 'How numbers are computed' : L === 'id' ? 'Cara perhitungan' : '口径说明')}</summary><p class="meta" style="margin:8px 0 0;max-width:900px;line-height:1.7">${esc(it(L, 'fn_note'))}</p></details></details></div>`,
+  );
+  if (!latest) return `${filter}<div class="card"><p class="muted" style="margin:0">${esc(it(L, 'fn_wait'))}</p></div>${MF_JS}`;
   const ch = (c: string, f: string) => `IFNULL(SUM(json_extract(p.channels_json, '$.${c}.${f}')), 0)`;
-  const [tot, prods] = await cached(env, ck('funnel2', shopIds, from, to), async () => (await env.DB.batch([
+  const FIN = `(${FATE_SQL.delivered} OR ${FATE_SQL.rejected} OR ${FATE_SQL.postCancel})`;
+  const [tot, prods, sTot, sProd] = await cached(env, ck('funnel3', shopIds, from, to), async () => (await env.DB.batch([
     env.DB.prepare(
       `SELECT SUM(impressions) AS imp, SUM(page_views) AS pv, SUM(visitors) AS vis, SUM(orders) AS ord, SUM(units) AS units, SUM(gmv_minor) AS gmv,
               ${['VIDEO', 'PRODUCT_CARD', 'LIVE'].map((c) => ['impressions', 'page_views', 'visitors', 'units', 'gmv'].map((f) => `${ch(c, f)} AS ${c}_${f}`).join(', ')).join(', ')}
@@ -472,22 +487,38 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
               SUM(p.gmv_minor) AS gmv, ${ch('VIDEO', 'impressions')} AS vimp
          FROM product_perf_days p LEFT JOIN products pr ON pr.shop_id = p.shop_id AND pr.product_id = p.product_id
         WHERE p.shop_id IN (${ph(shopIds)}) AND p.day BETWEEN ? AND ? GROUP BY p.shop_id, p.product_id HAVING SUM(p.impressions) > 0 OR SUM(p.orders) > 0
-        ORDER BY gmv DESC, imp DESC LIMIT 200`,
+        ORDER BY gmv DESC, imp DESC LIMIT 500`,
+    ).bind(...shopIds, from, to),
+    // 签收（系统订单，同期下单）：全店
+    env.DB.prepare(
+      `SELECT SUM(${FATE_SQL.delivered}) AS signed, SUM(${FIN}) AS fin FROM orders o WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ?`,
+    ).bind(...shopIds, from, to),
+    // 签收：每个商品（含这个商品的订单，按订单去重）
+    env.DB.prepare(
+      `SELECT i.shop_id, i.product_id, COUNT(DISTINCT CASE WHEN ${FATE_SQL.delivered} THEN o.order_id END) AS signed, COUNT(DISTINCT CASE WHEN ${FIN} THEN o.order_id END) AS fin
+         FROM orders o CROSS JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id
+        WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ? GROUP BY i.shop_id, i.product_id`,
     ).bind(...shopIds, from, to),
   ])).map((r) => ({ results: r.results })));
   const t = (tot.results[0] ?? {}) as any;
+  const st = (sTot.results[0] ?? {}) as { signed: number | null; fin: number | null };
+  const signed = Number(st.signed) || 0;
+  const signRate = Number(st.fin) ? signed / Number(st.fin) : null;
+  const sMap = new Map((sProd.results as any[]).map((r) => [`${r.shop_id}|${r.product_id}`, r as { signed: number; fin: number }]));
   const cur = 'IDR';
-  const kpi = (label: string, v: string, sub = '') => `<div class="card kpi"><div class="l">${esc(label)}</div><div class="v">${v}</div>${sub ? `<div class="muted" style="font-size:12px">${sub}</div>` : ''}</div>`;
-  const kpis = `<div class="grid">${kpi(it(L, 'impressions'), num(t.imp))}${kpi(it(L, 'page_views'), num(t.pv), `${esc(it(L, 'ctr'))} ${pct(t.pv, t.imp)}`)}${kpi(it(L, 'visitors'), num(t.vis))}${kpi(it(L, 'orders'), num(t.ord), `${esc(it(L, 'cvr'))} ${pct(t.ord, t.vis)}`)}${kpi(it(L, 'units'), num(t.units))}${kpi(it(L, 'gmv'), num((Number(t.gmv) || 0) / 100), cur)}</div>`;
-  // 漏斗条：曝光 → 浏览 → 访客 → 订单（宽度按对数缩放，悬殊太大时也看得见）
+  const kpi = (label: string, v: string, sub = '') => `<div class="card kpi"><div class="l">${esc(label)}</div><div class="v" data-cu>${v}</div><div class="meta">${sub || '&nbsp;'}</div></div>`;
+  const chip = (txt: string) => `<span class="dchip muted">${esc(txt)}</span>`;
+  const kpis = `<div class="grid">${kpi(it(L, 'impressions'), num(t.imp))}${kpi(it(L, 'page_views'), num(t.pv), chip(`${it(L, 'ctr')} ${pct(t.pv, t.imp)}`))}${kpi(it(L, 'visitors'), num(t.vis))}${kpi(it(L, 'orders'), num(t.ord), chip(`${it(L, 'cvr')} ${pct(t.ord, t.vis)}`))}${kpi(it(L, 'fn_signed'), num(signed), signRate == null ? '' : chip(`${it(L, 'fn_sign_rate')} ${(signRate * 100).toFixed(1)}%`))}${kpi(it(L, 'units'), num(t.units))}${kpi(it(L, 'gmv'), money(Number(t.gmv) || 0, cur))}</div>`;
+  // 漏斗条：曝光 → 浏览 → 访客 → 订单 → 签收订单（宽度按对数缩放，悬殊太大时也看得见）
   const steps: Array<[string, number]> = [
     [it(L, 'impressions'), Number(t.imp) || 0],
     [it(L, 'page_views'), Number(t.pv) || 0],
     [it(L, 'visitors'), Number(t.vis) || 0],
     [it(L, 'orders'), Number(t.ord) || 0],
+    [it(L, 'fn_signed'), signed],
   ];
   const maxLog = Math.log10(Math.max(10, steps[0][1]));
-  const funnel = `<div class="card"><table>${steps
+  const funnel = `<div class="card">${panelHead(it(L, 'fn_funnel'), it(L, 'fn_funnel_note'))}<table>${steps
     .map(
       ([label, v], i) =>
         `<tr><td style="width:18%">${esc(label)}</td><td><div class="bar" style="height:10px"><i style="width:${v ? Math.max(2, (Math.log10(Math.max(1, v)) / maxLog) * 100).toFixed(1) : 0}%"></i></div></td><td style="width:14%;text-align:right"><b>${num(v)}</b></td><td style="width:14%" class="muted">${i ? pct(v, steps[i - 1][1]) : ''}</td></tr>`,
@@ -505,14 +536,37 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
     [it(L, 'channel'), it(L, 'impressions'), it(L, 'share'), it(L, 'page_views'), it(L, 'ctr'), it(L, 'visitors'), it(L, 'units'), it(L, 'units_per_visitor'), it(L, 'gmv'), it(L, 'share')],
     chRows,
   )}</div>`;
+  // 商品：前 30 / 全部（翻页）+ 搜索；比例列用比例条（和商品排行同一套）
   const shopName = new Map(shops.map((s) => [s.id, s.name]));
-  const pRows = (prods.results as any[]).map(
-    (p) =>
-      `<tr>${td(`<div class="pcell">${imgTag(coverOf(p.images_json), 36)}<div>${esc(p.title ?? p.product_id)}<div class="muted f12">${shopIds.length > 1 ? `${esc(shopName.get(p.shop_id) ?? '')} · ` : ''}${esc(p.product_id)}</div></div></div>`, p.title ?? p.product_id)}${td(num(p.imp), p.imp)}${td(num(p.pv), p.pv)}${td(pct(p.pv, p.imp), p.imp ? p.pv / p.imp : 0)}${td(num(p.vis), p.vis)}${td(num(p.ord), p.ord)}${td(pct(p.ord, p.vis), p.vis ? p.ord / p.vis : 0)}${td(num(p.units), p.units)}${td(money(p.gmv, cur), p.gmv)}${td(p.imp ? money(Math.round((p.gmv / p.imp) * 1000 / 100) * 100, cur) : '—', p.imp ? p.gmv / p.imp : 0)}${td(pct(p.vimp, p.imp), p.imp ? p.vimp / p.imp : 0)}</tr>`,
-  );
-  const products = `<div class="card"><h2>${esc(it(L, 'product'))} <span class="muted" style="font-weight:400">${pRows.length}</span></h2>${table(
-    [it(L, 'product'), it(L, 'impressions'), it(L, 'page_views'), it(L, 'ctr'), it(L, 'visitors'), it(L, 'orders'), it(L, 'cvr'), it(L, 'units'), it(L, 'gmv'), it(L, 'per_k'), it(L, 'video_share')],
-    pRows,
-  )}</div>`;
-  return `${filter}${kpis}${funnel}${channels}${products}`;
+  const all = prods.results as any[];
+  const pq = String(q.pq ?? '').trim().toLowerCase().slice(0, 60);
+  const showAll = q.pall === '1' || !!pq;
+  const matched = pq ? all.filter((p) => [p.title, p.product_id].some((v) => String(v ?? '').toLowerCase().includes(pq))) : all;
+  const ppg = pageOf({ pg: q.ppg }, matched.length);
+  const list = showAll ? matched.slice(ppg.offset, ppg.offset + ppg.per) : matched.slice(0, 30);
+  const avgCtr = Number(t.imp) ? Number(t.pv) / Number(t.imp) : null;
+  const avgCvr = Number(t.vis) ? Number(t.ord) / Number(t.vis) : null;
+  const pRows = list.map((p) => {
+    const sg = sMap.get(`${p.shop_id}|${p.product_id}`);
+    const sr = sg && sg.fin ? sg.signed / sg.fin : null;
+    const ctr = p.imp ? p.pv / p.imp : null;
+    const cvr = p.vis ? p.ord / p.vis : null;
+    const name = `<div class="rk-name">${imgTag(coverOf(p.images_json), 44)}<div><div class="t" title="${esc(p.title ?? p.product_id)}">${esc(p.title ?? p.product_id)}</div><div class="s">${shopIds.length > 1 ? `${esc(shopName.get(p.shop_id) ?? '')} · ` : ''}${esc(p.product_id)}</div></div></div>`;
+    return `<tr>${td(name, p.title ?? p.product_id)}${td(num(p.imp), p.imp)}${td(num(p.pv), p.pv)}${td(rateBar(ctr, avgCtr, 'good'), ctr ?? -1)}${td(num(p.vis), p.vis)}${td(num(p.ord), p.ord)}${td(rateBar(cvr, avgCvr, 'good'), cvr ?? -1)}${td(num(sg?.signed ?? 0), sg?.signed ?? 0)}${td(rateBar(sr, signRate, 'good'), sr ?? -1)}${td(num(p.units), p.units)}${td(money(p.gmv, cur), p.gmv)}${td(p.imp ? money(Math.round((p.gmv / p.imp) * 1000 / 100) * 100, cur) : '—', p.imp ? p.gmv / p.imp : 0)}${td(pct(p.vimp, p.imp), p.imp ? p.vimp / p.imp : 0)}</tr>`;
+  });
+  const keepQs = (o: Record<string, string>) => {
+    const m: Record<string, string> = {};
+    for (const k of ['shop', 'from', 'to', 'p']) if (q[k]) m[k] = String(q[k]);
+    return `/orders/funnel?${new URLSearchParams({ ...m, ...o }).toString()}`;
+  };
+  const keepHidden = ['shop', 'from', 'to', 'p'].filter((k) => q[k]).map((k) => `<input type="hidden" name="${k}" value="${esc(q[k])}">`).join('');
+  const acts = `<nav class="seg sub" style="margin:0"><a href="${esc(keepQs({}))}#fprod"${!showAll ? ' class="on"' : ''}>${esc(L === 'en' ? 'Top 30' : L === 'id' ? '30 teratas' : '前 30')}</a><a href="${esc(keepQs({ pall: '1' }))}#fprod"${showAll && !pq ? ' class="on"' : ''}>${esc(L === 'en' ? `All ${all.length}` : L === 'id' ? `Semua ${all.length}` : `全部 ${all.length}`)}</a></nav>
+<form method="get" action="/orders/funnel#fprod" class="inline" style="margin:0" role="search">${keepHidden}<input name="pq" value="${esc(q.pq ?? '')}" placeholder="${esc(it(L, 'fn_search'))}…" aria-label="${esc(it(L, 'fn_search'))}" style="width:180px"></form>`;
+  const head = [it(L, 'product'), it(L, 'impressions'), it(L, 'page_views'), it(L, 'ctr'), it(L, 'visitors'), it(L, 'orders'), it(L, 'cvr'), it(L, 'fn_signed'), it(L, 'fn_sign_short'), it(L, 'units'), it(L, 'gmv'), it(L, 'per_k'), it(L, 'video_share')];
+  const products = `<div class="card sec-anchor" id="fprod">${panelHead(it(L, 'product'), it(L, 'fn_prod_note'), acts)}${
+    pRows.length || !pq
+      ? `<div style="overflow-x:auto" class="tbl-scroll"><table class="sortable sticky-head"><thead><tr>${head.map((h, i) => `<th data-i="${i}">${esc(h)}</th>`).join('')}</tr></thead><tbody>${pRows.join('') || `<tr><td colspan="${head.length}" class="muted">—</td></tr>`}</tbody></table></div>`
+      : `<p class="empty">${esc(it(L, 'fn_none'))}</p>`
+  }${showAll ? pager(L, matched.length, ppg, (n) => `${keepQs({ ...(pq ? { pq } : { pall: '1' }), ppg: String(n) })}#fprod`) : ''}</div>`;
+  return `${filter}<div class="anim">${kpis}${funnel}${channels}${products}</div>${COUNTUP_JS}${MF_JS}`;
 }

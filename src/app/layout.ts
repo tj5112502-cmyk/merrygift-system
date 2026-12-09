@@ -147,7 +147,7 @@ tr.muted .pname,tr.muted td{color:var(--text-3)}
 .dchip.ok{background:var(--ok-bg);color:var(--ok)}.dchip.bad{background:var(--bad-bg);color:var(--bad)}.dchip.muted{background:rgba(0,0,0,0.04);color:var(--text-2)}
 .kpi .meta{display:flex;align-items:center;gap:6px;min-height:22px}
 .stats .v{font-variant-numeric:tabular-nums}
-.rb{display:inline-flex;flex-direction:column;gap:3px;min-width:64px;vertical-align:middle}
+.rb{display:inline-flex;flex-direction:column;gap:3px;min-width:56px;vertical-align:middle}
 .rb-v{font-variant-numeric:tabular-nums}.rb.bad .rb-v{color:var(--bad);font-weight:600}
 .rb-t{display:block;height:4px;border-radius:2px;background:var(--track);overflow:hidden}
 .rb-t>i{display:block;height:100%;border-radius:2px;background:var(--text-3);transform-origin:left;animation:rbGrow .5s var(--ease-out-quart) both}
@@ -171,7 +171,7 @@ tr.muted .pname,tr.muted td{color:var(--text-3)}
 .rk-name{display:flex;gap:12px;align-items:center;min-width:220px;max-width:300px}
 .rk-name .t{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal;line-height:1.35;font-weight:500}
 .rk-name .s{font-size:11.5px;color:var(--text-2);margin-top:2px;white-space:normal}
-table.sticky-head thead th{position:sticky;top:0;z-index:2;background:var(--surface);box-shadow:inset 0 -1px 0 var(--hairline)}table.sticky-head thead th{white-space:normal!important;max-width:112px;line-height:1.3}
+table.sticky-head thead th{position:sticky;top:0;z-index:2;background:var(--surface);box-shadow:inset 0 -1px 0 var(--hairline)}table.sticky-head thead th{white-space:normal!important;max-width:112px;min-width:52px;line-height:1.3}.tbl-scroll table.sticky-head td:first-child,.tbl-scroll table.sticky-head th:first-child{position:sticky;left:0;background:var(--surface);box-shadow:inset -1px 0 0 var(--hairline)}.tbl-scroll table.sticky-head thead th:first-child{z-index:3}
 .tbl-scroll{max-height:70vh;overflow:auto;overscroll-behavior:contain}
 .anim .lc svg{animation:lcReveal .7s var(--ease-out-quart) both}
 @keyframes lcReveal{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0 0 0 0)}}

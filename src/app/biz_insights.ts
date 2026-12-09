@@ -100,8 +100,9 @@ const D = {
   fn_sign_rate: ['签收率（发货后）', 'Delivery rate (shipped)', 'Tingkat terkirim (dikirim)'],
   fn_sign_short: ['签收率', 'Delivered %', 'Terkirim %'],
   fn_funnel: ['漏斗', 'Funnel', 'Corong'],
-  fn_funnel_note: ['曝光 → 浏览 → 访客 → 订单来自 TikTok 数据分析（约晚 1 天）；签收订单来自系统订单（同期下单、已签收），最近几天下单的大多还在路上。', 'Impressions → views → visitors → orders from TikTok analytics (~1 day late); delivered orders from our order sync (ordered in the period and delivered) — recent orders are mostly still in transit.', 'Tayangan → kunjungan → pengunjung → pesanan dari analitik TikTok (±1 hari terlambat); pesanan terkirim dari sinkron pesanan (dipesan di periode & sudah terkirim) — pesanan terbaru kebanyakan masih dikirim.'],
-  fn_prod_note: ['按 GMV 排序。签收订单 = 期间内下单、含这个商品、已签收的订单；签收率 = 已签收 ÷ 有结果的发货单（签收 + 拒收 + 发货后取消），比全部商品差 5 个百分点以上标红。', 'By GMV. Delivered orders = orders in the period containing the product and delivered; delivery rate = delivered ÷ shipped orders with an outcome. Red = 5+ pts worse than all products.', 'Urut GMV. Pesanan terkirim = pesanan di periode yang berisi produk ini dan sudah terkirim; tingkat terkirim = terkirim ÷ pesanan dikirim yang sudah ada hasil. Merah = 5+ poin lebih buruk.'],
+  fn_funnel_note: ['曝光、浏览、访客来自 TikTok 数据分析（约晚 1 天）；订单、件数、GMV、签收来自系统订单（和经营主页、Seller Center 同口径：买家实付、含取消单）。转化率 = 订单 ÷ 访客。最近几天下单的大多还在路上，签收会偏少。', 'Impressions, views and visitors from TikTok analytics (~1 day late); orders, units, GMV and deliveries from our order sync (same as the business page and Seller Center: buyer paid, incl. cancelled). Conversion = orders ÷ visitors. Recent orders are mostly still in transit.', 'Tayangan, kunjungan, pengunjung dari analitik TikTok (±1 hari terlambat); pesanan, unit, GMV, terkirim dari sinkron pesanan (sama dengan halaman bisnis & Seller Center: dibayar pembeli, termasuk batal). Konversi = pesanan ÷ pengunjung.'],
+  fn_ch_note: ['这张表全部来自 TikTok 数据分析（按渠道的归因只有 TikTok 有），件数和 GMV 不含取消单，和上面的系统订单数字会有差别。', 'All from TikTok analytics (only TikTok attributes by channel); units and GMV exclude cancellations, so they differ from the order numbers above.', 'Semua dari analitik TikTok (atribusi per kanal hanya ada di TikTok); unit & GMV tanpa batal, jadi beda dengan angka pesanan di atas.'],
+  fn_prod_note: ['按 GMV 排序。曝光、浏览、访客来自 TikTok；订单、件数、GMV（这个商品的订单行实付，含取消）、签收来自系统订单。签收订单 = 期间内下单、含这个商品、已签收的订单；签收率 = 已签收 ÷ 有结果的发货单（签收 + 拒收 + 发货后取消），比全部商品差 5 个百分点以上标红。', 'By GMV. Delivered orders = orders in the period containing the product and delivered; delivery rate = delivered ÷ shipped orders with an outcome. Red = 5+ pts worse than all products.', 'Urut GMV. Pesanan terkirim = pesanan di periode yang berisi produk ini dan sudah terkirim; tingkat terkirim = terkirim ÷ pesanan dikirim yang sudah ada hasil. Merah = 5+ poin lebih buruk.'],
   fn_search: ['搜商品名 / 商品 ID', 'Search product / ID', 'Cari produk / ID'],
   fn_none: ['没有匹配的商品', 'No matching products', 'Tidak ada produk yang cocok'],
   impressions: ['曝光', 'Impressions', 'Tayangan'],
@@ -476,7 +477,7 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
   if (!latest) return `${filter}<div class="card"><p class="muted" style="margin:0">${esc(it(L, 'fn_wait'))}</p></div>${MF_JS}`;
   const ch = (c: string, f: string) => `IFNULL(SUM(json_extract(p.channels_json, '$.${c}.${f}')), 0)`;
   const FIN = `(${FATE_SQL.delivered} OR ${FATE_SQL.rejected} OR ${FATE_SQL.postCancel})`;
-  const [tot, prods, sTot, sProd] = await cached(env, ck('funnel3', shopIds, from, to), async () => (await env.DB.batch([
+  const [tot, prods, sTot, sProd] = await cached(env, ck('funnel4', shopIds, from, to), async () => (await env.DB.batch([
     env.DB.prepare(
       `SELECT SUM(impressions) AS imp, SUM(page_views) AS pv, SUM(visitors) AS vis, SUM(orders) AS ord, SUM(units) AS units, SUM(gmv_minor) AS gmv,
               ${['VIDEO', 'PRODUCT_CARD', 'LIVE'].map((c) => ['impressions', 'page_views', 'visitors', 'units', 'gmv'].map((f) => `${ch(c, f)} AS ${c}_${f}`).join(', ')).join(', ')}
@@ -489,32 +490,37 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
         WHERE p.shop_id IN (${ph(shopIds)}) AND p.day BETWEEN ? AND ? GROUP BY p.shop_id, p.product_id HAVING SUM(p.impressions) > 0 OR SUM(p.orders) > 0
         ORDER BY gmv DESC, imp DESC LIMIT 500`,
     ).bind(...shopIds, from, to),
-    // 签收（系统订单，同期下单）：全店
+    // 系统订单（同期下单，和经营主页同口径）：全店订单、件数（每条明细 = 1 件）、GMV、签收
     env.DB.prepare(
-      `SELECT SUM(${FATE_SQL.delivered}) AS signed, SUM(${FIN}) AS fin FROM orders o WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ?`,
-    ).bind(...shopIds, from, to),
-    // 签收：每个商品（含这个商品的订单，按订单去重）
+      `SELECT COUNT(*) AS ord, IFNULL(SUM(IFNULL(o.total_minor, 0)), 0) AS gmv, SUM(${FATE_SQL.delivered}) AS signed, SUM(${FIN}) AS fin,
+              (SELECT COUNT(*) FROM orders o2 CROSS JOIN order_items i ON i.shop_id = o2.shop_id AND i.order_id = o2.order_id
+                WHERE o2.shop_id IN (${ph(shopIds)}) AND o2.order_type = 'sale' AND o2.day BETWEEN ? AND ?) AS units
+         FROM orders o WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ?`,
+    ).bind(...shopIds, from, to, ...shopIds, from, to),
+    // 系统订单：每个商品（含这个商品的订单按订单去重；件数 = 明细行；GMV = 这个商品的订单行实付，含取消）
     env.DB.prepare(
-      `SELECT i.shop_id, i.product_id, COUNT(DISTINCT CASE WHEN ${FATE_SQL.delivered} THEN o.order_id END) AS signed, COUNT(DISTINCT CASE WHEN ${FIN} THEN o.order_id END) AS fin
+      `SELECT i.shop_id, i.product_id, MAX(i.product_name) AS pname, COUNT(DISTINCT o.order_id) AS ord, COUNT(*) AS units, IFNULL(SUM(IFNULL(i.sale_price_minor, 0)), 0) AS gmv,
+              COUNT(DISTINCT CASE WHEN ${FATE_SQL.delivered} THEN o.order_id END) AS signed, COUNT(DISTINCT CASE WHEN ${FIN} THEN o.order_id END) AS fin
          FROM orders o CROSS JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id
         WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ? GROUP BY i.shop_id, i.product_id`,
     ).bind(...shopIds, from, to),
   ])).map((r) => ({ results: r.results })));
-  const t = (tot.results[0] ?? {}) as any;
-  const st = (sTot.results[0] ?? {}) as { signed: number | null; fin: number | null };
-  const signed = Number(st.signed) || 0;
-  const signRate = Number(st.fin) ? signed / Number(st.fin) : null;
-  const sMap = new Map((sProd.results as any[]).map((r) => [`${r.shop_id}|${r.product_id}`, r as { signed: number; fin: number }]));
+  const t = (tot.results[0] ?? {}) as any; // TikTok：流量 + 渠道
+  const so = (sTot.results[0] ?? {}) as { ord: number; gmv: number; units: number; signed: number | null; fin: number | null }; // 系统订单
+  const signed = Number(so.signed) || 0;
+  const sysOrd = Number(so.ord) || 0;
+  const signRate = Number(so.fin) ? signed / Number(so.fin) : null;
+  const sMap = new Map((sProd.results as any[]).map((r) => [`${r.shop_id}|${r.product_id}`, r as { pname: string | null; ord: number; units: number; gmv: number; signed: number; fin: number }]));
   const cur = 'IDR';
   const kpi = (label: string, v: string, sub = '') => `<div class="card kpi"><div class="l">${esc(label)}</div><div class="v" data-cu>${v}</div><div class="meta">${sub || '&nbsp;'}</div></div>`;
   const chip = (txt: string) => `<span class="dchip muted">${esc(txt)}</span>`;
-  const kpis = `<div class="grid">${kpi(it(L, 'impressions'), num(t.imp))}${kpi(it(L, 'page_views'), num(t.pv), chip(`${it(L, 'ctr')} ${pct(t.pv, t.imp)}`))}${kpi(it(L, 'visitors'), num(t.vis))}${kpi(it(L, 'orders'), num(t.ord), chip(`${it(L, 'cvr')} ${pct(t.ord, t.vis)}`))}${kpi(it(L, 'fn_signed'), num(signed), signRate == null ? '' : chip(`${it(L, 'fn_sign_rate')} ${(signRate * 100).toFixed(1)}%`))}${kpi(it(L, 'units'), num(t.units))}${kpi(it(L, 'gmv'), money(Number(t.gmv) || 0, cur))}</div>`;
-  // 漏斗条：曝光 → 浏览 → 访客 → 订单 → 签收订单（宽度按对数缩放，悬殊太大时也看得见）
+  const kpis = `<div class="grid">${kpi(it(L, 'impressions'), num(t.imp))}${kpi(it(L, 'page_views'), num(t.pv), chip(`${it(L, 'ctr')} ${pct(t.pv, t.imp)}`))}${kpi(it(L, 'visitors'), num(t.vis))}${kpi(it(L, 'orders'), num(sysOrd), chip(`${it(L, 'cvr')} ${pct(sysOrd, t.vis)}`))}${kpi(it(L, 'fn_signed'), num(signed), signRate == null ? '' : chip(`${it(L, 'fn_sign_rate')} ${(signRate * 100).toFixed(1)}%`))}${kpi(it(L, 'units'), num(so.units))}${kpi(it(L, 'gmv'), money(Number(so.gmv) || 0, cur))}</div>`;
+  // 漏斗条：曝光 → 浏览 → 访客（TikTok）→ 订单 → 签收订单（系统订单）；宽度按对数缩放
   const steps: Array<[string, number]> = [
     [it(L, 'impressions'), Number(t.imp) || 0],
     [it(L, 'page_views'), Number(t.pv) || 0],
     [it(L, 'visitors'), Number(t.vis) || 0],
-    [it(L, 'orders'), Number(t.ord) || 0],
+    [it(L, 'orders'), sysOrd],
     [it(L, 'fn_signed'), signed],
   ];
   const maxLog = Math.log10(Math.max(10, steps[0][1]));
@@ -532,27 +538,44 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
     const gmv = Number(t[`${c}_gmv`]) || 0;
     return `<tr>${td(esc(it(L, `ch_${c}` as DK)), c)}${td(num(imp), imp)}${td(pct(imp, Number(t.imp)), imp)}${td(num(pv), pv)}${td(pct(pv, imp), imp ? pv / imp : 0)}${td(num(vis), vis)}${td(num(units), units)}${td(pct(units, vis), vis ? units / vis : 0)}${td(money(gmv, cur), gmv)}${td(pct(gmv, Number(t.gmv)), gmv)}</tr>`;
   });
-  const channels = `<div class="card">${panelHead(it(L, 'channel'))}${table(
+  const channels = `<div class="card">${panelHead(`${it(L, 'channel')} · TikTok`, it(L, 'fn_ch_note'))}${table(
     [it(L, 'channel'), it(L, 'impressions'), it(L, 'share'), it(L, 'page_views'), it(L, 'ctr'), it(L, 'visitors'), it(L, 'units'), it(L, 'units_per_visitor'), it(L, 'gmv'), it(L, 'share')],
     chRows,
   )}</div>`;
   // 商品：前 30 / 全部（翻页）+ 搜索；比例列用比例条（和商品排行同一套）
   const shopName = new Map(shops.map((s) => [s.id, s.name]));
-  const all = prods.results as any[];
+  // 商品 = 有流量（TikTok）或有订单（系统）的商品；按系统 GMV 排序
+  const perf = new Map((prods.results as any[]).map((p) => [`${p.shop_id}|${p.product_id}`, p]));
+  const keys = [...new Set([...perf.keys(), ...sMap.keys()])];
+  const titles = new Map<string, { title: string | null; images_json: string | null }>();
+  for (const p of prods.results as any[]) titles.set(`${p.shop_id}|${p.product_id}`, p);
+  const missing = keys.filter((k) => !titles.has(k));
+  if (missing.length) {
+    for (const r of (await env.DB.prepare(`SELECT shop_id || '|' || product_id AS k, title, images_json FROM products WHERE (shop_id || '|' || product_id) IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(missing)).all<any>()).results)
+      titles.set(r.k, r);
+  }
+  const all = keys
+    .map((k) => {
+      const [sh, pid] = k.split('|');
+      const p = perf.get(k) ?? {};
+      const sg = sMap.get(k);
+      const tt = titles.get(k);
+      return { k, shop_id: Number(sh), product_id: pid, title: tt?.title ?? sg?.pname ?? null, images_json: tt?.images_json ?? null, imp: Number(p.imp) || 0, pv: Number(p.pv) || 0, vis: Number(p.vis) || 0, vimp: Number(p.vimp) || 0, ord: sg?.ord ?? 0, units: sg?.units ?? 0, gmv: sg?.gmv ?? 0, signed: sg?.signed ?? 0, fin: sg?.fin ?? 0 };
+    })
+    .sort((a, b) => b.gmv - a.gmv || b.imp - a.imp);
   const pq = String(q.pq ?? '').trim().toLowerCase().slice(0, 60);
   const showAll = q.pall === '1' || !!pq;
   const matched = pq ? all.filter((p) => [p.title, p.product_id].some((v) => String(v ?? '').toLowerCase().includes(pq))) : all;
   const ppg = pageOf({ pg: q.ppg }, matched.length);
   const list = showAll ? matched.slice(ppg.offset, ppg.offset + ppg.per) : matched.slice(0, 30);
   const avgCtr = Number(t.imp) ? Number(t.pv) / Number(t.imp) : null;
-  const avgCvr = Number(t.vis) ? Number(t.ord) / Number(t.vis) : null;
+  const avgCvr = Number(t.vis) ? sysOrd / Number(t.vis) : null;
   const pRows = list.map((p) => {
-    const sg = sMap.get(`${p.shop_id}|${p.product_id}`);
-    const sr = sg && sg.fin ? sg.signed / sg.fin : null;
+    const sr = p.fin ? p.signed / p.fin : null;
     const ctr = p.imp ? p.pv / p.imp : null;
     const cvr = p.vis ? p.ord / p.vis : null;
     const name = `<div class="rk-name">${imgTag(coverOf(p.images_json), 44)}<div><div class="t" title="${esc(p.title ?? p.product_id)}">${esc(p.title ?? p.product_id)}</div><div class="s">${shopIds.length > 1 ? `${esc(shopName.get(p.shop_id) ?? '')} · ` : ''}${esc(p.product_id)}</div></div></div>`;
-    return `<tr>${td(name, p.title ?? p.product_id)}${td(num(p.imp), p.imp)}${td(num(p.pv), p.pv)}${td(rateBar(ctr, avgCtr, 'good'), ctr ?? -1)}${td(num(p.vis), p.vis)}${td(num(p.ord), p.ord)}${td(rateBar(cvr, avgCvr, 'good'), cvr ?? -1)}${td(num(sg?.signed ?? 0), sg?.signed ?? 0)}${td(rateBar(sr, signRate, 'good'), sr ?? -1)}${td(num(p.units), p.units)}${td(money(p.gmv, cur), p.gmv)}${td(p.imp ? money(Math.round((p.gmv / p.imp) * 1000 / 100) * 100, cur) : '—', p.imp ? p.gmv / p.imp : 0)}${td(pct(p.vimp, p.imp), p.imp ? p.vimp / p.imp : 0)}</tr>`;
+    return `<tr>${td(name, p.title ?? p.product_id)}${td(num(p.imp), p.imp)}${td(num(p.pv), p.pv)}${td(rateBar(ctr, avgCtr, 'good'), ctr ?? -1)}${td(num(p.vis), p.vis)}${td(num(p.ord), p.ord)}${td(rateBar(cvr, avgCvr, 'good'), cvr ?? -1)}${td(num(p.signed), p.signed)}${td(rateBar(sr, signRate, 'good'), sr ?? -1)}${td(num(p.units), p.units)}${td(money(p.gmv, cur), p.gmv)}${td(p.imp ? money(Math.round((p.gmv / p.imp) * 1000 / 100) * 100, cur) : '—', p.imp ? p.gmv / p.imp : 0)}${td(pct(p.vimp, p.imp), p.imp ? p.vimp / p.imp : 0)}</tr>`;
   });
   const keepQs = (o: Record<string, string>) => {
     const m: Record<string, string> = {};

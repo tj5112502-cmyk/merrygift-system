@@ -391,7 +391,8 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
           const pm = new Map((perf.results as any[]).map((r) => [r.k, r]));
           for (const k3 of keys) {
             const x = sm.get(k3), pf = pm.get(k3);
-            pSales.set(k3, { orders: x?.orders ?? 0, gmv: x?.gmv ?? 0, cur: x?.cur ?? null, visitors: pf?.v ?? 0, pvOrders: pf?.o ?? 0 });
+            // 转化率 = 系统订单（和商品订单同一个数，含取消）÷ TikTok 访客（2026-12-09 统一：订单起全用系统订单）
+            pSales.set(k3, { orders: x?.orders ?? 0, gmv: x?.gmv ?? 0, cur: x?.cur ?? null, visitors: pf?.v ?? 0, pvOrders: x?.orders ?? 0 });
           }
         }
         // 视频带来的订单和金额（每 1k 播放用，2026-12-09 机主要求只算视频带来的）：
@@ -526,7 +527,7 @@ ${psCard}<div class="card"><div style="margin-bottom:12px">${viewTabs}</div>${ro
     : L === 'id'
       ? 'Pesanan / GMV per 1k tayangan hanya dari video ini (video kreator: pesanan yang diatribusikan ke video; video sendiri: analitik toko TikTok) ÷ tayangan × 1000. '
       : '1k 播放订单 / 金额只算这些视频带来的（达人视频 = 归因到视频的订单，买家实付含取消，同「全部视频」页；自营视频 = TikTok 店铺数据分析的视频成交）÷ 播放 × 1000，金额单位印尼盾；鼠标停在数字上可看视频带来的单数和金额。',
-)}${esc(L === 'en' ? 'Conversion = orders ÷ visitors from TikTok shop analytics (same as the product funnel, about 1 day late; daily unique visitors summed).' : L === 'id' ? 'Konversi = pesanan ÷ pengunjung dari analitik toko TikTok (sama dengan funnel produk, terlambat ±1 hari).' : '转化率 = 订单 ÷ 访客，来自 TikTok 店铺数据分析，口径同商品流量漏斗（约晚 1 天，访客按天去重后相加）。')}</p>` : ''}
+)}${esc(L === 'en' ? 'Conversion = product orders (our order sync, incl. cancelled) ÷ visitors (TikTok shop analytics, ~1 day late, daily uniques summed).' : L === 'id' ? 'Konversi = pesanan produk (sinkron pesanan, termasuk batal) ÷ pengunjung (analitik toko TikTok, ±1 hari terlambat).' : '转化率 = 商品订单（系统订单，含取消，同经营主页）÷ 访客（TikTok 店铺数据分析，约晚 1 天，按天去重后相加）。')}</p>` : ''}
 <details class="more" style="margin-top:14px"><summary>${esc(L === 'en' ? 'How numbers are computed' : L === 'id' ? 'Cara perhitungan' : '口径说明')}</summary><p class="meta" style="margin:8px 0 0;max-width:900px;line-height:1.7">${esc(st(L, 'note'))}</p></details></div>${sortScript}`;
     return c.html(page(u, L, '/video', st(L, 'title'), body));
   });

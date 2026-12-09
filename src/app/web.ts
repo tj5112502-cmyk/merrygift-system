@@ -42,6 +42,7 @@ import { funnelPage, it } from './biz_insights';
 import { esc, money, page, ts } from './layout';
 
 type Vars = { user: SessionUser | null; lang: Lang };
+import { newTiming, serverTiming, timedDb } from '../lib/dbtiming';
 export const web = new Hono<{ Bindings: Env; Variables: Vars }>();
 
 const SESSION_COOKIE = 'mg_session';
@@ -69,7 +70,15 @@ web.use('*', async (c, next) => {
     const origin = c.req.header('origin');
     if (origin && new URL(origin).host !== c.env.APP_HOST) return c.text('bad origin', 403);
   }
+  // 管理员排查慢页面：带 x-mg-timing: 1 头时记 D1 查询次数和耗时，写进 Server-Timing 响应头
+  const timing = user?.role === 'admin' && c.req.header('x-mg-timing') === '1' ? newTiming() : null;
+  const t0 = Date.now();
+  if (timing) c.env = { ...c.env, DB: timedDb(c.env.DB, timing) };
   await runWithLang(c.get('lang'), next); // 数字格式跟着界面语言（lib/fmt.ts）
+  if (timing) {
+    c.res = new Response(c.res.body, c.res);
+    c.res.headers.set('Server-Timing', serverTiming(timing, Date.now() - t0));
+  }
 });
 
 const requireUser = async (c: any, next: any) => {

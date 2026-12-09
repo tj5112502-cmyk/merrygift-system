@@ -5,7 +5,7 @@ import { now } from '../env';
 import { audit, inShopScope } from '../lib/db';
 import { TICKET_KINDS } from '../hub/tickets';
 import type { Lang } from './i18n';
-import { esc, money, page, subnav, ts } from './layout';
+import { esc, money, page, pageOf, pager, subnav, ts } from './layout';
 
 const T = {
   title: ['售后工单', 'After-sales tickets', 'Tiket purnajual'],
@@ -98,14 +98,17 @@ tickets.get('/', async (c) => {
   if (kind) where.push('t.kind = ?') && args.push(kind);
   if (shopId) where.push('t.shop_id = ?') && args.push(shopId);
   if (mine) where.push('t.assignee = ?') && args.push(u.id);
+  // 每页 100 行（2026-12-09，原来一次最多 300 行约 510KB）
+  const total = ids.length ? ((await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM tickets t WHERE ${where.join(' AND ')}`).bind(...args).first<{ n: number }>())?.n ?? 0) : 0;
+  const pgi = pageOf(q, total);
   const rows = ids.length
     ? (
         await c.env.DB.prepare(
           `SELECT t.*, s.name AS shop_name, us.display_name AS who, o.status AS order_status, o.total_minor, o.currency, o.is_cod, o.region_l1
              FROM tickets t JOIN shops s ON s.id = t.shop_id LEFT JOIN users us ON us.id = t.assignee LEFT JOIN orders o ON o.shop_id = t.shop_id AND o.order_id = t.order_id
-            WHERE ${where.join(' AND ')} ORDER BY t.status IN ('done', 'auto_closed'), t.due_at IS NULL, t.due_at, t.id DESC LIMIT 300`,
+            WHERE ${where.join(' AND ')} ORDER BY t.status IN ('done', 'auto_closed'), t.due_at IS NULL, t.due_at, t.id DESC LIMIT ? OFFSET ?`,
         )
-          .bind(...args)
+          .bind(...args, pgi.per, pgi.offset)
           .all<any>()
       ).results
     : [];
@@ -145,25 +148,25 @@ ${shops.length > 1 ? `<form method="get" class="inline" style="margin:0">${state
           const mineRow = r.assignee === u.id || canManage(u);
           const late = active && r.due_at && r.due_at < t0;
           // 每行只露一个主按钮；完成 / 改派 收进「完成 / 改派」，点开再填
-          const take = active && mineRow && r.status === 'open' ? `<form method="post" action="/tickets/${r.id}/take" style="margin:6px 0 0"><button style="min-height:32px;padding:4px 14px;font-size:12.5px">${esc(tt(L, 'take'))}</button></form>` : '';
+          const take = active && mineRow && r.status === 'open' ? `<form method="post" action="/tickets/${r.id}/take" class="tk-take"><button class="tk-btn">${esc(tt(L, 'take'))}</button></form>` : '';
           const more = active && (mineRow || canManage(u))
-            ? `<details style="margin-top:6px"><summary style="font-size:12.5px;color:var(--accent-link)">${esc(tt(L, 'handle'))}</summary><div style="display:grid;gap:6px;margin-top:6px;min-width:200px">${
-                mineRow ? `<form method="post" action="/tickets/${r.id}/done" style="display:flex;gap:6px"><input name="note" placeholder="${esc(tt(L, 'note'))}" aria-label="${esc(tt(L, 'note'))}" required style="flex:1;min-width:0"><button class="ghost" style="min-height:32px;padding:4px 12px;font-size:12.5px">${esc(tt(L, 'finish'))}</button></form>` : ''
+            ? `<details class="tk-more"><summary>${esc(tt(L, 'handle'))}</summary><div>${
+                mineRow ? `<form method="post" action="/tickets/${r.id}/done" class="tk-row"><input name="note" placeholder="${esc(tt(L, 'note'))}" aria-label="${esc(tt(L, 'note'))}" required><button class="ghost">${esc(tt(L, 'finish'))}</button></form>` : ''
               }${
-                canManage(u) ? `<form method="post" action="/tickets/${r.id}/assign" style="display:flex;gap:6px"><select name="user" aria-label="${esc(tt(L, 'assignee'))}" style="flex:1;min-width:0">${people.map((p) => opt(String(p.id), String(r.assignee ?? ''), `${p.display_name}${p.role === 'warehouse' ? ' · 仓库' : ''}`)).join('')}</select><button class="ghost" style="min-height:32px;padding:4px 12px;font-size:12.5px">${esc(tt(L, 'reassign'))}</button></form>` : ''
+                canManage(u) ? `<form method="post" action="/tickets/${r.id}/assign" class="tk-row"><select name="user" aria-label="${esc(tt(L, 'assignee'))}">${people.map((p) => opt(String(p.id), String(r.assignee ?? ''), `${p.display_name}${p.role === 'warehouse' ? ' · 仓库' : ''}`)).join('')}</select><button class="ghost">${esc(tt(L, 'reassign'))}</button></form>` : ''
               }</div></details>`
             : '';
           const due = r.due_at
-            ? `<span title="${esc(ts(r.due_at))}" class="${late ? 'bad' : active ? '' : 'muted'}" style="white-space:nowrap">${active ? esc(tt(L, late ? 'late_by' : 'left').replace('{d}', rel(L, r.due_at - t0))) : esc(ts(r.due_at).slice(5, 16))}</span>`
+            ? `<span title="${esc(ts(r.due_at))}" class="nowrap${late ? ' bad' : active ? '' : ' muted'}">${active ? esc(tt(L, late ? 'late_by' : 'left').replace('{d}', rel(L, r.due_at - t0))) : esc(ts(r.due_at).slice(5, 16))}</span>`
             : '—';
-          return `<tr><td><span class="pill ${r.kind === 'failed' || late ? 'bad' : ''}" style="white-space:nowrap">${esc(tt(L, `k_${r.kind}` as keyof typeof T))}</span><div class="muted" style="font-size:12px">${esc(r.shop_name)}</div></td>
-<td><a href="https://seller-id.tiktok.com/order/detail?order_no=${encodeURIComponent(r.order_id)}" target="_blank" rel="noopener" title="${esc(tt(L, 'open_sc'))}">${esc(r.order_id)}</a><div class="muted" style="font-size:12px">${esc(r.order_status ?? '')}${r.total_minor != null ? ` · ${money(r.total_minor, r.currency ?? 'IDR')}` : ''}${r.is_cod ? ' · COD' : ''}${r.region_l1 ? ` · ${esc(r.region_l1)}` : ''}</div></td>
-<td style="font-size:13px">${esc(r.detail ?? '')}${r.note ? `<div class="muted">✎ ${esc(r.note)}</div>` : ''}</td>
+          return `<tr><td><span class="pill nowrap${r.kind === 'failed' || late ? ' bad' : ''}">${esc(tt(L, `k_${r.kind}` as keyof typeof T))}</span><div class="muted f12">${esc(r.shop_name)}</div></td>
+<td><a href="https://seller-id.tiktok.com/order/detail?order_no=${encodeURIComponent(r.order_id)}" target="_blank" rel="noopener" title="${esc(tt(L, 'open_sc'))}">${esc(r.order_id)}</a><div class="muted f12">${esc(r.order_status ?? '')}${r.total_minor != null ? ` · ${money(r.total_minor, r.currency ?? 'IDR')}` : ''}${r.is_cod ? ' · COD' : ''}${r.region_l1 ? ` · ${esc(r.region_l1)}` : ''}</div></td>
+<td class="f13">${esc(r.detail ?? '')}${r.note ? `<div class="muted">✎ ${esc(r.note)}</div>` : ''}</td>
 <td>${due}</td>
 <td>${esc(r.who ?? tt(L, 'unassigned'))}</td>
-<td style="min-width:150px">${esc(tt(L, `s_${r.status}` as keyof typeof T))}<div class="muted" style="font-size:12px;white-space:nowrap" title="${esc(tt(L, 'created'))} ${esc(ts(r.created_at))}">${esc(ts(r.created_at).slice(5))}</div>${take}${more}</td></tr>`;
+<td class="tk-st">${esc(tt(L, `s_${r.status}` as keyof typeof T))}<div class="muted f12 nowrap" title="${esc(tt(L, 'created'))} ${esc(ts(r.created_at))}">${esc(ts(r.created_at).slice(5))}</div>${take}${more}</td></tr>`;
         })
-        .join('')}</tbody></table></div><p class="muted" style="font-size:12px">${esc(tt(L, 'hint'))}</p></div>`
+        .join('')}</tbody></table></div>${pager(L, total, pgi, (n) => link({ pg: String(n) }))}<p class="muted" style="font-size:12px">${esc(tt(L, 'hint'))}</p></div>`
     : `<div class="card muted">${esc(tt(L, 'none'))}<p style="font-size:12px">${esc(tt(L, 'hint'))}</p></div>`;
   return c.html(page(u, L, '/tickets', tt(L, 'title'), `<h1>${esc(tt(L, 'title'))}</h1>${filters}${body}`, q.m ? { msg: q.m, err: q.err === '1' } : undefined));
 });

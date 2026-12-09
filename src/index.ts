@@ -1,6 +1,7 @@
 // 入口：按域名分流
 //   api.tobiahwork.com → 数据中台（授权回调、TikTok 推送、/v1 内部接口）
 //   app.tobiahwork.com → 工作台
+import { runCreatorVideos } from './hub/creator_videos';
 import { ttsCooling } from './lib/tts';
 import { pullSource } from './hub/video_monitor';
 import { cycleMaintenance } from './hub/video_watch';
@@ -125,6 +126,8 @@ export default {
               await syncAllProductPerf(env); // 商品流量（按商品按天，每店每小时最多 120 次）
               await fillAllRegions(env); // 历史拒收单补省份（物流轨迹里的城市 → 省，每店每小时最多 150 单，补完就不再调用）
             }
+            // 新发视频（达人 + 官号 / 矩阵号）：每 4 小时（雅加达 01/05/09/13/17/21 点）发现、归类、自动加入采集；09 点那轮发 Lark 汇总
+            if (jh % 4 === 1 && !(await ttsCooling(env))) await runCreatorVideos(env, jh === 9).catch((e) => console.warn('[creator_videos]', String(e)));
             await translatePending(env, 120); // 新商品名、视频 / 直播标题翻成中文
             await syncAds(env).catch(() => {}); // 广告：GMV Max / 竞价广告每日报表（只读，授权后才跑）
             await refreshPostMetrics(env).catch(() => {}); // 成片发布记录：官号 / 矩阵号按观察周期自动算播放、订单、GMV

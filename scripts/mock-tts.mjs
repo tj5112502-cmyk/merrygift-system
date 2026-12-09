@@ -148,7 +148,8 @@ http
       const d = Number(q.start_date_ge.slice(8, 10));
       const mk = (id, u, views, gmv, orders) => ({ id, username: u, title: `video ${id} #merrygift`, video_post_time: '2026-11-10 12:00:00', duration: 20, views, gmv: { amount: String(gmv), currency: 'IDR' }, sku_orders: orders, items_sold: orders, avg_customers: orders, click_through_rate: '0.0500', products: [{ id: 'p1', name: 'Gift Box Parfum' }] });
       const list = q.account_type === 'OFFICIAL_ACCOUNTS' ? [mk('V1', 'merrygift_id', 100 + d, 140000, 1)]
-        : q.account_type === 'MARKETING_ACCOUNTS' ? [mk('V2', 'layerfusiondaily', d > 20 ? 5 : 400, 0, 0), mk('V3', 'layerfusionstudio', 0, 0, 0)] : [];
+        : q.account_type === 'MARKETING_ACCOUNTS' ? [mk('V2', 'layerfusiondaily', d > 20 ? 5 : 400, 0, 0), mk('V3', 'layerfusionstudio', 0, 0, 0)]
+        : q.account_type === 'AFFILIATE_ACCOUNTS' ? [{ ...mk('77' + q.start_date_ge.replace(/-/g, ''), 'kokoparfum', 5000 + d, 250000, 2), video_post_time: `${q.start_date_ge} 18:30:00` }] : [];
       return send({ code: 0, message: 'success', data: { latest_available_date: q.start_date_ge, next_page_token: '', total_count: list.length, videos: list } });
     }
     if (url.pathname === '/analytics/202509/shop_lives/performance') {

@@ -10,10 +10,14 @@ import { getSetting } from '../lib/db';
 import { loadShopCtx, ttsCall } from '../lib/tts';
 import { alert } from '../ops/alerts';
 import { activeShops } from './sync';
-import { watchVideo } from './video_watch';
+import { deleteTrack, watchVideo, type WatchTrack } from './video_watch';
 
 const PATH = '/analytics/202509/shop_videos/performance';
 const KEEP_DAYS = 30; // 只收发布 30 天内的视频（老视频不算「新发」）
+
+/** TikTok 视频 ID 的高 32 位是发布时间（unix 秒）；接口没给发布时间时用它（已和数据分析接口的发布时间核对过） */
+const POST_FROM_ID = (col: string) => `(CASE WHEN ${col} GLOB '[0-9]*' AND LENGTH(${col}) BETWEEN 18 AND 20 THEN (CAST(${col} AS INTEGER) >> 32) END)`;
+export const postFromId = (id: string) => (/^\d{18,20}$/.test(id) ? Number(BigInt(id) >> 32n) : null);
 
 const jakDay = (t: number) => new Date((t + 7 * 3600) * 1000).toISOString().slice(0, 10);
 const addDay = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
@@ -83,13 +87,13 @@ export async function syncCreatorVideos(env: Env, shopId: number, days: string[]
 export async function creatorVideosFromOrders(env: Env, sinceDays = 7) {
   const t = now();
   const r = await env.DB.prepare(
-    `INSERT OR IGNORE INTO creator_videos (shop_id, video_id, username, products_json, source, first_seen, updated_at)
-     SELECT a.shop_id, a.content_id, LOWER(MAX(a.creator_username)), json_group_array(json_object('id', a.product_id)), 'order', ?, ?
+    `INSERT OR IGNORE INTO creator_videos (shop_id, video_id, username, post_time, products_json, source, first_seen, updated_at)
+     SELECT a.shop_id, a.content_id, LOWER(MAX(a.creator_username)), ${POST_FROM_ID('a.content_id')}, json_group_array(json_object('id', a.product_id)), 'order', ?, ?
        FROM affiliate_orders a JOIN orders o ON o.shop_id = a.shop_id AND o.order_id = a.order_id
       WHERE UPPER(IFNULL(a.content_type, '')) = 'VIDEO' AND a.content_id IS NOT NULL AND a.content_id <> '' AND a.content_id <> '0'
-        AND o.create_time >= ? GROUP BY a.shop_id, a.content_id`,
+        AND o.create_time >= ? AND ${POST_FROM_ID('a.content_id')} >= ? GROUP BY a.shop_id, a.content_id`,
   )
-    .bind(t, t, t - sinceDays * 86400)
+    .bind(t, t, t - sinceDays * 86400, t - KEEP_DAYS * 86400)
     .run();
   return r.meta.changes ?? 0;
 }
@@ -107,6 +111,28 @@ export async function matchCreatorVideos(env: Env) {
       `UPDATE creator_videos SET track_id = (SELECT t.id FROM video_tracks t WHERE t.video_id = creator_videos.video_id ORDER BY t.id DESC LIMIT 1) WHERE track_id IS NULL`,
     ),
   ]);
+}
+
+/** 补发布时间（按视频 ID），删掉超过 30 天的；撤回自动加入时已经发布超过 7 天的采集（2026-12-09 第一轮误加的老视频） */
+export async function fixPostTimes(env: Env) {
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE creator_videos SET post_time = ${POST_FROM_ID('video_id')} WHERE post_time IS NULL`),
+    env.DB.prepare(`DELETE FROM creator_videos WHERE post_time IS NOT NULL AND post_time < ? AND track_id IS NULL`).bind(t - KEEP_DAYS * 86400),
+  ]);
+  const wrong = (
+    await env.DB.prepare(
+      `SELECT tr.* FROM video_tracks tr JOIN creator_videos v ON v.track_id = tr.id
+        WHERE tr.origin = 'auto' AND tr.created_by IS NULL AND v.post_time IS NOT NULL AND tr.created_at > v.post_time + 8 * 86400`,
+    ).all<WatchTrack>()
+  ).results;
+  for (const tr of wrong) {
+    await deleteTrack(env, tr);
+    await env.DB.prepare('UPDATE creator_videos SET track_id = NULL WHERE track_id = ?').bind(tr.id).run();
+  }
+  // 撤回后这些老视频也不再算「新发」
+  await env.DB.prepare(`DELETE FROM creator_videos WHERE post_time IS NOT NULL AND post_time < ? AND track_id IS NULL`).bind(t - KEEP_DAYS * 86400).run();
+  return wrong.length;
 }
 
 /** 把一条达人视频加入采集器（达人类型、自动来源，店铺 / 合作 / 商品带上） */
@@ -149,6 +175,7 @@ export async function runCreatorVideos(env: Env, notify: boolean, appUrl = 'http
     }
   }
   await creatorVideosFromOrders(env, 7);
+  await fixPostTimes(env);
   await matchCreatorVideos(env);
   // 自动加入采集：发布 7 天内（或发布时间未知）、还没在采集器里的
   let tracked = 0;
@@ -156,7 +183,7 @@ export async function runCreatorVideos(env: Env, notify: boolean, appUrl = 'http
     const todo = (
       await env.DB.prepare(
         `SELECT shop_id, video_id, kind, username, collab_id, products_json FROM creator_videos
-          WHERE track_id IS NULL AND username IS NOT NULL AND (post_time IS NULL OR post_time >= ?) ORDER BY first_seen DESC LIMIT 100`,
+          WHERE track_id IS NULL AND username IS NOT NULL AND post_time >= ? ORDER BY post_time DESC LIMIT 100`,
       )
         .bind(t - 7 * 86400)
         .all<{ shop_id: number; video_id: string; kind: string; username: string | null; collab_id: number | null; products_json: string | null }>()
@@ -166,7 +193,7 @@ export async function runCreatorVideos(env: Env, notify: boolean, appUrl = 'http
   if (notify && (await notifyOn(env))) {
     const fresh = (
       await env.DB.prepare(
-        `SELECT v.kind, v.username, v.collab_id, s.name AS shop FROM creator_videos v JOIN shops s ON s.id = v.shop_id WHERE v.first_seen >= ? AND (v.post_time IS NULL OR v.post_time >= ?)`,
+        `SELECT v.kind, v.username, v.collab_id, s.name AS shop FROM creator_videos v JOIN shops s ON s.id = v.shop_id WHERE v.first_seen >= ? AND v.post_time >= ?`,
       )
         .bind(t - 86400, t - 5 * 86400)
         .all<{ kind: string; username: string | null; collab_id: number | null; shop: string }>()

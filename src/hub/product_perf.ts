@@ -12,14 +12,39 @@ import { activeShops, finishRun, startRun } from './sync';
 
 const LIST = '/analytics/202509/shop_products/performance';
 const detail = (id: string) => `/analytics/202405/shop_products/${encodeURIComponent(id)}/performance`;
+// MerryGift 店用 202405 查自己的商品会报 28001007（不在本店），202509 能查到但格式不同（traffic / sales 按渠道拆开）
+const detail2509 = (id: string) => `/analytics/202509/shop_products/${encodeURIComponent(id)}/performance`;
 const BACKFILL_DAYS = 7; // 第一次往回补 7 天
 const MAX_CALLS = 120;
 const nextDay = (d: string) => new Date(Date.parse(`${d}T00:00:00Z`) + 86400_000).toISOString().slice(0, 10);
 const prevDay = (d: string, n = 1) => new Date(Date.parse(`${d}T00:00:00Z`) - n * 86400_000).toISOString().slice(0, 10);
 const isDay = (s: unknown) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
 
-/** 明细接口的一个区间 → 一行 */
+/** 202509 格式：traffic.breakdowns[{content_type, traffic{impressions, page_views, avg_unique_page_views}}]、sales{orders, items_sold, gmv, breakdowns[...]}，没有流量总数，按渠道相加 */
+export function parsePerf2509(iv: any) {
+  const tb: any[] = Array.isArray(iv?.traffic?.breakdowns) ? iv.traffic.breakdowns : [];
+  const sb: any[] = Array.isArray(iv?.sales?.breakdowns) ? iv.sales.breakdowns : [];
+  const ch: Record<string, { impressions: number; page_views: number; visitors: number; units: number; gmv: number }> = {};
+  for (const t of ['VIDEO', 'PRODUCT_CARD', 'LIVE']) {
+    const tr = tb.find((x) => x?.content_type === t)?.traffic ?? {};
+    const sa = sb.find((x) => x?.content_type === t)?.sales ?? {};
+    ch[t] = { impressions: Number(tr.impressions) || 0, page_views: Number(tr.page_views) || 0, visitors: Number(tr.avg_unique_page_views) || 0, units: Number(sa.items_sold) || 0, gmv: toMinor(sa.gmv?.amount) ?? 0 };
+  }
+  const sum = (k: 'impressions' | 'page_views' | 'visitors') => Object.values(ch).reduce((a, c) => a + c[k], 0);
+  return {
+    impressions: sum('impressions'),
+    pageViews: sum('page_views'),
+    visitors: sum('visitors'),
+    orders: Number(iv?.sales?.orders) || 0,
+    units: Number(iv?.sales?.items_sold) || 0,
+    gmv: toMinor(iv?.sales?.gmv?.amount) ?? 0,
+    channels: JSON.stringify(ch),
+  };
+}
+
+/** 明细接口的一个区间 → 一行（202405 格式；202509 格式转给 parsePerf2509） */
 export function parsePerf(iv: any) {
+  if (iv && (iv.traffic || iv.sales)) return parsePerf2509(iv);
   const by = (arr: any, type: string) => (Array.isArray(arr) ? arr.find((x: any) => x?.type === type) : null);
   const ch: Record<string, { impressions: number; page_views: number; visitors: number; units: number; gmv: number }> = {};
   for (const t of ['VIDEO', 'PRODUCT_CARD', 'LIVE']) {
@@ -63,6 +88,12 @@ export async function syncProductPerf(env: Env, shopId: number, budgetMs = 120_0
       }
     }
     if (!isDay(latest)) throw new Error('no latest_available_date');
+    // 一次性（2026-12-09）：之前 202405 查不到而记成全 0 的行删掉、清掉完成标记，按新逻辑重补最近 7 天
+    if ((await getSetting(env, `pperf_v2509_reset:${shopId}`)) !== '1') {
+      await env.DB.prepare('DELETE FROM product_perf_days WHERE shop_id = ? AND impressions = 0 AND page_views = 0 AND orders = 0 AND units = 0 AND day >= ?').bind(shopId, prevDay(latest!, BACKFILL_DAYS)).run();
+      for (let i = 0; i <= BACKFILL_DAYS; i++) await env.DB.prepare('DELETE FROM settings WHERE key = ?').bind(`pperf_done:${shopId}:${prevDay(latest!, i)}`).run();
+      await setSetting(env, `pperf_v2509_reset:${shopId}`, '1');
+    }
     // 要补的日子：最近 BACKFILL_DAYS 天里还没标完成的，最早的先做
     const days: string[] = [];
     for (let i = BACKFILL_DAYS - 1; i >= 0; i--) days.push(prevDay(latest!, i));
@@ -91,18 +122,31 @@ export async function syncProductPerf(env: Env, shopId: number, budgetMs = 120_0
       );
       const todo = ids.filter((id) => !have.has(id));
       const stmts: D1PreparedStatement[] = [];
+      let use2509 = (await getSetting(env, `pperf_ver:${shopId}`)) === '2509';
       for (const id of todo) {
         if (Date.now() > deadline || calls >= MAX_CALLS || (await ttsCooling(env))) break;
         let d: any = null;
         try {
-          d = await ttsCall<any>(env, ctx, detail(id), { query: { start_date_ge: day, end_date_lt: nextDay(day), granularity: '1D', currency: 'LOCAL' } });
+          d = await ttsCall<any>(env, ctx, use2509 ? detail2509(id) : detail(id), { query: { start_date_ge: day, end_date_lt: nextDay(day), granularity: '1D', currency: 'LOCAL' } });
           calls++;
         } catch (e) {
           calls++;
-          // 28001007：商品已删除 / 不在本店，清单里还有但查不了明细 → 记一行 0，不卡住这一天
+          // 28001007：202405 说商品不在本店（MerryGift 店的商品都这样）→ 换 202509 再查一次；还不行才当已删除记一行 0
           if (!String(e).includes('28001007')) {
             if (stmts.length) await env.DB.batch(stmts.splice(0)); // 已拉到的先存
             throw e;
+          }
+          if (!use2509) try {
+            d = await ttsCall<any>(env, ctx, detail2509(id), { query: { start_date_ge: day, end_date_lt: nextDay(day), granularity: '1D', currency: 'LOCAL' } });
+            calls++;
+            use2509 = true; // 这家店以后直接用 202509
+            await setSetting(env, `pperf_ver:${shopId}`, '2509');
+          } catch (e2) {
+            calls++;
+            if (!String(e2).includes('28001007')) {
+              if (stmts.length) await env.DB.batch(stmts.splice(0));
+              throw e2;
+            }
           }
         }
         const iv = d?.performance?.intervals?.[0];

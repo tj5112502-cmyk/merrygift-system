@@ -27,6 +27,7 @@ export function dayNeedsPull(day: string, doneLatest: string | null, latest: str
   return doneLatest < latest; // 没定稿：latest 往前走了就再拉一遍
 }
 const MAX_CALLS = 120;
+const PARALLEL = 4; // 同时拉几个商品
 const nextDay = (d: string) => new Date(Date.parse(`${d}T00:00:00Z`) + 86400_000).toISOString().slice(0, 10);
 const prevDay = (d: string, n = 1) => new Date(Date.parse(`${d}T00:00:00Z`) - n * 86400_000).toISOString().slice(0, 10);
 const isDay = (s: unknown) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
@@ -141,46 +142,56 @@ export async function syncProductPerf(env: Env, shopId: number, budgetMs = 120_0
       const todo = ids.filter((id) => !have.has(id));
       const stmts: D1PreparedStatement[] = [];
       let use2509 = (await getSetting(env, `pperf_ver:${shopId}`)) === '2509';
-      for (const id of todo) {
-        if (Date.now() > deadline || calls >= MAX_CALLS || (await ttsCooling(env))) break;
-        let d: any = null;
+      const q = (day0: string) => ({ query: { start_date_ge: day0, end_date_lt: nextDay(day0), granularity: '1D', currency: 'LOCAL' } });
+      // 拉一个商品当天的明细；28001007（202405 说商品不在本店，MerryGift 店都这样）→ 换 202509 再查；还不行当已删除记 0
+      const fetchOne = async (id: string): Promise<any> => {
         try {
-          d = await ttsCall<any>(env, ctx, use2509 ? detail2509(id) : detail(id), { query: { start_date_ge: day, end_date_lt: nextDay(day), granularity: '1D', currency: 'LOCAL' } });
+          const d = await ttsCall<any>(env, ctx, use2509 ? detail2509(id) : detail(id), q(day));
           calls++;
+          return d;
         } catch (e) {
           calls++;
-          // 28001007：202405 说商品不在本店（MerryGift 店的商品都这样）→ 换 202509 再查一次；还不行才当已删除记一行 0
-          if (!String(e).includes('28001007')) {
-            if (stmts.length) await env.DB.batch(stmts.splice(0)); // 已拉到的先存
-            throw e;
-          }
-          if (!use2509) try {
-            d = await ttsCall<any>(env, ctx, detail2509(id), { query: { start_date_ge: day, end_date_lt: nextDay(day), granularity: '1D', currency: 'LOCAL' } });
+          if (!String(e).includes('28001007')) throw e;
+          if (use2509) return null;
+          try {
+            const d = await ttsCall<any>(env, ctx, detail2509(id), q(day));
             calls++;
             use2509 = true; // 这家店以后直接用 202509
             await setSetting(env, `pperf_ver:${shopId}`, '2509');
+            return d;
           } catch (e2) {
             calls++;
-            if (!String(e2).includes('28001007')) {
-              if (stmts.length) await env.DB.batch(stmts.splice(0));
-              throw e2;
-            }
+            if (!String(e2).includes('28001007')) throw e2;
+            return null;
           }
         }
-        const iv = d?.performance?.intervals?.[0];
-        const r = iv ? parsePerf(iv) : parsePerf({});
-        stmts.push(
-          env.DB.prepare(
-            `INSERT INTO product_perf_days (shop_id, product_id, day, impressions, page_views, visitors, orders, units, gmv_minor, channels_json, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(shop_id, product_id, day) DO UPDATE SET impressions = excluded.impressions, page_views = excluded.page_views, visitors = excluded.visitors,
-               orders = excluded.orders, units = excluded.units, gmv_minor = excluded.gmv_minor, channels_json = excluded.channels_json, updated_at = excluded.updated_at`,
-          ).bind(shopId, id, day, r.impressions, r.pageViews, r.visitors, r.orders, r.units, r.gmv, r.channels, now()),
-        );
-        if (stmts.length >= 40) {
-          await env.DB.batch(stmts.splice(0));
+      };
+      // 已确定接口版本后几个商品一起拉（每批 PARALLEL 个），没确定前一个一个来
+      for (let k = 0; k < todo.length; ) {
+        if (Date.now() > deadline || calls >= MAX_CALLS || (await ttsCooling(env))) break;
+        const batch = todo.slice(k, k + (use2509 ? PARALLEL : 1));
+        k += batch.length;
+        let ds: any[];
+        try {
+          ds = await Promise.all(batch.map(fetchOne));
+        } catch (e) {
+          if (stmts.length) await env.DB.batch(stmts.splice(0)); // 已拉到的先存
+          throw e;
         }
-        rows++;
+        batch.forEach((id, n) => {
+          const iv = ds[n]?.performance?.intervals?.[0];
+          const r = iv ? parsePerf(iv) : parsePerf({});
+          stmts.push(
+            env.DB.prepare(
+              `INSERT INTO product_perf_days (shop_id, product_id, day, impressions, page_views, visitors, orders, units, gmv_minor, channels_json, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(shop_id, product_id, day) DO UPDATE SET impressions = excluded.impressions, page_views = excluded.page_views, visitors = excluded.visitors,
+                 orders = excluded.orders, units = excluded.units, gmv_minor = excluded.gmv_minor, channels_json = excluded.channels_json, updated_at = excluded.updated_at`,
+            ).bind(shopId, id, day, r.impressions, r.pageViews, r.visitors, r.orders, r.units, r.gmv, r.channels, now()),
+          );
+          rows++;
+        });
+        if (stmts.length >= 40) await env.DB.batch(stmts.splice(0));
       }
       if (stmts.length) await env.DB.batch(stmts);
       const stillMissing = (

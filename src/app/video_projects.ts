@@ -41,7 +41,7 @@ export async function projectSales(env: Env, shopIds: number[], from: string, to
   const ph = shopIds.map(() => '?').join(',');
   return (
     await env.DB.prepare(
-      `SELECT p.project, i.shop_id, i.product_id, MAX(i.product_name) AS name, COUNT(*) AS units, COUNT(DISTINCT i.order_id) AS orders,
+      `SELECT p.project, i.shop_id, i.product_id, MAX(i.product_name) AS name, (SELECT images_json FROM products pr WHERE pr.shop_id = i.shop_id AND pr.product_id = i.product_id) AS images_json, COUNT(*) AS units, COUNT(DISTINCT i.order_id) AS orders,
               SUM(IFNULL(i.sale_price_minor, 0)) AS gmv, MAX(i.currency) AS cur,
               SUM(CASE WHEN o.creator_username IS NOT NULL AND o.creator_username <> '' THEN IFNULL(i.sale_price_minor, 0) ELSE 0 END) AS kol_gmv,
               SUM(${FATE_SQL.preCancel}) AS cancel, SUM(${FATE_SQL.rejected}) AS rejected
@@ -52,7 +52,7 @@ export async function projectSales(env: Env, shopIds: number[], from: string, to
         GROUP BY p.project, i.shop_id, i.product_id`,
     )
       .bind(...shopIds, from, to)
-      .all<{ project: string; shop_id: number; product_id: string; name: string | null; units: number; orders: number; gmv: number; cur: string | null; kol_gmv: number; cancel: number; rejected: number }>()
+      .all<{ project: string; shop_id: number; product_id: string; name: string | null; images_json: string | null; units: number; orders: number; gmv: number; cur: string | null; kol_gmv: number; cancel: number; rejected: number }>()
   ).results;
 }
 

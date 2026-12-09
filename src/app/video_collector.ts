@@ -10,7 +10,7 @@ import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import { DEFAULT_PROJECT, dayOf, deleteTrack, intervalOf, isActive, monitorPaused, resumeTrack, stopTrack, videoProjects, type WatchTrack } from '../hub/video_watch';
 import { seesAllCollabs } from '../kol/rules';
 import type { Lang } from './i18n';
-import { esc, page, ts } from './layout';
+import { esc, MENU_JS, page, ts } from './layout';
 import { allVideosNav, videoHead } from './video_nav';
 import { productPicker, productPickerData } from './product_picker';
 
@@ -95,6 +95,7 @@ const C = {
   type: ['类型', 'Type', 'Jenis'],
   cycle: ['周期', 'Cycle', 'Siklus'],
   day_of: ['第 {d} / {n} 天', 'Day {d}/{n}', 'Hari {d}/{n}'],
+  day_short: ['{d}/{n} 天', 'Day {d}/{n}', 'H{d}/{n}'],
   ended: ['已结束', 'Ended', 'Selesai'],
   stopped: ['已停止', 'Stopped', 'Dihentikan'],
   plays: ['播放', 'Plays', 'Tayangan'],
@@ -277,37 +278,41 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
     const tr = (r: (typeof rows)[number]) => {
       const active = isActive(r, t);
       const can = d.canOp(u, r, r.bd_user_id);
-      const lagging = active && !paused && (!r.last_sample_at || t - r.last_sample_at > DATA_STALE);
-      const cyc = active ? ct(L, 'day_of', { d: dayOf(r, t), n: r.cycle_days }) : r.paused ? ct(L, 'stopped') : ct(L, 'ended');
+      // 滞后：超过这条视频自己的采集间隔 + 45 分钟还没新数据才算（降频的视频 4 / 8 小时内不算滞后）
+      const iv = active ? intervalOf(r, r.plays, t) : 0;
+      const lagging = active && !paused && (!r.last_sample_at ? t - (r.cycle_start ?? r.started_at) > DATA_STALE : t - r.last_sample_at > iv + DATA_STALE);
+      const cyc = active ? ct(L, 'day_short', { d: dayOf(r, t), n: r.cycle_days }) : r.paused ? ct(L, 'stopped') : ct(L, 'ended');
       const link = (r.collect_url ?? r.url).replace(/#.*$/, '');
       const resumable = !active && r.paused === 1 && (r.cycle_start ?? r.started_at) + r.cycle_days * 86400 > t;
-      const btn = (path: string, label: string, confirmText?: string, ghost = true) =>
-        `<form method="post" action="/videos/collector/${r.id}/${path}" style="display:inline"${confirmText ? ` onsubmit="return confirm(${esc(JSON.stringify(confirmText))})"` : ''}><input type="hidden" name="f" value="${esc(qs({}))}"><button${ghost ? ' class="ghost"' : ''} style="padding:2px 8px;font-size:12px">${esc(label)}</button></form>`;
-      return `<tr${r.id === sel ? ' style="background:var(--sel)"' : ''}><td><b>@${esc(r.account ?? '?')}</b> <a href="${esc(link)}" target="_blank" rel="noopener" class="muted" style="font-size:12px">${esc(r.video_id ?? '')} ↗</a>${r.collect_url ? '' : ` <span class="pill bad">${esc(ct(L, 'no_url'))}</span>`}</td>
-<td class="nowrap">${
-        can
-          ? `<form method="post" action="/videos/collector/${r.id}/project" style="display:inline"><input type="hidden" name="f" value="${esc(qs({}))}"><select name="project" onchange="this.form.submit()" aria-label="${esc(ct(L, 'project'))}" style="padding:3px 8px;font-size:12.5px;height:auto">${projects.map((p) => `<option${p === ((r as any).project ?? projects[0]) ? ' selected' : ''}>${esc(p)}</option>`).join('')}${(r as any).project && !projects.includes((r as any).project) ? `<option selected>${esc((r as any).project)}</option>` : ''}</select></form>`
-          : esc((r as any).project ?? projects[0])
-      }</td><td class="nowrap">${shopName(r.shop_id) ? esc(shopName(r.shop_id)) : '<span class="muted">—</span>'}</td>
-<td style="min-width:150px">${(() => {
-        const pid = (r as any).product_id as string | null;
-        const label = pid ? `<span title="${esc(pTitle(r.shop_id, pid))}">${esc(short(pTitle(r.shop_id, pid)))}</span>` : '<span class="muted">—</span>';
-        if (!can || r.shop_id == null) return label;
-        return `<form method="post" action="/videos/collector/${r.id}/product"><input type="hidden" name="f" value="${esc(qs({}))}">${productPicker({ name: 'product', prods, value: pid, shop: r.shop_id, autosubmit: true, compact: true, noneLabel: ct(L, 'no_product') })}</form>`;
-      })()}</td>
-<td>${esc(ct(L, r.kind === 'own' ? 'own' : 'kol'))}</td><td>${active ? `<span class="pill ok">${esc(cyc)}</span>` : `<span class="pill">${esc(cyc)}</span>`}</td><td>${n(r.plays)}</td><td class="nowrap">${(() => {
-        if (!active) return '<span class="muted">—</span>';
-        const iv = intervalOf(r, r.plays, t);
-        return iv ? `<span class="pill">${esc(ct(L, iv === 3600 ? 'freq_1h' : iv === 14400 ? 'freq_4h' : 'freq_8h'))}</span>` : `<span class="meta">${esc(ct(L, 'freq_15m'))}</span>`;
-      })()}</td>
-<td${lagging ? ' class="bad"' : ''}>${r.last_sample_at ? ts(r.last_sample_at) : '—'}${lagging ? ` · ${esc(ct(L, 'lag'))}` : ''}</td>
-<td style="white-space:nowrap"><a class="pill" href="/videos/collector?${esc(qs({ v: String(r.id) }))}#curve">${esc(ct(L, 'curve'))}</a> ${
-        can ? `${active ? btn('stop', ct(L, 'stop'), ct(L, 'stop_confirm')) : ''}${resumable ? btn('resume', ct(L, 'resume'), undefined, false) : ''} ${btn('delete', ct(L, 'del'), ct(L, 'del_confirm'))}` : ''
-      }</td></tr>`;
+      const item = (path: string, label: string, confirmText?: string, danger = false) =>
+        `<form method="post" action="/videos/collector/${r.id}/${path}"${confirmText ? ` onsubmit="return confirm(${esc(JSON.stringify(confirmText))})"` : ''}><input type="hidden" name="f" value="${esc(qs({}))}"><button class="menu-item${danger ? ' bad' : ''}">${esc(label)}</button></form>`;
+      const menu = can
+        ? `<details class="menu"><summary aria-label="${esc(ct(L, 'ops'))}">⋯</summary><div class="menu-pop">${active ? item('stop', ct(L, 'stop'), ct(L, 'stop_confirm')) : ''}${resumable ? item('resume', ct(L, 'resume')) : ''}${item('delete', ct(L, 'del'), ct(L, 'del_confirm'), true)}</div></details>`
+        : '';
+      const pid = (r as any).product_id as string | null;
+      const product =
+        can && r.shop_id != null
+          ? `<form method="post" action="/videos/collector/${r.id}/product"><input type="hidden" name="f" value="${esc(qs({}))}">${productPicker({ name: 'product', prods, value: pid, shop: r.shop_id, autosubmit: true, compact: true, noneLabel: ct(L, 'no_product') })}</form>`
+          : pid
+            ? `<span title="${esc(pTitle(r.shop_id, pid))}">${esc(short(pTitle(r.shop_id, pid)))}</span>`
+            : '<span class="muted">—</span>';
+      const project = can
+        ? `<form method="post" action="/videos/collector/${r.id}/project"><input type="hidden" name="f" value="${esc(qs({}))}"><select name="project" onchange="this.form.submit()" aria-label="${esc(ct(L, 'project'))}" class="sm">${projects.map((p) => `<option${p === ((r as any).project ?? projects[0]) ? ' selected' : ''}>${esc(p)}</option>`).join('')}${(r as any).project && !projects.includes((r as any).project) ? `<option selected>${esc((r as any).project)}</option>` : ''}</select></form>`
+        : esc((r as any).project ?? projects[0]);
+      const freq = !active ? '<span class="muted">—</span>' : iv ? `<span class="pill">${esc(ct(L, iv === 3600 ? 'freq_1h' : iv === 14400 ? 'freq_4h' : 'freq_8h'))}</span>` : `<span class="meta">${esc(ct(L, 'freq_15m'))}</span>`;
+      const last = r.last_sample_at
+        ? `<span title="${esc(ts(r.last_sample_at))}"${lagging ? ' class="bad"' : ' class="meta"'}>${esc(ago(L, r.last_sample_at))}</span>`
+        : '<span class="muted">—</span>';
+      return `<tr${r.id === sel ? ' class="sel"' : ''}><td class="stick"><b>@${esc(r.account ?? '?')}</b>${r.collect_url ? '' : ` <span class="pill bad">${esc(ct(L, 'no_url'))}</span>`}<div class="meta"><a href="${esc(link)}" target="_blank" rel="noopener">${esc(r.video_id ?? '')} ↗</a></div></td>
+<td>${project}</td><td class="nowrap">${shopName(r.shop_id) ? esc(shopName(r.shop_id)) : '<span class="muted">—</span>'}</td><td style="width:230px">${product}</td>
+<td class="nowrap"><span class="pill${r.kind === 'own' ? '' : ' ok'}">${esc(ct(L, r.kind === 'own' ? 'own' : 'kol'))}</span></td>
+<td class="nowrap"><span class="pill${active ? ' ok' : ''}">${esc(cyc)}</span></td><td class="num">${n(r.plays)}</td><td class="nowrap">${freq}</td>
+<td class="nowrap">${last}${lagging ? ` <span class="pill bad">${esc(ct(L, 'lag'))}</span>` : ''}</td>
+<td class="nowrap"><a class="pill" href="/videos/collector?${esc(qs({ v: String(r.id) }))}#curve">${esc(ct(L, 'curve'))}</a> ${menu}</td></tr>`;
     };
     const listCard = `<div class="card"><h2>${esc(ct(L, 'list'))} <span class="muted" style="font-weight:400">${rows.length}</span></h2>
 <div style="display:grid;gap:8px;margin-bottom:14px"><div>${tabs}</div><div>${projTabs}</div><div>${shopTabs}</div></div>
-${rows.length ? `<div style="overflow:auto"><table class="list"><tr><th>${esc(ct(L, 'video'))}</th><th>${esc(ct(L, 'project'))}</th><th>${esc(ct(L, 'shop'))}</th><th>${esc(ct(L, 'product'))}</th><th>${esc(ct(L, 'type'))}</th><th>${esc(ct(L, 'cycle'))}</th><th>${esc(ct(L, 'plays'))}</th><th>${esc(ct(L, 'freq'))}</th><th>${esc(ct(L, 'last'))}</th><th>${esc(ct(L, 'ops'))}</th></tr>${rows.map(tr).join('')}</table></div>` : `<p class="muted">${esc(ct(L, 'empty'))}</p>`}
+${rows.length ? `<div class="tbl-wrap"><table class="list dense sticky"><thead><tr><th class="stick">${esc(ct(L, 'video'))}</th><th>${esc(ct(L, 'project'))}</th><th>${esc(ct(L, 'shop'))}</th><th>${esc(ct(L, 'product'))}</th><th>${esc(ct(L, 'type'))}</th><th>${esc(ct(L, 'cycle'))}</th><th class="num">${esc(ct(L, 'plays'))}</th><th>${esc(ct(L, 'freq'))}</th><th>${esc(ct(L, 'last'))}</th><th></th></tr></thead><tbody>${rows.map(tr).join('')}</tbody></table></div>` : `<p class="muted">${esc(ct(L, 'empty'))}</p>`}
 ${rows.length >= LIMIT ? `<p class="muted">${esc(ct(L, 'more', { n: LIMIT }))}</p>` : ''}</div>`;
 
     // ---- 单条曲线 ----
@@ -316,7 +321,7 @@ ${rows.length >= LIMIT ? `<p class="muted">${esc(ct(L, 'more', { n: LIMIT }))}</
     if (pick) curve = `<div id="curve">${await d.watchCard(c.env, L, u, pick, { back: `/videos/collector?${qs({ v: String(pick.id) })}` })}</div>`;
 
     const picker = productPickerData(prods, { none: ct(L, 'no_product'), search: ct(L, 'search_product'), empty: '—', off: ct(L, 'off_sale') });
-    const body = `${videoHead(L, 'collector')}${statusCard}${addCard}${curve}${listCard}${picker}`;
+    const body = `${videoHead(L, 'collector')}${statusCard}${addCard}${curve}${listCard}${picker}${MENU_JS}`;
     return c.html(page(u, L, '/video', ct(L, 'title'), body, q.m ? { msg: q.m, err: q.err === '1' } : undefined));
   });
 

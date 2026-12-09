@@ -11,6 +11,7 @@ import { sortScript } from './fulfillment';
 import type { Lang } from './i18n';
 import { esc, money, page, ts } from './layout';
 import { videoHead } from './video_nav';
+import { coverOf } from './products';
 
 const T = {
   title: ['新发视频', 'New videos', 'Video baru'],
@@ -127,8 +128,12 @@ export function registerCreatorVideos(videos: Hono<{ Bindings: Env; Variables: a
         .all<any>()
     ).results;
     const prods = sid.length
-      ? (await env.DB.prepare(`SELECT shop_id, product_id, title FROM products WHERE shop_id IN (${sid.map(() => '?').join(',')})`).bind(...sid).all<{ shop_id: number; product_id: string; title: string | null }>()).results
+      ? (await env.DB.prepare(`SELECT shop_id, product_id, title, images_json FROM products WHERE shop_id IN (${sid.map(() => '?').join(',')})`).bind(...sid).all<{ shop_id: number; product_id: string; title: string | null; images_json: string | null }>()).results
       : [];
+    const pImg = (id: string) => {
+      const k = coverOf(prods.find((x) => x.product_id === id)?.images_json ?? null);
+      return k ? `<img src="/img/${esc(k)}_t.jpg" alt="" loading="lazy" width="32" height="32" class="pthumb" style="width:32px;height:32px">` : '<span class="pthumb" style="width:32px;height:32px"></span>';
+    };
     const pName = (id: string) => (prods.find((x) => x.product_id === id)?.title ?? id).replace(/^Merry\s*Gift\s*-\s*/i, '');
     const shopName = (id: number) => shops.find((x) => x.id === id)?.name ?? `#${id}`;
     const N = (v: number | null | undefined) => (v == null ? '—' : Number(v).toLocaleString(numLocale()));
@@ -166,7 +171,7 @@ ${quick(L === 'zh' ? '近 3 天' : '3 days', jakDay(now() - 2 * 86400))}${quick(
     // 表格
     const th = [t(L, 'video'), t(L, 'type'), t(L, 'shop'), t(L, 'product'), t(L, 'posted'), t(L, 'views'), t(L, 'orders'), t(L, 'gmv'), t(L, 'collab'), t(L, 'collect')];
     const table = rows.length
-      ? `<div style="overflow-x:auto"><table class="sortable list"><thead><tr>${th.map((h, i) => `<th data-i="${i}">${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows
+      ? `<div style="overflow-x:auto"><table class="sortable list dense"><thead><tr>${th.map((h, i) => `<th data-i="${i}">${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows
           .map((r) => {
             const ps = (JSON.parse(r.products_json ?? '[]') as Array<{ id: string; name?: string | null }>).filter((p) => p.id);
             const link = `https://www.tiktok.com/@${encodeURIComponent(r.username ?? '')}/video/${encodeURIComponent(r.video_id)}`;
@@ -174,7 +179,7 @@ ${quick(L === 'zh' ? '近 3 天' : '3 days', jakDay(now() - 2 * 86400))}${quick(
             return `<tr><td data-v="${esc(r.username ?? '')}" style="min-width:200px"><b>@${esc(r.username ?? '?')}</b>${fresh ? ` <span class="pill ok">NEW</span>` : ''}<div class="meta"><a href="${esc(link)}" target="_blank" rel="noopener">${esc(r.video_id)} ↗</a>${r.title ? ` · ${esc(String(r.title).slice(0, 40))}` : ''}</div></td>
 <td data-v="${r.kind}" class="nowrap"><span class="pill${r.kind === 'own' ? '' : ' ok'}">${esc(t(L, r.kind === 'own' ? 'own' : 'kol'))}</span></td>
 <td data-v="${esc(shopName(r.shop_id))}" class="nowrap">${esc(shopName(r.shop_id))}</td>
-<td data-v="${esc(ps[0]?.id ?? '')}" style="max-width:260px">${ps.length ? ps.map((p) => `<div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(p.name ?? pName(p.id))}">${esc((p.name ?? pName(p.id)).replace(/^Merry\s*Gift\s*-\s*/i, ''))}</div>`).join('') : '<span class="muted">—</span>'}</td>
+<td data-v="${esc(ps[0]?.id ?? '')}" style="min-width:220px;max-width:300px">${ps.length ? ps.map((p) => `<div class="pcell" style="margin:2px 0">${pImg(p.id)}<span class="pname" style="font-weight:400" title="${esc(p.name ?? pName(p.id))}">${esc((p.name ?? pName(p.id)).replace(/^Merry\s*Gift\s*-\s*/i, ''))}</span></div>`).join('') : '<span class="muted">—</span>'}</td>
 <td data-v="${r.post_time ?? r.first_seen}" class="nowrap meta">${r.post_time ? ts(r.post_time) : `<span title="${esc(t(L, 'found'))}">${ts(r.first_seen)} *</span>`}</td>
 <td data-v="${r.views ?? ''}">${N(r.views)}</td><td data-v="${r.orders ?? ''}">${N(r.orders)}</td><td data-v="${r.gmv_minor ?? ''}">${r.gmv_minor ? money(r.gmv_minor, 'IDR') : '—'}</td>
 <td class="nowrap">${r.collab_id ? `<a href="/kol/c/${r.collab_id}">#${r.collab_id}</a>` : '<span class="muted">—</span>'}</td>

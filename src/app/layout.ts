@@ -120,10 +120,35 @@ table.rpt tr.sec>th,table.rpt tr.sec>td{background:var(--bg);color:var(--text);f
 table.rpt tr.sec:hover>th{background:var(--bg)}table.rpt td.sub{padding-left:26px;color:var(--text-body)}table.rpt tr.total td{font-weight:650;border-top:1px solid var(--faint)}
 table.rpt input{height:30px;padding:4px 8px;text-align:right;font-size:13px;border-radius:8px}
 table.rpt .pc{font-size:11.5px;color:var(--text-3);margin-left:6px;font-weight:400}
+/* 紧凑表格（table.dense）：13.5px、行更矮；table.sticky：表头吸顶 + .stick 列横向固定（外面包 .tbl-wrap 限高滚动） */
+table.dense td{font-size:13.5px;padding:7px 10px;line-height:1.45}table.dense th{font-size:12px;padding:8px 10px}
+.tbl-wrap{overflow:auto;max-height:78vh;border-top:1px solid var(--hairline)}
+table.sticky thead th{position:sticky;top:0;z-index:2;background:var(--surface);box-shadow:inset 0 -1px 0 var(--hairline)}
+table.sticky .stick{position:sticky;left:0;z-index:1;background:var(--surface);box-shadow:inset -1px 0 0 var(--hairline)}table.sticky thead th.stick{z-index:3}
+table.sticky tr:hover>td.stick{background:var(--hover)}table.sticky tr.sel>td{background:var(--sel)}
+select.sm{padding:3px 26px 3px 8px;font-size:12.5px;height:30px}
+/* 「⋯」操作菜单 */
+details.menu{display:inline-block;position:relative}details.menu>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:50%;color:var(--text-2);font-weight:700;letter-spacing:1px}
+details.menu>summary::-webkit-details-marker{display:none}details.menu>summary:hover,details.menu[open]>summary{background:var(--track);color:var(--text)}
+.menu-pop{position:absolute;right:0;top:34px;z-index:20;min-width:140px;background:rgba(255,255,255,0.96);backdrop-filter:saturate(180%) blur(20px);-webkit-backdrop-filter:saturate(180%) blur(20px);border:1px solid var(--hairline);border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,0.12);padding:4px}
+.menu-pop form{margin:0}.menu-item{display:block;width:100%;text-align:left;background:none;border:none;box-shadow:none;color:var(--text);font-weight:400;font-size:13.5px;padding:8px 12px;border-radius:8px;min-height:36px}.menu-item:hover{background:var(--track)}.menu-item.bad{color:var(--bad)}
+/* 商品单元格：缩略图 + 最多两行名字；商品卡片墙 */
+.pthumb{display:inline-block;flex:none;border-radius:8px;object-fit:cover;background:var(--track)}
+.pcell{display:flex;gap:10px;align-items:center}.pname{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.4;font-weight:550;word-break:break-word}
+tr.muted .pname,tr.muted td{color:var(--text-3)}
+.seg-mini{margin-left:14px;padding-left:14px;border-left:1px solid var(--hairline)}
+.pcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:16px}
+.pcard{display:flex;flex-direction:column;border:1px solid var(--hairline);border-radius:14px;overflow:hidden;color:var(--text);background:var(--surface);transition:box-shadow .2s,transform .2s}
+.pcard:hover{box-shadow:0 8px 24px rgba(0,0,0,0.08);transform:translateY(-1px);text-decoration:none}
+.pcard-img{aspect-ratio:1/1;background:var(--track)}.pcard-img img{width:100%;height:100%;object-fit:cover;display:block}
+.pcard.none .pcard-img{aspect-ratio:3/1}.pcard.none{opacity:.75}
+.pcard-body{padding:12px 14px 14px}.pcard-body .pname{font-size:14px;min-height:2.8em}
+.pcard-kv{display:grid;grid-template-columns:repeat(3,1fr);gap:10px 8px;margin-top:10px;padding-top:10px;border-top:1px solid var(--hairline)}
+.pcard-kv .l{font-size:11px;color:var(--text-2);line-height:1.3}.pcard-kv .v{font-size:15px;font-weight:650;font-variant-numeric:tabular-nums;letter-spacing:-0.01em;margin-top:2px}
 /* 带图商品选择框（product_picker.ts）：按钮 + 弹出面板（搜索 + 缩略图 + 完整商品名） */
 .pp{position:relative;min-width:0}.pp-btn{display:flex;align-items:center;gap:10px;width:100%;min-height:38px;padding:4px 12px 4px 6px;background:var(--surface);color:var(--text);border:1px solid var(--faint);border-radius:var(--r-input,10px);font-weight:400;font-size:14px;text-align:left;box-shadow:none}
 .pp-btn:hover{background:var(--surface);border-color:var(--text-3)}.pp-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pp-caret{color:var(--text-3);font-size:11px}
-.pp.sm .pp-btn{min-height:30px;padding:2px 8px 2px 4px;font-size:12.5px;gap:6px}.pp.sm{max-width:260px}
+.pp.sm .pp-btn{min-height:30px;padding:2px 8px 2px 4px;font-size:12.5px;gap:6px}.pp.sm{max-width:230px}
 .pp-img{width:32px;height:32px;object-fit:cover;border-radius:6px;background:var(--track);flex:none;display:inline-block}.pp.sm .pp-img{width:24px;height:24px}
 .pp-pop{position:fixed;z-index:50;max-height:420px;display:flex;flex-direction:column;background:rgba(255,255,255,0.96);backdrop-filter:saturate(180%) blur(20px);-webkit-backdrop-filter:saturate(180%) blur(20px);border:1px solid var(--hairline);border-radius:14px;box-shadow:0 12px 40px rgba(0,0,0,0.14);padding:8px}
 .pp-q{width:100%;margin-bottom:6px}.pp-list{overflow:auto;display:flex;flex-direction:column;gap:2px}
@@ -228,3 +253,11 @@ export function ts(sec: number | null | undefined) {
   if (!sec) return '—';
   return new Date((sec + 7 * 3600) * 1000).toISOString().replace('T', ' ').slice(0, 16) + ' WIB';
 }
+
+/** 「⋯」菜单（details.menu）：同时只开一个、点外面关、弹层按屏幕定位（不被滚动表格裁掉）、滚动时关 */
+export const MENU_JS = `<script>(function(){if(window.__menu)return;window.__menu=1;
+function closeAll(x){document.querySelectorAll('details.menu[open]').forEach(function(d){if(d!==x)d.open=false})}
+document.addEventListener('toggle',function(e){var d=e.target;if(!d.matches||!d.matches('details.menu')||!d.open)return;closeAll(d);var p=d.querySelector('.menu-pop'),r=d.querySelector('summary').getBoundingClientRect();p.style.position='fixed';p.style.right='auto';var w=p.offsetWidth||160,h=p.offsetHeight||120;p.style.left=Math.max(8,Math.min(r.right-w,innerWidth-w-8))+'px';p.style.top=(r.bottom+h+8>innerHeight?r.top-h-4:r.bottom+4)+'px'},true);
+document.addEventListener('click',function(e){if(!e.target.closest||!e.target.closest('details.menu'))closeAll(null)});
+var openedAt=0;document.addEventListener('pointerdown',function(e){if(e.target.closest&&e.target.closest('details.menu>summary'))openedAt=Date.now()},true);document.addEventListener('keydown',function(e){if(e.target.closest&&e.target.closest('details.menu>summary'))openedAt=Date.now()},true);
+document.addEventListener('scroll',function(){if(Date.now()-openedAt>500)closeAll(null)},true);document.addEventListener('keydown',function(e){if(e.key==='Escape')closeAll(null)})})();</script>`;

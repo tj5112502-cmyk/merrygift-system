@@ -360,19 +360,32 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
         const pTo = f.to || jakDay(Math.floor(Date.now() / 1000));
         const pFrom = f.from || jakDay(Math.floor(Date.now() / 1000) - 29 * 86400);
         const keys = [...new Set(rows.filter((r) => r.product_id && r.shop_id != null).map((r) => `${r.shop_id}:${r.product_id}`))].slice(0, 80);
-        for (const k3 of keys) {
-          const [sh, pid] = k3.split(':');
-          const x = await env.DB.prepare(
-            `SELECT COUNT(DISTINCT i.order_id) AS orders, SUM(IFNULL(i.sale_price_minor, 0)) AS gmv, MAX(i.currency) AS cur FROM order_items i JOIN orders o ON o.shop_id = i.shop_id AND o.order_id = i.order_id
-              WHERE i.shop_id = ? AND i.product_id = ? AND o.order_type = 'sale' AND o.day BETWEEN ? AND ?`,
-          )
-            .bind(Number(sh), pid, pFrom, pTo)
-            .first<{ orders: number; gmv: number | null; cur: string | null }>();
-          // 转化率口径同商品流量漏斗：订单 ÷ 访客（TikTok 店铺数据分析，按天去重访客相加）
-          const pf = await env.DB.prepare('SELECT SUM(visitors) AS v, SUM(orders) AS o FROM product_perf_days WHERE shop_id = ? AND product_id = ? AND day BETWEEN ? AND ?')
-            .bind(Number(sh), pid, pFrom, pTo)
-            .first<{ v: number | null; o: number | null }>();
-          pSales.set(k3, { orders: x?.orders ?? 0, gmv: x?.gmv ?? 0, cur: x?.cur ?? null, visitors: pf?.v ?? 0, pvOrders: pf?.o ?? 0 });
+        // 成交、流量各一条按商品分组的查询，一次 batch 发出（原来每个商品两条、逐条 await：线上 41 条 ≈ 550ms；
+        // 成交那条按商品查只能扫全店历史明细，现在从订单按 (shop_id, day) 取期间内的再分组）。
+        // 参数：店铺 ≤ 2 + 日期 2 + 商品 ≤ 80，在 D1 的 100 以内。合成数据基准 tests/bench/product_sales.ts（结果一致）
+        if (keys.length) {
+          const shopsP = [...new Set(keys.map((k3) => Number(k3.split(':')[0])))];
+          const sph = shopsP.map(() => '?').join(',');
+          const kph = keys.map(() => '?').join(',');
+          const [sales, perf] = await env.DB.batch([
+            env.DB.prepare(
+              `SELECT i.shop_id || ':' || i.product_id AS k, COUNT(DISTINCT i.order_id) AS orders, SUM(IFNULL(i.sale_price_minor, 0)) AS gmv, MAX(i.currency) AS cur
+                 FROM orders o CROSS JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id
+                WHERE o.shop_id IN (${sph}) AND o.order_type = 'sale' AND o.day BETWEEN ? AND ? AND (i.shop_id || ':' || i.product_id) IN (${kph})
+                GROUP BY i.shop_id, i.product_id`,
+            ).bind(...shopsP, pFrom, pTo, ...keys),
+            // 转化率口径同商品流量漏斗：订单 ÷ 访客（TikTok 店铺数据分析，按天去重访客相加）
+            env.DB.prepare(
+              `SELECT shop_id || ':' || product_id AS k, SUM(visitors) AS v, SUM(orders) AS o FROM product_perf_days
+                WHERE shop_id IN (${sph}) AND day BETWEEN ? AND ? AND (shop_id || ':' || product_id) IN (${kph}) GROUP BY shop_id, product_id`,
+            ).bind(...shopsP, pFrom, pTo, ...keys),
+          ]);
+          const sm = new Map((sales.results as any[]).map((r) => [r.k, r]));
+          const pm = new Map((perf.results as any[]).map((r) => [r.k, r]));
+          for (const k3 of keys) {
+            const x = sm.get(k3), pf = pm.get(k3);
+            pSales.set(k3, { orders: x?.orders ?? 0, gmv: x?.gmv ?? 0, cur: x?.cur ?? null, visitors: pf?.v ?? 0, pvOrders: pf?.o ?? 0 });
+          }
         }
       }
       const groupList = [...groups.entries()]

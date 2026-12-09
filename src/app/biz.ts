@@ -369,8 +369,9 @@ async function skuAgg(env: Env, shopIds: number[], from: string, to: string) {
               SUM(${FATE_SQL.preCancel}) AS cancel, SUM(${FATE_SQL.rejected}) AS rejected, SUM(${FATE_SQL.postCancel}) AS post,
               (SELECT cost_minor FROM sku_costs c WHERE c.shop_id = i.shop_id AND c.sku_id = i.sku_id) AS cost,
               SUM(EXISTS (SELECT 1 FROM after_sale_items x WHERE x.shop_id = i.shop_id AND x.kind = 'return' AND x.line_id = i.line_id)) AS returned
-         FROM order_items i JOIN orders o ON o.shop_id = i.shop_id AND o.order_id = i.order_id
+         FROM orders o CROSS JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id
         WHERE o.shop_id IN (${ph}) AND ${SALE} AND o.day BETWEEN ? AND ? GROUP BY i.shop_id, i.sku_id`,
+      // CROSS JOIN 固定从订单按 (shop_id, day) 取期间内的再取明细（SQLite 否则会先扫店里全部历史明细）；退货 EXISTS 用迁移 0053 的索引
     )
       .bind(...shopIds, from, to)
       .all<{ shop_id: number; sku_id: string; name: string; product: string; seller_sku: string | null; units: number; sales: number; cur: string | null; cancel: number; rejected: number; post: number; cost: number | null; returned: number }>()
@@ -1006,10 +1007,10 @@ export async function costsPage(env: Env, u: SessionUser, L: Lang, q: Record<str
     await env.DB.prepare(
       `SELECT i.shop_id, i.sku_id, MAX(IFNULL(i.sku_name, i.product_name)) AS name, MAX(i.product_name) AS product, MAX(i.product_id) AS product_id, MAX(i.seller_sku) AS seller_sku, COUNT(*) AS units,
               MAX(i.sale_price_minor) AS price, MAX(i.currency) AS cur, c.cost_minor, c.cny_milli, c.idr_part_minor, c.updated_at
-         FROM order_items i JOIN orders o ON o.shop_id = i.shop_id AND o.order_id = i.order_id
+         FROM orders o CROSS JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id
          LEFT JOIN sku_costs c ON c.shop_id = i.shop_id AND c.sku_id = i.sku_id
-        WHERE i.shop_id IN (${shops.map(() => '?').join(',')}) AND o.order_type = 'sale' AND o.day >= ? AND i.sku_id IS NOT NULL
-        GROUP BY i.shop_id, i.sku_id ORDER BY i.shop_id, units DESC`,
+        WHERE o.shop_id IN (${shops.map(() => '?').join(',')}) AND o.order_type = 'sale' AND o.day >= ? AND +i.sku_id IS NOT NULL -- 一元 + 防止规划器拿 sku 索引做范围扫描（每单扫一次全店明细）
+        GROUP BY i.shop_id, i.sku_id ORDER BY i.shop_id, units DESC, i.sku_id`,
     )
       .bind(...shops.map((s) => s.id), since)
       .all<any>()

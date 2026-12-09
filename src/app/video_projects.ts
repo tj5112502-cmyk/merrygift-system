@@ -45,10 +45,10 @@ export async function projectSales(env: Env, shopIds: number[], from: string, to
               SUM(IFNULL(i.sale_price_minor, 0)) AS gmv, MAX(i.currency) AS cur,
               SUM(CASE WHEN o.creator_username IS NOT NULL AND o.creator_username <> '' THEN IFNULL(i.sale_price_minor, 0) ELSE 0 END) AS kol_gmv,
               SUM(${FATE_SQL.preCancel}) AS cancel, SUM(${FATE_SQL.rejected}) AS rejected
-         FROM video_project_products p
-         JOIN order_items i ON i.shop_id = p.shop_id AND i.product_id = p.product_id
-         JOIN orders o ON o.shop_id = i.shop_id AND o.order_id = i.order_id
-        WHERE p.shop_id IN (${ph}) AND o.order_type = 'sale' AND o.day BETWEEN ? AND ?
+         FROM orders o CROSS JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id
+         JOIN video_project_products p ON p.shop_id = i.shop_id AND p.product_id = i.product_id
+        WHERE o.shop_id IN (${ph}) AND o.order_type = 'sale' AND o.day BETWEEN ? AND ?
+        -- 从订单按 (shop_id, day) 取期间内的再关联（原来按项目商品逐个扫全店历史明细）
         GROUP BY p.project, i.shop_id, i.product_id`,
     )
       .bind(...shopIds, from, to)

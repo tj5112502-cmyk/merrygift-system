@@ -85,10 +85,13 @@ export async function skuRows(env: Env, shopIds: number[]): Promise<SkuRow[]> {
   const ph = shopIds.map(() => '?').join(',');
   return (
     await env.DB.prepare(
+      // 2026-12-09 提速：从订单按 (shop_id, day) 索引取近 30 天，再按主键取明细（原来先扫店里全部历史明细再筛日期）；
+      // 退货的 EXISTS 原来只能用到 (shop_id, kind) 前缀、逐行扫全店退货，迁移 0053 加了 (shop_id, line_id, kind) 索引。
+      // 结果和原写法一致：tests/unit/sku_rows.test.ts 对拍
       `WITH it AS (
          SELECT i.shop_id, i.sku_id, i.line_id, i.sale_price_minor, o.day, ${FATE_SQL.rejected} AS rej
-           FROM order_items i JOIN orders o ON o.shop_id = i.shop_id AND o.order_id = i.order_id
-          WHERE i.shop_id IN (${ph}) AND o.order_type = 'sale' AND o.day >= ?),
+           FROM orders o CROSS JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id
+          WHERE o.shop_id IN (${ph}) AND o.order_type = 'sale' AND o.day >= ?),
        agg AS (
          SELECT it.shop_id, it.sku_id,
                 SUM(it.day >= ?) AS u7, SUM(it.day >= ?) AS u14, COUNT(*) AS u30, SUM(IFNULL(it.sale_price_minor, 0)) AS s30, SUM(it.rej) AS rej30,

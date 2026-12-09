@@ -461,7 +461,11 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
   const shopId = Number(q.shop ?? 0);
   const shopIds = shopId && shops.some((s) => s.id === shopId) ? [shopId] : shops.map((s) => s.id);
   if (!shopIds.length) return '';
-  const latest = (await env.DB.prepare(`SELECT MAX(day) AS d FROM product_perf_days WHERE shop_id IN (${ph(shopIds)})`).bind(...shopIds).first<{ d: string | null }>())?.d ?? null;
+  // TikTok 数据最新日：同步时记的 latest_available_date（各店取最大），没有再看库里最大日期
+  const latest =
+    (await env.DB.prepare(`SELECT MAX(value) AS d FROM settings WHERE key IN (SELECT 'pperf_latest:' || value FROM json_each(?))`).bind(JSON.stringify(shopIds)).first<{ d: string | null }>())?.d ??
+    (await env.DB.prepare(`SELECT MAX(day) AS d FROM product_perf_days WHERE shop_id IN (${ph(shopIds)})`).bind(...shopIds).first<{ d: string | null }>())?.d ??
+    null;
   const isDay = (v?: string) => /^\d{4}-\d{2}-\d{2}$/.test(v ?? '');
   // 时间段：快捷键（今天 / 昨天 / 近 7 / 近 30 / 本月 / 上月）按雅加达今天；默认是数据最新一天往前 7 天（数据分析约晚 1 天）
   let from: string, to: string;

@@ -36,24 +36,33 @@ export const PALETTE = ['var(--accent)', 'var(--heat)', 'var(--ok)', 'var(--text
 /** 去掉小数末尾的 0（只动小数部分：100 还是 100，1.50 → 1.5，2.00 → 2） */
 const trim = (t: string) => (t.includes('.') ? t.replace(/0+$/, '').replace(/\.$/, '') : t);
 
-/** 紧凑数字：1.2K / 3.4M / 5.6B；小于 1000 保留整数或 1 位小数 */
-export function compact(v: number) {
-  const a = Math.abs(v);
-  const f = (x: number, u: string) => `${trim(x >= 100 ? x.toFixed(0) : x >= 10 ? x.toFixed(1) : x.toFixed(2))}${u}`;
-  if (a >= 1e9) return (v < 0 ? '−' : '') + f(a / 1e9, 'B');
-  if (a >= 1e6) return (v < 0 ? '−' : '') + f(a / 1e6, 'M');
-  if (a >= 1e3) return (v < 0 ? '−' : '') + f(a / 1e3, 'K');
-  return (v < 0 ? '−' : '') + (Number.isInteger(a) ? String(a) : a.toFixed(1));
-}
-/** 印尼盾紧凑：1.2jt / 350rb / 1.2M（十亿）。传入的是整数印尼盾（不是 ×100） */
-export function compactIdr(v: number) {
+/**
+ * 按单位缩写：units 从小到大。四舍五入后到了 1000 就进到下一个单位（原来 999 950 会写成「1000K」、999.96 写成「1000.0」，
+ * tests/unit/charts.test.ts 找到的反例）。最大单位不再进位（1000B / 1000M 照写）。
+ */
+function withUnits(v: number, units: Array<[number, string]>, small: (a: number) => string) {
   const a = Math.abs(v);
   const s = v < 0 ? '−' : '';
   const f = (x: number) => trim(x >= 100 ? x.toFixed(0) : x >= 10 ? x.toFixed(1) : x.toFixed(2));
-  if (a >= 1e9) return `${s}${f(a / 1e9)}M`;
-  if (a >= 1e6) return `${s}${f(a / 1e6)}jt`;
-  if (a >= 1e3) return `${s}${f(a / 1e3)}rb`;
-  return `${s}${a.toFixed(0)}`;
+  let i = units.length - 1;
+  while (i >= 0 && a < units[i][0]) i--;
+  if (i < 0) {
+    const t = small(a);
+    if (Number(t) < 1000 || !units.length) return s + t;
+    i = 0; // 999.96 → 1K
+  }
+  let t = f(a / units[i][0]);
+  if (Number(t) >= 1000 && i < units.length - 1) t = f(a / units[++i][0]);
+  return `${s}${t}${units[i][1]}`;
+}
+
+/** 紧凑数字：1.2K / 3.4M / 5.6B；小于 1000 保留整数或 1 位小数 */
+export function compact(v: number) {
+  return withUnits(v, [[1e3, 'K'], [1e6, 'M'], [1e9, 'B']], (a) => (Number.isInteger(a) ? String(a) : a.toFixed(1)));
+}
+/** 印尼盾紧凑：1.2jt / 350rb / 1.2M（十亿）。传入的是整数印尼盾（不是 ×100） */
+export function compactIdr(v: number) {
+  return withUnits(v, [[1e3, 'rb'], [1e6, 'jt'], [1e9, 'M']], (a) => a.toFixed(0));
 }
 
 /** 好看的刻度：返回 [下限, 上限, 步长] */
@@ -92,10 +101,11 @@ export function lineChart(o: LineChartOpts): string {
     if (mx === mn) [lo, hi, step] = mx === 0 ? [0, 1, 1] : niceScale(mn - Math.abs(mn) * 0.1, mx + Math.abs(mx) * 0.1, 4);
     else [lo, hi, step] = niceScale(mn, mx, 4);
     // 全是整数（播放、点赞、订单）：刻度步长至少 1，不出现 3.5 这种
-    if (ys.every((v) => Number.isInteger(v)) && step < 1) {
-      step = 1;
-      lo = Math.floor(lo);
-      hi = Math.max(Math.ceil(hi), lo + 1);
+    // 步长 2.5（如最大值 9 → 0 / 2.5 / 5 / 7.5 / 10）也算：改成 5，再按新步长对齐上下限（tests/unit/charts.test.ts 找到的反例）
+    if (ys.every((v) => Number.isInteger(v)) && !Number.isInteger(step)) {
+      step = step < 1 ? 1 : step * 2;
+      lo = Math.floor(lo / step) * step;
+      hi = Math.max(Math.ceil(hi / step) * step, lo + step);
     }
   }
   const ticksY: number[] = [];
@@ -105,7 +115,13 @@ export function lineChart(o: LineChartOpts): string {
   const ticks = flatZero ? [0] : ticksY;
   // 紧凑格式把相邻刻度写成一样（1.64K、1.64K）时，改用完整数字
   let tickTxt = ticks.map((v) => yFmt(v));
-  if (new Set(tickTxt).size < tickTxt.length) tickTxt = ticks.map((v) => Math.round(v).toLocaleString('en-US'));
+  // （小数数据时逐位加小数，最多 8 位，直到不重复）
+  if (new Set(tickTxt).size < tickTxt.length) {
+    const full = (d: number) => ticks.map((v) => (d === 0 ? Math.round(v).toLocaleString('en-US') : v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d })));
+    let d = 0;
+    tickTxt = full(0);
+    while (new Set(tickTxt).size < tickTxt.length && d < 8) tickTxt = full(++d);
+  }
   const gutter = own ? 0 : Math.max(26, Math.max(...tickTxt.map((t) => t.length)) * 7 + 10);
   const X = (x: number) => (x1 === x0 ? 500 : ((x - x0) / (x1 - x0)) * 1000);
   const Y = (v: number, s?: { max: number }) => (flatZero ? 100 : 100 * (1 - (s ? v / Math.max(s.max, 1e-9) : (v - lo) / (hi - lo))));

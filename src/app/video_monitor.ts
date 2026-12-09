@@ -675,6 +675,9 @@ videos.post('/add', async (c) => {
   // 采集项目（常规 / 圣诞节日…）：只收名单里的，没选不动
   const projects = await videoProjects(c.env);
   const project = typeof f.project === 'string' && projects.includes(f.project) ? f.project : null;
+  // 对应商品：只收这个店铺里有的商品
+  const pid = typeof f.product === 'string' && /^[\w-]{1,40}$/.test(f.product) && shopId ? f.product : null;
+  const product = pid && (await c.env.DB.prepare('SELECT 1 FROM products WHERE shop_id = ? AND product_id = ?').bind(shopId, pid).first()) ? pid : null;
   let a = 0;
   let e = 0;
   const bad: string[] = [];
@@ -689,12 +692,13 @@ videos.post('/add', async (c) => {
     if (!account && kind === 'own') account = (await c.env.DB.prepare('SELECT LOWER(username) AS a FROM own_videos WHERE video_id = ?').bind(r.videoId).first<{ a: string | null }>())?.a ?? null;
     const w = await watchVideo(c.env, { url: r.url, kind, origin: 'manual', shopId, account, userId: u.id });
     // 手动加入时选的店铺和项目以这次为准（已在清单里的也改过来）
-    if (shopId || project) await c.env.DB.prepare('UPDATE video_tracks SET shop_id = COALESCE(?, shop_id), project = COALESCE(?, project) WHERE id = ?').bind(shopId, project, w.id).run();
+    if (shopId || project || product)
+      await c.env.DB.prepare('UPDATE video_tracks SET shop_id = COALESCE(?, shop_id), project = COALESCE(?, project), product_id = COALESCE(?, product_id) WHERE id = ?').bind(shopId, project, product, w.id).run();
     if (w.created) a++;
     else e++;
     if (!w.collectable) noAcct = true;
   }
-  await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'video.add', target: kind, after: { added: a, existed: e, bad: bad.length, shop: shopId, project } });
+  await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'video.add', target: kind, after: { added: a, existed: e, bad: bad.length, shop: shopId, project, product } });
   return back(c, to, wt(L, 'added', { a, e, b: bad.length, x: (bad.length ? `（${bad.slice(0, 3).join(' ')}）` : '') + (noAcct ? wt(L, 'no_acct') : '') }), !a && bad.length > 0);
 });
 

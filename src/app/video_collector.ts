@@ -69,6 +69,11 @@ const C = {
   no_shop: ['没选店铺', 'No shop', 'Tanpa toko'],
   proj_list: ['项目名单', 'Project list', 'Daftar proyek'],
   proj_list_hint: ['一行一个，第一个是默认项目（没选项目的视频、系统自动加入的视频都算它）。改名后已归到旧名字的视频不会跟着改。', 'One per line; the first is the default (videos with no project, including auto-added ones, count as it). Renaming does not move videos already filed under the old name.', 'Satu per baris; yang pertama default (video tanpa proyek, termasuk yang otomatis, dihitung ke sini). Ganti nama tidak memindahkan video lama.'],
+  product: ['商品', 'Product', 'Produk'],
+  no_product: ['不指定', 'Not set', 'Tidak dipilih'],
+  product_hint: ['这条视频推的商品；按店铺列出，选了之后数据汇总页可以按商品看视频数据', 'The product this video promotes (listed per shop); lets the summary show video data by product', 'Produk yang dipromosikan video ini; ringkasan bisa per produk'],
+  product_saved: ['已改商品', 'Product changed', 'Produk diubah'],
+  change: ['改', 'Change', 'Ubah'],
   proj_products: ['设置每个项目对应的店铺商品 →', 'Set shop products for each project →', 'Atur produk toko per proyek →'],
   proj_saved: ['项目名单已保存', 'Project list saved', 'Daftar proyek disimpan'],
   proj_moved: ['已改项目', 'Project changed', 'Proyek diubah'],
@@ -180,11 +185,30 @@ ${isAdmin ? `<form method="post" action="/videos/collector/switch"${paused ? '' 
     // ---- 添加 ----
     const shops = (await c.env.DB.prepare(`SELECT id, name FROM shops ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
     const projects = await videoProjects(c.env);
+    const prods = shops.length
+      ? (
+          await c.env.DB.prepare(
+            `SELECT shop_id, product_id, title FROM products WHERE shop_id IN (${shops.map(() => '?').join(',')}) AND IFNULL(status, '') NOT IN ('DELETED', 'DRAFT') ORDER BY shop_id, (status = 'ACTIVATE') DESC, title`,
+          )
+            .bind(...shops.map((x) => x.id))
+            .all<{ shop_id: number; product_id: string; title: string | null }>()
+        ).results
+      : [];
+    const pTitle = (sh: number | null, pid: string | null) => (pid ? prods.find((x) => x.shop_id === sh && x.product_id === pid)?.title ?? pid : '');
+    const short = (t2: string) => (t2.length > 34 ? `${t2.slice(0, 33)}…` : t2).replace(/^MerryGift\s*-\s*/i, '');
+    const prodOpts = (sh: number | null, curP: string | null = null) =>
+      `<option value="">${esc(ct(L, 'no_product'))}</option>${prods
+        .filter((x) => sh == null || x.shop_id === sh)
+        .map((x) => `<option value="${esc(x.product_id)}" data-s="${x.shop_id}"${x.product_id === curP ? ' selected' : ''}>${esc(short(x.title ?? x.product_id))}</option>`)
+        .join('')}`;
     const canEditProjects = u.role === 'admin' || u.role === 'supervisor';
     const addCard = `<div class="card"><h2>${esc(ct(L, 'add'))}</h2><form method="post" action="/videos/add"><input type="hidden" name="back" value="/videos/collector">
 <div class="fgrid" style="grid-template-columns:repeat(auto-fill,minmax(170px,220px))"><label>${esc(ct(L, 'project'))}<select name="project">${projects.map((p) => `<option${p === q.p ? ' selected' : ''}>${esc(p)}</option>`).join('')}</select></label>
 <label>${esc(ct(L, 'shop'))}<select name="shop">${shops.map((s) => `<option value="${s.id}"${String(s.id) === q.s ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
-<label>${esc(ct(L, 'type'))}<select name="kind">${kinds.map((k) => `<option value="${k}">${esc(ct(L, k as CKey))}</option>`).join('')}</select></label></div>
+<label>${esc(ct(L, 'type'))}<select name="kind">${kinds.map((k) => `<option value="${k}">${esc(ct(L, k as CKey))}</option>`).join('')}</select></label>
+<label class="wide">${esc(ct(L, 'product'))}<select name="product" id="addProduct">${prodOpts(null)}</select></label></div>
+<p class="meta" style="margin:6px 0 0">${esc(ct(L, 'product_hint'))}</p>
+<script>(function(){var f=document.getElementById('addProduct');if(!f)return;var s=f.form.querySelector('select[name=shop]');var go=function(){var v=s.value;[].forEach.call(f.options,function(o){if(!o.value)return;var on=o.getAttribute('data-s')===v;o.hidden=!on;o.disabled=!on;});if(f.selectedOptions[0]&&f.selectedOptions[0].disabled)f.value='';};s.addEventListener('change',go);go();})();</script>
 <textarea name="links" rows="3" required placeholder="https://www.tiktok.com/@xxx/video/123…  https://vt.tiktok.com/…" style="width:100%;font-size:13px;margin-top:12px"></textarea>
 <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:10px"><button>${esc(ct(L, 'add_btn'))}</button><span class="meta">${esc(ct(L, 'add_hint'))}</span></div></form>
 ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${esc(ct(L, 'proj_list'))}</summary><form method="post" action="/videos/collector/projects" style="margin-top:10px"><textarea name="list" rows="4" style="width:100%;max-width:420px;font-size:13px">${esc(projects.join('\n'))}</textarea><p class="meta" style="margin:6px 0 10px;max-width:640px">${esc(ct(L, 'proj_list_hint'))}</p><button class="ghost sm">${esc(ct(L, 'save'))}</button></form></details>` : ''}<p class="meta" style="margin:12px 0 0"><a href="/videos/projects">${esc(ct(L, 'proj_products'))}</a></p></div>`;
@@ -255,6 +279,12 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
           ? `<form method="post" action="/videos/collector/${r.id}/project" style="display:inline"><input type="hidden" name="f" value="${esc(qs({}))}"><select name="project" onchange="this.form.submit()" aria-label="${esc(ct(L, 'project'))}" style="padding:3px 8px;font-size:12.5px;height:auto">${projects.map((p) => `<option${p === ((r as any).project ?? projects[0]) ? ' selected' : ''}>${esc(p)}</option>`).join('')}${(r as any).project && !projects.includes((r as any).project) ? `<option selected>${esc((r as any).project)}</option>` : ''}</select></form>`
           : esc((r as any).project ?? projects[0])
       }</td><td class="nowrap">${shopName(r.shop_id) ? esc(shopName(r.shop_id)) : '<span class="muted">—</span>'}</td>
+<td style="min-width:150px">${(() => {
+        const pid = (r as any).product_id as string | null;
+        const label = pid ? `<span title="${esc(pTitle(r.shop_id, pid))}">${esc(short(pTitle(r.shop_id, pid)))}</span>` : '<span class="muted">—</span>';
+        if (!can || r.shop_id == null) return label;
+        return `<details class="more" style="display:inline"><summary style="font-weight:400">${label} <span class="meta">${esc(ct(L, 'change'))}</span></summary><form method="post" action="/videos/collector/${r.id}/product" style="margin-top:6px"><input type="hidden" name="f" value="${esc(qs({}))}"><select name="product" onchange="this.form.submit()" style="padding:3px 8px;font-size:12.5px;height:auto;max-width:240px">${prodOpts(r.shop_id, pid)}</select></form></details>`;
+      })()}</td>
 <td>${esc(ct(L, r.kind === 'own' ? 'own' : 'kol'))}</td><td>${active ? `<span class="pill ok">${esc(cyc)}</span>` : `<span class="pill">${esc(cyc)}</span>`}</td><td>${n(r.plays)}</td>
 <td${lagging ? ' class="bad"' : ''}>${r.last_sample_at ? ts(r.last_sample_at) : '—'}${lagging ? ` · ${esc(ct(L, 'lag'))}` : ''}</td>
 <td style="white-space:nowrap"><a class="pill" href="/videos/collector?${esc(qs({ v: String(r.id) }))}#curve">${esc(ct(L, 'curve'))}</a> ${
@@ -263,7 +293,7 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
     };
     const listCard = `<div class="card"><h2>${esc(ct(L, 'list'))} <span class="muted" style="font-weight:400">${rows.length}</span></h2>
 <div style="display:grid;gap:8px;margin-bottom:14px"><div>${tabs}</div><div>${projTabs}</div><div>${shopTabs}</div></div>
-${rows.length ? `<div style="overflow:auto"><table class="list"><tr><th>${esc(ct(L, 'video'))}</th><th>${esc(ct(L, 'project'))}</th><th>${esc(ct(L, 'shop'))}</th><th>${esc(ct(L, 'type'))}</th><th>${esc(ct(L, 'cycle'))}</th><th>${esc(ct(L, 'plays'))}</th><th>${esc(ct(L, 'last'))}</th><th>${esc(ct(L, 'ops'))}</th></tr>${rows.map(tr).join('')}</table></div>` : `<p class="muted">${esc(ct(L, 'empty'))}</p>`}
+${rows.length ? `<div style="overflow:auto"><table class="list"><tr><th>${esc(ct(L, 'video'))}</th><th>${esc(ct(L, 'project'))}</th><th>${esc(ct(L, 'shop'))}</th><th>${esc(ct(L, 'product'))}</th><th>${esc(ct(L, 'type'))}</th><th>${esc(ct(L, 'cycle'))}</th><th>${esc(ct(L, 'plays'))}</th><th>${esc(ct(L, 'last'))}</th><th>${esc(ct(L, 'ops'))}</th></tr>${rows.map(tr).join('')}</table></div>` : `<p class="muted">${esc(ct(L, 'empty'))}</p>`}
 ${rows.length >= LIMIT ? `<p class="muted">${esc(ct(L, 'more', { n: LIMIT }))}</p>` : ''}</div>`;
 
     // ---- 单条曲线 ----
@@ -302,6 +332,23 @@ ${rows.length >= LIMIT ? `<p class="muted">${esc(ct(L, 'more', { n: LIMIT }))}</
     await c.env.DB.prepare('UPDATE video_tracks SET project = ? WHERE id = ?').bind(project, tr.id).run();
     await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'video.project', target: String(tr.id), shop_id: tr.shop_id, before: { project: tr.project }, after: { project } });
     return backTo(c, `${ct(L, 'proj_moved')}：${project}`, false, f);
+  });
+
+  // 单条改商品（只能选同店铺的商品；空 = 不指定）
+  videos.post('/collector/:id{[0-9]+}/product', async (c) => {
+    const u = c.get('user') as SessionUser;
+    const L = c.get('lang') as Lang;
+    const b = await c.req.parseBody();
+    const f = cleanQs(String(b.f ?? 'f=active'));
+    const pid = String(b.product ?? '');
+    const tr = await c.env.DB.prepare('SELECT t.*, c.bd_user_id FROM video_tracks t LEFT JOIN kol_collabs c ON c.id = t.collab_id WHERE t.id = ?')
+      .bind(Number(c.req.param('id')))
+      .first<WatchTrack & { bd_user_id: number | null; product_id: string | null }>();
+    if (!tr || tr.shop_id == null || !d.canOp(u, tr, tr.bd_user_id) || !inShopScope(u.shop_scope, tr.shop_id)) return backTo(c, ct(L, 'no_perm'), true, f);
+    if (pid && !(await c.env.DB.prepare('SELECT 1 FROM products WHERE shop_id = ? AND product_id = ?').bind(tr.shop_id, pid).first())) return backTo(c, ct(L, 'no_perm'), true, f);
+    await c.env.DB.prepare('UPDATE video_tracks SET product_id = ? WHERE id = ?').bind(pid || null, tr.id).run();
+    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'video.product', target: String(tr.id), shop_id: tr.shop_id, before: { product_id: tr.product_id }, after: { product_id: pid || null } });
+    return backTo(c, ct(L, 'product_saved'), false, f);
   });
 
   // 项目名单（管理员 / 主管）

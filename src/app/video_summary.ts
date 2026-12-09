@@ -39,6 +39,12 @@ const S = {
   by_account: ['按账号', 'By account', 'Per akun'],
   by_project: ['按项目', 'By project', 'Per proyek'],
   by_shop: ['按店铺', 'By shop', 'Per toko'],
+  by_product: ['按商品', 'By product', 'Per produk'],
+  product: ['商品', 'Product', 'Produk'],
+  no_product: ['没选商品', 'No product', 'Tanpa produk'],
+  p_orders: ['商品订单', 'Product orders', 'Pesanan produk'],
+  p_gmv: ['商品 GMV', 'Product GMV', 'GMV produk'],
+  p_note: ['商品订单 / 商品 GMV 是这个商品在期间内的全部成交（不只是这些视频带来的），期间同上方日期筛选，没填就是近 30 天；用来对照视频声量和商品卖得怎么样。', 'Product orders / GMV are all sales of the product in the period (not only from these videos); period = date filter above or last 30 days.', 'Pesanan / GMV produk = semua penjualan produk pada periode (bukan hanya dari video ini).'],
   videos: ['视频数', 'Videos', 'Video'],
   plays: ['播放', 'Views', 'Tayangan'],
   likes: ['点赞', 'Likes', 'Suka'],
@@ -106,6 +112,7 @@ interface Row {
   d1_json: string | null;
   d3_json: string | null;
   d7_json: string | null;
+  product_id: string | null;
 }
 type Deps = { seesOwn: (u: SessionUser) => boolean; seesKol: (u: SessionUser) => boolean };
 
@@ -131,7 +138,8 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
       to: isDay(q.to) ? q.to! : '',
       a: String(q.a ?? '').trim().replace(/^@/, '').toLowerCase().slice(0, 40),
       min: Math.max(0, Math.floor(Number(q.min) || 0)),
-      g: ['account', 'project', 'shop'].includes(q.g ?? '') ? q.g! : 'video',
+      g: ['account', 'project', 'shop', 'product'].includes(q.g ?? '') ? q.g! : 'video',
+      pr: /^([\w-]{1,40})$/.test(q.pr ?? '') ? q.pr! : '',
     };
     const where: string[] = [`s.kind IN (${kinds.map(() => '?').join(',')})`];
     const args: unknown[] = [...kinds];
@@ -149,6 +157,11 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
     const scopeIds = shops.map((x) => x.id);
     where.push(`(${shopExpr} IS NULL${scopeIds.length ? ` OR ${shopExpr} IN (${scopeIds.map(() => '?').join(',')})` : ''})`);
     args.push(...scopeIds);
+    if (f.pr === 'none') where.push('t.product_id IS NULL');
+    else if (f.pr) {
+      where.push('t.product_id = ?');
+      args.push(f.pr);
+    }
     if (f.k) {
       where.push('s.kind = ?');
       args.push(f.k);
@@ -179,12 +192,22 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
     const rows = (
       await env.DB.prepare(
         `SELECT s.video_id, s.track_id, s.kind, LOWER(IFNULL(s.account, t.account)) AS account, IFNULL(t.collect_url, s.url) AS url, ${shopExpr} AS shop_id,
-                COALESCE(t.project, ?) AS project, s.cycle_start, s.cycle_days, s.state, s.last_at, s.plays, s.likes, s.comments, s.shares, s.d1_json, s.d3_json, s.d7_json
+                COALESCE(t.project, ?) AS project, s.cycle_start, s.cycle_days, s.state, s.last_at, s.plays, s.likes, s.comments, s.shares, s.d1_json, s.d3_json, s.d7_json, t.product_id
            ${from} ORDER BY IFNULL(s.plays, 0) DESC LIMIT ${MAX_ROWS}`,
       )
         .bind(defProject, ...args)
         .all<Row>()
     ).results;
+
+    // 商品名（视频清单里用到过的商品，限店铺范围）
+    const prods = scopeIds.length
+      ? (
+          await env.DB.prepare(`SELECT shop_id, product_id, title FROM products WHERE shop_id IN (${scopeIds.map(() => '?').join(',')}) AND product_id IN (SELECT DISTINCT product_id FROM video_tracks WHERE product_id IS NOT NULL)`)
+            .bind(...scopeIds)
+            .all<{ shop_id: number; product_id: string; title: string | null }>()
+        ).results
+      : [];
+    const pName = (pid: string | null) => (pid ? (prods.find((x) => x.product_id === pid)?.title ?? pid).replace(/^MerryGift\s*-\s*/i, '') : '');
 
     // ---- CSV ----
     const dv = (j: string | null) => {
@@ -199,13 +222,13 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
     const er = (r: { plays: number | null; likes: number | null; comments: number | null; shares: number | null }) =>
       r.plays ? ((r.likes ?? 0) + (r.comments ?? 0) + (r.shares ?? 0)) / r.plays : null;
     if (q.csv === '1') {
-      const head = ['video_id', 'account', 'url', st(L, 'project'), st(L, 'shop'), st(L, 'type'), st(L, 'start'), st(L, 'state'), st(L, 'plays'), st(L, 'likes'), st(L, 'comments'), st(L, 'shares'), st(L, 'er'), 'D1', 'D3', 'D7'];
+      const head = ['video_id', 'account', 'url', st(L, 'project'), st(L, 'shop'), st(L, 'product'), st(L, 'type'), st(L, 'start'), st(L, 'state'), st(L, 'plays'), st(L, 'likes'), st(L, 'comments'), st(L, 'shares'), st(L, 'er'), 'D1', 'D3', 'D7'];
       const cell = (v: unknown) => {
         const s2 = v == null ? '' : String(v);
         return /[",\n]/.test(s2) ? `"${s2.replace(/"/g, '""')}"` : s2;
       };
       const lines = rows.map((r) =>
-        [r.video_id, r.account ? `@${r.account}` : '', (r.url ?? '').replace(/#.*$/, ''), r.project, shopName(r.shop_id), st(L, r.kind === 'own' ? 'own' : 'kol'), r.cycle_start ? jakDay(r.cycle_start) : '', st(L, r.state === 'active' ? 'active' : 'ended'), r.plays, r.likes, r.comments, r.shares, er(r) != null ? (er(r)! * 100).toFixed(2) + '%' : '', dv(r.d1_json), dv(r.d3_json), dv(r.d7_json)]
+        [r.video_id, r.account ? `@${r.account}` : '', (r.url ?? '').replace(/#.*$/, ''), r.project, shopName(r.shop_id), pName(r.product_id), st(L, r.kind === 'own' ? 'own' : 'kol'), r.cycle_start ? jakDay(r.cycle_start) : '', st(L, r.state === 'active' ? 'active' : 'ended'), r.plays, r.likes, r.comments, r.shares, er(r) != null ? (er(r)! * 100).toFixed(2) + '%' : '', dv(r.d1_json), dv(r.d3_json), dv(r.d7_json)]
           .map(cell)
           .join(','),
       );
@@ -270,12 +293,13 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
 ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'all')], ['own', st(L, 'own')], ['kol', st(L, 'kol')]])}</label>` : ''}
 <label>${esc(st(L, 'state'))}${sel('st', f.st, [['', st(L, 'all')], ['active', st(L, 'active')], ['ended', st(L, 'ended')]])}</label>
 <label>${esc(st(L, 'from'))}<input type="date" name="from" value="${f.from}"></label><label>&nbsp;<input type="date" name="to" value="${f.to}" aria-label="to"></label>
+<label class="wide">${esc(st(L, 'product'))}${sel('pr', f.pr, [['', st(L, 'all')], ...prods.map((x) => [x.product_id, (shops.length > 1 ? `${shopName(x.shop_id)} · ` : '') + pName(x.product_id)] as [string, string]), ['none', st(L, 'no_product')]])}</label>
 <label>${esc(st(L, 'account'))}<input name="a" value="${esc(f.a)}" placeholder="@username" autocomplete="off"></label>
 <label>${esc(st(L, 'min_plays'))}<input name="min" type="number" min="0" step="1000" value="${f.min || ''}" inputmode="numeric"></label>
 </div><div class="fbar">${quick(st(L, 'd7'), ago(6), today)}${quick(st(L, 'd30'), ago(29), today)}<a class="pill" href="/videos/summary">${esc(st(L, 'clear'))}</a><span class="sp"></span><button>${esc(st(L, 'go'))}</button></div></form></div>`;
 
     // ---- 表格 ----
-    const views: Array<[string, SK]> = [['video', 'by_video'], ['account', 'by_account'], ['project', 'by_project'], ['shop', 'by_shop']];
+    const views: Array<[string, SK]> = [['video', 'by_video'], ['product', 'by_product'], ['account', 'by_account'], ['project', 'by_project'], ['shop', 'by_shop']];
     const viewTabs = views.map(([g, k]) => `<a class="pill${f.g === g ? ' on' : ''}" href="/videos/summary?${qsOf({ g })}">${esc(st(L, k))}</a>`).join(' ');
     const td = (v: number | null, txt?: string) => `<td data-v="${v ?? ''}">${txt ?? N(v)}</td>`;
     let table: string;
@@ -302,18 +326,37 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
         .map((r) => {
           const e = er(r);
           const hit = (r.plays ?? 0) >= HIT;
-          return `<tr><td data-v="${esc(r.account ?? '')}" style="min-width:200px"><b>@${esc(r.account ?? '?')}</b>${hit ? ` <span class="pill ok">${esc(st(L, 'hits_short'))}</span>` : ''}${r.state === 'active' ? ` <span class="pill">${esc(st(L, 'active'))}</span>` : ''}<div class="meta"><a href="${esc((r.url ?? '').replace(/#.*$/, ''))}" target="_blank" rel="noopener">${esc(r.video_id)} ↗</a></div></td>
+          return `<tr><td data-v="${esc(r.account ?? '')}" style="min-width:200px"><b>@${esc(r.account ?? '?')}</b>${hit ? ` <span class="pill ok">${esc(st(L, 'hits_short'))}</span>` : ''}${r.state === 'active' ? ` <span class="pill">${esc(st(L, 'active'))}</span>` : ''}<div class="meta"><a href="${esc((r.url ?? '').replace(/#.*$/, ''))}" target="_blank" rel="noopener">${esc(r.video_id)} ↗</a>${r.product_id ? ` · ${esc(pName(r.product_id).slice(0, 40))}` : ''}</div></td>
 <td data-v="${esc(r.project)}" class="nowrap">${esc(r.project)}</td><td data-v="${esc(shopName(r.shop_id))}" class="nowrap">${esc(shopName(r.shop_id)) || '<span class="muted">—</span>'}</td><td data-v="${r.kind}" class="nowrap">${esc(st(L, r.kind === 'own' ? 'own' : 'kol'))}</td>
 <td data-v="${r.cycle_start ?? ''}" class="nowrap meta">${r.cycle_start ? jakDay(r.cycle_start) : '—'}</td>${td(r.plays, `<b>${N(r.plays)}</b>`)}${td(r.likes)}${td(r.comments)}${td(r.shares)}${td(e, P(e))}${td(dv(r.d1_json))}${td(dv(r.d3_json))}${td(dv(r.d7_json))}
 <td class="nowrap"><a href="/video/v/${encodeURIComponent(r.video_id)}">${esc(st(L, 'curve'))} →</a></td></tr>`;
         })
         .join('')}</tbody></table></div>${rows.length > SHOW_ROWS ? `<p class="meta" style="margin:10px 0 0">${esc(st(L, 'more').replace('{n}', String(SHOW_ROWS)))}</p>` : ''}`;
     } else {
-      const keyOf = (r: Row) => (f.g === 'account' ? (r.account ? `@${r.account}` : '?') : f.g === 'project' ? r.project : shopName(r.shop_id) || st(L, 'no_shop'));
+      const keyOf = (r: Row) =>
+        f.g === 'account' ? (r.account ? `@${r.account}` : '?') : f.g === 'project' ? r.project : f.g === 'product' ? (r.product_id ? `${r.shop_id}:${r.product_id}` : 'none') : shopName(r.shop_id) || st(L, 'no_shop');
       const groups = new Map<string, Row[]>();
       for (const r of rows) (groups.get(keyOf(r)) ?? groups.set(keyOf(r), []).get(keyOf(r))!).push(r);
-      const label = st(L, f.g === 'account' ? 'account' : f.g === 'project' ? 'project' : 'shop');
-      table = `<div style="overflow-x:auto"><table class="sortable list"><thead><tr>${[label, st(L, 'videos'), st(L, 'plays'), st(L, 'avg_plays'), st(L, 'likes'), st(L, 'comments'), st(L, 'shares'), st(L, 'er'), st(L, 'hits_short'), st(L, 'plays') + ' %']
+      const label = st(L, f.g === 'account' ? 'account' : f.g === 'project' ? 'project' : f.g === 'product' ? 'product' : 'shop');
+      // 按商品时附上这个商品在期间内的全部成交
+      const isP = f.g === 'product';
+      const pSales = new Map<string, { orders: number; gmv: number; cur: string | null }>();
+      if (isP) {
+        const pTo = f.to || jakDay(Math.floor(Date.now() / 1000));
+        const pFrom = f.from || jakDay(Math.floor(Date.now() / 1000) - 29 * 86400);
+        const keys = [...new Set(rows.filter((r) => r.product_id && r.shop_id != null).map((r) => `${r.shop_id}:${r.product_id}`))].slice(0, 80);
+        for (const k3 of keys) {
+          const [sh, pid] = k3.split(':');
+          const x = await env.DB.prepare(
+            `SELECT COUNT(DISTINCT i.order_id) AS orders, SUM(IFNULL(i.sale_price_minor, 0)) AS gmv, MAX(i.currency) AS cur FROM order_items i JOIN orders o ON o.shop_id = i.shop_id AND o.order_id = i.order_id
+              WHERE i.shop_id = ? AND i.product_id = ? AND o.order_type = 'sale' AND o.day BETWEEN ? AND ?`,
+          )
+            .bind(Number(sh), pid, pFrom, pTo)
+            .first<{ orders: number; gmv: number | null; cur: string | null }>();
+          pSales.set(k3, { orders: x?.orders ?? 0, gmv: x?.gmv ?? 0, cur: x?.cur ?? null });
+        }
+      }
+      table = `<div style="overflow-x:auto"><table class="sortable list"><thead><tr>${[label, st(L, 'videos'), st(L, 'plays'), st(L, 'avg_plays'), st(L, 'likes'), st(L, 'comments'), st(L, 'shares'), st(L, 'er'), st(L, 'hits_short'), st(L, 'plays') + ' %', ...(isP ? [st(L, 'p_orders'), st(L, 'p_gmv')] : [])]
         .map((h, i) => `<th data-i="${i}">${esc(h)}</th>`)
         .join('')}</tr></thead><tbody>${[...groups.entries()]
         .map(([k2, rs]) => ({ k: k2, rs, plays: sum('plays', rs) }))
@@ -324,8 +367,12 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
           const shares = sum('shares', rs);
           const e = plays ? (likes + comments + shares) / plays : null;
           const share = tot.plays ? plays / tot.plays : null;
-          const drill: Record<string, string> = f.g === 'account' ? { a: k2.replace(/^@/, ''), g: 'video' } : f.g === 'project' ? { p: k2, g: 'video' } : { s: rs[0].shop_id == null ? 'none' : String(rs[0].shop_id), g: 'video' };
-          return `<tr><td data-v="${esc(k2)}"><a href="/videos/summary?${esc(qsOf(drill))}"><b>${esc(k2)}</b></a></td>${td(rs.length)}${td(plays, `<b>${N(plays)}</b>`)}${td(rs.length ? plays / rs.length : null)}${td(likes)}${td(comments)}${td(shares)}${td(e, P(e))}${td(rs.filter((r) => (r.plays ?? 0) >= HIT).length)}${td(share, P(share))}</tr>`;
+          const drill: Record<string, string> =
+            f.g === 'account' ? { a: k2.replace(/^@/, ''), g: 'video' } : f.g === 'project' ? { p: k2, g: 'video' } : isP ? { pr: rs[0].product_id ?? 'none', g: 'video' } : { s: rs[0].shop_id == null ? 'none' : String(rs[0].shop_id), g: 'video' };
+          const name = isP ? (rs[0].product_id ? pName(rs[0].product_id) : st(L, 'no_product')) : k2;
+          const ps = isP ? pSales.get(k2) : undefined;
+          const extra = isP ? `${td(ps ? ps.orders : null)}${td(ps ? ps.gmv : null, ps ? money(ps.gmv, ps.cur ?? 'IDR') : '—')}` : '';
+          return `<tr><td data-v="${esc(name)}" style="max-width:340px"><a href="/videos/summary?${esc(qsOf(drill))}"><b>${esc(name)}</b></a>${isP && shops.length > 1 && rs[0].shop_id != null ? `<div class="meta">${esc(shopName(rs[0].shop_id))}</div>` : ''}</td>${td(rs.length)}${td(plays, `<b>${N(plays)}</b>`)}${td(rs.length ? plays / rs.length : null)}${td(likes)}${td(comments)}${td(shares)}${td(e, P(e))}${td(rs.filter((r) => (r.plays ?? 0) >= HIT).length)}${td(share, P(share))}${extra}</tr>`;
         })
         .join('')}</tbody></table></div>`;
     }
@@ -369,7 +416,7 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
 
     const body = `${videoHead(L, 'summary')}${filter}
 <div class="card"><div class="lc-head"><h2>${esc(st(L, 'title'))}</h2><a href="/videos/summary?${esc(qsOf({ csv: '1' }))}">${esc(st(L, 'csv'))} ↓</a></div>${kpis}${trend ? `<div style="margin-top:20px">${trend}</div>` : ''}</div>
-${psCard}<div class="card"><div style="margin-bottom:12px">${viewTabs}</div>${rows.length ? table : `<p class="empty">${esc(st(L, 'none'))}</p>`}
+${psCard}<div class="card"><div style="margin-bottom:12px">${viewTabs}</div>${rows.length ? table : `<p class="empty">${esc(st(L, 'none'))}</p>`}${f.g === 'product' ? `<p class="meta" style="margin:10px 0 0">${esc(st(L, 'p_note'))}</p>` : ''}
 <details class="more" style="margin-top:14px"><summary>${esc(L === 'en' ? 'How numbers are computed' : L === 'id' ? 'Cara perhitungan' : '口径说明')}</summary><p class="meta" style="margin:8px 0 0;max-width:900px;line-height:1.7">${esc(st(L, 'note'))}</p></details></div>${sortScript}`;
     return c.html(page(u, L, '/video', st(L, 'title'), body));
   });

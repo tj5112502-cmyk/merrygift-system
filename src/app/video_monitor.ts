@@ -15,6 +15,7 @@ import { chartBlock, lineChart } from './charts';
 import { registerVideoLark } from './video_lark';
 import { registerCollector } from './video_collector';
 import { registerSummary } from './video_summary';
+import { registerHot } from './video_hot';
 import { registerVideoProjects } from './video_projects';
 import { registerCreatorVideos } from './creator_videos';
 import type { Lang } from './i18n';
@@ -392,6 +393,7 @@ videos.use('*', async (c, next) => {
 registerVideoLark(videos);
 // 采集器管理页 /videos/collector（总开关、状态、加减视频、单条曲线）
 registerSummary(videos, { seesOwn: (u) => seesOwn(u), seesKol: (u) => seesKol(u) });
+registerHot(videos, { seesOwn: (u) => seesOwn(u), seesKol: (u) => seesKol(u) });
 registerVideoProjects(videos, { seesAny: (u) => seesOwn(u) || seesKol(u) });
 registerCreatorVideos(videos, { seesOwn: (u) => seesOwn(u), seesKol: (u) => seesKol(u) });
 registerCollector(videos, { canOp: (u, tr, bd) => canOp(u, tr, bd), seesOwn: (u) => seesOwn(u), seesKol: (u) => seesKol(u), watchCard: (env, L, u, tr, o) => watchCard(env, L, u, tr, o) });

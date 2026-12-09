@@ -7,6 +7,7 @@ import type { Env } from '../env';
 import { now } from '../env';
 import { getSetting } from '../lib/db';
 import { refreshRecentStats, refreshStats } from './video_stats';
+import { detectHotVideos } from './video_hot';
 
 export const BASE_DAYS = 7;
 export const MAX_DAYS = 14;
@@ -256,9 +257,14 @@ export async function cycleMaintenance(env: Env) {
   return due.length;
 }
 
-/** 系统判断爆款（以后补规则）：命中的调用 extendTrack(env, tr, { reason: 'auto:规则名' }) */
-async function autoHot(_env: Env) {
-  // 规则待定（用户后续提供），先不做任何事
+/** 系统判断爆款（2026-12-09 规则见 hub/video_hot.ts）：苗头 / 爆款记 video_hot 并发 Lark，爆款自动延长到 14 天 */
+async function autoHot(env: Env) {
+  await detectHotVideos(env, async (trackId) => {
+    const tr = await env.DB.prepare('SELECT * FROM video_tracks WHERE id = ?').bind(trackId).first<WatchTrack>();
+    if (!tr) return false;
+    await extendTrack(env, tr, { reason: 'auto:爆款' });
+    return true;
+  }).catch((e) => console.warn('[video_hot]', String(e)));
 }
 
 /** 采集项目名单（setting video_projects，一行一个；第一个是默认项目）。空 = 常规、圣诞节日 */

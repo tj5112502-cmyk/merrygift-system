@@ -11,6 +11,7 @@ const V = {
   collector: ['采集器', 'Collector', 'Pengumpul'],
   summary: ['数据汇总', 'Data summary', 'Ringkasan data'],
   creators: ['新发视频', 'New videos', 'Video baru'],
+  hot: ['爆款发现', 'Breakouts', 'Video meledak'],
   list: ['列表', 'List', 'Daftar'],
   curves: ['曲线总览', 'Curves', 'Kurva'],
   files: ['素材文件', 'Files', 'Berkas'],
@@ -20,7 +21,7 @@ const V = {
 } as const;
 export const vt = (L: Lang, k: keyof typeof V) => V[k][L === 'en' ? 1 : L === 'id' ? 2 : 0] as string;
 
-export type VideoTab = 'all' | 'cuts' | 'assets' | 'collector' | 'summary' | 'creators';
+export type VideoTab = 'all' | 'cuts' | 'assets' | 'collector' | 'summary' | 'creators' | 'hot';
 export const VIDEO_MENU = '/video';
 
 /** 视频工作台标题 + 一级子菜单（cutsBadge = 待审成片数） */
@@ -29,6 +30,7 @@ export function videoHead(L: Lang, on: VideoTab, cutsBadge = 0) {
     { href: '/video', label: vt(L, 'all'), on: on === 'all' },
     { href: '/videos/summary', label: vt(L, 'summary'), on: on === 'summary' },
     { href: '/videos/creators', label: vt(L, 'creators'), on: on === 'creators' },
+    { href: '/videos/hot', label: vt(L, 'hot'), on: on === 'hot' },
     { href: '/own/cuts', label: vt(L, 'cuts'), on: on === 'cuts', badge: cutsBadge },
     { href: '/own/assets', label: vt(L, 'assets'), on: on === 'assets' },
     { href: '/videos/collector', label: vt(L, 'collector'), on: on === 'collector' },

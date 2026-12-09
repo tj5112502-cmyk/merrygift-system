@@ -45,6 +45,8 @@ const S = {
   no_product: ['没选商品', 'No product', 'Tanpa produk'],
   p_orders: ['商品订单', 'Product orders', 'Pesanan produk'],
   p_gmv: ['商品 GMV', 'Product GMV', 'GMV produk'],
+  visitors: ['商品访客', 'Product visitors', 'Pengunjung produk'],
+  cvr: ['转化率', 'Conversion', 'Konversi'],
   opk: ['千次播放订单', 'Orders / 1K views', 'Pesanan / 1K tayangan'],
   card_view: ['卡片', 'Cards', 'Kartu'],
   table_view: ['表格', 'Table', 'Tabel'],
@@ -353,7 +355,7 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
       const label = st(L, f.g === 'account' ? 'account' : f.g === 'project' ? 'project' : f.g === 'product' ? 'product' : 'shop');
       // 按商品时附上这个商品在期间内的全部成交
       const isP = f.g === 'product';
-      const pSales = new Map<string, { orders: number; gmv: number; cur: string | null }>();
+      const pSales = new Map<string, { orders: number; gmv: number; cur: string | null; visitors: number; pvOrders: number }>();
       if (isP) {
         const pTo = f.to || jakDay(Math.floor(Date.now() / 1000));
         const pFrom = f.from || jakDay(Math.floor(Date.now() / 1000) - 29 * 86400);
@@ -366,7 +368,11 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
           )
             .bind(Number(sh), pid, pFrom, pTo)
             .first<{ orders: number; gmv: number | null; cur: string | null }>();
-          pSales.set(k3, { orders: x?.orders ?? 0, gmv: x?.gmv ?? 0, cur: x?.cur ?? null });
+          // 转化率口径同商品流量漏斗：订单 ÷ 访客（TikTok 店铺数据分析，按天去重访客相加）
+          const pf = await env.DB.prepare('SELECT SUM(visitors) AS v, SUM(orders) AS o FROM product_perf_days WHERE shop_id = ? AND product_id = ? AND day BETWEEN ? AND ?')
+            .bind(Number(sh), pid, pFrom, pTo)
+            .first<{ v: number | null; o: number | null }>();
+          pSales.set(k3, { orders: x?.orders ?? 0, gmv: x?.gmv ?? 0, cur: x?.cur ?? null, visitors: pf?.v ?? 0, pvOrders: pf?.o ?? 0 });
         }
       }
       const groupList = [...groups.entries()]
@@ -386,11 +392,11 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
           return `<a class="pcard${pid ? '' : ' none'}" href="/videos/summary?${esc(qsOf({ pr: pid ?? 'none', g: 'video' }))}">
 <div class="pcard-img">${k3 ? `<img src="/img/${esc(k3)}.jpg" alt="" loading="lazy">` : ''}</div>
 <div class="pcard-body"><div class="pname" title="${esc(pid ? pName(pid) : st(L, 'no_product'))}">${esc(pid ? pName(pid) : st(L, 'no_product'))}</div>${shops.length > 1 && rs[0].shop_id != null ? `<div class="meta">${esc(shopName(rs[0].shop_id))}</div>` : ''}
-<div class="pcard-kv">${kv(st(L, 'videos'), N(rs.length))}${kv(st(L, 'plays'), N(plays))}${kv(st(L, 'er'), P(e))}${pid ? `${kv(st(L, 'p_orders'), ps ? N(ps.orders) : '—')}${kv(st(L, 'p_gmv'), ps ? esc(compactIdr(ps.gmv / 100)) : '—')}${kv(st(L, 'opk'), ps && opk(ps.orders, plays) != null ? opk(ps.orders, plays)!.toFixed(2) : '—')}` : ''}</div></div></a>`;
+<div class="pcard-kv">${kv(st(L, 'videos'), N(rs.length))}${kv(st(L, 'plays'), N(plays))}${kv(st(L, 'er'), P(e))}${pid ? `${kv(st(L, 'opk'), ps && opk(ps.orders, plays) != null ? opk(ps.orders, plays)!.toFixed(2) : '—')}${kv(st(L, 'visitors'), ps && ps.visitors ? N(ps.visitors) : '—')}${kv(st(L, 'cvr'), ps && ps.visitors ? `<span class="hl">${P(ps.pvOrders / ps.visitors)}</span>` : '—')}${kv(st(L, 'p_orders'), ps ? N(ps.orders) : '—')}${kv(st(L, 'p_gmv'), ps ? esc(compactIdr(ps.gmv / 100)) : '—')}` : ''}</div></div></a>`;
         };
         table = `<div class="pcards">${groupList.map(card).join('')}</div>`;
       } else
-      table = `<div style="overflow-x:auto"><table class="sortable list dense"><thead><tr>${[label, st(L, 'videos'), st(L, 'plays'), st(L, 'avg_plays'), st(L, 'likes'), st(L, 'comments'), st(L, 'shares'), st(L, 'er'), st(L, 'hits_short'), st(L, 'plays') + ' %', ...(isP ? [st(L, 'p_orders'), st(L, 'p_gmv'), st(L, 'opk')] : [])]
+      table = `<div style="overflow-x:auto"><table class="sortable list dense"><thead><tr>${[label, st(L, 'videos'), st(L, 'plays'), st(L, 'avg_plays'), st(L, 'likes'), st(L, 'comments'), st(L, 'shares'), st(L, 'er'), st(L, 'hits_short'), st(L, 'plays') + ' %', ...(isP ? [st(L, 'visitors'), st(L, 'cvr'), st(L, 'p_orders'), st(L, 'p_gmv'), st(L, 'opk')] : [])]
         .map((h, i) => `<th data-i="${i}">${esc(h)}</th>`)
         .join('')}</tr></thead><tbody>${groupList
         .map(({ k: k2, rs, plays }) => {
@@ -404,7 +410,8 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
           const name = isP ? (rs[0].product_id ? pName(rs[0].product_id) : st(L, 'no_product')) : k2;
           const ps = isP ? pSales.get(k2) : undefined;
           const o1k = isP && ps ? opk(ps.orders, plays) : null;
-          const extra = isP ? `${td(ps ? ps.orders : null)}${td(ps ? ps.gmv : null, ps ? money(ps.gmv, ps.cur ?? 'IDR') : '—')}${td(o1k, o1k != null ? o1k.toFixed(2) : '—')}` : '';
+          const cvr = ps && ps.visitors ? ps.pvOrders / ps.visitors : null;
+          const extra = isP ? `${td(ps && ps.visitors ? ps.visitors : null)}${td(cvr, P(cvr))}${td(ps ? ps.orders : null)}${td(ps ? ps.gmv : null, ps ? money(ps.gmv, ps.cur ?? 'IDR') : '—')}${td(o1k, o1k != null ? o1k.toFixed(2) : '—')}` : '';
           const isNone = k2 === 'none';
           const cell = isP
             ? `<div class="pcell">${rs[0].product_id ? pThumb(rs[0].product_id) : ''}<div style="min-width:0"><a href="/videos/summary?${esc(qsOf(drill))}" class="pname" title="${esc(name)}">${esc(name)}</a>${shops.length > 1 && rs[0].shop_id != null ? `<div class="meta">${esc(shopName(rs[0].shop_id))}</div>` : ''}</div></div>`
@@ -456,7 +463,7 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
 
     const body = `${videoHead(L, 'summary')}${filter}
 <div class="card"><div class="lc-head"><h2>${esc(st(L, 'title'))}</h2><a href="/videos/summary?${esc(qsOf({ csv: '1' }))}">${esc(st(L, 'csv'))} ↓</a></div>${kpis}${trend ? `<div style="margin-top:20px">${trend}</div>` : ''}</div>
-${psCard}<div class="card"><div style="margin-bottom:12px">${viewTabs}</div>${rows.length ? table : `<p class="empty">${esc(st(L, 'none'))}</p>`}${f.g === 'product' ? `<p class="meta" style="margin:10px 0 0">${esc(st(L, 'p_note'))} ${esc(st(L, 'opk'))} = ${esc(st(L, 'p_orders'))} ÷ ${esc(st(L, 'plays'))} × 1000。</p>` : ''}
+${psCard}<div class="card"><div style="margin-bottom:12px">${viewTabs}</div>${rows.length ? table : `<p class="empty">${esc(st(L, 'none'))}</p>`}${f.g === 'product' ? `<p class="meta" style="margin:10px 0 0">${esc(st(L, 'p_note'))} ${esc(st(L, 'opk'))} = ${esc(st(L, 'p_orders'))} ÷ ${esc(st(L, 'plays'))} × 1000。${esc(L === 'en' ? 'Conversion = orders ÷ visitors from TikTok shop analytics (same as the product funnel, about 1 day late; daily unique visitors summed).' : L === 'id' ? 'Konversi = pesanan ÷ pengunjung dari analitik toko TikTok (sama dengan funnel produk, terlambat ±1 hari).' : '转化率 = 订单 ÷ 访客，来自 TikTok 店铺数据分析，口径同商品流量漏斗（约晚 1 天，访客按天去重后相加）。')}</p>` : ''}
 <details class="more" style="margin-top:14px"><summary>${esc(L === 'en' ? 'How numbers are computed' : L === 'id' ? 'Cara perhitungan' : '口径说明')}</summary><p class="meta" style="margin:8px 0 0;max-width:900px;line-height:1.7">${esc(st(L, 'note'))}</p></details></div>${sortScript}`;
     return c.html(page(u, L, '/video', st(L, 'title'), body));
   });

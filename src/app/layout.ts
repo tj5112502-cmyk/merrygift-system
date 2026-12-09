@@ -137,14 +137,14 @@ details.menu>summary::-webkit-details-marker{display:none}details.menu>summary:h
 .pcell{display:flex;gap:10px;align-items:center}.pname{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.4;font-weight:550;word-break:break-word}
 tr.muted .pname,tr.muted td{color:var(--text-3)}
 .seg-mini{margin-left:14px;padding-left:14px;border-left:1px solid var(--hairline)}
-.pcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:16px}
+.pcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:16px}
 .pcard{display:flex;flex-direction:column;border:1px solid var(--hairline);border-radius:14px;overflow:hidden;color:var(--text);background:var(--surface);transition:box-shadow .2s,transform .2s}
 .pcard:hover{box-shadow:0 8px 24px rgba(0,0,0,0.08);transform:translateY(-1px);text-decoration:none}
 .pcard-img{aspect-ratio:1/1;background:var(--track)}.pcard-img img{width:100%;height:100%;object-fit:cover;display:block}
 .pcard.none .pcard-img{aspect-ratio:3/1}.pcard.none{opacity:.75}
 .pcard-body{padding:12px 14px 14px}.pcard-body .pname{font-size:14px;min-height:2.8em}
-.pcard-kv{display:grid;grid-template-columns:repeat(3,1fr);gap:10px 8px;margin-top:10px;padding-top:10px;border-top:1px solid var(--hairline)}
-.pcard-kv .l{font-size:11px;color:var(--text-2);line-height:1.3}.pcard-kv .v{font-size:15px;font-weight:650;font-variant-numeric:tabular-nums;letter-spacing:-0.01em;margin-top:2px}
+.pcard-kv{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 8px;margin-top:10px;padding-top:10px;border-top:1px solid var(--hairline)}
+.pcard-kv .l{font-size:11px;color:var(--text-2);line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pcard-kv .hl{color:var(--accent)}.pcard-kv .v{font-size:15px;font-weight:650;font-variant-numeric:tabular-nums;letter-spacing:-0.01em;margin-top:2px}
 /* 带图商品选择框（product_picker.ts）：按钮 + 弹出面板（搜索 + 缩略图 + 完整商品名） */
 .pp{position:relative;min-width:0}.pp-btn{display:flex;align-items:center;gap:10px;width:100%;min-height:38px;padding:4px 12px 4px 6px;background:var(--surface);color:var(--text);border:1px solid var(--faint);border-radius:var(--r-input,10px);font-weight:400;font-size:14px;text-align:left;box-shadow:none}
 .pp-btn:hover{background:var(--surface);border-color:var(--text-3)}.pp-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pp-caret{color:var(--text-3);font-size:11px}

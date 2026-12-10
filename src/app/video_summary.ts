@@ -1,12 +1,12 @@
 // 视频数据汇总（2026-12-09，机主要求「把采集到的视频数据汇总，可以筛选查看」）：/videos/summary
 // 数据：video_stats（每条视频一行，最新累计 + D1/D3/D7）+ video_tracks（项目、店铺）+ video_stat_days（每天增量，画走势）。
-// 筛选：项目 / 店铺 / 类型 / 采集状态 / 开始采集日期 / 账号 / 最低播放；查看方式：按视频 / 按账号 / 按项目 / 按店铺；可导出 CSV。
+// 筛选：项目 / 店铺 / 类型 / 采集状态 / 发布时间（12-10）/ 开始采集日期 / 账号 / 最低播放；查看方式：按视频 / 按账号 / 按项目 / 按店铺；可导出 CSV。
 // 权限同采集器：自营看 seesOwn，达人看 seesKol；BD 只看自己负责的达人合作；店铺范围按 shop_scope。
 import type { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
 import { inShopScope } from '../lib/db';
 import { numLocale } from '../lib/fmt';
-import { DEFAULT_PROJECT, videoProjects } from '../hub/video_watch';
+import { DEFAULT_PROJECT, POST_FROM_ID, videoProjects } from '../hub/video_watch';
 import { seesAllCollabs } from '../kol/rules';
 import { chartBlock, compact, compactIdr, lineChart } from './charts';
 import { sortScript } from './fulfillment';
@@ -79,6 +79,10 @@ const S = {
   daily_likes: ['每天新增点赞', 'Daily new likes', 'Suka baru per hari'],
   video: ['视频', 'Video', 'Video'],
   start: ['开始采集', 'Started', 'Mulai'],
+  posted: ['发布时间', 'Posted', 'Diposting'],
+  posted_link: ['TikTok 链接', 'TikTok link', 'Tautan TikTok'],
+  p_yday: ['昨天发布', 'Posted yesterday', 'Diposting kemarin'],
+  p_d7: ['近 7 天发布', 'Posted last 7 days', 'Diposting 7 hari'],
   curve: ['详情', 'Detail', 'Detail'],
   csv: ['导出 CSV', 'Export CSV', 'Ekspor CSV'],
   none: ['没有符合条件的视频', 'No videos match', 'Tidak ada video'],
@@ -100,8 +104,11 @@ const SHOW_ROWS = 500;
 const isDay = (s?: string) => !!s && /^\d{4}-\d{2}-\d{2}$/.test(s);
 const jakDay = (t: number) => new Date((t + 7 * 3600) * 1000).toISOString().slice(0, 10);
 const dayStart = (d: string) => Date.parse(`${d}T00:00:00+07:00`) / 1000;
+/** unix 秒 → 雅加达「YYYY-MM-DD HH:mm」 */
+const jakTime = (t: number) => new Date((t + 7 * 3600) * 1000).toISOString().slice(0, 16).replace('T', ' ');
 
 interface Row {
+  posted: number | null; // 发布时间（视频 ID 高 32 位，算不出用开始采集时间）
   video_id: string;
   track_id: number;
   kind: string;
@@ -144,6 +151,8 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
       st: q.st === 'active' || q.st === 'ended' ? q.st : '',
       from: isDay(q.from) ? q.from! : '',
       to: isDay(q.to) ? q.to! : '',
+      pf: isDay(q.pf) ? q.pf! : '', // 发布时间（雅加达日期）
+      pt: isDay(q.pt) ? q.pt! : '',
       a: String(q.a ?? '').trim().replace(/^@/, '').toLowerCase().slice(0, 40),
       min: Math.max(0, Math.floor(Number(q.min) || 0)),
       g: ['account', 'project', 'shop', 'product'].includes(q.g ?? '') ? q.g! : 'video',
@@ -184,6 +193,16 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
       where.push('s.cycle_start < ?');
       args.push(dayStart(f.to) + 86400);
     }
+    // 发布时间：按视频 ID 算（同采集频率），算不出用开始采集时间
+    const postExpr = `COALESCE(${POST_FROM_ID('s.video_id')}, s.cycle_start)`;
+    if (f.pf) {
+      where.push(`${postExpr} >= ?`);
+      args.push(dayStart(f.pf));
+    }
+    if (f.pt) {
+      where.push(`${postExpr} < ?`);
+      args.push(dayStart(f.pt) + 86400);
+    }
     if (f.a) {
       where.push(`LOWER(IFNULL(s.account, t.account)) LIKE ?`);
       args.push(`%${f.a}%`);
@@ -199,7 +218,7 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
     const from = `FROM video_stats s JOIN video_tracks t ON t.id = s.track_id LEFT JOIN kol_collabs c ON c.id = s.collab_id WHERE ${where.join(' AND ')}`;
     const rows = (
       await env.DB.prepare(
-        `SELECT s.video_id, s.track_id, s.kind, LOWER(IFNULL(s.account, t.account)) AS account, IFNULL(t.collect_url, s.url) AS url, ${shopExpr} AS shop_id,
+        `SELECT ${postExpr} AS posted, s.video_id, s.track_id, s.kind, LOWER(IFNULL(s.account, t.account)) AS account, IFNULL(t.collect_url, s.url) AS url, ${shopExpr} AS shop_id,
                 COALESCE(t.project, ?) AS project, s.cycle_start, s.cycle_days, s.state, s.last_at, s.plays, s.likes, s.comments, s.shares, s.d1_json, s.d3_json, s.d7_json, t.product_id
            ${from} ORDER BY IFNULL(s.plays, 0) DESC LIMIT ${MAX_ROWS}`,
       )
@@ -235,13 +254,13 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
     const er = (r: { plays: number | null; likes: number | null; comments: number | null; shares: number | null }) =>
       r.plays ? ((r.likes ?? 0) + (r.comments ?? 0) + (r.shares ?? 0)) / r.plays : null;
     if (q.csv === '1') {
-      const head = ['video_id', 'account', 'url', st(L, 'project'), st(L, 'shop'), st(L, 'product'), st(L, 'type'), st(L, 'start'), st(L, 'state'), st(L, 'plays'), st(L, 'likes'), st(L, 'comments'), st(L, 'shares'), st(L, 'er'), 'D1', 'D3', 'D7'];
+      const head = ['video_id', 'account', st(L, 'posted'), st(L, 'posted_link'), 'url', st(L, 'project'), st(L, 'shop'), st(L, 'product'), st(L, 'type'), st(L, 'start'), st(L, 'state'), st(L, 'plays'), st(L, 'likes'), st(L, 'comments'), st(L, 'shares'), st(L, 'er'), 'D1', 'D3', 'D7'];
       const cell = (v: unknown) => {
         const s2 = v == null ? '' : String(v);
         return /[",\n]/.test(s2) ? `"${s2.replace(/"/g, '""')}"` : s2;
       };
       const lines = rows.map((r) =>
-        [r.video_id, r.account ? `@${r.account}` : '', (r.url ?? '').replace(/#.*$/, ''), r.project, shopName(r.shop_id), pName(r.product_id), st(L, r.kind === 'own' ? 'own' : 'kol'), r.cycle_start ? jakDay(r.cycle_start) : '', st(L, r.state === 'active' ? 'active' : 'ended'), r.plays, r.likes, r.comments, r.shares, er(r) != null ? (er(r)! * 100).toFixed(2) + '%' : '', dv(r.d1_json), dv(r.d3_json), dv(r.d7_json)]
+        [r.video_id, r.account ? `@${r.account}` : '', r.posted ? jakTime(r.posted) : '', r.account ? `https://www.tiktok.com/@${r.account}/video/${r.video_id}` : `https://www.tiktok.com/@/video/${r.video_id}`, (r.url ?? '').replace(/#.*$/, ''), r.project, shopName(r.shop_id), pName(r.product_id), st(L, r.kind === 'own' ? 'own' : 'kol'), r.cycle_start ? jakDay(r.cycle_start) : '', st(L, r.state === 'active' ? 'active' : 'ended'), r.plays, r.likes, r.comments, r.shares, er(r) != null ? (er(r)! * 100).toFixed(2) + '%' : '', dv(r.d1_json), dv(r.d3_json), dv(r.d7_json)]
           .map(cell)
           .join(','),
       );
@@ -299,17 +318,19 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
       `<select name="${name}">${opts.map(([v, l]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
     const today = jakDay(Math.floor(Date.now() / 1000));
     const ago = (n: number) => jakDay(Math.floor(Date.now() / 1000) - n * 86400);
+    const pquick = (label: string, a: string, b: string) => `<a class="pill${f.pf === a && f.pt === b ? ' on' : ''}" href="/videos/summary?${qsOf({ pf: a, pt: b })}">${esc(label)}</a>`;
     const quick = (label: string, a: string, b: string) => `<a class="pill${f.from === a && f.to === b ? ' on' : ''}" href="/videos/summary?${qsOf({ from: a, to: b })}">${esc(label)}</a>`;
     const filter = `<div class="card"><form method="get" action="/videos/summary"><input type="hidden" name="g" value="${esc(f.g)}"><div class="fgrid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">
 <label>${esc(st(L, 'project'))}${sel('p', f.p, [['', st(L, 'all')], ...projects.map((p) => [p, p] as [string, string])])}</label>
 <label>${esc(st(L, 'shop'))}${sel('s', f.s, [['', st(L, 'all')], ...shops.map((x) => [String(x.id), x.name] as [string, string]), ['none', st(L, 'no_shop')]])}</label>
 ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'all')], ['own', st(L, 'own')], ['kol', st(L, 'kol')]])}</label>` : ''}
 <label>${esc(st(L, 'state'))}${sel('st', f.st, [['', st(L, 'all')], ['active', st(L, 'active')], ['ended', st(L, 'ended')]])}</label>
+<label>${esc(st(L, 'posted'))}<input type="date" name="pf" value="${f.pf}"></label><label>&nbsp;<input type="date" name="pt" value="${f.pt}" aria-label="${esc(st(L, 'posted'))} to"></label>
 <label>${esc(st(L, 'from'))}<input type="date" name="from" value="${f.from}"></label><label>&nbsp;<input type="date" name="to" value="${f.to}" aria-label="to"></label>
 <label class="wide">${esc(st(L, 'product'))}${sel('pr', f.pr, [['', st(L, 'all')], ...prods.map((x) => [x.product_id, (shops.length > 1 ? `${shopName(x.shop_id)} · ` : '') + pName(x.product_id)] as [string, string]), ['none', st(L, 'no_product')]])}</label>
 <label>${esc(st(L, 'account'))}<input name="a" value="${esc(f.a)}" placeholder="@username" autocomplete="off"></label>
 <label>${esc(st(L, 'min_plays'))}<input name="min" type="number" min="0" step="1000" value="${f.min || ''}" inputmode="numeric"></label>
-</div><div class="fbar">${quick(st(L, 'd7'), ago(6), today)}${quick(st(L, 'd30'), ago(29), today)}<a class="pill" href="/videos/summary">${esc(st(L, 'clear'))}</a><span class="sp"></span><button>${esc(st(L, 'go'))}</button></div></form></div>`;
+</div><div class="fbar">${pquick(st(L, 'p_yday'), ago(1), ago(1))}${pquick(st(L, 'p_d7'), ago(6), today)}${quick(st(L, 'd7'), ago(6), today)}${quick(st(L, 'd30'), ago(29), today)}<a class="pill" href="/videos/summary">${esc(st(L, 'clear'))}</a><span class="sp"></span><button>${esc(st(L, 'go'))}</button></div></form></div>`;
 
     // ---- 表格 ----
     // 按商品：卡片 / 表格（pv）、每 1k 播放看订单还是金额（pm，2026-12-09 机主要求可切换）
@@ -331,6 +352,7 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
         st(L, 'project'),
         st(L, 'shop'),
         st(L, 'type'),
+        st(L, 'posted'),
         st(L, 'start'),
         st(L, 'plays'),
         st(L, 'likes'),
@@ -349,7 +371,7 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
           const hit = (r.plays ?? 0) >= HIT;
           return `<tr><td data-v="${esc(r.account ?? '')}" style="min-width:200px"><b>@${esc(r.account ?? '?')}</b>${hit ? ` <span class="pill ok">${esc(st(L, 'hits_short'))}</span>` : ''}${r.state === 'active' ? ` <span class="pill">${esc(st(L, 'active'))}</span>` : ''}<div class="meta"><a href="${esc((r.url ?? '').replace(/#.*$/, ''))}" target="_blank" rel="noopener">${esc(r.video_id)} ↗</a>${r.product_id ? ` · ${esc(pName(r.product_id).slice(0, 40))}` : ''}</div></td>
 <td data-v="${esc(r.project)}" class="nowrap">${esc(r.project)}</td><td data-v="${esc(shopName(r.shop_id))}" class="nowrap">${esc(shopName(r.shop_id)) || '<span class="muted">—</span>'}</td><td data-v="${r.kind}" class="nowrap">${esc(st(L, r.kind === 'own' ? 'own' : 'kol'))}</td>
-<td data-v="${r.cycle_start ?? ''}" class="nowrap meta">${r.cycle_start ? jakDay(r.cycle_start) : '—'}</td>${td(r.plays, `<b>${N(r.plays)}</b>`)}${td(r.likes)}${td(r.comments)}${td(r.shares)}${td(e, P(e))}${td(dv(r.d1_json))}${td(dv(r.d3_json))}${td(dv(r.d7_json))}
+<td data-v="${r.posted ?? ''}" class="nowrap">${r.posted ? jakTime(r.posted).slice(5) : '—'}</td><td data-v="${r.cycle_start ?? ''}" class="nowrap meta">${r.cycle_start ? jakDay(r.cycle_start) : '—'}</td>${td(r.plays, `<b>${N(r.plays)}</b>`)}${td(r.likes)}${td(r.comments)}${td(r.shares)}${td(e, P(e))}${td(dv(r.d1_json))}${td(dv(r.d3_json))}${td(dv(r.d7_json))}
 <td class="nowrap"><a href="/video/v/${encodeURIComponent(r.video_id)}">${esc(st(L, 'curve'))} →</a></td></tr>`;
         })
         .join('')}</tbody></table></div>${rows.length > SHOW_ROWS ? `<p class="meta" style="margin:10px 0 0">${esc(st(L, 'more').replace('{n}', String(SHOW_ROWS)))}</p>` : ''}`;

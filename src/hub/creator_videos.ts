@@ -210,3 +210,45 @@ export async function runCreatorVideos(env: Env, notify: boolean, appUrl = 'http
   }
   return { tracked };
 }
+
+/**
+ * 机主 2026-12-10 定：每天雅加达 11 点、17 点，告诉他 MerryGift（店铺 1）有没有新发布的达人视频，有就带链接发 Lark。
+ * 「新」= 上次报告之后系统新发现的达人视频（creator_videos.first_seen），上次时间存 setting kol_video_report_at:{shop}（第一次往前看 24 小时）。
+ * setting kol_video_report=0 关。
+ */
+export async function reportNewKolVideos(env: Env, shopId = 1) {
+  if ((await getSetting(env, 'kol_video_report')) === '0') return;
+  const key = `kol_video_report_at:${shopId}`;
+  const t = now();
+  const since = Number(await getSetting(env, key)) || t - 86400;
+  const rows = (
+    await env.DB.prepare(
+      `SELECT v.video_id, v.username, v.post_time, v.views, v.products_json, s.name AS shop
+         FROM creator_videos v JOIN shops s ON s.id = v.shop_id
+        WHERE v.shop_id = ? AND v.kind = 'kol' AND v.first_seen > ? AND v.first_seen <= ?
+        ORDER BY COALESCE(v.post_time, ${POST_FROM_ID('v.video_id')}) DESC`,
+    ).bind(shopId, since, t).all<{ video_id: string; username: string | null; post_time: number | null; views: number | null; products_json: string | null; shop: string }>()
+  ).results;
+  const shopName = rows[0]?.shop ?? (await env.DB.prepare('SELECT name FROM shops WHERE id = ?').bind(shopId).first<{ name: string }>())?.name ?? `#${shopId}`;
+  const hm = (x: number) => new Date((x + 7 * 3600) * 1000).toISOString().slice(5, 16).replace('T', ' ');
+  const head = `【${shopName}】新发布的达人视频（${hm(since)} 之后发现的）`;
+  let text: string;
+  if (!rows.length) text = `${head}：没有新的。`;
+  else {
+    const prodOf = (j: string | null) => {
+      try {
+        const p = JSON.parse(j ?? '[]')?.[0];
+        return p?.name ? `｜${String(p.name).slice(0, 30)}` : '';
+      } catch {
+        return '';
+      }
+    };
+    const lines = rows.slice(0, 40).map((r) => {
+      const post = r.post_time ?? postFromId(r.video_id);
+      return `• @${r.username ?? '?'}${post ? ` ${hm(post)} 发布` : ''}${prodOf(r.products_json)}\n  https://www.tiktok.com/@${r.username ?? ''}/video/${r.video_id}`;
+    });
+    text = `${head}：${rows.length} 条\n${lines.join('\n')}${rows.length > 40 ? `\n… 还有 ${rows.length - 40} 条，见 /videos/creators` : ''}`;
+  }
+  await alert(env, `kol_video_report:${shopId}:${Math.floor(t / 3600)}`, text);
+  await env.DB.prepare(`INSERT INTO settings (key, value, encrypted, updated_at) VALUES (?, ?, 0, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`).bind(key, String(t), t).run();
+}

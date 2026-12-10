@@ -726,7 +726,7 @@ web.get('/admin/system', requireAdmin, async (c) => {
   const scriptRules = (await getSetting(c.env, 'kol_script_rules')) || DEFAULT_SCRIPT_RULES;
   const L = c.get('lang');
   const set = new Set(
-    (await c.env.DB.prepare(`SELECT key FROM settings WHERE key LIKE 'ai_key.%' OR key IN ('lark_webhook','ai_gateway_id','ai_gateway_token','kol_contact','lark_app_id','lark_app_secret','lark_quote_sheet','lark_quote_sheets')`).all<{ key: string }>()).results.map((r) => r.key),
+    (await c.env.DB.prepare(`SELECT key FROM settings WHERE key LIKE 'ai_key.%' OR key IN ('lark_webhook','lark_event_token','lark_encrypt_key','ai_gateway_id','ai_gateway_token','kol_contact','lark_app_id','lark_app_secret','lark_quote_sheet','lark_quote_sheets')`).all<{ key: string }>()).results.map((r) => r.key),
   );
   const routes = (await c.env.DB.prepare('SELECT * FROM ai_routes ORDER BY task').all<any>()).results;
   const cost = (
@@ -761,6 +761,7 @@ ${await ttsUsageCard(c.env)}
 <label>定向邀约里给达人看的 WhatsApp 号码或邮箱 ${set.has('kol_contact') ? '<span class="pill ok">已设置</span>' : ''}<input name="value" size="30" placeholder="62812xxxx 或 bd@merrygift.id"></label><button>${t(L, 'save')}</button></form></div>
 <div class="card"><h2>Lark 告警</h2><form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="lark_webhook">
 <label>群机器人 Webhook 地址 ${set.has('lark_webhook') ? '<span class="pill ok">已设置</span>' : ''}<input name="value" type="password" size="50"></label><button>${t(L, 'save')}</button></form>${set.has('lark_webhook') ? `<form method="post" action="/admin/system/lark-test" style="margin-top:10px"><button class="ghost">发一条测试消息（附过去 24 小时 MerryGift 新达人视频）</button></form>` : ''}</div>
+${await larkBotCard(c.env, set)}
 <div class="card"><h2>Lark 表格接入（只读）</h2>
 <p class="muted">Lark 开发者后台的应用「MerryGift 工作台」→ 凭证与基础信息里复制。Secret 加密保存，保存后不再显示。报价表需要在表格右上角「…」→「添加文档应用」里加上这个应用。</p>
 <form method="post" action="/admin/system/setting" class="inline" style="margin-bottom:8px"><input type="hidden" name="key" value="lark_app_id"><label>App ID ${set.has('lark_app_id') ? `<span class="pill ok">${esc((await getSetting(c.env, 'lark_app_id')) ?? '')}</span>` : '<span class="pill">未设置</span>'}<input name="value" placeholder="cli_…"></label><button class="ghost">${t(L, 'save')}</button></form>
@@ -797,9 +798,9 @@ web.post('/admin/system/setting', requireAdmin, async (c) => {
     await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'setting.update', target: key, after: { value: Math.round(n) }, ip: ip(c) });
     return c.redirect('/admin/system?m=' + encodeURIComponent('已保存'));
   }
-  const allowed = key === 'lark_app_id' || key === 'lark_app_secret' || key === 'lark_quote_sheet' || key === 'lark_quote_sheets' || key === 'lark_webhook' || key === 'ai_gateway_id' || key === 'ai_gateway_token' || key === 'kol_contact' || AI_PROVIDERS.some((p) => key === `ai_key.${p}`);
+  const allowed = key === 'lark_event_token' || key === 'lark_encrypt_key' || key === 'lark_bot_users' || key === 'lark_app_id' || key === 'lark_app_secret' || key === 'lark_quote_sheet' || key === 'lark_quote_sheets' || key === 'lark_webhook' || key === 'ai_gateway_id' || key === 'ai_gateway_token' || key === 'kol_contact' || AI_PROVIDERS.some((p) => key === `ai_key.${p}`);
   if (!allowed || !value) return c.redirect('/admin/system');
-  await setSetting(c.env, key, value, !['ai_gateway_id', 'kol_contact', 'lark_app_id', 'lark_quote_sheet', 'lark_quote_sheets'].includes(key));
+  await setSetting(c.env, key, value, !['ai_gateway_id', 'kol_contact', 'lark_app_id', 'lark_quote_sheet', 'lark_quote_sheets', 'lark_bot_users'].includes(key));
   await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'setting.update', target: key, ip: ip(c) });
   return c.redirect('/admin/system?m=' + encodeURIComponent('已保存'));
 });
@@ -981,4 +982,25 @@ ${
         .join('')}</table></div>`
     : '<p class="muted">还没有记录（上线后开始计数）。</p>'
 }</div>`;
+}
+
+
+/** 系统设置里的「Lark 对话机器人」卡片：回调地址、Verification Token、Encrypt Key、白名单、最近没开通的人 */
+async function larkBotCard(env: Env, set: Set<string>) {
+  const users = (await getSetting(env, 'lark_bot_users')) ?? '';
+  let unknown: Array<{ id: string; at: number }> = [];
+  try {
+    unknown = JSON.parse((await getSetting(env, 'lark_bot_unknown')) ?? '[]');
+  } catch {}
+  const allow = new Set(users.split(/[\s,，]+/).filter(Boolean));
+  const pending = unknown.filter((x) => !allow.has(x.id));
+  const jak = (t: number) => new Date((t + 7 * 3600) * 1000).toISOString().slice(5, 16).replace('T', ' ');
+  const field = (key: string, label: string) =>
+    `<form method="post" action="/admin/system/setting" class="inline" style="margin-top:8px"><input type="hidden" name="key" value="${key}"><label>${label} ${set.has(key) ? '<span class="pill ok">已设置</span>' : ''}<input name="value" type="password" size="40" autocomplete="off"></label><button>保存</button></form>`;
+  return `<div class="card"><h2>Lark 对话机器人</h2>
+<p class="meta" style="margin:0 0 6px;max-width:760px">在 Lark 里私聊机器人或在群里 @ 它，发「今天」「新视频」「爆款」「起量」「商品 关键词」「达人 账号」查数（只读）。用的是上面「Lark 表格接入」那个应用（MerryGift 工作台）。开发者后台 › 事件与回调 › 事件配置：请求地址填下面这个，订阅「接收消息 v2.0」（im.message.receive_v1）；Verification Token 和 Encrypt Key 在同一页的「加密策略」里。</p>
+<p style="margin:6px 0"><code>https://api.tobiahwork.com/lark/events</code></p>
+${field('lark_event_token', 'Verification Token')}${field('lark_encrypt_key', 'Encrypt Key')}
+<form method="post" action="/admin/system/setting" style="margin-top:12px"><input type="hidden" name="key" value="lark_bot_users"><label>白名单（一行一个 open_id，ou_ 开头；不在名单里的人发消息只会收到「没开通」和自己的 ID）<textarea name="value" rows="3" style="width:100%;max-width:520px;font-size:13px">${esc(users)}</textarea></label><button>保存白名单</button></form>
+${pending.length ? `<p class="meta" style="margin:10px 0 4px">最近找过机器人、还没开通的（复制 ID 加进白名单）：</p><ul style="margin:0;padding-left:18px;font-size:13px">${pending.map((x) => `<li><code>${esc(x.id)}</code> <span class="muted">${esc(jak(x.at))}</span></li>`).join('')}</ul>` : ''}</div>`;
 }

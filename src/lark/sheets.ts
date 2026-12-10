@@ -5,13 +5,13 @@ import { getSetting } from '../lib/db';
 
 const DEFAULT_BASE = 'https://open.larksuite.com/open-apis';
 // 本地测试可以用 LARK_API_BASE 指到假 Lark
-const base = (env: Env) => ((env as any).LARK_API_BASE as string | undefined) || DEFAULT_BASE;
+export const base = (env: Env) => ((env as any).LARK_API_BASE as string | undefined) || DEFAULT_BASE;
 
 export class LarkError extends Error {}
 
 let cached: { appId: string; token: string; exp: number } | null = null;
 
-async function tenantToken(env: Env): Promise<string> {
+export async function tenantToken(env: Env): Promise<string> {
   const appId = await getSetting(env, 'lark_app_id');
   const secret = await getSetting(env, 'lark_app_secret');
   if (!appId || !secret) throw new LarkError('还没填 Lark App ID / App Secret（系统设置 → Lark 表格接入）');

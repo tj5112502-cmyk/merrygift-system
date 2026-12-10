@@ -44,6 +44,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 订单 / 物流同步 | src/hub/sync.ts；Webhook：hub/webhooks.ts |
 | AI 调用与路由 | src/brain/brain.ts（表 ai_routes）；做 AI 功能时参考 .claude/skills 里的上下文工程合集（提示词、工具描述、上下文压缩、多模型协作、评估、防提示注入，见 SOURCES.md） |
 | Lark 表格只读 | src/lark/sheets.ts |
+| Lark 对话机器人（2026-12-10，只读查数）：用「Lark 表格接入」同一个自建应用的机器人能力；事件回调 POST api.tobiahwork.com/lark/events（订阅 im.message.receive_v1），校验 Verification Token（setting `lark_event_token`）+ 有 Encrypt Key（`lark_encrypt_key`）时解密并验 X-Lark-Signature，event_id 去重（表 lark_bot_events，迁移 0058，留 2 天），3 秒内回 200、查数放 waitUntil，回复用 im/v1/messages/:id/reply；白名单 `lark_bot_users`（open_id），名单外只回「没开通 + 自己的 ID」并记进 `lark_bot_unknown`（系统设置页显示）；私聊直接回、群里要 @；指令：今天 / 昨天 / 新视频 [MG|Anna] / 爆款 / 起量 / 商品 关键词 / 达人 账号 / 帮助（`parseCommand()`）；不做任何写操作，不回报价合同等敏感字段 | src/lark/bot.ts（校验、路由）、src/lark/bot_cmds.ts（指令）；设置卡片 web.ts `larkBotCard()` |
 | 数据库结构 | migrations/000N_*.sql（新改动加新文件，不改旧文件） |
 | 本地假 TikTok 接口 | scripts/mock-tts.mjs |
 | 视频曲线 Chrome 插件（独立） | extensions/video-curve/ |

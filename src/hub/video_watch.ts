@@ -164,15 +164,15 @@ export async function monitorPaused(env: Env) {
 export const POST_FROM_ID = (col: string) => `(CASE WHEN ${col} NOT GLOB '*[^0-9]*' AND LENGTH(${col}) BETWEEN 18 AND 20 THEN (CAST(${col} AS INTEGER) >> 32) END)`;
 
 /**
- * 采集频率（机主 2026-12-09 定）：播放 < 1 万的视频降频——
- *   发布后 0–24 小时每 1 小时、24–72 小时每 4 小时、72 小时后每 8 小时；
+ * 采集频率（机主 2026-12-09 定，12-10 改：发布 24 小时内一律每轮）：
+ *   发布后 0–24 小时不管播放多少都每轮（15 分钟）采；之后播放 < 1 万的降频：24–72 小时每 4 小时、72 小时后每 8 小时；
  *   播放 ≥ 1 万或还没有数据的照常每轮（15 分钟）采。发布时间按视频 ID 算，算不出用开始采集时间。
  * 返回这条追踪本轮之前至少要隔多少秒（SQL 片段，t = 视频表别名，s = video_stats 别名，?1 = now）。
  */
 export const LOW_PLAYS = 10_000;
 export const intervalSql = (t = 't', s = 's') => `(CASE
     WHEN ${s}.plays IS NULL OR ${s}.plays >= ${LOW_PLAYS} THEN 0
-    WHEN ?1 - COALESCE(${POST_FROM_ID(`${t}.video_id`)}, ${t}.cycle_start, ${t}.started_at) < 86400 THEN 3600
+    WHEN ?1 - COALESCE(${POST_FROM_ID(`${t}.video_id`)}, ${t}.cycle_start, ${t}.started_at) < 86400 THEN 0
     WHEN ?1 - COALESCE(${POST_FROM_ID(`${t}.video_id`)}, ${t}.cycle_start, ${t}.started_at) < 259200 THEN 14400
     ELSE 28800 END)`;
 /** 本轮该采：从没采过，或离上次采集已过间隔（留 10 分钟余量，采集器每 15 分钟一轮、数据回传有延迟） */
@@ -195,7 +195,7 @@ export function intervalOf(tr: { video_id: string | null; cycle_start: number | 
   if (plays == null || plays >= LOW_PLAYS) return 0;
   const post = tr.video_id && /^\d{18,20}$/.test(tr.video_id) ? Number(BigInt(tr.video_id) >> 32n) : (tr.cycle_start ?? tr.started_at);
   const age = t - post;
-  return age < 86400 ? 3600 : age < 259200 ? 14400 : 28800;
+  return age < 86400 ? 0 : age < 259200 ? 14400 : 28800;
 }
 
 type Pt = { at: number; views: number | null; likes: number | null; comments: number | null; shares: number | null };

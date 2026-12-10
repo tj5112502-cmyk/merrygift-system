@@ -2,7 +2,7 @@
 // 来源 1：数据分析接口 /analytics/202509/shop_videos/performance：AFFILIATE_ACCOUNTS → 达人，OFFICIAL_ACCOUNTS / MARKETING_ACCOUNTS → 自营；离线数据，约晚 1–2 天；
 //   给的是「窗口内有数据的视频」（老视频也会出现），按天一窗一窗拉，按发布时间判断是不是新发。
 // 来源 2：联盟订单（affiliate_orders，content_type=VIDEO）：出了单的视频更早发现，但没出单的发现不了。
-// 每 4 小时跑一次（index.ts，雅加达 01/05/09/13/17/21 点）；发现后对上达人库 / 合作；默认自动加入采集器（setting creator_videos_autotrack=0 关）；
+// 每 2 小时跑一次（index.ts，雅加达奇数点，机主 2026-12-10 定）；发现后对上达人库 / 合作；默认自动加入采集器（setting creator_videos_autotrack=0 关）；
 // Lark 每天 09 点那一轮汇总前 24 小时发现的（setting creator_videos_notify=0 关）。
 import type { Env } from '../env';
 import { now, toMinor } from '../env';
@@ -160,7 +160,7 @@ export async function trackCreatorVideo(env: Env, row: { shop_id: number; video_
   return w.id;
 }
 
-/** 每 4 小时一次：拉今天和前 2 天、订单补充、对上合作、自动加入采集；notify=true 时发 Lark（汇总前 24 小时） */
+/** 每 2 小时一次：拉今天和前 2 天、订单补充、对上合作、自动加入采集；notify=true 时发 Lark（汇总前 24 小时） */
 export async function runCreatorVideos(env: Env, notify: boolean, appUrl = 'https://app.tobiahwork.com') {
   const t = now();
   const today = jakDay(t);

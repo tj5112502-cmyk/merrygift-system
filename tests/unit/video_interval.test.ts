@@ -38,8 +38,8 @@ test('规则边界：≥1 万或没数据每轮；低播放 0–24h 每 1h、24�
   const at = (age: number, plays: number | null) => intervalOf({ video_id: null, cycle_start: NOW - age, started_at: NOW }, plays, NOW);
   assert.equal(at(10, null), 0);
   assert.equal(at(10, LOW_PLAYS), 0);
-  assert.equal(at(0, LOW_PLAYS - 1), 3600);
-  assert.equal(at(86399, 5), 3600);
+  assert.equal(at(0, LOW_PLAYS - 1), 0); // 2026-12-10：发布 24 小时内一律每轮
+  assert.equal(at(86399, 5), 0);
   assert.equal(at(86400, 5), 14400);
   assert.equal(at(259199, 5), 14400);
   assert.equal(at(259200, 5), 28800);

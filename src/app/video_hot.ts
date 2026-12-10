@@ -13,7 +13,7 @@ import { videoHead } from './video_nav';
 
 const H = {
   title: ['爆款发现', 'Breakout videos', 'Video meledak'],
-  note: ['采集器里的视频每小时判一次：苗头 = 发布 72 小时内每小时涨 ≥ {vph} 播放，或发布 24 小时内破 {d1}；爆款 = 播放 ≥ {hot}。新命中的发 Lark；到爆款的自动延长采集到 14 天。订单 / GMV：达人视频 = 归因到这条视频的订单买家实付（含取消），自营视频 = 数据分析里这条视频的 GMV（约晚 1–2 天）。只覆盖已加入采集器的视频（新发视频每 4 小时自动加入）。', 'Collector videos are checked hourly: rising = ≥ {vph} plays/hour within 72h of posting, or ≥ {d1} within 24h; breakout = ≥ {hot} plays. New hits go to Lark; breakouts get collection extended to 14 days.', 'Dicek tiap jam: naik = ≥ {vph} tayangan/jam dalam 72 jam, atau ≥ {d1} dalam 24 jam; meledak = ≥ {hot} tayangan.'],
+  note: ['采集器里的视频每小时判一次：苗头 = 发布 72 小时内每小时涨 ≥ {vph} 播放，或发布 24 小时内破 {d1}；爆款 = 播放 ≥ {hot}。新命中的发 Lark；到爆款的自动延长采集到 14 天。订单 / GMV：达人视频 = 归因到这条视频的订单买家实付（含取消），自营视频 = 数据分析里这条视频的 GMV（约晚 1–2 天）。只覆盖已加入采集器的视频（新发视频每 2 小时自动加入）。', 'Collector videos are checked hourly: rising = ≥ {vph} plays/hour within 72h of posting, or ≥ {d1} within 24h; breakout = ≥ {hot} plays. New hits go to Lark; breakouts get collection extended to 14 days.', 'Dicek tiap jam: naik = ≥ {vph} tayangan/jam dalam 72 jam, atau ≥ {d1} dalam 24 jam; meledak = ≥ {hot} tayangan.'],
   all: ['全部', 'All', 'Semua'],
   rising: ['苗头', 'Rising', 'Naik'],
   hot: ['爆款', 'Breakout', 'Meledak'],

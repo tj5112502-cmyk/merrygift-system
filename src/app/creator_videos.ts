@@ -16,7 +16,7 @@ import { coverOf } from './products';
 const T = {
   title: ['新发视频', 'New videos', 'Video baru'],
   intro: [
-    '系统每 4 小时从 TikTok 数据分析接口找带我方商品的新视频（达人账号 = 达人，官号 / 矩阵号 = 自营），再用联盟订单补上已经出单的视频；按店铺、类型、挂的商品归类，默认自动加入采集器。TikTok 数据分析是离线数据，视频发布后约 1–2 天才查得到。',
+    '系统每 2 小时从 TikTok 数据分析接口找带我方商品的新视频（达人账号 = 达人，官号 / 矩阵号 = 自营），再用联盟订单补上已经出单的视频；按店铺、类型、挂的商品归类，默认自动加入采集器。TikTok 数据分析是离线数据，视频发布后约 1–2 天才查得到。',
     'Every 4 hours the system finds new videos carrying our products from TikTok analytics (creator accounts = creator, official / marketing = own), plus videos that already have affiliate orders; classified by shop, type and product, and added to the collector automatically. Analytics data lags about 1–2 days.',
     'Setiap 4 jam sistem mencari video baru yang membawa produk kita (akun kreator / akun resmi & marketing), ditambah video yang sudah ada pesanan afiliasi; dikelompokkan per toko, jenis, produk, dan otomatis masuk pengumpul. Data analitik terlambat ±1–2 hari.',
   ],
@@ -44,7 +44,7 @@ const T = {
   src_order: ['联盟订单', 'Affiliate order', 'Pesanan afiliasi'],
   track: ['加入采集', 'Collect', 'Kumpulkan'],
   tracking: ['已加入', 'Added', 'Ditambahkan'],
-  none: ['还没有发现的视频，系统每 4 小时跑一次', 'Nothing yet; runs every 4 hours', 'Belum ada; berjalan tiap 4 jam'],
+  none: ['还没有发现的视频，系统每 2 小时跑一次', 'Nothing yet; runs every 2 hours', 'Belum ada; berjalan tiap 2 jam'],
   settings: ['自动设置', 'Automation', 'Otomasi'],
   auto_track: ['自动加入采集器', 'Auto-add to collector', 'Otomatis ke pengumpul'],
   auto_notify: ['每天 Lark 通知（09:00）', 'Daily Lark notice (09:00)', 'Notifikasi Lark harian (09:00)'],

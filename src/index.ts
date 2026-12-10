@@ -132,8 +132,8 @@ export default {
             if (jh === 10) await notifyProductTrends(env).catch((e) => console.warn('[product_trends]', String(e)));
             // 达人雷达：每天雅加达 02 点拉一次类目达人榜快照（避开 03 点大回看、04 点商品同步）
             if (jh === 2 && !(await ttsCooling(env))) await runCreatorRadar(env).catch((e) => console.warn('[radar]', String(e)));
-            // 新发视频（达人 + 官号 / 矩阵号）：每 4 小时（雅加达 01/05/09/13/17/21 点）发现、归类、自动加入采集；09 点那轮发 Lark 汇总
-            if (jh % 4 === 1 && !(await ttsCooling(env))) await runCreatorVideos(env, jh === 9).catch((e) => console.warn('[creator_videos]', String(e)));
+            // 新发视频（达人 + 官号 / 矩阵号）：每 2 小时（雅加达奇数点，机主 2026-12-10 定）发现、归类、自动加入采集；09 点那轮发 Lark 汇总
+            if (jh % 2 === 1 && !(await ttsCooling(env))) await runCreatorVideos(env, jh === 9).catch((e) => console.warn('[creator_videos]', String(e)));
             await translatePending(env, 120); // 新商品名、视频 / 直播标题翻成中文
             await syncAds(env).catch(() => {}); // 广告：GMV Max / 竞价广告每日报表（只读，授权后才跑）
             await refreshPostMetrics(env).catch(() => {}); // 成片发布记录：官号 / 矩阵号按观察周期自动算播放、订单、GMV

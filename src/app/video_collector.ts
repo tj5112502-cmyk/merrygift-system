@@ -82,7 +82,7 @@ const C = {
   freq_1h: ['每 1 小时', 'Hourly', 'Tiap 1 jam'],
   freq_4h: ['每 4 小时', 'Every 4 h', 'Tiap 4 jam'],
   freq_8h: ['每 8 小时', 'Every 8 h', 'Tiap 8 jam'],
-  freq_rule: ['采集频率：播放不到 1 万的视频，发布后 24 小时内每 1 小时采一次，24–72 小时每 4 小时，72 小时后每 8 小时；播放到 1 万或还没有数据的每 15 分钟采。发布时间按视频 ID 算。', 'Frequency: videos under 10K views are collected hourly in the first 24 h after posting, every 4 h from 24–72 h, every 8 h after 72 h; 10K+ or no data yet: every 15 min. Post time comes from the video ID.', 'Frekuensi: video < 10K tayangan dikumpulkan tiap 1 jam di 24 jam pertama, tiap 4 jam di 24–72 jam, tiap 8 jam setelah 72 jam; ≥10K atau belum ada data: tiap 15 menit.'],
+  freq_rule: ['采集频率：发布 24 小时内的视频每 15 分钟采一次；超过 24 小时、播放不到 1 万的，24–72 小时每 4 小时、72 小时后每 8 小时；播放到 1 万或还没有数据的每 15 分钟采。发布时间按视频 ID 算。', 'Frequency: every 15 min within 24 h of posting; after that, videos under 10K views every 4 h (24–72 h) and every 8 h (after 72 h); 10K+ or no data yet: every 15 min. Post time comes from the video ID.', 'Frekuensi: tiap 15 menit dalam 24 jam pertama; setelahnya video < 10K tayangan tiap 4 jam (24–72 jam) dan tiap 8 jam (setelah 72 jam); ≥10K atau belum ada data: tiap 15 menit.'],
   proj_products: ['设置每个项目对应的店铺商品 →', 'Set shop products for each project →', 'Atur produk toko per proyek →'],
   proj_saved: ['项目名单已保存', 'Project list saved', 'Daftar proyek disimpan'],
   proj_moved: ['已改项目', 'Project changed', 'Proyek diubah'],
@@ -309,7 +309,7 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
       const project = can
         ? `<form method="post" action="/videos/collector/${r.id}/project"><input type="hidden" name="f" value="${esc(qs({}))}"><select name="project" onchange="this.form.submit()" aria-label="${esc(ct(L, 'project'))}" class="sm">${projects.map((p) => `<option${p === ((r as any).project ?? projects[0]) ? ' selected' : ''}>${esc(p)}</option>`).join('')}${(r as any).project && !projects.includes((r as any).project) ? `<option selected>${esc((r as any).project)}</option>` : ''}</select></form>`
         : esc((r as any).project ?? projects[0]);
-      const freq = !active ? '<span class="muted">—</span>' : iv ? `<span class="pill">${esc(ct(L, iv === 3600 ? 'freq_1h' : iv === 14400 ? 'freq_4h' : 'freq_8h'))}</span>` : `<span class="meta">${esc(ct(L, 'freq_15m'))}</span>`;
+      const freq = !active ? '<span class="muted">—</span>' : iv ? `<span class="pill">${esc(ct(L, iv === 14400 ? 'freq_4h' : 'freq_8h'))}</span>` : `<span class="meta">${esc(ct(L, 'freq_15m'))}</span>`;
       const last = r.last_sample_at
         ? `<span title="${esc(ts(r.last_sample_at))}"${lagging ? ' class="bad"' : ' class="meta"'}>${esc(ago(L, r.last_sample_at))}</span>`
         : '<span class="muted">—</span>';

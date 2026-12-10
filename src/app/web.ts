@@ -1,5 +1,7 @@
 // 工作台（app.tobiahwork.com）：登录、角色权限、三语、店铺授权、订单、AI 大脑、设置、操作日志
 import { Hono } from 'hono';
+import { alert } from '../ops/alerts';
+import { reportNewKolVideos } from '../hub/creator_videos';
 import { trendsPage, trendsTitle } from './product_trends';
 import { numLocale } from '../lib/fmt';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
@@ -688,6 +690,13 @@ web.post('/admin/shops/:shopId/own', requireAdmin, async (c) => {
   await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'sync.manual.own', shop_id: shopId, ip: ip(c) });
   return c.redirect('/admin/shops?m=' + encodeURIComponent('已开始同步自营短视频和直播（从昨天往前补，最多 30 天，本次 25 秒），没补完的再点一次'));
 });
+web.post('/admin/system/lark-test', requireAdmin, async (c) => {
+  const t0 = Math.floor(Date.now() / 1000);
+  await alert(c.env, `lark_test:${t0}`, '✅ MerryGift 工作台：Lark 告警已接通。以后商品起量 / 掉量（每天 10 点）、爆款视频、达人雷达、新发视频（09 点）、MerryGift 新达人视频（11 点、17 点）都会发到这个群。');
+  await reportNewKolVideos(c.env, 1, t0 - 86400);
+  await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'lark.test', ip: ip(c) });
+  return c.redirect('/admin/system?m=' + encodeURIComponent('已发送，去 Lark 群里看看'));
+});
 web.post('/admin/shops/:shopId/perf', requireAdmin, async (c) => {
   const shopId = Number(c.req.param('shopId'));
   c.executionCtx.waitUntil(syncProductPerf(c.env, shopId, 25_000));
@@ -751,7 +760,7 @@ ${await ttsUsageCard(c.env)}
 <div class="card"><h2>达人邀约联系方式</h2><form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="kol_contact">
 <label>定向邀约里给达人看的 WhatsApp 号码或邮箱 ${set.has('kol_contact') ? '<span class="pill ok">已设置</span>' : ''}<input name="value" size="30" placeholder="62812xxxx 或 bd@merrygift.id"></label><button>${t(L, 'save')}</button></form></div>
 <div class="card"><h2>Lark 告警</h2><form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="lark_webhook">
-<label>群机器人 Webhook 地址 ${set.has('lark_webhook') ? '<span class="pill ok">已设置</span>' : ''}<input name="value" type="password" size="50"></label><button>${t(L, 'save')}</button></form></div>
+<label>群机器人 Webhook 地址 ${set.has('lark_webhook') ? '<span class="pill ok">已设置</span>' : ''}<input name="value" type="password" size="50"></label><button>${t(L, 'save')}</button></form>${set.has('lark_webhook') ? `<form method="post" action="/admin/system/lark-test" style="margin-top:10px"><button class="ghost">发一条测试消息（附过去 24 小时 MerryGift 新达人视频）</button></form>` : ''}</div>
 <div class="card"><h2>Lark 表格接入（只读）</h2>
 <p class="muted">Lark 开发者后台的应用「MerryGift 工作台」→ 凭证与基础信息里复制。Secret 加密保存，保存后不再显示。报价表需要在表格右上角「…」→「添加文档应用」里加上这个应用。</p>
 <form method="post" action="/admin/system/setting" class="inline" style="margin-bottom:8px"><input type="hidden" name="key" value="lark_app_id"><label>App ID ${set.has('lark_app_id') ? `<span class="pill ok">${esc((await getSetting(c.env, 'lark_app_id')) ?? '')}</span>` : '<span class="pill">未设置</span>'}<input name="value" placeholder="cli_…"></label><button class="ghost">${t(L, 'save')}</button></form>

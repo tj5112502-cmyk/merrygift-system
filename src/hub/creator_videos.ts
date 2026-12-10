@@ -216,11 +216,11 @@ export async function runCreatorVideos(env: Env, notify: boolean, appUrl = 'http
  * 「新」= 上次报告之后系统新发现的达人视频（creator_videos.first_seen），上次时间存 setting kol_video_report_at:{shop}（第一次往前看 24 小时）。
  * setting kol_video_report=0 关。
  */
-export async function reportNewKolVideos(env: Env, shopId = 1) {
-  if ((await getSetting(env, 'kol_video_report')) === '0') return;
+export async function reportNewKolVideos(env: Env, shopId = 1, sinceOverride?: number) {
+  if (sinceOverride == null && (await getSetting(env, 'kol_video_report')) === '0') return;
   const key = `kol_video_report_at:${shopId}`;
   const t = now();
-  const since = Number(await getSetting(env, key)) || t - 86400;
+  const since = sinceOverride ?? (Number(await getSetting(env, key)) || t - 86400);
   const rows = (
     await env.DB.prepare(
       `SELECT v.video_id, v.username, v.post_time, v.views, v.products_json, s.name AS shop

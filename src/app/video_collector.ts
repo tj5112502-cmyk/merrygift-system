@@ -7,7 +7,7 @@ import { numLocale } from '../lib/fmt';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
-import { DEFAULT_PROJECT, dayOf, deleteTrack, intervalOf, isActive, monitorPaused, resumeTrack, stopTrack, videoProjects, type WatchTrack } from '../hub/video_watch';
+import { DEFAULT_PROJECT, POST_FROM_ID, dayOf, deleteTrack, intervalOf, isActive, monitorPaused, resumeTrack, stopTrack, videoProjects, type WatchTrack } from '../hub/video_watch';
 import { seesAllCollabs } from '../kol/rules';
 import type { Lang } from './i18n';
 import { esc, MENU_JS, page, pageOf, pager, ts } from './layout';
@@ -67,6 +67,15 @@ const C = {
   project: ['项目', 'Project', 'Proyek'],
   all_projects: ['全部项目', 'All projects', 'Semua proyek'],
   all_shops: ['全部店铺', 'All shops', 'Semua toko'],
+  all_types: ['全部类型', 'All types', 'Semua jenis'],
+  posted: ['发布时间', 'Posted', 'Diposting'],
+  p_today: ['今天发布', 'Posted today', 'Hari ini'],
+  p_yday: ['昨天发布', 'Posted yesterday', 'Kemarin'],
+  p_d3: ['近 3 天发布', 'Last 3 days', '3 hari'],
+  p_d7: ['近 7 天发布', 'Last 7 days', '7 hari'],
+  p_any: ['不限发布时间', 'Any time', 'Semua waktu'],
+  go: ['筛选', 'Apply', 'Terapkan'],
+  sort_hint: ['点表头「播放」「发布」排序（整个清单，不只当前页）', 'Click Plays / Posted to sort the whole list', 'Klik Tayangan / Diposting untuk mengurutkan'],
   no_shop: ['没选店铺', 'No shop', 'Tanpa toko'],
   proj_list: ['项目名单', 'Project list', 'Daftar proyek'],
   proj_list_hint: ['一行一个，第一个是默认项目（没选项目的视频、系统自动加入的视频都算它）。改名后已归到旧名字的视频不会跟着改。', 'One per line; the first is the default (videos with no project, including auto-added ones, count as it). Renaming does not move videos already filed under the old name.', 'Satu per baris; yang pertama default (video tanpa proyek, termasuk yang otomatis, dihitung ke sini). Ganti nama tidak memindahkan video lama.'],
@@ -136,7 +145,7 @@ function ago(L: Lang, at: number | null | undefined) {
 function cleanQs(raw: string) {
   const p = new URLSearchParams(raw.includes('=') ? raw : `f=${raw}`);
   const out: string[] = [];
-  for (const k of ['f', 'p', 's']) {
+  for (const k of ['f', 'p', 's', 'k', 'pf', 'pt', 'o']) {
     const v = p.get(k);
     if (v) out.push(`${k}=${encodeURIComponent(v.slice(0, 40))}`);
   }
@@ -244,6 +253,32 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
       where.push(`COALESCE(t.project, ?) = ?`);
       args.push(projects[0] ?? DEFAULT_PROJECT, pf);
     }
+    // 类型（达人 / 自营）、发布时间（雅加达日期，按视频 ID 算，算不出用开始采集时间）、排序（2026-12-10 机主要求）
+    const kf = kinds.length > 1 && kinds.includes(q.k ?? '') ? q.k! : '';
+    if (kf) {
+      where.push('t.kind = ?');
+      args.push(kf);
+    }
+    const isDay = (v?: string) => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v);
+    const jakStart = (d: string) => Date.parse(`${d}T00:00:00+07:00`) / 1000;
+    const postExpr = `COALESCE(${POST_FROM_ID('t.video_id')}, t.cycle_start, t.started_at)`;
+    const pfd = isDay(q.pf) ? q.pf! : '';
+    const ptd = isDay(q.pt) ? q.pt! : '';
+    if (pfd) {
+      where.push(`${postExpr} >= ?`);
+      args.push(jakStart(pfd));
+    }
+    if (ptd) {
+      where.push(`${postExpr} < ?`);
+      args.push(jakStart(ptd) + 86400);
+    }
+    const ord = ['pd', 'pa', 'post', 'posta'].includes(q.o ?? '') ? q.o! : '';
+    const orderSql =
+      ord === 'pd' ? 'IFNULL(s.plays, -1) DESC, t.id DESC'
+      : ord === 'pa' ? '(s.plays IS NULL), s.plays ASC, t.id DESC'
+      : ord === 'post' ? `${postExpr} DESC, t.id DESC`
+      : ord === 'posta' ? `${postExpr} ASC, t.id ASC`
+      : `(t.paused = 0 AND t.ended_at IS NULL AND t.track_until > ${t}) DESC, IFNULL(t.cycle_start, t.started_at) DESC, t.id DESC`;
     const sf = shops.some((x) => String(x.id) === q.s) ? Number(q.s) : q.s === 'none' ? -1 : 0;
     if (sf > 0) {
       where.push('t.shop_id = ?');
@@ -259,10 +294,10 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
     const FROM = `FROM video_tracks t LEFT JOIN kol_collabs c ON c.id = t.collab_id LEFT JOIN video_stats s ON s.track_id = t.id WHERE ${where.join(' AND ')}`;
     const total = (await c.env.DB.prepare(`SELECT COUNT(*) AS n ${FROM}`).bind(...args).first<{ n: number }>())?.n ?? 0;
     const pgi = pageOf(q, total);
-    type Row = WatchTrack & { bd_user_id: number | null; plays: number | null };
+    type Row = WatchTrack & { bd_user_id: number | null; plays: number | null; posted?: number | null };
     const rows = (
       await c.env.DB.prepare(
-        `SELECT t.*, c.bd_user_id, s.plays ${FROM} ORDER BY (t.paused = 0 AND t.ended_at IS NULL AND t.track_until > ${t}) DESC, IFNULL(t.cycle_start, t.started_at) DESC, t.id DESC LIMIT ? OFFSET ?`,
+        `SELECT t.*, c.bd_user_id, s.plays, ${postExpr} AS posted ${FROM} ORDER BY ${orderSql} LIMIT ? OFFSET ?`,
       )
         .bind(...args, pgi.per, pgi.offset)
         .all<Row>()
@@ -271,7 +306,7 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
     // 当前筛选拼回链接
     // 带上当前页（表单提交后回到同一页）；切换筛选时传 pg: '' 回第 1 页
     const qs = (o: Record<string, string>) => {
-      const m: Record<string, string> = { f, ...(pf ? { p: pf } : {}), ...(q.s && sf ? { s: q.s } : {}), ...(pgi.pg > 1 ? { pg: String(pgi.pg) } : {}), ...o };
+      const m: Record<string, string> = { f, ...(pf ? { p: pf } : {}), ...(q.s && sf ? { s: q.s } : {}), ...(kf ? { k: kf } : {}), ...(pfd ? { pf: pfd } : {}), ...(ptd ? { pt: ptd } : {}), ...(ord ? { o: ord } : {}), ...(pgi.pg > 1 ? { pg: String(pgi.pg) } : {}), ...o };
       return Object.entries(m).filter(([, v]) => v !== '').map(([k2, v]) => `${k2}=${encodeURIComponent(v)}`).join('&');
     };
     const tabs = (['active', 'stopped', 'all'] as const)
@@ -283,6 +318,23 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
     const shopTabs = [['', ct(L, 'all_shops')], ...shops.map((x) => [String(x.id), x.name]), ['none', ct(L, 'no_shop')]]
       .map(([v, label]) => `<a class="pill${(v === '' ? !sf : v === 'none' ? sf === -1 : String(sf) === v) ? ' on' : ''}" href="/videos/collector?${qs({ s: v, pg: '' })}">${esc(label)}</a>`)
       .join(' ');
+    const typeTabs =
+      kinds.length > 1
+        ? [['', ct(L, 'all_types')], ['kol', ct(L, 'kol')], ['own', ct(L, 'own')]]
+            .map(([v, label]) => `<a class="pill${v === kf ? ' on' : ''}" href="/videos/collector?${qs({ k: v, pg: '' })}">${esc(label)}</a>`)
+            .join(' ')
+        : '';
+    const jd = (n: number) => new Date((t + 7 * 3600 - n * 86400) * 1000).toISOString().slice(0, 10);
+    const pq = (label: string, a: string, b: string) => `<a class="pill${pfd === a && ptd === b ? ' on' : ''}" href="/videos/collector?${qs({ pf: a, pt: b, pg: '' })}">${esc(label)}</a>`;
+    const keepHidden = Object.entries({ f, p: pf, s: sf ? String(q.s) : '', k: kf, o: ord }).filter(([, v]) => v).map(([k2, v]) => `<input type="hidden" name="${k2}" value="${esc(v)}">`).join('');
+    const postRow = `<form method="get" action="/videos/collector" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0">${keepHidden}${pq(ct(L, 'p_any'), '', '')} ${pq(ct(L, 'p_today'), jd(0), jd(0))} ${pq(ct(L, 'p_yday'), jd(1), jd(1))} ${pq(ct(L, 'p_d3'), jd(2), jd(0))} ${pq(ct(L, 'p_d7'), jd(6), jd(0))}<span class="meta" style="margin-left:6px">${esc(ct(L, 'posted'))}</span><input type="date" name="pf" value="${pfd}" aria-label="${esc(ct(L, 'posted'))} from" style="width:auto"><span class="meta">–</span><input type="date" name="pt" value="${ptd}" aria-label="${esc(ct(L, 'posted'))} to" style="width:auto"><button class="ghost sm">${esc(ct(L, 'go'))}</button></form>`;
+    // 可排序表头：点一下降序，再点升序，第三下回默认
+    const sortTh = (label: string, desc: string, asc: string, cls = '') => {
+      const next = ord === desc ? asc : ord === asc ? '' : desc;
+      const mark = ord === desc ? ' ▼' : ord === asc ? ' ▲' : '';
+      return `<th${cls ? ` class="${cls}"` : ''}${mark ? ` aria-sort="${ord === desc ? 'descending' : 'ascending'}"` : ''}><a href="/videos/collector?${esc(qs({ o: next, pg: '' }))}" style="color:inherit">${esc(label)}${mark}</a></th>`;
+    };
+    const jt = (x: number) => new Date((x + 7 * 3600) * 1000).toISOString().slice(5, 16).replace('T', ' ');
     const shopName = (id: number | null) => (id == null ? '' : shops.find((x) => x.id === id)?.name ?? `#${id}`);
     const tr = (r: Row) => {
       const active = isActive(r, t);
@@ -316,13 +368,13 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
       return `<tr${r.id === sel ? ' class="sel"' : ''}><td class="stick"><b>@${esc(r.account ?? '?')}</b>${r.collect_url ? '' : ` <span class="pill bad">${esc(ct(L, 'no_url'))}</span>`}<div class="meta"><a href="${esc(link)}" target="_blank" rel="noopener">${esc(r.video_id ?? '')} ↗</a></div></td>
 <td>${project}</td><td class="nowrap">${shopName(r.shop_id) ? esc(shopName(r.shop_id)) : '<span class="muted">—</span>'}</td><td style="width:230px">${product}</td>
 <td class="nowrap"><span class="pill${r.kind === 'own' ? '' : ' ok'}">${esc(ct(L, r.kind === 'own' ? 'own' : 'kol'))}</span></td>
-<td class="nowrap"><span class="pill${active ? ' ok' : ''}">${esc(cyc)}</span></td><td class="num">${n(r.plays)}</td><td class="nowrap">${freq}</td>
+<td class="nowrap meta">${r.posted ? esc(jt(r.posted)) : '—'}</td><td class="nowrap"><span class="pill${active ? ' ok' : ''}">${esc(cyc)}</span></td><td class="num">${n(r.plays)}</td><td class="nowrap">${freq}</td>
 <td class="nowrap">${last}${lagging ? ` <span class="pill bad">${esc(ct(L, 'lag'))}</span>` : ''}</td>
 <td class="nowrap"><a class="pill" href="/videos/collector?${esc(qs({ v: String(r.id) }))}#curve">${esc(ct(L, 'curve'))}</a> ${menu}</td></tr>`;
     };
     const listCard = `<div class="card"><h2>${esc(ct(L, 'list'))} <span class="muted" style="font-weight:400">${total}</span></h2>
-<div style="display:grid;gap:8px;margin-bottom:14px"><div>${tabs}</div><div>${projTabs}</div><div>${shopTabs}</div></div>
-${rows.length ? `<div class="tbl-wrap"><table class="list dense sticky"><thead><tr><th class="stick">${esc(ct(L, 'video'))}</th><th>${esc(ct(L, 'project'))}</th><th>${esc(ct(L, 'shop'))}</th><th>${esc(ct(L, 'product'))}</th><th>${esc(ct(L, 'type'))}</th><th>${esc(ct(L, 'cycle'))}</th><th class="num">${esc(ct(L, 'plays'))}</th><th>${esc(ct(L, 'freq'))}</th><th>${esc(ct(L, 'last'))}</th><th></th></tr></thead><tbody>${rows.map(tr).join('')}</tbody></table></div>` : `<p class="muted">${esc(ct(L, 'empty'))}</p>`}
+<div style="display:grid;gap:8px;margin-bottom:14px"><div>${tabs}</div><div>${projTabs}</div><div>${shopTabs}</div>${typeTabs ? `<div>${typeTabs}</div>` : ''}<div>${postRow}</div><p class="meta" style="margin:0">${esc(ct(L, 'sort_hint'))}</p></div>
+${rows.length ? `<div class="tbl-wrap"><table class="list dense sticky"><thead><tr><th class="stick">${esc(ct(L, 'video'))}</th><th>${esc(ct(L, 'project'))}</th><th>${esc(ct(L, 'shop'))}</th><th>${esc(ct(L, 'product'))}</th><th>${esc(ct(L, 'type'))}</th>${sortTh(ct(L, 'posted'), 'post', 'posta')}<th>${esc(ct(L, 'cycle'))}</th>${sortTh(ct(L, 'plays'), 'pd', 'pa', 'num')}<th>${esc(ct(L, 'freq'))}</th><th>${esc(ct(L, 'last'))}</th><th></th></tr></thead><tbody>${rows.map(tr).join('')}</tbody></table></div>` : `<p class="muted">${esc(ct(L, 'empty'))}</p>`}
 ${pager(L, total, pgi, (n) => `/videos/collector?${qs({ pg: String(n) })}`)}</div>`;
 
     // ---- 单条曲线 ----

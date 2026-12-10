@@ -114,7 +114,8 @@ export default {
             const daily = jh === 4; // 雅加达 04 点（夜里 03:00 大回看之后）
             await syncAllOrders(env); // 放最前，后面的物流轨迹、售后工单用到新订单
             if (every6) await syncAllTracking(env);
-            if (every12 && !(await ttsCooling(env))) await syncAllAffiliate(env, 3);
+            // 联盟订单（达人带单归因）：每 2 小时（雅加达奇数点，机主 2026-12-10 定）回看 1 天；03 / 15 点仍回看 3 天（佣金结算状态会变）
+            if (jh % 2 === 1 && !(await ttsCooling(env))) await syncAllAffiliate(env, every12 ? 3 : 1);
             if (every12) await syncAllFinance(env, 7); // 结算单（印尼按天出）
             await syncAllAfterSales(env); // 退货退款、取消申请（增量）
             await cycleMaintenance(env); // 视频监测：到期停采写快照、补自营账号

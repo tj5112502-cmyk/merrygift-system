@@ -103,7 +103,8 @@ const D = {
   fn_sys: ['系统订单', 'order sync', 'sinkron pesanan'],
   fn_funnel_note: ['曝光、浏览、访客、订单、件数、GMV 都来自 TikTok 数据分析（= Seller Center「数据分析 › 商品分析」，约晚 1 天），转化率 = 订单 ÷ 访客。签收订单和签收率 TikTok 没有，来自系统订单（同期下单，含这个商品的订单去重）；最近几天下单的大多还在路上，签收会偏少。', 'Impressions, views, visitors, orders, units and GMV all come from TikTok analytics (= Seller Center Product analytics, ~1 day late); conversion = orders ÷ visitors. Deliveries are not in TikTok analytics, so they come from our order sync (orders placed in the period); recent orders are mostly still in transit.', 'Tayangan, kunjungan, pengunjung, pesanan, unit, GMV dari analitik TikTok (= Analitik produk Seller Center, ±1 hari terlambat); konversi = pesanan ÷ pengunjung. Terkirim tidak ada di analitik TikTok, jadi dari sinkron pesanan.'],
   fn_ch_note: ['来自 TikTok 数据分析，按渠道（短视频 / 商品卡 / 直播）拆分，合计和上面一致。', 'From TikTok analytics, split by channel (video / product card / live); totals match the figures above.', 'Dari analitik TikTok, dipecah per kanal; total sama dengan angka di atas.'],
-  fn_prod_note: ['按 GMV 排序。曝光到 GMV 都来自 TikTok 数据分析（和 Seller Center 商品分析逐个一致）。带 * 的两列来自系统订单：签收订单 = 期间内下单、含这个商品、已签收的订单；签收率 = 已签收 ÷ 有结果的发货单（签收 + 拒收 + 发货后取消），比全部商品差 5 个百分点以上标红。 每个商品下面一行行是渠道（短视频 / 商品卡 / 直播）：TikTok 按渠道不给订单数，所以渠道行的订单是「—」，转化率那列是件数 ÷ 访客。', 'By GMV. Impressions through GMV are from TikTok analytics (match Seller Center per product). Columns marked * come from our order sync: delivered orders = orders in the period containing the product and delivered; rate = delivered ÷ shipped orders with an outcome. Red = 5+ pts worse than all products. Rows under each product split it by channel (video / product card / live); TikTok gives no orders per channel, so the conversion column there is units ÷ visitors.', 'Urut GMV. Tayangan s/d GMV dari analitik TikTok. Kolom bertanda * dari sinkron pesanan: terkirim = pesanan di periode berisi produk ini yang terkirim; tingkat = terkirim ÷ pesanan dikirim yang ada hasil. Merah = 5+ poin lebih buruk. Baris di bawah tiap produk = per kanal; TikTok tidak memberi pesanan per kanal, jadi kolom konversi = unit ÷ pengunjung.'],
+  fn_ch_imp_share: ['这个渠道占该商品曝光的比例', 'Share of this product\'s impressions', 'Porsi tayangan produk'],
+  fn_prod_note: ['按 GMV 排序。曝光到 GMV 都来自 TikTok 数据分析（和 Seller Center 商品分析逐个一致）。带 * 的两列来自系统订单：签收订单 = 期间内下单、含这个商品、已签收的订单；签收率 = 已签收 ÷ 有结果的发货单（签收 + 拒收 + 发货后取消），比全部商品差 5 个百分点以上标红。 每个商品下面一行行是渠道（短视频 / 商品卡 / 直播）：TikTok 按渠道不给订单数，所以渠道行的订单是「—」，转化率那列是件数 ÷ 访客。 渠道行的签收订单 / 签收率按系统订单归因：短视频 = 达人视频带来的订单，直播 = 达人直播带来的，商品卡那行 = 没有达人归因的其余订单（商品卡、搜索、官号视频 / 直播等店铺自身流量，系统分不开）；「短视频曝光占比」那列在渠道行是这个渠道占该商品曝光的比例。', 'By GMV. Impressions through GMV are from TikTok analytics (match Seller Center per product). Columns marked * come from our order sync: delivered orders = orders in the period containing the product and delivered; rate = delivered ÷ shipped orders with an outcome. Red = 5+ pts worse than all products. Rows under each product split it by channel (video / product card / live); TikTok gives no orders per channel, so the conversion column there is units ÷ visitors. Delivered orders per channel use our order attribution: video = creator videos, live = creator lives, product card row = all other orders (product card, search, own videos / lives — not separable). On channel rows the video-share column shows that channel\'s share of the product\'s impressions.', 'Urut GMV. Tayangan s/d GMV dari analitik TikTok. Kolom bertanda * dari sinkron pesanan: terkirim = pesanan di periode berisi produk ini yang terkirim; tingkat = terkirim ÷ pesanan dikirim yang ada hasil. Merah = 5+ poin lebih buruk. Baris di bawah tiap produk = per kanal; TikTok tidak memberi pesanan per kanal, jadi kolom konversi = unit ÷ pengunjung. Terkirim per kanal: video = video kreator, live = live kreator, kartu produk = sisanya (termasuk video/live akun sendiri).'],
   fn_search: ['搜商品名 / 商品 ID', 'Search product / ID', 'Cari produk / ID'],
   fn_none: ['没有匹配的商品', 'No matching products', 'Tidak ada produk yang cocok'],
   impressions: ['曝光', 'Impressions', 'Tayangan'],
@@ -482,7 +483,7 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
   if (!latest) return `${filter}<div class="card"><p class="muted" style="margin:0">${esc(it(L, 'fn_wait'))}</p></div>${MF_JS}`;
   const ch = (c: string, f: string) => `IFNULL(SUM(json_extract(p.channels_json, '$.${c}.${f}')), 0)`;
   const FIN = `(${FATE_SQL.delivered} OR ${FATE_SQL.rejected} OR ${FATE_SQL.postCancel})`;
-  const [tot, prods, sTot, sProd] = await cached(env, ck('funnel7', shopIds, from, to), async () => (await env.DB.batch([
+  const [tot, prods, sTot, sProd, sCh] = await cached(env, ck('funnel8', shopIds, from, to), async () => (await env.DB.batch([
     env.DB.prepare(
       `SELECT COUNT(DISTINCT p.day) AS nd, SUM(impressions) AS imp, SUM(page_views) AS pv, SUM(visitors) AS vis, SUM(orders) AS ord, SUM(units) AS units, SUM(gmv_minor) AS gmv,
               ${['VIDEO', 'PRODUCT_CARD', 'LIVE'].map((c) => ['impressions', 'page_views', 'visitors', 'units', 'gmv'].map((f) => `${ch(c, f)} AS ${c}_${f}`).join(', ')).join(', ')}
@@ -507,7 +508,19 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
          FROM orders o CROSS JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id
         WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ? GROUP BY i.shop_id, i.product_id`,
     ).bind(...shopIds, from, to),
+    // 系统订单按渠道的签收（12-10）：订单本身没有渠道，只能靠联盟订单归因——达人视频 → 短视频，达人直播 → 直播，
+    // 其余（没有达人归因：商品卡、搜索、官号视频 / 直播等店铺自身流量）→ 商品卡那一行，页面注明
+    env.DB.prepare(
+      `SELECT shop_id, product_id, ch, COUNT(DISTINCT CASE WHEN d THEN order_id END) AS signed, COUNT(DISTINCT CASE WHEN f THEN order_id END) AS fin FROM (
+         SELECT i.shop_id, i.product_id, o.order_id, ${FATE_SQL.delivered} AS d, ${FIN} AS f,
+                CASE UPPER(IFNULL((SELECT MAX(a.content_type) FROM affiliate_orders a WHERE a.shop_id = o.shop_id AND a.order_id = o.order_id AND a.product_id = i.product_id), ''))
+                  WHEN 'VIDEO' THEN 'VIDEO' WHEN 'LIVE' THEN 'LIVE' ELSE 'PRODUCT_CARD' END AS ch
+           FROM orders o CROSS JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id
+          WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ?)
+        GROUP BY shop_id, product_id, ch`,
+    ).bind(...shopIds, from, to),
   ])).map((r) => ({ results: r.results })));
+  const chSign = new Map((sCh.results as any[]).map((r) => [`${r.shop_id}|${r.product_id}|${r.ch}`, r as { signed: number; fin: number }]));
   const t = (tot.results[0] ?? {}) as any; // TikTok：流量、订单、件数、GMV、渠道（同 Seller Center 数据分析）
   const so = (sTot.results[0] ?? {}) as { signed: number | null; fin: number | null }; // 系统订单：签收
   const signed = Number(so.signed) || 0;
@@ -581,7 +594,7 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
   const avgCtr = Number(t.imp) ? Number(t.pv) / Number(t.imp) : null;
   const avgCvr = Number(t.vis) ? tOrd / Number(t.vis) : null;
   // 每个商品下面的渠道明细（TikTok 只按渠道给曝光、浏览、访客、件数、GMV，不给订单）；没数据的渠道不显示
-  const chSub = (p: { imp: number; gmv: number; raw: any }) =>
+  const chSub = (p: { k: string; imp: number; gmv: number; raw: any }) =>
     ['VIDEO', 'PRODUCT_CARD', 'LIVE']
       .map((c) => {
         const r = p.raw ?? {};
@@ -593,7 +606,9 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
         if (!imp && !pv && !units && !gmv) return '';
         const share = `${it(L, 'impressions')} ${pct(imp, p.imp)} · GMV ${pct(gmv, p.gmv)}`;
         const dash = '<td class="muted">—</td>';
-        return `<tr class="sub"><td><div class="chn">${esc(it(L, `ch_${c}` as DK))}</div><div class="f12">${esc(share)}</div></td><td>${num(imp)}</td><td>${num(pv)}</td><td>${pct(pv, imp)}</td><td>${num(vis)}</td>${dash}<td title="${esc(it(L, 'units_per_visitor'))}">${pct(units, vis)}</td><td>${num(units)}</td><td>${money(gmv, cur)}</td><td>${imp ? money(Math.round((gmv / imp) * 1000 / 100) * 100, cur) : '—'}</td>${dash}${dash}${dash}</tr>`;
+        const sg = chSign.get(`${p.k}|${c}`);
+        const sr = sg?.fin ? sg.signed / sg.fin : null;
+        return `<tr class="sub"><td><div class="chn">${esc(it(L, `ch_${c}` as DK))}</div><div class="f12">${esc(share)}</div></td><td>${num(imp)}</td><td>${num(pv)}</td><td>${pct(pv, imp)}</td><td>${num(vis)}</td>${dash}<td title="${esc(it(L, 'units_per_visitor'))}">${pct(units, vis)}</td><td>${num(units)}</td><td>${money(gmv, cur)}</td><td>${imp ? money(Math.round((gmv / imp) * 1000 / 100) * 100, cur) : '—'}</td><td title="${esc(it(L, 'fn_ch_imp_share'))}">${pct(imp, p.imp)}</td><td>${sg ? num(sg.signed) : '0'}</td><td>${sr == null ? '<span class="muted">—</span>' : rateBar(sr, signRate, 'good')}</td></tr>`;
       })
       .join('');
   const pRows = list.map((p) => {

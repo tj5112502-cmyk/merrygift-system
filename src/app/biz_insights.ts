@@ -593,7 +593,7 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
         if (!imp && !pv && !units && !gmv) return '';
         const share = `${it(L, 'impressions')} ${pct(imp, p.imp)} · GMV ${pct(gmv, p.gmv)}`;
         const dash = '<td class="muted">—</td>';
-        return `<tr class="sub"><td><span class="chn">${esc(it(L, `ch_${c}` as DK))}</span> <span class="f12">${esc(share)}</span></td><td>${num(imp)}</td><td>${num(pv)}</td><td>${pct(pv, imp)}</td><td>${num(vis)}</td>${dash}<td title="${esc(it(L, 'units_per_visitor'))}">${pct(units, vis)}</td><td>${num(units)}</td><td>${money(gmv, cur)}</td><td>${imp ? money(Math.round((gmv / imp) * 1000 / 100) * 100, cur) : '—'}</td>${dash}${dash}${dash}</tr>`;
+        return `<tr class="sub"><td><div class="chn">${esc(it(L, `ch_${c}` as DK))}</div><div class="f12">${esc(share)}</div></td><td>${num(imp)}</td><td>${num(pv)}</td><td>${pct(pv, imp)}</td><td>${num(vis)}</td>${dash}<td title="${esc(it(L, 'units_per_visitor'))}">${pct(units, vis)}</td><td>${num(units)}</td><td>${money(gmv, cur)}</td><td>${imp ? money(Math.round((gmv / imp) * 1000 / 100) * 100, cur) : '—'}</td>${dash}${dash}${dash}</tr>`;
       })
       .join('');
   const pRows = list.map((p) => {

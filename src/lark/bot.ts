@@ -9,7 +9,8 @@ import type { Env } from '../env';
 import { now } from '../env';
 import { getSetting, setSetting } from '../lib/db';
 import { base, tenantToken } from './sheets';
-import { runCommand } from './bot_cmds';
+import { runCommand, parseCommand } from './bot_cmds';
+import { askAI } from './bot_ai';
 
 const enc = new TextEncoder();
 const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
@@ -122,7 +123,10 @@ export async function handleLarkEvent(env: Env, req: Request, waitUntil: (p: Pro
         try {
           text = cleanText(String(JSON.parse(msg.content ?? '{}').text ?? ''));
         } catch {}
-        await reply(env, msg.message_id, await runCommand(env, text));
+        // 固定指令直接查；其余交给 AI 理解（二期）
+        const [cmd] = parseCommand(text);
+        const isHelp = /^[\/／]?(帮助|help|\?|？|菜单)$/i.test(text.trim()) || !text.trim();
+        await reply(env, msg.message_id, cmd === 'help' && !isHelp ? await askAI(env, String(msg.chat_id ?? ''), text) : await runCommand(env, text));
       } catch (e) {
         console.error('[lark-bot]', e);
         if (msg.message_id) await reply(env, msg.message_id, '出错了，稍后再试。').catch(() => {});

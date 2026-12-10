@@ -21,6 +21,7 @@ export const HELP = [
   '• 起量 —— 正在起量、掉量的商品和原因',
   '• 商品 关键词 —— 例：商品 Blue Fire（近 7 天流量、订单、签收率）',
   '• 达人 账号 —— 例：达人 lidyalidya253（合作状态、视频、带单）',
+  '也可以直接问，例：「上周 MG 卖得最好的 5 个商品」「这个月两个店对比」「昨天哪些达人带单最多」',
   `详细的在工作台看：${APP}`,
 ].join('\n');
 
@@ -59,7 +60,7 @@ export function parseCommand(raw: string): [string, string] {
   return ['help', ''];
 }
 
-async function shopNames(env: Env) {
+export async function shopNames(env: Env) {
   return new Map((await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.map((r) => [r.id, r.name]));
 }
 
@@ -80,7 +81,7 @@ async function daySummary(env: Env, day: string, label: string) {
   return `${label} ${day}（系统订单，含取消，买家实付）\n${lines.join('\n')}${day === jakDay(0) ? `\n截至 ${hm(now())}，订单每小时同步一次` : ''}`;
 }
 
-async function newVideos(env: Env, arg: string) {
+export async function newVideos(env: Env, arg: string) {
   const shop = shopOf(arg);
   const names = await shopNames(env);
   const since = now() - 86400;
@@ -109,7 +110,7 @@ async function newVideos(env: Env, arg: string) {
   return out.join('\n');
 }
 
-async function hotVideos(env: Env) {
+export async function hotVideos(env: Env) {
   const rows = (
     await env.DB.prepare(
       `SELECT v.video_id, v.account, v.kind, v.level, v.rising_at, v.vph_at_flag, s.plays FROM video_hot v LEFT JOIN video_stats s ON s.video_id = v.video_id
@@ -127,7 +128,7 @@ async function hotVideos(env: Env) {
   ].join('\n');
 }
 
-async function trends(env: Env) {
+export async function trends(env: Env) {
   const names = await shopNames(env);
   const { list, end } = await productTrends(env, [...names.keys()]);
   const ups = list.filter((x) => x.trend === 'up' || x.trend === 'new').sort((a, b) => b.r_ord - a.r_ord).slice(0, 6);
@@ -143,7 +144,7 @@ async function trends(env: Env) {
   return out.join('\n');
 }
 
-async function product(env: Env, arg: string) {
+export async function product(env: Env, arg: string, range?: [string, string]) {
   const kw = arg.replace(/\b(mg|merrygift|anna|maiden)\b/gi, '').trim();
   if (kw.length < 2) return '要带关键词，例：商品 Blue Fire';
   const shop = shopOf(arg);
@@ -155,9 +156,9 @@ async function product(env: Env, arg: string) {
     ).bind(...[`%${kw.toLowerCase()}%`, kw, ...(shop ? [shop] : [])]).all<{ shop_id: number; product_id: string; title: string }>()
   ).results;
   if (!prods.length) return `没找到包含「${kw}」的商品。`;
-  const to = jakDay(-1);
-  const from = jakDay(-7);
-  const out = [`近 7 天（${from} ~ ${to}）`];
+  const [from, to] = range ?? [jakDay(-7), jakDay(-1)];
+  const span = dayCount(from, to);
+  const out = [range ? `${from} ~ ${to}` : `近 7 天（${from} ~ ${to}）`];
   for (const p of prods) {
     const [perf, sys] = await env.DB.batch([
       env.DB.prepare(
@@ -173,14 +174,14 @@ async function product(env: Env, arg: string) {
     const a = (perf.results[0] ?? {}) as any;
     const b = (sys.results[0] ?? {}) as any;
     out.push(
-      `【${names.get(p.shop_id)}】${String(p.title).slice(0, 50)}\n  TikTok：曝光 ${nf(a.imp)} · 访客 ${nf(a.vis)} · 订单 ${nf(a.ord)} · 转化 ${pct(a.ord, a.vis)} · GMV ${idr(a.gmv)}${a.nd < 7 ? `（数据 ${a.nd}/7 天）` : ''}\n  系统订单 ${nf(b.ord)} · 签收率（发货后）${pct(b.signed, b.fin)}`,
+      `【${names.get(p.shop_id)}】${String(p.title).slice(0, 50)}\n  TikTok：曝光 ${nf(a.imp)} · 访客 ${nf(a.vis)} · 订单 ${nf(a.ord)} · 转化 ${pct(a.ord, a.vis)} · GMV ${idr(a.gmv)}${a.nd < span ? `（TikTok 数据 ${a.nd}/${span} 天）` : ''}\n  系统订单 ${nf(b.ord)} · 签收率（发货后）${pct(b.signed, b.fin)}`,
     );
   }
   out.push(`漏斗详情：${APP}/orders/funnel`);
   return out.join('\n');
 }
 
-async function creator(env: Env, arg: string) {
+export async function creator(env: Env, arg: string) {
   const h = arg.replace(/^@/, '').trim().toLowerCase().split(/\s+/)[0];
   if (!h) return '要带账号，例：达人 lidyalidya253';
   const c = await env.DB.prepare('SELECT id, handle, nickname, follower_count FROM creators WHERE handle = ?').bind(h).first<{ id: number; handle: string; nickname: string | null; follower_count: number | null }>();
@@ -228,4 +229,105 @@ export async function runCommand(env: Env, text: string): Promise<string> {
     default:
       return HELP;
   }
+}
+
+// ===== 二期：按日期段查（给自然语言提问用，也可单独调用） =====
+export const dayCount = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1;
+const shiftDay = (d: string, n: number) => new Date(Date.parse(d) + n * 86400000).toISOString().slice(0, 10);
+const chg = (cur: number, prev: number) => (prev ? `${cur >= prev ? '+' : ''}${(((cur - prev) / prev) * 100).toFixed(0)}%` : '—');
+
+async function shopScope(env: Env, shop: number | null) {
+  const names = await shopNames(env);
+  const ids = shop && names.has(shop) ? [shop] : [...names.keys()];
+  return { names, ids, ph: ids.map(() => '?').join(',') };
+}
+
+/** 期间汇总 + 和前一段同样长的期间对比（系统订单：含取消、买家实付；签收率按 FATE_SQL） */
+export async function periodSummary(env: Env, from: string, to: string, shop: number | null) {
+  const { names, ids, ph } = await shopScope(env, shop);
+  const n = dayCount(from, to);
+  const pFrom = shiftDay(from, -n);
+  const pTo = shiftDay(from, -1);
+  const q = (a: string, b: string) =>
+    env.DB.prepare(
+      `SELECT o.shop_id, COUNT(*) AS n, SUM(IFNULL(o.status, '') = 'CANCELLED') AS c, IFNULL(SUM(IFNULL(o.total_minor, 0)), 0) AS g,
+              SUM(${FATE_SQL.delivered}) AS signed, SUM(${FIN}) AS fin, SUM(o.creator_username IS NOT NULL) AS aff
+         FROM orders o WHERE o.shop_id IN (${ph}) AND o.order_type = 'sale' AND o.day BETWEEN ? AND ? GROUP BY o.shop_id`,
+    ).bind(...ids, a, b);
+  const [cur, prev] = await env.DB.batch([q(from, to), q(pFrom, pTo)]);
+  type R = { shop_id: number; n: number; c: number; g: number; signed: number; fin: number; aff: number };
+  const cm = new Map((cur.results as R[]).map((r) => [r.shop_id, r]));
+  const pm = new Map((prev.results as R[]).map((r) => [r.shop_id, r]));
+  const z: R = { shop_id: 0, n: 0, c: 0, g: 0, signed: 0, fin: 0, aff: 0 };
+  const out = [`${from} ~ ${to}（${n} 天，系统订单，含取消，买家实付；对比前 ${n} 天 ${pFrom} ~ ${pTo}）`];
+  for (const id of ids) {
+    const r = cm.get(id) ?? z;
+    const p = pm.get(id) ?? z;
+    out.push(
+      `【${names.get(id)}】订单 ${nf(r.n)}（${chg(r.n, p.n)}）· GMV ${idr(r.g)}（${chg(r.g, p.g)}）· 取消 ${nf(r.c)}（${pct(r.c, r.n)}）· 达人带单 ${nf(r.aff)} · 签收率（发货后）${pct(r.signed, r.fin)}`,
+    );
+  }
+  if (to >= jakDay(-1)) out.push('最近一两天还有订单在发货 / 派送，签收率会继续变。');
+  return out.join('\n');
+}
+
+/** 按天走势（最多 31 天） */
+export async function dailyTrend(env: Env, from: string, to: string, shop: number | null) {
+  const { names, ids, ph } = await shopScope(env, shop);
+  if (dayCount(from, to) > 31) from = shiftDay(to, -30);
+  const rows = (
+    await env.DB.prepare(
+      `SELECT o.day, o.shop_id, COUNT(*) AS n, IFNULL(SUM(IFNULL(o.total_minor, 0)), 0) AS g FROM orders o
+        WHERE o.shop_id IN (${ph}) AND o.order_type = 'sale' AND o.day BETWEEN ? AND ? GROUP BY o.day, o.shop_id ORDER BY o.day`,
+    ).bind(...ids, from, to).all<{ day: string; shop_id: number; n: number; g: number }>()
+  ).results;
+  const by = new Map<string, Map<number, { n: number; g: number }>>();
+  for (const r of rows) (by.get(r.day) ?? by.set(r.day, new Map()).get(r.day)!).set(r.shop_id, r);
+  const out = [`每天订单 / GMV（${from} ~ ${to}，系统订单，含取消）`];
+  for (let d = from; d <= to; d = shiftDay(d, 1)) {
+    const m = by.get(d);
+    out.push(`${d.slice(5)} ` + ids.map((id) => `${ids.length > 1 ? `${names.get(id)} ` : ''}${nf(m?.get(id)?.n ?? 0)} 单 / ${idr(m?.get(id)?.g ?? 0)}`).join('｜'));
+  }
+  return out.join('\n');
+}
+
+/** 商品排行（系统订单明细：件数、商品 GMV = 明细实付、订单数） */
+export async function topProducts(env: Env, from: string, to: string, shop: number | null, by: 'orders' | 'gmv' = 'orders', limit = 10) {
+  const { names, ids, ph } = await shopScope(env, shop);
+  limit = Math.max(1, Math.min(15, limit || 10));
+  const rows = (
+    await env.DB.prepare(
+      `SELECT i.shop_id, i.product_id, MAX(i.product_name) AS name, COUNT(DISTINCT o.order_id) AS ord, COUNT(*) AS units, SUM(IFNULL(i.sale_price_minor, 0)) AS sales,
+              SUM(${FATE_SQL.preCancel}) AS cancel
+         FROM orders o CROSS JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id
+        WHERE o.shop_id IN (${ph}) AND o.order_type = 'sale' AND o.day BETWEEN ? AND ?
+        GROUP BY i.shop_id, i.product_id ORDER BY ${by === 'gmv' ? 'sales' : 'ord'} DESC LIMIT ?`,
+    ).bind(...ids, from, to, limit).all<{ shop_id: number; product_id: string; name: string; ord: number; units: number; sales: number; cancel: number }>()
+  ).results;
+  if (!rows.length) return `${from} ~ ${to} 没有订单。`;
+  return [
+    `商品排行（${from} ~ ${to}，按${by === 'gmv' ? '商品 GMV' : '订单数'}，系统订单，含取消）`,
+    ...rows.map((r, k) => `${k + 1}. ${ids.length > 1 ? `${names.get(r.shop_id)}·` : ''}${String(r.name ?? r.product_id).slice(0, 40)}：${nf(r.ord)} 单 · ${nf(r.units)} 件 · ${idr(r.sales)} · 发货前取消 ${nf(r.cancel)} 件`),
+    `详情：${APP}/orders`,
+  ].join('\n');
+}
+
+/** 达人带单排行（订单上的达人归因） */
+export async function topCreators(env: Env, from: string, to: string, shop: number | null, limit = 10) {
+  const { names, ids, ph } = await shopScope(env, shop);
+  limit = Math.max(1, Math.min(15, limit || 10));
+  const rows = (
+    await env.DB.prepare(
+      `SELECT LOWER(o.creator_username) AS h, COUNT(*) AS n, IFNULL(SUM(IFNULL(o.total_minor, 0)), 0) AS g, SUM(${FATE_SQL.preCancel}) AS c,
+              GROUP_CONCAT(DISTINCT o.shop_id) AS shops
+         FROM orders o WHERE o.shop_id IN (${ph}) AND o.order_type = 'sale' AND o.day BETWEEN ? AND ? AND o.creator_username IS NOT NULL
+        GROUP BY 1 ORDER BY g DESC LIMIT ?`,
+    ).bind(...ids, from, to, limit).all<{ h: string; n: number; g: number; c: number; shops: string }>()
+  ).results;
+  if (!rows.length) return `${from} ~ ${to} 没有达人带的单。`;
+  return [
+    `达人带单排行（${from} ~ ${to}，按 GMV，系统订单，含取消）`,
+    ...rows.map((r, k) => `${k + 1}. @${r.h}${ids.length > 1 ? `（${String(r.shops).split(',').map((x) => names.get(Number(x))).join('/')}）` : ''}：${nf(r.n)} 单 · ${idr(r.g)} · 发货前取消 ${nf(r.c)}`),
+    `详情：${APP}/orders/insights`,
+  ].join('\n');
 }

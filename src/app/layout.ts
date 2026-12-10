@@ -169,6 +169,8 @@ tr.muted .pname,tr.muted td{color:var(--text-3)}
 .frag-in{animation:fragIn .35s var(--ease-out-quart)}
 @keyframes fragIn{from{opacity:0;transform:translateY(6px)}}
 .rk-name{display:flex;gap:12px;align-items:center;min-width:220px;max-width:300px}
+/* 表格里挂在上一行下面的明细行（如商品下的渠道）：小一号、次要色，首列缩进；排序时跟着上一行走（sortScript） */
+tr.sub td{font-size:12.5px;color:var(--text-2);padding-top:6px;padding-bottom:6px}tr.sub td:first-child{padding-left:68px}tr.sub .chn{color:var(--text)}
 .rk-name .t{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal;line-height:1.35;font-weight:500}
 .rk-name .s{font-size:11.5px;color:var(--text-2);margin-top:2px;white-space:normal}
 table.sticky-head thead th{position:sticky;top:0;z-index:2;background:var(--surface);box-shadow:inset 0 -1px 0 var(--hairline)}table.sticky-head thead th{white-space:normal!important;max-width:112px;min-width:52px;line-height:1.3}.tbl-scroll table.sticky-head td:first-child,.tbl-scroll table.sticky-head th:first-child{position:sticky;left:0;background:var(--surface);box-shadow:inset -1px 0 0 var(--hairline)}.tbl-scroll table.sticky-head thead th:first-child{z-index:3}

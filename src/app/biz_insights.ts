@@ -103,7 +103,7 @@ const D = {
   fn_sys: ['系统订单', 'order sync', 'sinkron pesanan'],
   fn_funnel_note: ['曝光、浏览、访客、订单、件数、GMV 都来自 TikTok 数据分析（= Seller Center「数据分析 › 商品分析」，约晚 1 天），转化率 = 订单 ÷ 访客。签收订单和签收率 TikTok 没有，来自系统订单（同期下单，含这个商品的订单去重）；最近几天下单的大多还在路上，签收会偏少。', 'Impressions, views, visitors, orders, units and GMV all come from TikTok analytics (= Seller Center Product analytics, ~1 day late); conversion = orders ÷ visitors. Deliveries are not in TikTok analytics, so they come from our order sync (orders placed in the period); recent orders are mostly still in transit.', 'Tayangan, kunjungan, pengunjung, pesanan, unit, GMV dari analitik TikTok (= Analitik produk Seller Center, ±1 hari terlambat); konversi = pesanan ÷ pengunjung. Terkirim tidak ada di analitik TikTok, jadi dari sinkron pesanan.'],
   fn_ch_note: ['来自 TikTok 数据分析，按渠道（短视频 / 商品卡 / 直播）拆分，合计和上面一致。', 'From TikTok analytics, split by channel (video / product card / live); totals match the figures above.', 'Dari analitik TikTok, dipecah per kanal; total sama dengan angka di atas.'],
-  fn_prod_note: ['按 GMV 排序。曝光到 GMV 都来自 TikTok 数据分析（和 Seller Center 商品分析逐个一致）。带 * 的两列来自系统订单：签收订单 = 期间内下单、含这个商品、已签收的订单；签收率 = 已签收 ÷ 有结果的发货单（签收 + 拒收 + 发货后取消），比全部商品差 5 个百分点以上标红。', 'By GMV. Impressions through GMV are from TikTok analytics (match Seller Center per product). Columns marked * come from our order sync: delivered orders = orders in the period containing the product and delivered; rate = delivered ÷ shipped orders with an outcome. Red = 5+ pts worse than all products.', 'Urut GMV. Tayangan s/d GMV dari analitik TikTok. Kolom bertanda * dari sinkron pesanan: terkirim = pesanan di periode berisi produk ini yang terkirim; tingkat = terkirim ÷ pesanan dikirim yang ada hasil. Merah = 5+ poin lebih buruk.'],
+  fn_prod_note: ['按 GMV 排序。曝光到 GMV 都来自 TikTok 数据分析（和 Seller Center 商品分析逐个一致）。带 * 的两列来自系统订单：签收订单 = 期间内下单、含这个商品、已签收的订单；签收率 = 已签收 ÷ 有结果的发货单（签收 + 拒收 + 发货后取消），比全部商品差 5 个百分点以上标红。 每个商品下面一行行是渠道（短视频 / 商品卡 / 直播）：TikTok 按渠道不给订单数，所以渠道行的订单是「—」，转化率那列是件数 ÷ 访客。', 'By GMV. Impressions through GMV are from TikTok analytics (match Seller Center per product). Columns marked * come from our order sync: delivered orders = orders in the period containing the product and delivered; rate = delivered ÷ shipped orders with an outcome. Red = 5+ pts worse than all products. Rows under each product split it by channel (video / product card / live); TikTok gives no orders per channel, so the conversion column there is units ÷ visitors.', 'Urut GMV. Tayangan s/d GMV dari analitik TikTok. Kolom bertanda * dari sinkron pesanan: terkirim = pesanan di periode berisi produk ini yang terkirim; tingkat = terkirim ÷ pesanan dikirim yang ada hasil. Merah = 5+ poin lebih buruk. Baris di bawah tiap produk = per kanal; TikTok tidak memberi pesanan per kanal, jadi kolom konversi = unit ÷ pengunjung.'],
   fn_search: ['搜商品名 / 商品 ID', 'Search product / ID', 'Cari produk / ID'],
   fn_none: ['没有匹配的商品', 'No matching products', 'Tidak ada produk yang cocok'],
   impressions: ['曝光', 'Impressions', 'Tayangan'],
@@ -482,7 +482,7 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
   if (!latest) return `${filter}<div class="card"><p class="muted" style="margin:0">${esc(it(L, 'fn_wait'))}</p></div>${MF_JS}`;
   const ch = (c: string, f: string) => `IFNULL(SUM(json_extract(p.channels_json, '$.${c}.${f}')), 0)`;
   const FIN = `(${FATE_SQL.delivered} OR ${FATE_SQL.rejected} OR ${FATE_SQL.postCancel})`;
-  const [tot, prods, sTot, sProd] = await cached(env, ck('funnel6', shopIds, from, to), async () => (await env.DB.batch([
+  const [tot, prods, sTot, sProd] = await cached(env, ck('funnel7', shopIds, from, to), async () => (await env.DB.batch([
     env.DB.prepare(
       `SELECT COUNT(DISTINCT p.day) AS nd, SUM(impressions) AS imp, SUM(page_views) AS pv, SUM(visitors) AS vis, SUM(orders) AS ord, SUM(units) AS units, SUM(gmv_minor) AS gmv,
               ${['VIDEO', 'PRODUCT_CARD', 'LIVE'].map((c) => ['impressions', 'page_views', 'visitors', 'units', 'gmv'].map((f) => `${ch(c, f)} AS ${c}_${f}`).join(', ')).join(', ')}
@@ -490,7 +490,7 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
     ).bind(...shopIds, from, to),
     env.DB.prepare(
       `SELECT p.shop_id, p.product_id, MAX(pr.title) AS title, MAX(pr.images_json) AS images_json, SUM(p.impressions) AS imp, SUM(p.page_views) AS pv, SUM(p.visitors) AS vis, SUM(p.orders) AS ord, SUM(p.units) AS units,
-              SUM(p.gmv_minor) AS gmv, ${ch('VIDEO', 'impressions')} AS vimp
+              SUM(p.gmv_minor) AS gmv, ${['VIDEO', 'PRODUCT_CARD', 'LIVE'].map((c) => ['impressions', 'page_views', 'visitors', 'units', 'gmv'].map((f) => `${ch(c, f)} AS ${c}_${f}`).join(', ')).join(', ')}
          FROM product_perf_days p LEFT JOIN products pr ON pr.shop_id = p.shop_id AND pr.product_id = p.product_id
         WHERE p.shop_id IN (${ph(shopIds)}) AND p.day BETWEEN ? AND ? GROUP BY p.shop_id, p.product_id HAVING SUM(p.impressions) > 0 OR SUM(p.orders) > 0
         ORDER BY gmv DESC, imp DESC LIMIT 500`,
@@ -570,7 +570,7 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
       const p = perf.get(k) ?? {};
       const sg = sMap.get(k);
       const tt = titles.get(k);
-      return { k, shop_id: Number(sh), product_id: pid, title: tt?.title ?? sg?.pname ?? null, images_json: tt?.images_json ?? null, imp: Number(p.imp) || 0, pv: Number(p.pv) || 0, vis: Number(p.vis) || 0, vimp: Number(p.vimp) || 0, ord: Number(p.ord) || 0, units: Number(p.units) || 0, gmv: Number(p.gmv) || 0, signed: sg?.signed ?? 0, fin: sg?.fin ?? 0 };
+      return { k, shop_id: Number(sh), product_id: pid, title: tt?.title ?? sg?.pname ?? null, images_json: tt?.images_json ?? null, imp: Number(p.imp) || 0, pv: Number(p.pv) || 0, vis: Number(p.vis) || 0, vimp: Number(p.VIDEO_impressions) || 0, raw: p, ord: Number(p.ord) || 0, units: Number(p.units) || 0, gmv: Number(p.gmv) || 0, signed: sg?.signed ?? 0, fin: sg?.fin ?? 0 };
     })
     .sort((a, b) => b.gmv - a.gmv || b.imp - a.imp);
   const pq = String(q.pq ?? '').trim().toLowerCase().slice(0, 60);
@@ -580,12 +580,28 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
   const list = showAll ? matched.slice(ppg.offset, ppg.offset + ppg.per) : matched.slice(0, 30);
   const avgCtr = Number(t.imp) ? Number(t.pv) / Number(t.imp) : null;
   const avgCvr = Number(t.vis) ? tOrd / Number(t.vis) : null;
+  // 每个商品下面的渠道明细（TikTok 只按渠道给曝光、浏览、访客、件数、GMV，不给订单）；没数据的渠道不显示
+  const chSub = (p: { imp: number; gmv: number; raw: any }) =>
+    ['VIDEO', 'PRODUCT_CARD', 'LIVE']
+      .map((c) => {
+        const r = p.raw ?? {};
+        const imp = Number(r[`${c}_impressions`]) || 0;
+        const pv = Number(r[`${c}_page_views`]) || 0;
+        const vis = Number(r[`${c}_visitors`]) || 0;
+        const units = Number(r[`${c}_units`]) || 0;
+        const gmv = Number(r[`${c}_gmv`]) || 0;
+        if (!imp && !pv && !units && !gmv) return '';
+        const share = `${it(L, 'impressions')} ${pct(imp, p.imp)} · GMV ${pct(gmv, p.gmv)}`;
+        const dash = '<td class="muted">—</td>';
+        return `<tr class="sub"><td><span class="chn">${esc(it(L, `ch_${c}` as DK))}</span> <span class="f12">${esc(share)}</span></td><td>${num(imp)}</td><td>${num(pv)}</td><td>${pct(pv, imp)}</td><td>${num(vis)}</td>${dash}<td title="${esc(it(L, 'units_per_visitor'))}">${pct(units, vis)}</td><td>${num(units)}</td><td>${money(gmv, cur)}</td><td>${imp ? money(Math.round((gmv / imp) * 1000 / 100) * 100, cur) : '—'}</td>${dash}${dash}${dash}</tr>`;
+      })
+      .join('');
   const pRows = list.map((p) => {
     const sr = p.fin ? p.signed / p.fin : null;
     const ctr = p.imp ? p.pv / p.imp : null;
     const cvr = p.vis ? p.ord / p.vis : null;
     const name = `<div class="rk-name">${imgTag(coverOf(p.images_json), 44)}<div><div class="t" title="${esc(p.title ?? p.product_id)}">${esc(p.title ?? p.product_id)}</div><div class="s">${shopIds.length > 1 ? `${esc(shopName.get(p.shop_id) ?? '')} · ` : ''}${esc(p.product_id)}</div></div></div>`;
-    return `<tr>${td(name, p.title ?? p.product_id)}${td(num(p.imp), p.imp)}${td(num(p.pv), p.pv)}${td(rateBar(ctr, avgCtr, 'good'), ctr ?? -1)}${td(num(p.vis), p.vis)}${td(num(p.ord), p.ord)}${td(rateBar(cvr, avgCvr, 'good'), cvr ?? -1)}${td(num(p.units), p.units)}${td(money(p.gmv, cur), p.gmv)}${td(p.imp ? money(Math.round((p.gmv / p.imp) * 1000 / 100) * 100, cur) : '—', p.imp ? p.gmv / p.imp : 0)}${td(pct(p.vimp, p.imp), p.imp ? p.vimp / p.imp : 0)}${td(num(p.signed), p.signed)}${td(rateBar(sr, signRate, 'good'), sr ?? -1)}</tr>`;
+    return `<tr>${td(name, p.title ?? p.product_id)}${td(num(p.imp), p.imp)}${td(num(p.pv), p.pv)}${td(rateBar(ctr, avgCtr, 'good'), ctr ?? -1)}${td(num(p.vis), p.vis)}${td(num(p.ord), p.ord)}${td(rateBar(cvr, avgCvr, 'good'), cvr ?? -1)}${td(num(p.units), p.units)}${td(money(p.gmv, cur), p.gmv)}${td(p.imp ? money(Math.round((p.gmv / p.imp) * 1000 / 100) * 100, cur) : '—', p.imp ? p.gmv / p.imp : 0)}${td(pct(p.vimp, p.imp), p.imp ? p.vimp / p.imp : 0)}${td(num(p.signed), p.signed)}${td(rateBar(sr, signRate, 'good'), sr ?? -1)}</tr>${chSub(p)}`;
   });
   const keepQs = (o: Record<string, string>) => {
     const m: Record<string, string> = {};

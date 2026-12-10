@@ -14,7 +14,7 @@ type Deps = { nav: (c: any, on: string) => Promise<string> };
 
 const T = {
   title: ['达人雷达', 'Creator radar', 'Radar kreator'],
-  note: ['每天夜里从达人广场按类目拉 GMV ≥ 1000 美元的达人，按近 30 天 GMV 排名存一份快照。达人广场只按相关度返回，所以这是「扫到的前 N 名」，不是 TikTok 官方榜。GMV 是达人全部带货（不分品牌），美元按当天汇率换成印尼盾。', 'Pulled nightly from the creator marketplace (GMV ≥ USD 1,000 in the category), ranked by 30-day GMV. The marketplace only returns by relevance, so this is the top N of what was scanned, not an official ranking. GMV covers all brands a creator sells.', 'Diambil tiap malam dari marketplace kreator (GMV ≥ USD 1.000 di kategori), diurutkan menurut GMV 30 hari. Ini N teratas dari hasil pindaian, bukan peringkat resmi. GMV mencakup semua merek.'],
+  note: ['每天夜里从达人广场按类目拉 GMV ≥ 1000 美元的达人，按近 30 天 GMV 排名存一份快照（粉丝不到 1000 的推广号 / 店铺号不进榜）。达人广场只按相关度返回，所以这是「扫到的前 N 名」，不是 TikTok 官方榜。GMV 是达人全部带货（不分品牌），美元按当天汇率换成印尼盾。', 'Pulled nightly from the creator marketplace (GMV ≥ USD 1,000 in the category), ranked by 30-day GMV (accounts under 1,000 followers excluded). The marketplace only returns by relevance, so this is the top N of what was scanned, not an official ranking. GMV covers all brands a creator sells.', 'Diambil tiap malam dari marketplace kreator (GMV ≥ USD 1.000 di kategori), diurutkan menurut GMV 30 hari. Ini N teratas dari hasil pindaian, bukan peringkat resmi. GMV mencakup semua merek.'],
   v_all: ['全部', 'All', 'Semua'],
   v_new: ['新冒头', 'New entrants', 'Pendatang baru'],
   v_rise: ['涨势', 'Rising', 'Naik'],

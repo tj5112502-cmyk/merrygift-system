@@ -60,12 +60,14 @@ export function radarRow(m: MarketCreator, rate: number) {
   };
 }
 
+// 粉丝不到 1000 的不进榜：多是联盟推广网络 / 跨境店铺挂的号（几十个粉丝却有上千亿 GMV，没有视频 / 直播拆分），不是能合作的达人（2026-12-10 首份完整快照前 8 名有 7 个这种）
+export const MIN_FOLLOWERS = 1000;
 /** 去重（同一 open_id 留 GMV 最高的一条）、按 GMV 从高到低排、取前 top 名；GMV 相同按粉丝数，再按 handle 固定顺序 */
 export function rankCreators<T extends { open_id: string; handle: string; gmv: number | null; follower_count: number | null }>(rows: T[], top: number): T[] {
   // 先排序再去重：同一达人出现多次时留 GMV 最高的那条
   const seen = new Set<string>();
   return rows
-    .filter((x) => x.open_id && x.handle)
+    .filter((x) => x.open_id && x.handle && (x.follower_count ?? 0) >= MIN_FOLLOWERS)
     .sort((a, b) => (b.gmv ?? -1) - (a.gmv ?? -1) || (b.follower_count ?? -1) - (a.follower_count ?? -1) || a.handle.localeCompare(b.handle))
     .filter((x) => !seen.has(x.open_id) && (seen.add(x.open_id), true))
     .slice(0, top);

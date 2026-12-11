@@ -85,6 +85,8 @@ const S = {
   p_d7: ['近 7 天发布', 'Posted last 7 days', 'Diposting 7 hari'],
   curve: ['详情', 'Detail', 'Detail'],
   csv: ['导出 CSV', 'Export CSV', 'Ekspor CSV'],
+  v_orders: ['视频带来的订单', 'Orders from video', 'Pesanan dari video'],
+  v_gmv: ['视频带来的 GMV（IDR）', 'GMV from video (IDR)', 'GMV dari video (IDR)'],
   none: ['没有符合条件的视频', 'No videos match', 'Tidak ada video'],
   no_perm: ['没有权限', 'No permission', 'Tidak ada izin'],
   no_shop: ['没选店铺', 'No shop', 'Tanpa toko'],
@@ -254,13 +256,25 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
     const er = (r: { plays: number | null; likes: number | null; comments: number | null; shares: number | null }) =>
       r.plays ? ((r.likes ?? 0) + (r.comments ?? 0) + (r.shares ?? 0)) / r.plays : null;
     if (q.csv === '1') {
-      const head = ['video_id', 'account', st(L, 'posted'), st(L, 'posted_link'), 'url', st(L, 'project'), st(L, 'shop'), st(L, 'product'), st(L, 'type'), st(L, 'start'), st(L, 'state'), st(L, 'plays'), st(L, 'likes'), st(L, 'comments'), st(L, 'shares'), st(L, 'er'), 'D1', 'D3', 'D7'];
+      // 视频带来的订单和 GMV（12-11 机主要导出出单前十）：达人 = orders.content_id 归因（买家实付、含取消），自营 = own_video_days；不限日期（发布以来）
+      const kIds = [...new Set(rows.filter((r) => r.kind !== 'own' && r.video_id).map((r) => r.video_id))];
+      const oIds = [...new Set(rows.filter((r) => r.kind === 'own' && r.video_id).map((r) => r.video_id))];
+      const [ka, oa] = await env.DB.batch([
+        env.DB.prepare(
+          `SELECT content_id AS vid, COUNT(*) AS n, SUM(IFNULL(total_minor, 0)) AS gmv FROM orders
+            WHERE order_type = 'sale' AND content_id IN (SELECT value FROM json_each(?)) GROUP BY content_id`,
+        ).bind(JSON.stringify(kIds)),
+        env.DB.prepare(`SELECT video_id AS vid, SUM(sku_orders) AS n, SUM(gmv_minor) AS gmv FROM own_video_days WHERE video_id IN (SELECT value FROM json_each(?)) GROUP BY video_id`).bind(JSON.stringify(oIds)),
+      ]);
+      const va = new Map<string, { n: number; gmv: number }>();
+      for (const r of [...(ka.results as any[]), ...(oa.results as any[])]) va.set(String(r.vid), { n: Number(r.n) || 0, gmv: Number(r.gmv) || 0 });
+      const head = ['video_id', 'account', st(L, 'posted'), st(L, 'posted_link'), 'url', st(L, 'project'), st(L, 'shop'), st(L, 'product'), st(L, 'type'), st(L, 'start'), st(L, 'state'), st(L, 'plays'), st(L, 'likes'), st(L, 'comments'), st(L, 'shares'), st(L, 'er'), 'D1', 'D3', 'D7', st(L, 'v_orders'), st(L, 'v_gmv')];
       const cell = (v: unknown) => {
         const s2 = v == null ? '' : String(v);
         return /[",\n]/.test(s2) ? `"${s2.replace(/"/g, '""')}"` : s2;
       };
       const lines = rows.map((r) =>
-        [r.video_id, r.account ? `@${r.account}` : '', r.posted ? jakTime(r.posted) : '', r.account ? `https://www.tiktok.com/@${r.account}/video/${r.video_id}` : `https://www.tiktok.com/@/video/${r.video_id}`, (r.url ?? '').replace(/#.*$/, ''), r.project, shopName(r.shop_id), pName(r.product_id), st(L, r.kind === 'own' ? 'own' : 'kol'), r.cycle_start ? jakDay(r.cycle_start) : '', st(L, r.state === 'active' ? 'active' : 'ended'), r.plays, r.likes, r.comments, r.shares, er(r) != null ? (er(r)! * 100).toFixed(2) + '%' : '', dv(r.d1_json), dv(r.d3_json), dv(r.d7_json)]
+        [r.video_id, r.account ? `@${r.account}` : '', r.posted ? jakTime(r.posted) : '', r.account ? `https://www.tiktok.com/@${r.account}/video/${r.video_id}` : `https://www.tiktok.com/@/video/${r.video_id}`, (r.url ?? '').replace(/#.*$/, ''), r.project, shopName(r.shop_id), pName(r.product_id), st(L, r.kind === 'own' ? 'own' : 'kol'), r.cycle_start ? jakDay(r.cycle_start) : '', st(L, r.state === 'active' ? 'active' : 'ended'), r.plays, r.likes, r.comments, r.shares, er(r) != null ? (er(r)! * 100).toFixed(2) + '%' : '', dv(r.d1_json), dv(r.d3_json), dv(r.d7_json), va.get(r.video_id)?.n ?? 0, Math.round((va.get(r.video_id)?.gmv ?? 0) / 100)]
           .map(cell)
           .join(','),
       );

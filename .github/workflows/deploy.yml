@@ -1,6 +1,8 @@
 # 推到 main 自动部署：类型检查 → 单元测试 → 应用新的数据库迁移 → 部署 Worker
 # 需要在 GitHub 仓库 Settings → Secrets and variables → Actions 里加 CLOUDFLARE_API_TOKEN（用户自己加，密钥不经过任何人）
 # 没加密钥时只做类型检查，跳过部署，不会报红
+# 上线闸门（2026-12-14 机主定）：推到 main 的提交必须来自一个已合并、且 PR 检查（check）通过的 PR 才部署；
+# 直接推 main 的提交不会上线（这一轮标红提示）。紧急时可在 Actions 页面手动运行本流程（workflow_dispatch）绕过闸门。
 name: deploy
 
 on:
@@ -12,6 +14,11 @@ concurrency:
   group: deploy-production
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -19,6 +26,25 @@ jobs:
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
     steps:
+      - name: 上线闸门：只部署经过 PR 且检查通过的改动
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          pr=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '[.[] | select(.merged_at != null and .base.ref == "main" and .merge_commit_sha == env.SHA)][0]')
+          if [ -z "$pr" ] || [ "$pr" = "null" ]; then
+            echo "::error::这个提交不是从 PR 合并来的（直接推了 main），不部署。请开 PR、检查通过后合并；紧急情况可在 Actions 里手动运行 deploy。"
+            exit 1
+          fi
+          num=$(echo "$pr" | jq -r .number); head=$(echo "$pr" | jq -r .head.sha)
+          ok=$(gh api "repos/$REPO/commits/$head/check-runs?check_name=check" --jq '[.check_runs[] | select(.conclusion == "success")] | length')
+          if [ "$ok" -lt 1 ]; then
+            echo "::error::PR #$num 的检查（check）没有通过，不部署。"
+            exit 1
+          fi
+          echo "PR #$num 已合并且检查通过，继续部署"
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:

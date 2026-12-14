@@ -615,7 +615,7 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
     const sr = p.fin ? p.signed / p.fin : null;
     const ctr = p.imp ? p.pv / p.imp : null;
     const cvr = p.vis ? p.ord / p.vis : null;
-    const name = `<div class="rk-name">${imgTag(coverOf(p.images_json), 44)}<div><div class="t" title="${esc(p.title ?? p.product_id)}">${esc(p.title ?? p.product_id)}</div><div class="s">${shopIds.length > 1 ? `${esc(shopName.get(p.shop_id) ?? '')} · ` : ''}${esc(p.product_id)}</div></div></div>`;
+    const name = `<div class="rk-name">${imgTag(coverOf(p.images_json), 44)}<div><div class="t" title="${esc(p.title ?? p.product_id)}"><a href="/orders/funnel/p/${p.shop_id}/${esc(p.product_id)}">${esc(p.title ?? p.product_id)}</a></div><div class="s">${shopIds.length > 1 ? `${esc(shopName.get(p.shop_id) ?? '')} · ` : ''}${esc(p.product_id)}</div></div></div>`;
     return `<tr>${td(name, p.title ?? p.product_id)}${td(num(p.imp), p.imp)}${td(num(p.pv), p.pv)}${td(rateBar(ctr, avgCtr, 'good'), ctr ?? -1)}${td(num(p.vis), p.vis)}${td(num(p.ord), p.ord)}${td(rateBar(cvr, avgCvr, 'good'), cvr ?? -1)}${td(num(p.units), p.units)}${td(money(p.gmv, cur), p.gmv)}${td(p.imp ? money(Math.round((p.gmv / p.imp) * 1000 / 100) * 100, cur) : '—', p.imp ? p.gmv / p.imp : 0)}${td(pct(p.vimp, p.imp), p.imp ? p.vimp / p.imp : 0)}${td(num(p.signed), p.signed)}${td(rateBar(sr, signRate, 'good'), sr ?? -1)}</tr>${chSub(p)}`;
   });
   const keepQs = (o: Record<string, string>) => {

@@ -43,6 +43,7 @@ import { fulfillmentSection, sortScript } from './fulfillment';
 import { registerCollabPurge, registerEnrichMissing, registerKolImport, registerSeptBackfill } from './kol_import';
 import { bizPage, bizSubnav, bt, canSeeBiz, costsPage, insightsCard, profitSection, dailyReportPage, financeCheckPage, homeDigest, insightsPage, deleteAdSpend, saveAdSpend, saveCosts, saveUsdRate } from './biz';
 import { funnelPage, it } from './biz_insights';
+import { productTrendPage } from './product_detail';
 import { esc, money, page, ts } from './layout';
 
 type Vars = { user: SessionUser | null; lang: Lang };
@@ -396,6 +397,18 @@ web.get('/orders/funnel', requireUser, async (c) => {
   if (!canSeeBiz(u)) return c.redirect('/orders/list');
   const shops = (await c.env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
   return c.html(page(u, L, '/orders', it(L, 'fn_title'), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'funnel')}${await funnelPage(c.env, L, shops, c.req.query())}${sortScript}`));
+});
+// 商品流量漏斗 › 单个商品走势（日 / 周 / 月，渠道、指标可选）
+web.get('/orders/funnel/p/:shop/:pid', requireUser, async (c) => {
+  const u = c.get('user')!;
+  const L = c.get('lang');
+  if (!canSeeBiz(u)) return c.redirect('/orders/list');
+  const shopId = Number(c.req.param('shop'));
+  const pid = c.req.param('pid');
+  if (!/^\d{1,30}$/.test(pid) || !inShopScope(u.shop_scope, shopId)) return c.text('not found', 404);
+  const shop = await c.env.DB.prepare(`SELECT id, name FROM shops WHERE id = ?`).bind(shopId).first<{ id: number; name: string }>();
+  if (!shop) return c.text('not found', 404);
+  return c.html(page(u, L, '/orders', it(L, 'fn_title'), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'funnel')}${await productTrendPage(c.env, L, shop, pid, c.req.query())}`));
 });
 web.get('/orders/trends', requireUser, async (c) => {
   const u = c.get('user')!;

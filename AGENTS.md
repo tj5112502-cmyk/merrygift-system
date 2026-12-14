@@ -3,7 +3,7 @@
 这份文件给所有改这个仓库的 AI 看（OpenAI Codex 直接读 AGENTS.md；Claude 通过 CLAUDE.md 引用这里）。规则对每个 AI 都一样。
 
 ## 多个 AI 一起改：协作规则（2026-12-14 机主定）
-- **不要直接推 main**。每个改动在自己的分支做（`codex/xxx`、`claude/xxx` 之类），开 PR，PR 检查（类型检查 + 单元测试 + 迁移检查）全过、机主合并后才自动部署上线。main 设了保护，直接推会被拒。
+- **不要直接推 main**。每个改动在自己的分支做（`codex/xxx`、`claude/xxx` 之类），开 PR，PR 检查（类型检查 + 单元测试 + 迁移检查）全过、机主合并后才自动部署上线。部署流程有上线闸门：直接推到 main 的提交不会部署（deploy 标红），只有从检查通过的 PR 合并来的才上线；紧急时机主可在 Actions 页面手动运行 deploy。
 - **一个功能一个 PR**，PR 标题和说明用中文：改了什么、为什么、怎么验证的、有没有新迁移。小而快地合，别攒大 PR，减少和别的 AI 冲突。
 - **开工前先同步 main**，合并前如果 main 动过，先把 main 合进来重新跑测试。
 - **数据库迁移**：只能新加文件，编号取 migrations/ 里最大编号 + 1；开 PR 前再看一眼 main 有没有人用了同一个编号，撞号就顺延。CI 会检查编号不重复、旧迁移没被改。
@@ -93,7 +93,7 @@ npx wrangler dev --port 8787                # 本地，配合 node scripts/mock-
 npx wrangler d1 migrations apply merrygift-hub-apac --local   # / --remote
 npx wrangler deploy                         # 需要 CLOUDFLARE_API_TOKEN
 ```
-部署：推到 main 后 GitHub Actions（.github/workflows/deploy.yml）自动类型检查 → 应用新迁移 → 部署 → 健康检查；仓库没配 `CLOUDFLARE_API_TOKEN` 时只做类型检查。迁移只能加新文件，推之前本地跑通。
+部署：PR 合并到 main 后 GitHub Actions（.github/workflows/deploy.yml）先过上线闸门（提交必须来自检查通过的已合并 PR），再类型检查 → 应用新迁移 → 部署 → 健康检查；仓库没配 `CLOUDFLARE_API_TOKEN` 时只做类型检查。迁移只能加新文件，推之前本地跑通。
 本地账号：boss / sup / bm / bd1 / bd2 / ed，密码 pass123456。
 
 ## 定时同步频率（机主 2026-12-08 定，省 TikTok 额度；src/index.ts scheduled，时间按雅加达）

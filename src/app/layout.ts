@@ -264,7 +264,7 @@ const menu: Array<{ href: string; key: Parameters<typeof t>[1]; soon?: boolean; 
   { href: '/products', key: 'products' },
   { href: '/orders', key: 'orders' },
   { href: '/tickets', key: 'tickets', roles: ['admin', 'supervisor', 'ops', 'warehouse'] },
-  { href: '/ads', key: 'ads', soon: true },
+  { href: '/ads', key: 'ads', roles: ['admin', 'supervisor', 'brand_manager'] },
   { href: '/kb', key: 'kb' },
   { href: '/brain', key: 'brain' },
   { href: '/admin', key: 'settings', adminOnly: true },

@@ -744,7 +744,7 @@ ${list}
 <form method="post" action="/orders/adspend/fx" class="inline" style="margin-top:10px"><input type="hidden" name="back" value="${esc(back)}"><label>${esc(bt(L, 'ad_fx'))}<input name="fx" inputmode="decimal" value="${fx}" style="width:120px"></label><button class="ghost">${esc(bt(L, 'save'))}</button></form>
 <p class="note">${esc(bt(L, 'ad_hint'))}</p></details>`;
 }
-const clearProfitCache = (env: Env, shop?: number) => env.DB.prepare(`DELETE FROM api_cache WHERE key LIKE ?`).bind(shop ? `biz:profit3:${shop}:%` : 'biz:profit3:%').run();
+export const clearProfitCache = (env: Env, shop?: number) => env.DB.prepare(`DELETE FROM api_cache WHERE key LIKE ?`).bind(shop ? `biz:profit3:${shop}:%` : 'biz:profit3:%').run();
 export async function saveAdSpend(env: Env, u: SessionUser, L: Lang, f: Record<string, unknown>): Promise<{ msg: string; err: boolean }> {
   if (!canEditCosts(u)) return { msg: bt(L, 'readonly'), err: true };
   const shop = Number(f.shop);

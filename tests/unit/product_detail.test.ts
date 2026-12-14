@@ -29,13 +29,18 @@ test('商品走势：页面能跑，按周合计、渠道、签收', async () =>
   const env = { DB: d1(db) } as any;
   const shop = { id: 1, name: 'MG' };
   const w = await productTrendPage(env, 'zh', shop, 'p1', { g: 'week', from: '2026-12-01', to: '2026-12-12' });
-  assert.match(w, /合计 <b>4,000<\/b>/); // 12-07、12-08 同一周的曝光合计
+  assert.match(w, /曝光 <b>4,000<\/b>/); // 12-07、12-08 同一周的曝光合计
+  assert.equal((w.match(/class="lc"/g) ?? []).length, 1); // 合成一张图
+  assert.match(w, /各自|自己的最大值/); // 曝光和点击率单位不同 → 各自缩放
   assert.match(w, /2026-12-07 ~ 2026-12-13/);
   const v = await productTrendPage(env, 'zh', shop, 'p1', { ch: 'VIDEO', from: '2026-12-01', to: '2026-12-12' });
-  assert.match(v, /合计 <b>600<\/b>/);
-  assert.doesNotMatch(v, /签收率（系统订单）<\/h3>/); // 单个渠道不显示签收率
-  const cmp = await productTrendPage(env, 'zh', shop, 'p1', { ch: 'cmp', m: 'imp,ctr' });
-  assert.match(cmp, /商品卡/);
+  assert.match(v, /曝光 <b>600<\/b>/);
+  assert.match(v, /aria-disabled="true">签收率/); // 单个渠道签收率不可选
+  const cmp = await productTrendPage(env, 'zh', shop, 'p1', { ch: 'cmp', m: 'imp,ctr,vis' });
+  assert.match(cmp, /商品卡 · 曝光/);
+  assert.match(cmp, /只画前 2 个指标/);
+  const rates = await productTrendPage(env, 'zh', shop, 'p1', { m: 'ctr,cvr' });
+  assert.doesNotMatch(rates, /自己的最大值/); // 都是比例 → 共用刻度
   const none = await productTrendPage(env, 'en', shop, 'nope', {});
   assert.match(none, /No TikTok analytics/);
 });

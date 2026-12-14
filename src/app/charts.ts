@@ -16,6 +16,8 @@ export interface LineSeries {
   area?: boolean; // 默认第一条实线画面积
   /** 每条线单独按自己的最大值缩放（量级差很多时只看形状）；此时纵轴不显示刻度 */
   ownScale?: boolean;
+  /** 这条线自己的数字格式（悬停读数和图例最新值）；不给就用图的 yFmt。多指标画在一张图（各自缩放）时用 */
+  fmt?: (v: number) => string;
 }
 export interface LineChartOpts {
   series: LineSeries[];
@@ -181,7 +183,7 @@ export function lineChart(o: LineChartOpts): string {
       const lp = lastSeg[lastSeg.length - 1];
       dots.push(`<i class="lc-dot" style="left:${f1(X(lp.x) / 10)}%;top:${f1(Y(lp.y!, scale))}%;background:${s.color}"></i>`);
     }
-    hover.push({ n: s.name, c: s.color, p: s.pts.filter((p) => p.y != null).map((p) => [Number(f1(X(p.x))), Number(f1(Y(p.y!, scale))), yFmt(p.y!), p.label ?? xFmt(p.x)]) });
+    hover.push({ n: s.name, c: s.color, p: s.pts.filter((p) => p.y != null).map((p) => [Number(f1(X(p.x))), Number(f1(Y(p.y!, scale))), (s.fmt ?? yFmt)(p.y!), p.label ?? xFmt(p.x)]) });
   }
   const marks = (o.marks ?? [])
     .filter((x) => x >= x0 && x <= x1)
@@ -193,7 +195,7 @@ export function lineChart(o: LineChartOpts): string {
     ? `<div class="lc-legend">${series
         .map((s) => {
           const lv = [...s.pts].sort((a, b) => a.x - b.x).reverse().find((p) => p.y != null);
-          return `<span><i style="${s.dashed ? `border-top:2px dashed ${s.color};background:none;height:0` : `background:${s.color}`}"></i>${esc(s.name)}${(o.last ?? true) && lv ? ` <b>${esc(yFmt(lv.y!))}</b>` : ''}</span>`;
+          return `<span><i style="${s.dashed ? `border-top:2px dashed ${s.color};background:none;height:0` : `background:${s.color}`}"></i>${esc(s.name)}${(o.last ?? true) && lv ? ` <b>${esc((s.fmt ?? yFmt)(lv.y!))}</b>` : ''}</span>`;
         })
         .join('')}</div>`
     : '';

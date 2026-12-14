@@ -66,6 +66,7 @@ const T = {
   sign: ['签收率（系统订单）', 'Delivery rate (order sync)', 'Tingkat terkirim (sinkron)'],
   upv: ['件数 ÷ 访客', 'Units ÷ visitors', 'Unit ÷ pengunjung'],
   table: ['明细', 'Details', 'Rincian'],
+  no_ch: ['TikTok 不按渠道给订单', 'TikTok gives no orders per channel', 'TikTok tidak memberi pesanan per kanal'],
   none: ['这个商品在这段时间没有 TikTok 数据。', 'No TikTok analytics for this product in this period.', 'Tidak ada data analitik TikTok untuk produk ini pada periode ini.'],
   note: [
     '曝光、浏览、访客、订单、件数、GMV 来自 TikTok 数据分析（约晚 1 天，最新一两天还会变）；点击率 = 浏览 ÷ 曝光，转化率 = 订单 ÷ 访客。TikTok 按渠道不给订单，所以选了单个渠道时转化率换成件数 ÷ 访客、订单和签收率不显示。周、月的访客是每天去重后相加。签收率来自系统订单：期间内下单、含这个商品、有结果的发货单里签收的比例，最近下的单还在路上会偏低。',
@@ -165,8 +166,12 @@ export async function productTrendPage(env: Env, L: Lang, shop: { id: number; na
   const fmtV = (m: Met, v: number | null) => (v == null ? '—' : isRate(m) ? `${(v * 100).toFixed(v < 0.1 ? 2 : 1)}%` : m === 'gmv' ? `IDR ${Math.round(v).toLocaleString(numLocale())}` : Math.round(v).toLocaleString(numLocale()));
   const xLabel = (k: string) => (g === 'month' ? k : g === 'week' ? `${k.slice(5)}${L === 'zh' ? ' 周' : ' wk'}` : k.slice(5));
 
-  const selected = new Set<Met>(String(q.m ?? '').split(',').filter((x): x is Met => (MET as readonly string[]).includes(x)));
-  const shown = MET.filter((m) => (selected.size ? selected.has(m) : true)).filter((m) => !((m === 'ord' || m === 'sign') && view !== 'all' && view !== 'cmp'));
+  const single = view !== 'all' && view !== 'cmp';
+  const avail = (m: Met) => !(single && (m === 'ord' || m === 'sign'));
+  const DEF: Met[] = single ? ['imp', 'ctr', 'cvr', 'units'] : ['imp', 'ctr', 'ord', 'cvr'];
+  const asked = String(q.m ?? '').split(',').filter((x): x is Met => (MET as readonly string[]).includes(x));
+  const sel = new Set<Met>((asked.length ? asked : DEF).filter(avail));
+  if (!sel.size) DEF.forEach((m) => sel.add(m));
 
   // 链接：只改一个参数，其余保留
   const base = `/orders/funnel/p/${shop.id}/${encodeURIComponent(pid)}`;
@@ -185,14 +190,18 @@ export async function productTrendPage(env: Env, L: Lang, shop: { id: number; na
     [href({ ch: 'cmp' }), tt(L, 'cmp'), view === 'cmp'],
   ]);
   const toggle = (m: Met) => {
-    const cur = new Set(selected.size ? selected : MET);
+    const cur = new Set(sel);
     cur.has(m) ? cur.delete(m) : cur.add(m);
     const list = MET.filter((x) => cur.has(x));
-    return href({ m: list.length === MET.length || !list.length ? null : list.join(',') });
+    if (!list.length) return null; // 至少留一条线
+    const isDef = list.length === DEF.length && DEF.every((x) => cur.has(x));
+    return href({ m: isDef ? null : list.join(',') });
   };
   const mChips = `<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center"><span class="meta">${esc(tt(L, 'metrics'))}</span>${MET.map((m) => {
-    const on = selected.size ? selected.has(m) : true;
-    return `<a class="pill${on ? ' ok' : ''}" href="${esc(toggle(m))}" aria-pressed="${on}">${esc(label(m, view !== 'all' && view !== 'cmp'))}</a>`;
+    if (!avail(m)) return `<span class="pill muted" title="${esc(tt(L, 'no_ch'))}" aria-disabled="true">${esc(label(m, single))}</span>`;
+    const on = sel.has(m);
+    const h = toggle(m);
+    return h ? `<a class="pill${on ? ' ok' : ''}" href="${esc(h)}" aria-pressed="${on}">${on ? '✓ ' : ''}${esc(label(m, single))}</a>` : `<span class="pill ok" aria-pressed="true">✓ ${esc(label(m, single))}</span>`;
   }).join('')}</div>`;
   const dateForm = `<form method="get" action="${esc(base)}" class="inline" style="margin:0">${['g', 'ch', 'm'].filter((k) => q[k]).map((k) => `<input type="hidden" name="${k}" value="${esc(q[k])}">`).join('')}<label>${esc(tt(L, 'period'))} <input type="date" name="from" value="${from}"></label><input type="date" name="to" value="${to}" aria-label="to"><button class="ghost">OK</button></form>`;
 
@@ -201,7 +210,6 @@ export async function productTrendPage(env: Env, L: Lang, shop: { id: number; na
 <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:14px">${gSeg}${chSeg}${dateForm}</div><div style="margin-top:12px">${mChips}</div></div>`;
   if (!haveDays && !(sys.results as any[]).length) return `${head}<div class="card"><p class="empty">${esc(tt(L, 'none'))}</p></div>`;
 
-  const single = view !== 'all' && view !== 'cmp';
   const sum = (m: Met, a: Agg[], ks: string[]) => {
     if (m === 'sign') {
       const s = ks.reduce((o, k) => ({ signed: o.signed + sg.get(k)!.signed, fin: o.fin + sg.get(k)!.fin }), { signed: 0, fin: 0 });
@@ -210,23 +218,41 @@ export async function productTrendPage(env: Env, L: Lang, shop: { id: number; na
     const t = a.reduce((o, x) => ({ imp: o.imp + x.imp, pv: o.pv + x.pv, vis: o.vis + x.vis, ord: (o.ord ?? 0) + (x.ord ?? 0), units: o.units + x.units, gmv: o.gmv + x.gmv }), zero());
     return val(t, m, '', single);
   };
-  const charts = shown.map((m) => {
-    const series =
-      view === 'cmp' && m !== 'ord' && m !== 'sign'
-        ? CHS.map((c) => ({ name: it(L, `ch_${c}` as any), pts: keys.map((k, i) => ({ x: i, y: val(byCh.get(c)!.get(k)!, m, k, true), label: xLabel(k) })) }))
-        : [{ name: label(m, single), pts: keys.map((k, i) => ({ x: i, y: val(single ? byCh.get(view as Ch)!.get(k)! : tot.get(k)!, m, k, single), label: xLabel(k) })) }];
-    const yFmt = isRate(m) ? (v: number) => `${(v * 100).toFixed(v < 0.1 && v > 0 ? 1 : 0)}%` : m === 'gmv' ? compactIdr : compact;
-    const totalV = view === 'cmp' ? null : sum(m, keys.map((k) => (single ? byCh.get(view as Ch)!.get(k)! : tot.get(k)!)), keys);
-    const sub = totalV == null ? '' : `${esc(isRate(m) ? (L === 'en' ? 'Period' : L === 'id' ? 'Periode' : '整段') : L === 'en' ? 'Total' : L === 'id' ? 'Total' : '合计')} <b>${esc(fmtV(m, totalV))}</b>`;
-    return `<div class="card">${chartBlock(label(m, single), lineChart({ series, height: 180, yFmt, xFmt: (x) => xLabel(keys[Math.round(x)] ?? ''), xTicks: 6, legend: view === 'cmp' && m !== 'ord' && m !== 'sign', aria: label(m, single) }), { sub })}</div>`;
-  });
+  // 一张图：选中的指标各一条线。单位一样（都是比例 / 都是数量 / 只有 GMV）就共用刻度，否则各自按最大值缩放只比走势
+  const kind = (m: Met) => (isRate(m) ? 'rate' : m === 'gmv' ? 'idr' : 'n');
+  const shown = MET.filter((m) => sel.has(m));
+  const kinds = new Set(shown.map(kind));
+  const shared = kinds.size === 1;
+  const fmtOf = (m: Met) => (isRate(m) ? (v: number) => `${(v * 100).toFixed(v < 0.1 ? 2 : 1)}%` : m === 'gmv' ? compactIdr : compact);
+  const COLORS: Record<Met, string> = { imp: 'var(--accent)', pv: 'var(--text-3)', ctr: 'var(--heat)', vis: 'var(--live)', ord: 'var(--ok)', cvr: 'var(--bad)', units: 'var(--ink)', gmv: 'var(--text-2)', sign: 'var(--accent-link)' };
+  const CH_COLORS: Record<Ch, string> = { VIDEO: 'var(--accent)', PRODUCT_CARD: 'var(--heat)', LIVE: 'var(--ok)' };
+  const pts = (get: (k: string) => number | null) => keys.map((k, i) => ({ x: i, y: get(k), label: xLabel(k) }));
+  const series: Array<{ name: string; pts: Array<{ x: number; y: number | null; label: string }>; color: string; dashed?: boolean; area?: boolean; ownScale: boolean; fmt: (v: number) => string }> = [];
+  let cmpCut = false;
+  if (view === 'cmp') {
+    const perCh = shown.filter((m) => m !== 'ord' && m !== 'sign');
+    cmpCut = perCh.length > 2;
+    perCh.slice(0, 2).forEach((m, mi) => {
+      for (const c of CHS)
+        series.push({ name: `${it(L, `ch_${c}` as any)} · ${label(m, true)}`, pts: pts((k) => val(byCh.get(c)!.get(k)!, m, k, true)), color: CH_COLORS[c], dashed: mi === 1, area: false, ownScale: !shared, fmt: fmtOf(m) });
+    });
+    for (const m of shown.filter((x) => x === 'ord' || x === 'sign'))
+      series.push({ name: label(m, false), pts: pts((k) => val(tot.get(k)!, m, k, false)), color: COLORS[m], area: false, ownScale: !shared, fmt: fmtOf(m) });
+  } else {
+    for (const m of shown)
+      series.push({ name: label(m, single), pts: pts((k) => val(single ? byCh.get(view as Ch)!.get(k)! : tot.get(k)!, m, k, single)), color: COLORS[m], area: shown.length === 1, ownScale: !shared, fmt: fmtOf(m) });
+  }
+  const totals = view === 'cmp' ? '' : shown.map((m) => `${esc(label(m, single))} <b>${esc(fmtV(m, sum(m, keys.map((k) => (single ? byCh.get(view as Ch)!.get(k)! : tot.get(k)!)), keys)))}</b>`).join(' · ');
+  const scaleNote = shared ? '' : L === 'en' ? 'Each line is scaled to its own maximum (compare shapes); hover or see the table for exact numbers.' : L === 'id' ? 'Tiap garis diskalakan ke nilai maksimumnya sendiri (bandingkan bentuk); arahkan kursor atau lihat tabel untuk angka pasti.' : '指标单位不同，每条线按自己的最大值缩放，只比走势高低；具体数字看悬停或下面明细。';
+  const cutNote = cmpCut ? (L === 'en' ? ' Channel comparison draws the first 2 metrics only.' : L === 'id' ? ' Perbandingan kanal hanya menggambar 2 metrik pertama.' : ' 渠道对比只画前 2 个指标（每个指标 3 条线）。') : '';
+  const chartCard = `<div class="card">${chartBlock(tt(L, 'title'), lineChart({ series, height: 320, yFmt: fmtOf(shown[0]), xFmt: (x) => xLabel(keys[Math.round(x)] ?? ''), xTicks: 8, legend: true, aria: series.map((x) => x.name).join(' / ') }), { sub: totals ? `${esc(L === 'en' ? 'Period' : L === 'id' ? 'Periode' : '整段')}：${totals}` : '', note: (scaleNote + cutNote).trim() || undefined })}</div>`;
 
   // 明细表：每个桶一行，新的在上
   const rowsAgg = (k: string) => (single ? byCh.get(view as Ch)!.get(k)! : tot.get(k)!);
-  const tMet = shown.length ? shown : MET.filter((m) => !(single && (m === 'ord' || m === 'sign')));
+  const tMet = MET.filter(avail);
   const tbl = `<div class="card">${panelHead(tt(L, 'table'), tt(L, 'note'))}<div style="overflow-x:auto"><table class="rpt"><thead><tr><th>${esc(tt(L, `g_${g}`))}</th>${tMet.map((m) => `<th>${esc(label(m, single))}</th>`).join('')}</tr></thead><tbody>${[...keys]
     .reverse()
     .map((k) => `<tr><td class="nowrap">${esc(g === 'week' ? `${k} ~ ${iso(Date.parse(k) + 6 * DAY)}` : k)}</td>${tMet.map((m) => `<td>${esc(fmtV(m, view === 'cmp' && m !== 'ord' && m !== 'sign' ? val(tot.get(k)!, m, k, false) : val(rowsAgg(k), m, k, single)))}</td>`).join('')}</tr>`)
     .join('')}</tbody></table></div></div>`;
-  return `${head}<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,460px),1fr));gap:16px;margin-bottom:16px" class="pt-grid">${charts.join('')}</div>${tbl}`;
+  return `${head}${chartCard}${tbl}`;
 }

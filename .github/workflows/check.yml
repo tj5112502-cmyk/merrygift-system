@@ -1,0 +1,30 @@
+# PR 检查（2026-12-14）：所有 AI（Codex、Claude 等）的改动都走 PR，这里全过才允许合并；合并到 main 后 deploy.yml 自动上线
+name: check
+
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: 类型检查
+        run: npx tsc --noEmit -p .
+      - name: 单元测试
+        run: npm test
+      - name: 迁移检查（编号不重复、只新增不修改）
+        run: node scripts/check-migrations.mjs origin/${{ github.base_ref }}

@@ -243,7 +243,8 @@ export async function addToBatch(env: Env, u: SessionUser, o: { shopId: number; 
 }
 
 export interface InviteParams {
-  products: Array<{ id: string; rate: number }>; // rate 单位 0.01%（1000 = 10%）
+  // rate = 标准佣金，ads_rate = 广告佣金（Shop Ads，只算广告带来的订单，可不填）；单位 0.01%（1000 = 10%）
+  products: Array<{ id: string; rate: number; ads_rate?: number }>;
   message: string;
   days: number;
   free_sample: boolean;
@@ -336,6 +337,13 @@ async function mark(env: Env, batchId: number, openIds: string[], status: string
     );
 }
 
+/** 定向邀约接口的商品项：标准佣金 target_commission_rate，广告佣金 shop_ads_commission_rate（没填就不传，广告订单按开放合作的广告佣金或本邀约的标准佣金） */
+export const inviteProduct = (x: { id: string; rate: number; ads_rate?: number }) => ({
+  id: x.id,
+  target_commission_rate: x.rate,
+  ...(x.ads_rate ? { shop_ads_commission_rate: x.ads_rate } : {}),
+});
+
 async function runInvite(env: Env, b: any, deadline: number) {
   const p: InviteParams = JSON.parse(b.params_json);
   const contact = (await getSetting(env, 'kol_contact')) ?? '';
@@ -351,7 +359,7 @@ async function runInvite(env: Env, b: any, deadline: number) {
       name: `MG-batch${b.id}-${now()}`.slice(0, 50),
       message: p.message || undefined,
       end_time: String(now() + Math.max(1, Math.min(180, p.days)) * 86400),
-      products: p.products.map((x) => ({ id: x.id, target_commission_rate: x.rate })),
+      products: p.products.map(inviteProduct),
       creator_user_open_ids: items,
       seller_contact_info: contact.includes('@') ? { email: contact } : { whatsapp: contact },
       free_sample_rule: { has_free_sample: p.free_sample, is_sample_approval_exempt: p.free_sample && p.sample_exempt },
@@ -419,4 +427,58 @@ async function runDm(env: Env, b: any, deadline: number) {
 async function hashText(t: string) {
   const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t));
   return [...new Uint8Array(d)].slice(0, 12).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// ---------- 模板 ----------
+export interface OutreachTemplate {
+  id: number;
+  shop_id: number;
+  kind: 'invite' | 'dm';
+  name: string;
+  filters_json: string;
+  params_json: string;
+  max_creators: number;
+  created_by: number;
+}
+export const TPL_MAX = [50, 100, 200] as const;
+
+/** 从一个批次存成模板：筛选条件 + 内容（批次必须已填好内容） */
+export async function saveTemplate(env: Env, u: SessionUser, batchId: number, name: string, max: number) {
+  if (!canOutreach(u)) throw new KolError('只有管理员、电商主管和 BD 能发起批量触达');
+  const b = await env.DB.prepare('SELECT * FROM outreach_batches WHERE id = ?').bind(batchId).first<any>();
+  if (!b || b.created_by !== u.id) throw new KolError('只能用自己的批次存模板');
+  if (!b.params_json) throw new KolError('先填好并保存邀约内容 / 私信内容，再存模板');
+  if (b.kind === 'invite' && !(JSON.parse(b.params_json) as InviteParams).products.length) throw new KolError('请至少选一个商品并填佣金');
+  const nm = name.trim().slice(0, 60);
+  if (!nm) throw new KolError('模板名称不能为空');
+  const mx = (TPL_MAX as readonly number[]).includes(max) ? max : 100;
+  const r = await env.DB.prepare(
+    `INSERT INTO outreach_templates (shop_id, kind, name, filters_json, params_json, max_creators, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(b.shop_id, b.kind, nm, b.filters_json || '{}', b.params_json, mx, u.id, now(), now())
+    .run();
+  const id = Number(r.meta.last_row_id);
+  await audit(env, { actor_type: 'user', actor_id: u.id, action: 'kol.outreach.template.save', target: String(id), shop_id: b.shop_id, after: { from_batch: batchId, name: nm } });
+  return id;
+}
+
+/** 用模板：按模板的筛选条件找达人 → 新建草稿批次 → 填内容 → 发送前检查。不发送，发送仍由发起人在批次页确认。 */
+export async function applyTemplate(env: Env, u: SessionUser, tpl: OutreachTemplate, deadlineMs: number) {
+  if (!canOutreach(u)) throw new KolError('只有管理员、电商主管和 BD 能发起批量触达');
+  const f = JSON.parse(tpl.filters_json || '{}') as Filters;
+  const { creators } = await collectAll(env, tpl.shop_id, f, tpl.max_creators, deadlineMs);
+  if (!creators.length) throw new KolError('按模板条件没找到达人');
+  const id = await addToBatch(env, u, { shopId: tpl.shop_id, kind: tpl.kind, filters: f, creators });
+  await env.DB.batch([
+    env.DB.prepare('UPDATE outreach_batches SET name = ?, params_json = ? WHERE id = ?').bind(`${tpl.name}（模板）`.slice(0, 80), tpl.params_json, id),
+    env.DB.prepare('UPDATE outreach_templates SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?').bind(now(), tpl.id),
+  ]);
+  let conflicts = 0;
+  let checkErr: string | null = null;
+  try {
+    conflicts = (await precheck(env, id)).conflicts;
+  } catch (e) {
+    checkErr = (e as Error).message;
+  }
+  return { batchId: id, found: creators.length, conflicts, checkErr };
 }

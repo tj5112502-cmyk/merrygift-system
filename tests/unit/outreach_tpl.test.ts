@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseRates } from '../../src/app/outreach';
-import { inviteProduct, saveTemplate } from '../../src/kol/outreach';
+import { inviteProduct, isEditLock, saveTemplate } from '../../src/kol/outreach';
 import { schemaDb } from './schema';
 import { d1 } from './d1shim';
 
@@ -39,4 +39,9 @@ test('批量触达模板：从批次存模板，只能存自己的、内容要�
   await assert.rejects(saveTemplate(env, { ...bd, role: 'editor' }, 1, 'x', 100), /只有管理员/);
   assert.equal((await saveTemplate(env, bd, 1, 'y', 999)) > id, true);
   assert.equal((db.prepare('SELECT max_creators FROM outreach_templates ORDER BY id DESC').get() as any).max_creators, 100);
+});
+
+test('批量邀约：TikTok 编辑锁冲突留着重发，不算失败', () => {
+  assert.equal(isEditLock(16024040), true);
+  assert.equal(isEditLock(16024049), false);
 });

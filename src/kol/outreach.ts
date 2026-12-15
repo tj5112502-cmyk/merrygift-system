@@ -344,11 +344,23 @@ export const inviteProduct = (x: { id: string; rate: number; ads_rate?: number }
   ...(x.ads_rate ? { shop_ads_commission_rate: x.ads_rate } : {}),
 });
 
+const INVITE_GAP_MS = 4000;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** 16024040 Resource Conflict：invitation 和 active edit lock 冲突，说明上一个邀约还在处理，不是数据问题，过几秒能发 */
+export const isEditLock = (code: number) => code === 16024040;
+
 async function runInvite(env: Env, b: any, deadline: number) {
   const p: InviteParams = JSON.parse(b.params_json);
   const contact = (await getSetting(env, 'kol_contact')) ?? '';
   const ctx = await loadShopCtx(env, b.shop_id);
+  let locks = 0;
+  let sentOnce = false;
   while (Date.now() < deadline) {
+    // 连着建邀约太快 TikTok 会报 16024040（编辑锁冲突），每组之间隔几秒
+    if (sentOnce) {
+      if (Date.now() + INVITE_GAP_MS + 5000 > deadline) return;
+      await sleep(INVITE_GAP_MS);
+    }
     // 同一次邀约只放同一等级的达人（TikTok 按等级分配额）
     const first = await env.DB.prepare(`SELECT level FROM outreach_items WHERE batch_id = ? AND status = 'pending' LIMIT 1`).bind(b.id).first<{ level: number | null }>();
     if (!first) return;
@@ -365,7 +377,9 @@ async function runInvite(env: Env, b: any, deadline: number) {
       free_sample_rule: { has_free_sample: p.free_sample, is_sample_approval_exempt: p.free_sample && p.sample_exempt },
     };
     try {
+      sentOnce = true;
       const d = await ttsCall<any>(env, ctx, '/affiliate_seller/202508/target_collaborations', { method: 'POST', body, retries: 0 });
+      locks = 0;
       const id = d?.target_collaboration?.id ? String(d.target_collaboration.id) : null;
       const invalid = new Set<string>((d?.invalid_open_id_list ?? []).map(String));
       const ok = items.filter((o) => !invalid.has(o));
@@ -376,6 +390,11 @@ async function runInvite(env: Env, b: any, deadline: number) {
     } catch (e) {
       if (e instanceof TtsError && e.isRateLimited) return; // 下次再发（这一组没发出去，不算重复）
       const code = e instanceof TtsError ? e.code : 0;
+      // 编辑锁冲突：TikTok 没有创建邀约，这组留着待发，等一会儿再发（本轮最多等 3 次，之后交给每 10 分钟的定时任务）
+      if (isEditLock(code)) {
+        if (++locks >= 3) return;
+        continue;
+      }
       const why =
         code === 16024049 || code === 16024019
           ? '这个等级本周邀约配额用完了，周日刷新'

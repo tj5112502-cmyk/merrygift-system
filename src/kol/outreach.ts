@@ -254,6 +254,7 @@ export interface InviteParams {
 export interface DmParams {
   template: string;
   product_card?: string;
+  invite_from?: number; // 配套私信：附上这个邀约批次里发给该达人的定向邀约卡片
 }
 
 /** 发送前检查：近 N 天系统已触达过的、和同商品已有邀约冲突的，标记跳过 */
@@ -342,7 +343,7 @@ export async function startFollowupDm(env: Env, b: any) {
   const r = await env.DB.prepare(
     `INSERT INTO outreach_batches (shop_id, kind, name, filters_json, params_json, status, created_by, created_at, confirmed_by, confirmed_at, auto_tpl) VALUES (?, 'dm', ?, ?, ?, 'running', ?, ?, ?, ?, ?)`,
   )
-    .bind(b.shop_id, `配套私信 · #${b.id} ${b.name}`.slice(0, 80), b.filters_json ?? '{}', JSON.stringify({ template: b.followup_dm } satisfies DmParams), b.confirmed_by, now(), b.confirmed_by, now(), b.auto_tpl ?? null)
+    .bind(b.shop_id, `配套私信 · #${b.id} ${b.name}`.slice(0, 80), b.filters_json ?? '{}', JSON.stringify({ template: b.followup_dm, invite_from: b.id } satisfies DmParams), b.confirmed_by, now(), b.confirmed_by, now(), b.auto_tpl ?? null)
     .run();
   const dmId = Number(r.meta.last_row_id);
   for (let i = 0; i < sent.length; i += 50)
@@ -459,6 +460,10 @@ async function runDm(env: Env, b: any, deadline: number) {
       const conv = await openConversation(env, b.shop_id, it.open_id);
       await sendMessage(env, user, b.shop_id, conv, 'TEXT', render(p.template, it));
       if (p.product_card) await sendMessage(env, user, b.shop_id, conv, 'PRODUCT_CARD', p.product_card).catch(() => undefined);
+      if (p.invite_from) {
+        const inv = await env.DB.prepare(`SELECT ref_id FROM outreach_items WHERE batch_id = ? AND open_id = ? AND status = 'sent'`).bind(p.invite_from, it.open_id).first<{ ref_id: string | null }>();
+        if (inv?.ref_id && /^\d{6,30}$/.test(inv.ref_id)) await sendMessage(env, user, b.shop_id, conv, 'TARGET_COLLABORATION_CARD', inv.ref_id).catch(() => undefined);
+      }
       await mark(env, b.id, [it.open_id], 'sent', null, conv);
     } catch (e) {
       if (e instanceof TtsError && e.isRateLimited) return;

@@ -30,6 +30,7 @@ import {
   TPL_COUNTS,
   AUTO_CAP_DEFAULT,
   autoUsedToday,
+  startFollowupDm,
   canAuto,
   parseDays,
   parseHours,
@@ -144,6 +145,12 @@ const O = {
   ads_hint: ['广告佣金只算达人视频被投广告带来的订单；不填 = 广告订单按开放合作的广告佣金，没有就按这里的标准佣金。', 'Shop Ads commission applies only to orders from ads using the creator\'s video; empty = open-collaboration Shop Ads rate, else this standard rate.', 'Komisi iklan hanya untuk pesanan dari iklan yang memakai video kreator; kosong = komisi iklan kolaborasi terbuka, atau komisi standar ini.'],
   templates: ['模板', 'Templates', 'Template'],
   dm_follow: ['邀约后配套私信（可不填）', 'Follow-up DM after the invite (optional)', 'DM lanjutan setelah undangan (opsional)'],
+  fu_note: ['填了的话，这批邀约发完后，系统自动给「已发」的达人发这条私信，并附上他的邀约卡片。', 'If filled, after this batch finishes each invited creator gets this DM plus their invite card.', 'Jika diisi, setelah batch selesai setiap kreator yang diundang menerima DM ini beserta kartu undangannya.'],
+  fu_note_done: ['这批已经发完。填好后点发送，系统马上给「已发」的达人发这条私信，并附上他的邀约卡片。', 'This batch is done. Fill in and send: each invited creator gets this DM plus their invite card.', 'Batch selesai. Isi lalu kirim: setiap kreator yang diundang menerima DM ini beserta kartu undangannya.'],
+  fu_send: ['发送配套私信', 'Send follow-up DMs', 'Kirim DM lanjutan'],
+  fu_q: ['确认给这批「已发」的达人发这条私信？', 'Send this DM to every invited creator in this batch?', 'Kirim DM ini ke semua kreator yang diundang?'],
+  fu_started: ['配套私信已开始发送，进度见私信批次', 'Follow-up DMs are sending; see the DM batch', 'DM lanjutan sedang dikirim'],
+  fu_none: ['这批没有「已发」的达人，不用发配套私信', 'No invited creators in this batch', 'Tidak ada kreator yang diundang'],
   dm_follow_ph: ['邀约发完后自动给这些达人发这条私信。{name} = 达人昵称，{handle} = @账号', 'Sent to these creators after the invites go out. {name} = nickname, {handle} = @handle', 'Dikirim ke kreator setelah undangan. {name} = nama, {handle} = @akun'],
   auto_h: ['自动邀约', 'Auto invites', 'Undangan otomatis'],
   auto_note: ['打开了自动的模板，会在设定的星期和时间（雅加达，每个整点 07 分）按条件找新达人直接发邀约，已邀约过 / 14 天内触达过的跳过；设了配套私信的，邀约发完再发私信。只有管理员和主管能打开，打开的人即确认人。上一轮失败多于成功时自动关闭。每轮结果发 Lark。', 'Templates with auto on run at the set days and hours (Jakarta, :07), find new creators by the filters and send invites; already invited / contacted in 14 days are skipped; follow-up DMs go out after. Only admins and supervisors can turn it on; they are the approver. Auto turns itself off if the last run failed more than it succeeded. Results go to Lark.', 'Template otomatis berjalan pada hari dan jam yang diatur (Jakarta, menit 07), mencari kreator baru dan mengirim undangan. Hanya admin dan supervisor yang bisa menyalakan. Hasil dikirim ke Lark.'],
@@ -650,6 +657,20 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
         ot(L, 'confirm', { n }),
       )}</button></form></div>`;
     } else if (draft) content = `<div class="card muted">${esc(ot(L, 'only_creator'))}</div>`;
+    // 配套私信：邀约发完后自动给「已发」的达人发一条私信 + 他的邀约卡片；已发完的批次保存后马上开始
+    if (b.kind === 'invite' && (mine || canAuto(u))) {
+      const fb = b.followup_batch as number | null;
+      const st = fb
+        ? `<p class="f12">${esc(ot(L, 'fu_started'))} <a href="/kol/outreach/${fb}">#${fb}</a></p>`
+        : fb === 0
+          ? `<p class="f12 muted">${esc(ot(L, 'fu_none'))}</p>`
+          : `<p class="muted f12">${esc(ot(L, b.status === 'done' ? 'fu_note_done' : 'fu_note'))}</p>`;
+      content += `<div class="card"><h3>${esc(ot(L, 'dm_follow'))}</h3>${st}${
+        fb
+          ? `<div class="f12 or-msg">${esc(b.followup_dm ?? '')}</div>`
+          : `<form method="post" action="/kol/outreach/${b.id}/followup" data-q="${esc(ot(L, 'fu_q'))}" onsubmit="return this.dm_text.value.trim()==='' || this.dataset.go!=='1' || confirm(this.dataset.q)" ${b.status === 'done' ? 'data-go="1"' : ''}><textarea name="dm_text" rows="3" maxlength="1000" style="width:100%" placeholder="${esc(ot(L, 'dm_follow_ph'))}">${esc(b.followup_dm ?? '')}</textarea><p><button>${esc(ot(L, b.status === 'done' ? 'fu_send' : 'saved_btn'))}</button></p></form>`
+      }</div>`;
+    }
     if (mine && params)
       content += `<div class="card"><h3>${esc(ot(L, 'save_tpl'))}</h3><p class="muted f12">${esc(ot(L, 'tpl_note'))}</p><form method="post" action="/kol/outreach/${b.id}/template" class="inline"><label>${esc(ot(L, 'tpl_name'))}<input name="name" required maxlength="60" value="${esc(String(b.name).replace(/（模板）$/, ''))}"></label><label>${esc(ot(L, 'tpl_max'))}<select name="max">${TPL_COUNTS.map((m) => opt(String(m), '50', String(m))).join('')}</select></label><button class="ghost">${esc(ot(L, 'save_tpl'))}</button></form></div>`;
 
@@ -688,6 +709,25 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
       params = { template: t, ...(/^[\w-]{1,30}$/.test(pc) ? { product_card: pc } : {}) };
     }
     await c.env.DB.prepare('UPDATE outreach_batches SET params_json = ? WHERE id = ?').bind(JSON.stringify(params), b.id).run();
+    return back(c, path, ot(L, 'saved'));
+  });
+
+  kol.post('/outreach/:id{[0-9]+}/followup', async (c) => {
+    const u = c.get('user') as SessionUser;
+    const L = c.get('lang') as Lang;
+    const path = `/kol/outreach/${c.req.param('id')}`;
+    const b = await loadBatch(c);
+    if (!b || b.kind !== 'invite' || !(b.created_by === u.id || canAuto(u))) return back(c, path, ot(L, 'no_perm'), true);
+    if (b.followup_batch) return back(c, path, ot(L, 'fu_started'), true);
+    const text = String((await c.req.parseBody()).dm_text ?? '').trim().slice(0, 1000) || null;
+    await c.env.DB.prepare('UPDATE outreach_batches SET followup_dm = ?, followup_batch = NULL WHERE id = ?').bind(text, b.id).run();
+    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'kol.outreach.dm.followup_set', target: String(b.id), shop_id: b.shop_id, after: { text: !!text } });
+    if (text && b.status === 'done') {
+      const id = await startFollowupDm(c.env, { ...b, followup_dm: text, confirmed_by: b.confirmed_by ?? u.id });
+      if (!id) return back(c, path, ot(L, 'fu_none'), true);
+      c.executionCtx.waitUntil(runBatches(c.env, 25_000));
+      return back(c, `/kol/outreach/${id}`, ot(L, 'fu_started'));
+    }
     return back(c, path, ot(L, 'saved'));
   });
 

@@ -164,7 +164,8 @@ const O = {
   save: ['保存内容', 'Save content', 'Simpan isi'],
   check: ['检查：去掉近期已触达、已有同商品邀约的达人', 'Check: drop recently contacted and conflicting creators', 'Periksa: buang yang baru dihubungi dan yang konflik'],
   remove: ['移出勾选的', 'Remove selected', 'Hapus yang dipilih'],
-  confirm_note: ['确认后系统在后台排队发送，不需要一直开着页面；TikTok 写接口不自动重试。', 'After confirming, sending runs in the background; TikTok writes are not retried automatically.', 'Setelah konfirmasi, pengiriman berjalan di latar; tidak diulang otomatis.'],
+  check_err: ['发送前检查出错，没有发送：{e}', 'Pre-check failed; nothing sent: {e}', 'Pemeriksaan gagal; tidak dikirim: {e}'],
+  confirm_note: ['确认时会自动再做一次发送前检查（已有同商品邀约、近期已触达的跳过）。确认后系统在后台排队发送，不需要一直开着页面；TikTok 写接口不自动重试。', 'Confirming re-runs the pre-check (creators with an existing invite for the product, or recently contacted, are skipped). Sending then runs in the background; TikTok writes are not retried automatically.', 'Saat konfirmasi, pemeriksaan dijalankan ulang (kreator yang sudah punya undangan produk ini atau baru dihubungi dilewati). Lalu pengiriman berjalan di latar; tidak diulang otomatis.'],
   confirm_box: ['我已核对名单和内容', 'I have checked the list and content', 'Saya sudah memeriksa daftar dan isi'],
   confirm: ['确认发送 {n} 个', 'Confirm and send {n}', 'Konfirmasi kirim {n}'],
   only_creator: ['只有发起人可以确认这个批次。', 'Only the person who created this batch can confirm it.', 'Hanya pembuat batch yang bisa konfirmasi.'],
@@ -643,6 +644,14 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
     const path = `/kol/outreach/${c.req.param('id')}`;
     const f = await c.req.parseBody();
     if (f.ok !== '1') return back(c, path, ot(L, 'confirm_box'), true);
+    // 确认前一律自动做发送前检查（近期已触达、同商品已有邀约的标成跳过），漏点第 ② 步也不会发给已有邀约的达人
+    const b = await mineDraft(c);
+    if (!b) return back(c, path, ot(L, 'only_creator'), true);
+    try {
+      await precheck(c.env, b.id);
+    } catch (e) {
+      return back(c, path, ot(L, 'check_err', { e: (e as Error).message }), true);
+    }
     try {
       const n = await confirmBatch(c.env, u, Number(c.req.param('id')));
       c.executionCtx.waitUntil(runBatches(c.env, 25_000));

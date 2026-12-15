@@ -67,7 +67,7 @@ test('配套私信：只给已发的达人建私信批次，直接排队', async
   const b = db.prepare('SELECT * FROM outreach_batches WHERE id = ?').get(id) as any;
   assert.equal(b.kind, 'dm');
   assert.equal(b.status, 'running');
-  assert.equal(JSON.parse(b.params_json).template, 'Hi {name}');
+  assert.deepEqual(JSON.parse(b.params_json), { template: 'Hi {name}', invite_from: 7 });
   assert.deepEqual((db.prepare('SELECT open_id FROM outreach_items WHERE batch_id = ? ORDER BY open_id').all(id) as any[]).map((r) => r.open_id), ['a', 'c']);
   assert.equal((db.prepare('SELECT followup_batch FROM outreach_batches WHERE id = 7').get() as any).followup_batch, id);
 });

@@ -384,9 +384,10 @@ async function runInvite(env: Env, b: any, deadline: number) {
       const invalid = new Set<string>((d?.invalid_open_id_list ?? []).map(String));
       const ok = items.filter((o) => !invalid.has(o));
       if (id) await mark(env, b.id, ok, 'sent', null, id);
-      else await mark(env, b.id, ok, 'failed', 'TikTok 没有创建邀约（可能是商品冲突或商品无效）', null);
+      else await mark(env, b.id, ok, 'failed', 'TikTok 没有创建邀约：通常是这些达人已有这个商品的定向邀约，或商品不能邀约', null);
       if (invalid.size) await mark(env, b.id, [...invalid], 'failed', '达人 ID 无效', null);
-      await audit(env, { actor_type: 'system', actor_id: b.confirmed_by, action: 'kol.outreach.invite.send', target: `${b.id}`, shop_id: b.shop_id, after: { target_collab_id: id, count: ok.length } });
+      // 没建成时把 TikTok 返回的内容留在审计里（截断），方便排查
+      await audit(env, { actor_type: 'system', actor_id: b.confirmed_by, action: 'kol.outreach.invite.send', target: `${b.id}`, shop_id: b.shop_id, after: { target_collab_id: id, count: ok.length, ...(id ? {} : { resp: JSON.stringify(d ?? null).slice(0, 800) }) } });
     } catch (e) {
       if (e instanceof TtsError && e.isRateLimited) return; // 下次再发（这一组没发出去，不算重复）
       const code = e instanceof TtsError ? e.code : 0;

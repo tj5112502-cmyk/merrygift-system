@@ -8,7 +8,7 @@ import { audit, getSetting, inShopScope } from '../lib/db';
 import {
   addToBatch,
   AGE_RANGES,
-  applyTemplate,
+  autoInvite,
   canOutreach,
   categoryTree,
   collectAll,
@@ -27,7 +27,8 @@ import {
   type InviteParams,
   type OutreachTemplate,
   saveTemplate,
-  TPL_MAX,
+  TPL_COUNTS,
+  saveTemplateRaw,
 } from '../kol/outreach';
 import { imgTag, thumbsOf } from './products';
 import type { MarketCreator } from '../kol/tiktok';
@@ -137,22 +138,25 @@ const O = {
   ads_rate: ['广告佣金', 'Shop Ads', 'Iklan'],
   ads_hint: ['广告佣金只算达人视频被投广告带来的订单；不填 = 广告订单按开放合作的广告佣金，没有就按这里的标准佣金。', 'Shop Ads commission applies only to orders from ads using the creator\'s video; empty = open-collaboration Shop Ads rate, else this standard rate.', 'Komisi iklan hanya untuk pesanan dari iklan yang memakai video kreator; kosong = komisi iklan kolaborasi terbuka, atau komisi standar ini.'],
   templates: ['模板', 'Templates', 'Template'],
+  direct_h: ['直接批量邀约', 'Invite in bulk now', 'Undang massal sekarang'],
+  direct_note: ['选好商品和佣金，点一次就按上面的条件按顺序找达人并发出定向邀约：已经有这些商品邀约的、14 天内邀约过的自动跳过，凑够你要的数量为止（找不够就发能找到的）。不用再挑达人。', 'Pick products and commission, click once: creators are found in order by the filters above and invited. Creators who already have an invite for these products or were contacted in the last 14 days are skipped until the count is reached. No need to pick creators.', 'Pilih produk dan komisi, klik sekali: kreator dicari berurutan sesuai filter dan diundang. Yang sudah punya undangan produk ini atau dihubungi 14 hari terakhir dilewati sampai jumlah terpenuhi.'],
+  direct_want: ['这次邀约几个达人', 'Creators to invite', 'Jumlah kreator'],
+  direct_save: ['同时存成模板', 'Also save as template', 'Simpan juga sebagai template'],
+  direct_go: ['批量邀约 {n} 个达人', 'Invite {n} creators', 'Undang {n} kreator'],
+  direct_go2: ['按条件批量邀约', 'Invite by these filters', 'Undang sesuai filter'],
+  direct_q: ['确认按条件给 {n} 个达人发定向邀约？已有邀约的会自动跳过。', 'Send target invites to {n} creators by these filters? Existing invites are skipped.', 'Kirim undangan ke {n} kreator sesuai filter? Yang sudah diundang dilewati.'],
+  direct_q2: ['确认按当前条件和所选商品、佣金发出定向邀约？已有邀约的会自动跳过。', 'Send target invites by the current filters, products and commission? Existing invites are skipped.', 'Kirim undangan sesuai filter, produk dan komisi ini? Yang sudah diundang dilewati.'],
+  direct_started: ['正在发送 {n} 个邀约（按条件找了 {f} 个达人，{s} 个已邀约过或冲突已跳过）。进度看下面列表。', 'Sending {n} invites (found {f}, {s} skipped as already invited or conflicting).', 'Mengirim {n} undangan (ditemukan {f}, {s} dilewati).'],
   save_tpl: ['存为模板', 'Save as template', 'Simpan sebagai template'],
   tpl_name: ['模板名称', 'Template name', 'Nama template'],
-  tpl_max: ['每次最多找', 'Max creators each run', 'Maks kreator per jalan'],
-  tpl_note: ['存下这个批次的筛选条件和内容。以后点模板会按条件重新找达人、建批次、填好内容并做发送前检查。', 'Saves this batch\'s filters and content. Using it re-runs the search, builds a batch, fills the content and runs the pre-check.', 'Menyimpan filter dan isi batch ini. Saat dipakai: cari ulang, buat batch, isi otomatis, lalu periksa.'],
+  tpl_max: ['每次邀约几个', 'Creators per run', 'Kreator per jalan'],
+  tpl_note: ['存下这个批次的筛选条件、商品和佣金。以后在「模板」页点一次，就按条件顺序找达人直接发邀约（已邀约过的自动跳过）。', 'Saves this batch\'s filters, products and commission. Later, one click on the Templates tab finds creators in order and sends invites (already-invited are skipped).', 'Menyimpan filter, produk dan komisi batch ini. Nanti satu klik di tab Template langsung mencari kreator dan mengirim undangan.'],
   tpl_saved: ['已存为模板', 'Saved as template', 'Tersimpan sebagai template'],
   tpl_none: ['还没有模板。在批次页填好内容后点「存为模板」。', 'No templates yet. Fill a batch\'s content, then "Save as template".', 'Belum ada template. Isi batch lalu "Simpan sebagai template".'],
-  tpl_use: ['生成批次（我再核对）', 'Build batch (review first)', 'Buat batch (periksa dulu)'],
-  tpl_send: ['一键发送', 'Send now', 'Kirim sekarang'],
-  tpl_send_box: ['我已核对模板的商品、佣金和内容，按条件找到的达人直接发送', 'I have checked the products, commission and content; send to the creators found', 'Saya sudah memeriksa produk, komisi dan isi; kirim ke kreator yang ditemukan'],
-  tpl_send_note: ['一键发送：按条件找达人 → 去掉近期已触达和同商品冲突的 → 直接发送（后台排队）。检查出错时不发送，停在批次页。', 'Send now: find creators → drop recently contacted and conflicts → send in the background. If the check fails, nothing is sent and you land on the batch.', 'Kirim sekarang: cari kreator → buang yang baru dihubungi dan konflik → kirim di latar. Jika pemeriksaan gagal, tidak dikirim.'],
   tpl_del: ['删除', 'Delete', 'Hapus'],
   tpl_del_q: ['删除这个模板？', 'Delete this template?', 'Hapus template ini?'],
   tpl_filters: ['在筛选页打开条件', 'Open filters', 'Buka filter'],
   tpl_used: ['用过 {n} 次', 'Used {n}×', 'Dipakai {n}×'],
-  tpl_built: ['按模板找到 {n} 个达人，已建好批次并检查（{c} 个同商品冲突已跳过）。核对后确认发送。', 'Found {n} creators, batch built and checked ({c} conflicts skipped). Review and confirm.', '{n} kreator ditemukan, batch dibuat dan diperiksa ({c} konflik dilewati). Periksa lalu konfirmasi.'],
-  tpl_check_err: ['批次已建好，但发送前检查出错，没有发送：{e}', 'Batch built, but the pre-check failed; nothing sent: {e}', 'Batch dibuat, tapi pemeriksaan gagal; tidak dikirim: {e}'],
   tpl_shop: ['店铺', 'Shop', 'Toko'],
   message: ['给达人的留言（显示在邀约里）', 'Message to creators (shown in invite)', 'Pesan untuk kreator (di undangan)'],
   days: ['邀约有效天数', 'Invite valid days', 'Masa berlaku undangan (hari)'],
@@ -246,6 +250,38 @@ async function prodSummary(env: Env, L: Lang, shopId: number, products: InvitePa
         `<div class="or-prod">${imgTag(thumb({ shop_id: shopId, product_id: x.id }), 32)}<span>${esc((titles.get(x.id) ?? x.id).slice(0, 70))}</span><span class="or-r">${esc(ot(L, 'std_rate'))} <b>${x.rate / 100}%</b>${x.ads_rate ? ` · ${esc(ot(L, 'ads_rate'))} <b>${x.ads_rate / 100}%</b>` : ''}</span></div>`,
     )
     .join('')}</div>`;
+}
+
+/** 商品勾选 + 标准 / 广告佣金输入（批次页和直接邀约面板共用） */
+async function productPicker(env: Env, L: Lang, shopId: number, picked: InviteParams['products']) {
+  const prods = (
+    await env.DB.prepare(`SELECT product_id, title FROM products WHERE shop_id = ? AND status = 'ACTIVATE' ORDER BY title LIMIT 200`).bind(shopId).all<{ product_id: string; title: string | null }>()
+  ).results;
+  const thumb = await thumbsOf(env, prods.map((x) => ({ shop_id: shopId, product_id: x.product_id })));
+  const pick = (id: string) => picked.find((x) => x.id === id);
+  return `<div class="muted f12">${esc(ot(L, 'products'))}</div><div class="or-prods">${prods
+    .map((x) => {
+      const r = pick(x.product_id);
+      const id = esc(x.product_id);
+      return `<div class="or-prod"><label class="or-pick"><input type="checkbox" name="prod" value="${id}" ${r ? 'checked' : ''}>${imgTag(thumb({ shop_id: shopId, product_id: x.product_id }), 40)}<span>${esc((x.title ?? x.product_id).slice(0, 90))}<span class="muted f12"> · ${id}</span></span></label><span class="or-rates"><label>${esc(ot(L, 'std_rate'))}<input name="rate_${id}" type="number" min="1" max="80" step="0.5" value="${r ? r.rate / 100 : ''}" placeholder="%"></label><label>${esc(ot(L, 'ads_rate'))}<input name="ads_${id}" type="number" min="1" max="80" step="0.5" value="${r?.ads_rate ? r.ads_rate / 100 : ''}" placeholder="%"></label></span></div>`;
+    })
+    .join('')}</div><p class="muted f12">${esc(ot(L, 'ads_hint'))}</p>`;
+}
+
+/** 从表单读邀约内容；出错返回错误文字 */
+function readInvite(f: Record<string, any>): InviteParams | string {
+  const picked = (Array.isArray(f.prod) ? f.prod : f.prod ? [f.prod] : []).map(String).filter((x: string) => /^[\w-]{1,30}$/.test(x));
+  const parsed = picked.map((id: string) => parseRates(id, f[`rate_${id}`], f[`ads_${id}`]));
+  if (parsed.some((x: unknown) => x === 'bad_ads')) return '广告佣金要在 1%–80% 之间（可不填）';
+  const products = parsed.filter((x: unknown): x is InviteParams['products'][number] => typeof x === 'object').slice(0, 100);
+  if (picked.length && products.length !== picked.length) return '勾选的商品都要填标准佣金（1%–80%）';
+  return {
+    products,
+    message: String(f.message ?? '').trim().slice(0, 500),
+    days: Math.max(1, Math.min(180, Number(f.days) || 30)),
+    free_sample: f.free_sample === '1',
+    sample_exempt: f.sample_exempt === '1',
+  };
 }
 
 export function registerOutreach(kol: Hono<{ Bindings: Env; Variables: any }>, header: Header) {
@@ -364,6 +400,18 @@ ${grp(ot(L, 'sec_profile'), `${inp('lvl_min', ot(L, 'lvl_min'))}${inp('lvl_max',
     const form = `<div class="card"><form method="get" id="ff"><input type="hidden" name="go" value="1">
 ${common}${more}
 <div class="fbar">${chips(active, active.length ? `/kol/outreach/search?shop=${shopId}` : undefined, ot(L, 'clear'))}<span class="sp"></span><button>${esc(ot(L, 'go'))}</button></div></form></div>`;
+    // 直接批量邀约：选商品和佣金，点一次按上面的条件找达人并发出（不用再挑达人）
+    const direct = `<div class="card"><h2>${esc(ot(L, 'direct_h'))}</h2><p class="muted f12">${esc(ot(L, 'direct_note'))}</p>
+<form method="post" action="/kol/outreach/direct" id="dir" data-q="${esc(ot(L, 'direct_q2'))}">
+${await productPicker(c.env, L, shopId, [])}
+<label style="display:block;margin:8px 0">${esc(ot(L, 'message'))}<textarea name="message" rows="2" maxlength="500" style="width:100%"></textarea></label>
+<div class="inline"><label>${esc(ot(L, 'days'))}<input name="days" type="number" min="1" max="180" value="30" style="width:80px"></label>
+<label><input type="checkbox" name="free_sample" value="1" checked> ${esc(ot(L, 'free_sample'))}</label>
+<label><input type="checkbox" name="sample_exempt" value="1"> ${esc(ot(L, 'sample_exempt'))}</label></div>
+<div class="inline" style="margin-top:8px"><label>${esc(ot(L, 'direct_want'))}<select name="want">${TPL_COUNTS.map((n) => opt(String(n), '50', String(n))).join('')}</select></label>
+<label><input type="checkbox" name="save_tpl" value="1"> ${esc(ot(L, 'direct_save'))}</label><label>${esc(ot(L, 'tpl_name'))}<input name="tpl_name" maxlength="60"></label></div>
+<p><button>${esc(ot(L, 'direct_go2'))}</button></p></form></div>
+<script>(()=>{const d=document.getElementById('dir'),ff=document.getElementById('ff');d.addEventListener('submit',e=>{if(!confirm(d.dataset.q)){e.preventDefault();return}d.querySelectorAll('.cp').forEach(x=>x.remove());for(const[k,v]of new FormData(ff)){if(k==='go')continue;const i=document.createElement('input');i.type='hidden';i.className='cp';i.name=k;i.value=String(v);d.appendChild(i)}const b=d.querySelector('button');b.disabled=true;b.textContent='…'})})()</script>`;
 
     let results = '';
     if (c.req.query('go') === '1') {
@@ -406,7 +454,7 @@ ${
         } else results = `<div class="card bad">${esc((e as Error).message)}</div>`;
       }
     }
-    return render(c, ot(L, 'search'), `${tabs(L, 'search')}${form}${results}`);
+    return render(c, ot(L, 'search'), `${tabs(L, 'search')}${form}${direct}${results}`);
   });
 
   kol.post('/outreach/collect', async (c) => {
@@ -518,19 +566,8 @@ ${!draft && cnt('failed') && mine ? `<form method="post" action="/kol/outreach/$
     if (draft && mine) {
       if (b.kind === 'invite') {
         const p: InviteParams = params ?? { products: [], message: '', days: 30, free_sample: true, sample_exempt: false };
-        const prods = (
-          await c.env.DB.prepare(`SELECT product_id, title FROM products WHERE shop_id = ? AND status = 'ACTIVATE' ORDER BY title LIMIT 200`).bind(b.shop_id).all<{ product_id: string; title: string | null }>()
-        ).results;
-        const thumb = await thumbsOf(c.env, prods.map((x) => ({ shop_id: b.shop_id, product_id: x.product_id })));
-        const pick = (id: string) => p.products.find((x) => x.id === id);
         content = `<div class="card"><h3>${esc(ot(L, 's1'))}</h3><form method="post" action="/kol/outreach/${b.id}/params">
-<div class="muted f12">${esc(ot(L, 'products'))}</div><div class="or-prods">${prods
-          .map((x) => {
-            const r = pick(x.product_id);
-            const id = esc(x.product_id);
-            return `<div class="or-prod"><label class="or-pick"><input type="checkbox" name="prod" value="${id}" ${r ? 'checked' : ''}>${imgTag(thumb({ shop_id: b.shop_id, product_id: x.product_id }), 40)}<span>${esc((x.title ?? x.product_id).slice(0, 90))}<span class="muted f12"> · ${id}</span></span></label><span class="or-rates"><label>${esc(ot(L, 'std_rate'))}<input name="rate_${id}" type="number" min="1" max="80" step="0.5" value="${r ? r.rate / 100 : ''}" placeholder="%"></label><label>${esc(ot(L, 'ads_rate'))}<input name="ads_${id}" type="number" min="1" max="80" step="0.5" value="${r?.ads_rate ? r.ads_rate / 100 : ''}" placeholder="%"></label></span></div>`;
-          })
-          .join('')}</div><p class="muted f12">${esc(ot(L, 'ads_hint'))}</p>
+${await productPicker(c.env, L, b.shop_id, p.products)}
 <label style="display:block;margin:8px 0">${esc(ot(L, 'message'))}<textarea name="message" rows="3" maxlength="500" style="width:100%">${esc(p.message)}</textarea></label>
 <div class="inline"><label>${esc(ot(L, 'days'))}<input name="days" type="number" min="1" max="180" value="${p.days}" style="width:80px"></label>
 <label><input type="checkbox" name="free_sample" value="1" ${p.free_sample ? 'checked' : ''}> ${esc(ot(L, 'free_sample'))}</label>
@@ -564,7 +601,7 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
       )}</button></form></div>`;
     } else if (draft) content = `<div class="card muted">${esc(ot(L, 'only_creator'))}</div>`;
     if (mine && params)
-      content += `<div class="card"><h3>${esc(ot(L, 'save_tpl'))}</h3><p class="muted f12">${esc(ot(L, 'tpl_note'))}</p><form method="post" action="/kol/outreach/${b.id}/template" class="inline"><label>${esc(ot(L, 'tpl_name'))}<input name="name" required maxlength="60" value="${esc(String(b.name).replace(/（模板）$/, ''))}"></label><label>${esc(ot(L, 'tpl_max'))}<select name="max">${TPL_MAX.map((m) => opt(String(m), '100', String(m))).join('')}</select></label><button class="ghost">${esc(ot(L, 'save_tpl'))}</button></form></div>`;
+      content += `<div class="card"><h3>${esc(ot(L, 'save_tpl'))}</h3><p class="muted f12">${esc(ot(L, 'tpl_note'))}</p><form method="post" action="/kol/outreach/${b.id}/template" class="inline"><label>${esc(ot(L, 'tpl_name'))}<input name="name" required maxlength="60" value="${esc(String(b.name).replace(/（模板）$/, ''))}"></label><label>${esc(ot(L, 'tpl_max'))}<select name="max">${TPL_COUNTS.map((m) => opt(String(m), '50', String(m))).join('')}</select></label><button class="ghost">${esc(ot(L, 'save_tpl'))}</button></form></div>`;
 
     const list = `<div class="card"><form method="post" action="/kol/outreach/${b.id}/remove"><div style="overflow-x:auto"><table><thead><tr>${draft && mine ? `<th><input type="checkbox" onclick="this.closest('table').querySelectorAll('[name=rm]').forEach(x=>x.checked=this.checked)"></th>` : ''}<th>${esc(ot(L, 'handle'))}</th><th>${esc(ot(L, 'followers'))}</th><th>${esc(ot(L, 'gmv30'))}</th><th>${esc(ot(L, 'level'))}</th><th>${esc(ot(L, 'status'))}</th><th>${esc(ot(L, 'reason'))}</th><th>${esc(ot(L, 'sent_at'))}</th></tr></thead><tbody>${items
       .map(
@@ -591,18 +628,9 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
     const f = await c.req.parseBody({ all: true });
     let params: InviteParams | DmParams;
     if (b.kind === 'invite') {
-      const picked = (Array.isArray(f.prod) ? f.prod : f.prod ? [f.prod] : []).map(String).filter((x) => /^[\w-]{1,30}$/.test(x));
-      const parsed = picked.map((id) => parseRates(id, f[`rate_${id}`], f[`ads_${id}`]));
-      if (parsed.some((x) => x === 'bad_ads')) return back(c, path, '广告佣金要在 1%–80% 之间（可不填）', true);
-      const products = parsed.filter((x): x is InviteParams['products'][number] => typeof x === 'object').slice(0, 100);
-      if (picked.length && products.length !== picked.length) return back(c, path, '勾选的商品都要填标准佣金（1%–80%）', true);
-      params = {
-        products,
-        message: String(f.message ?? '').trim().slice(0, 500),
-        days: Math.max(1, Math.min(180, Number(f.days) || 30)),
-        free_sample: f.free_sample === '1',
-        sample_exempt: f.sample_exempt === '1',
-      };
+      const r = readInvite(f);
+      if (typeof r === 'string') return back(c, path, r, true);
+      params = r;
     } else {
       const t = String(f.template ?? '').trim().slice(0, 2000);
       if (!t) return back(c, path, '私信内容不能为空', true);
@@ -733,11 +761,10 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
       cards.push(`<div class="card"><h3>${esc(t.name)} <span class="pill">${esc(ot(L, t.kind === 'dm' ? 'dm' : 'invite'))}</span></h3>
 <p class="muted f12">${esc(ot(L, 'tpl_shop'))} ${esc(shopName.get(t.shop_id) ?? String(t.shop_id))} · ${esc(t.who)} · ${esc(ot(L, 'tpl_max'))} ${t.max_creators} · ${esc(ot(L, 'filters_used'))} ${nf} · <a href="/kol/outreach/search?${filtersQs(f)}&shop=${t.shop_id}">${esc(ot(L, 'tpl_filters'))}</a>${t.last_used_at ? ` · ${esc(ot(L, 'tpl_used', { n: t.use_count }))} · ${ts(t.last_used_at)}` : ''}</p>
 ${detail}
-<div class="or-tpl-act"><form method="post" action="/kol/outreach/templates/${t.id}/use" class="inline"><button class="ghost">${esc(ot(L, 'tpl_use'))}</button></form>
-<form method="post" action="/kol/outreach/templates/${t.id}/send" class="inline"><label class="f12"><input type="checkbox" name="ok" value="1" required> ${esc(ot(L, 'tpl_send_box'))}</label><button>${esc(ot(L, 'tpl_send'))}</button></form>
+<div class="or-tpl-act">${t.kind === 'invite' ? `<form method="post" action="/kol/outreach/templates/${t.id}/run" class="inline" onsubmit="return confirm(this.dataset.q)" data-q="${esc(ot(L, 'direct_q', { n: t.max_creators }))}"><button>${esc(ot(L, 'direct_go', { n: t.max_creators }))}</button></form>` : ''}
 ${canDel ? `<form method="post" action="/kol/outreach/templates/${t.id}/delete" class="inline" onsubmit="return confirm(this.dataset.q)" data-q="${esc(ot(L, 'tpl_del_q'))}"><button class="ghost">${esc(ot(L, 'tpl_del'))}</button></form>` : ''}</div></div>`);
     }
-    const body = rows.length ? `<div class="card muted f12">${esc(ot(L, 'tpl_send_note'))}</div>${cards.join('')}` : `<div class="card muted">${esc(ot(L, 'tpl_none'))}</div>`;
+    const body = rows.length ? `<div class="card muted f12">${esc(ot(L, 'direct_note'))}</div>${cards.join('')}` : `<div class="card muted">${esc(ot(L, 'tpl_none'))}</div>`;
     return render(c, ot(L, 'templates'), `${tabs(L, 'templates')}${body}`);
   });
 
@@ -748,31 +775,59 @@ ${canDel ? `<form method="post" action="/kol/outreach/templates/${t.id}/delete" 
     return t as OutreachTemplate;
   };
 
-  const runTpl = async (c: any, send: boolean) => {
+  // 直接批量邀约（搜索页面板和模板都走这里）：找达人 → 检查 → 只留能发的前 N 个 → 确认 → 后台发送
+  const runDirect = async (c: any, o: { shopId: number; filters: Filters; params: InviteParams; want: number; name?: string; errPath: string }) => {
     const u = c.get('user') as SessionUser;
     const L = c.get('lang') as Lang;
-    const t = await loadTpl(c);
-    if (!t) return back(c, '/kol/outreach/templates', ot(L, 'no_perm'), true);
-    if (send && (await c.req.parseBody()).ok !== '1') return back(c, '/kol/outreach/templates', ot(L, 'tpl_send_box'), true);
-    let r: Awaited<ReturnType<typeof applyTemplate>>;
     try {
-      r = await applyTemplate(c.env, u, t, Date.now() + 25_000);
-    } catch (e) {
-      return back(c, '/kol/outreach/templates', (e as Error).message, true);
-    }
-    const path = `/kol/outreach/${r.batchId}`;
-    if (r.checkErr) return back(c, path, ot(L, 'tpl_check_err', { e: r.checkErr }), true);
-    if (!send) return back(c, path, ot(L, 'tpl_built', { n: r.found, c: r.conflicts }));
-    try {
-      const n = await confirmBatch(c.env, u, r.batchId);
+      const r = await autoInvite(c.env, u, { ...o, deadlineMs: Date.now() + 25_000 });
       c.executionCtx.waitUntil(runBatches(c.env, 25_000));
-      return back(c, path, ot(L, 'started', { n }));
+      return back(c, `/kol/outreach/${r.batchId}`, ot(L, 'direct_started', { n: r.sending, f: r.found, s: r.skipped }));
     } catch (e) {
-      return back(c, path, (e as Error).message, true);
+      const m = (e as Error).message;
+      const bid = m.match(/批次 #(\d+)/)?.[1];
+      return back(c, bid ? `/kol/outreach/${bid}` : o.errPath, m, true);
     }
   };
-  kol.post('/outreach/templates/:tid{[0-9]+}/use', (c) => runTpl(c, false));
-  kol.post('/outreach/templates/:tid{[0-9]+}/send', (c) => runTpl(c, true));
+
+  kol.post('/outreach/templates/:tid{[0-9]+}/run', async (c) => {
+    const L = c.get('lang') as Lang;
+    const t = await loadTpl(c);
+    if (!t || t.kind !== 'invite') return back(c, '/kol/outreach/templates', ot(L, 'no_perm'), true);
+    await c.env.DB.prepare('UPDATE outreach_templates SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?').bind(now(), t.id).run();
+    return runDirect(c, { shopId: t.shop_id, filters: JSON.parse(t.filters_json || '{}'), params: JSON.parse(t.params_json), want: t.max_creators, name: t.name, errPath: '/kol/outreach/templates' });
+  });
+
+  kol.post('/outreach/direct', async (c) => {
+    const u = c.get('user') as SessionUser;
+    const L = c.get('lang') as Lang;
+    const b = await c.req.parseBody({ all: true });
+    const shopId = Number(b.shop);
+    const shops = await shopsOf(c.env, u);
+    const f = readFilters((k) => {
+      const v = b[k];
+      return Array.isArray(v) ? v.map(String).filter(Boolean) : v != null && String(v) !== '' ? [String(v)] : [];
+    });
+    const errPath = `/kol/outreach/search?${filtersQs(f)}&shop=${shopId}`;
+    if (!canOutreach(u) || !shops.some((s) => s.id === shopId)) return back(c, errPath, ot(L, 'no_perm'), true);
+    const params = readInvite(b);
+    if (typeof params === 'string') return back(c, errPath, params, true);
+    if (!params.products.length) return back(c, errPath, '请至少勾选一个商品并填标准佣金', true);
+    const own = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM products WHERE shop_id = ? AND product_id IN (SELECT value FROM json_each(?))`)
+      .bind(shopId, JSON.stringify(params.products.map((x) => x.id)))
+      .first<{ n: number }>();
+    if ((own?.n ?? 0) !== params.products.length) return back(c, errPath, '商品和所选店铺对不上，换了店铺请先点「筛选」刷新', true);
+    const want = Number(b.want);
+    const tplName = String(b.tpl_name ?? '').trim();
+    if (b.save_tpl === '1' && tplName) {
+      try {
+        await saveTemplateRaw(c.env, u, { shopId, kind: 'invite', name: tplName, filters: f, params, max: want, from: 'search' });
+      } catch (e) {
+        return back(c, errPath, (e as Error).message, true);
+      }
+    }
+    return runDirect(c, { shopId, filters: f, params, want, name: tplName || undefined, errPath });
+  });
 
   kol.post('/outreach/templates/:tid{[0-9]+}/delete', async (c) => {
     const u = c.get('user') as SessionUser;

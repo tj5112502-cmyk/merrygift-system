@@ -460,45 +460,63 @@ export interface OutreachTemplate {
   max_creators: number;
   created_by: number;
 }
-export const TPL_MAX = [50, 100, 200] as const;
 
-/** 从一个批次存成模板：筛选条件 + 内容（批次必须已填好内容） */
-export async function saveTemplate(env: Env, u: SessionUser, batchId: number, name: string, max: number) {
+export const TPL_COUNTS = [20, 50, 100, 200] as const;
+const okCount = (n: number) => ((TPL_COUNTS as readonly number[]).includes(n) ? n : 50);
+
+/** 存模板：店铺 + 筛选条件 + 内容 + 每次邀约几个 */
+export async function saveTemplateRaw(env: Env, u: SessionUser, o: { shopId: number; kind: 'invite' | 'dm'; name: string; filters: Filters; params: InviteParams | DmParams; max: number; from?: string }) {
   if (!canOutreach(u)) throw new KolError('只有管理员、电商主管和 BD 能发起批量触达');
-  const b = await env.DB.prepare('SELECT * FROM outreach_batches WHERE id = ?').bind(batchId).first<any>();
-  if (!b || b.created_by !== u.id) throw new KolError('只能用自己的批次存模板');
-  if (!b.params_json) throw new KolError('先填好并保存邀约内容 / 私信内容，再存模板');
-  if (b.kind === 'invite' && !(JSON.parse(b.params_json) as InviteParams).products.length) throw new KolError('请至少选一个商品并填佣金');
-  const nm = name.trim().slice(0, 60);
+  if (o.kind === 'invite' && !(o.params as InviteParams).products.length) throw new KolError('请至少选一个商品并填佣金');
+  const nm = o.name.trim().slice(0, 60);
   if (!nm) throw new KolError('模板名称不能为空');
-  const mx = (TPL_MAX as readonly number[]).includes(max) ? max : 100;
   const r = await env.DB.prepare(
     `INSERT INTO outreach_templates (shop_id, kind, name, filters_json, params_json, max_creators, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
-    .bind(b.shop_id, b.kind, nm, b.filters_json || '{}', b.params_json, mx, u.id, now(), now())
+    .bind(o.shopId, o.kind, nm, JSON.stringify(o.filters), JSON.stringify(o.params), okCount(o.max), u.id, now(), now())
     .run();
   const id = Number(r.meta.last_row_id);
-  await audit(env, { actor_type: 'user', actor_id: u.id, action: 'kol.outreach.template.save', target: String(id), shop_id: b.shop_id, after: { from_batch: batchId, name: nm } });
+  await audit(env, { actor_type: 'user', actor_id: u.id, action: 'kol.outreach.template.save', target: String(id), shop_id: o.shopId, after: { from: o.from ?? null, name: nm } });
   return id;
 }
 
-/** 用模板：按模板的筛选条件找达人 → 新建草稿批次 → 填内容 → 发送前检查。不发送，发送仍由发起人在批次页确认。 */
-export async function applyTemplate(env: Env, u: SessionUser, tpl: OutreachTemplate, deadlineMs: number) {
+/** 从一个批次存成模板（批次必须已填好内容） */
+export async function saveTemplate(env: Env, u: SessionUser, batchId: number, name: string, max: number) {
+  const b = await env.DB.prepare('SELECT * FROM outreach_batches WHERE id = ?').bind(batchId).first<any>();
+  if (!b || b.created_by !== u.id) throw new KolError('只能用自己的批次存模板');
+  if (!b.params_json) throw new KolError('先填好并保存邀约内容 / 私信内容，再存模板');
+  return saveTemplateRaw(env, u, { shopId: b.shop_id, kind: b.kind, name, filters: JSON.parse(b.filters_json || '{}'), params: JSON.parse(b.params_json), max, from: `batch:${batchId}` });
+}
+
+/**
+ * 直接批量邀约（2026-12-15 机主定：选好商品和规则点一次就发，不用再挑达人）：
+ * 按筛选条件顺序找达人（多找几倍，因为已邀约过的会被跳过）→ 建批次 → 发送前检查（同商品已有邀约、近期已触达的跳过）
+ * → 只留前 want 个能发的 → 确认（点按钮的人就是确认人）。发送由调用方 runBatches 在后台排队。
+ */
+export async function autoInvite(env: Env, u: SessionUser, o: { shopId: number; filters: Filters; params: InviteParams; want: number; name?: string; deadlineMs: number }) {
   if (!canOutreach(u)) throw new KolError('只有管理员、电商主管和 BD 能发起批量触达');
-  const f = JSON.parse(tpl.filters_json || '{}') as Filters;
-  const { creators } = await collectAll(env, tpl.shop_id, f, tpl.max_creators, deadlineMs);
-  if (!creators.length) throw new KolError('按模板条件没找到达人');
-  const id = await addToBatch(env, u, { shopId: tpl.shop_id, kind: tpl.kind, filters: f, creators });
-  await env.DB.batch([
-    env.DB.prepare('UPDATE outreach_batches SET name = ?, params_json = ? WHERE id = ?').bind(`${tpl.name}（模板）`.slice(0, 80), tpl.params_json, id),
-    env.DB.prepare('UPDATE outreach_templates SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?').bind(now(), tpl.id),
-  ]);
-  let conflicts = 0;
-  let checkErr: string | null = null;
-  try {
-    conflicts = (await precheck(env, id)).conflicts;
-  } catch (e) {
-    checkErr = (e as Error).message;
-  }
-  return { batchId: id, found: creators.length, conflicts, checkErr };
+  if (!o.params.products.length) throw new KolError('请至少选一个商品并填佣金');
+  if (!(await getSetting(env, 'kol_contact'))) throw new KolError('请管理员先在「系统设置」填写邀约联系方式（WhatsApp 或邮箱）');
+  const want = okCount(o.want);
+  const { creators } = await collectAll(env, o.shopId, o.filters, Math.min(want * 4, 400), o.deadlineMs);
+  if (!creators.length) throw new KolError('按这些条件没找到达人，放宽一点再试');
+  const id = await addToBatch(env, u, { shopId: o.shopId, kind: 'invite', filters: o.filters, creators });
+  const d = new Date((now() + 7 * 3600) * 1000).toISOString().slice(5, 16).replace('T', ' ');
+  await env.DB.prepare('UPDATE outreach_batches SET name = ?, params_json = ? WHERE id = ?').bind((o.name ? `${o.name} ${d}` : `批量邀约 ${d}`).slice(0, 80), JSON.stringify(o.params), id).run();
+  const { conflicts } = await precheck(env, id); // 出错就抛出，批次停在草稿，不发
+  const kept = await trimPending(env, id, want);
+  if (!kept) throw new KolError(`按条件找到 ${creators.length} 个达人，都已经邀约过这些商品或近期触达过，换个条件或商品再试（批次 #${id} 留作草稿）`);
+  const n = await confirmBatch(env, u, id);
+  return { batchId: id, found: creators.length, conflicts, skipped: creators.length - kept, sending: n };
+}
+
+/** 批次里只留按顺序的前 want 个待发达人，多出来的删掉（下次用同样条件还能找到他们） */
+export async function trimPending(env: Env, batchId: number, want: number) {
+  await env.DB.prepare(
+    `DELETE FROM outreach_items WHERE batch_id = ?1 AND status = 'pending' AND rowid NOT IN (SELECT rowid FROM outreach_items WHERE batch_id = ?1 AND status = 'pending' ORDER BY rowid LIMIT ?2)`,
+  )
+    .bind(batchId, want)
+    .run();
+  const r = await env.DB.prepare(`SELECT COUNT(*) AS n FROM outreach_items WHERE batch_id = ? AND status = 'pending'`).bind(batchId).first<{ n: number }>();
+  return r?.n ?? 0;
 }

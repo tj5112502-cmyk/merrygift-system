@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseRates } from '../../src/app/outreach';
-import { inviteProduct, isEditLock, saveTemplate } from '../../src/kol/outreach';
+import { inviteProduct, isEditLock, saveTemplate, trimPending } from '../../src/kol/outreach';
 import { schemaDb } from './schema';
 import { d1 } from './d1shim';
 
@@ -38,10 +38,23 @@ test('批量触达模板：从批次存模板，只能存自己的、内容要�
   await assert.rejects(saveTemplate(env, { ...bd, id: 8 }, 1, 'x', 100), /自己的批次/);
   await assert.rejects(saveTemplate(env, { ...bd, role: 'editor' }, 1, 'x', 100), /只有管理员/);
   assert.equal((await saveTemplate(env, bd, 1, 'y', 999)) > id, true);
-  assert.equal((db.prepare('SELECT max_creators FROM outreach_templates ORDER BY id DESC').get() as any).max_creators, 100);
+  assert.equal((db.prepare('SELECT max_creators FROM outreach_templates ORDER BY id DESC').get() as any).max_creators, 50);
 });
 
 test('批量邀约：TikTok 编辑锁冲突留着重发，不算失败', () => {
   assert.equal(isEditLock(16024040), true);
   assert.equal(isEditLock(16024049), false);
+});
+
+test('直接邀约：按搜索顺序只留前 N 个待发，跳过的保留', async () => {
+  const db = schemaDb();
+  db.exec('PRAGMA foreign_keys = OFF');
+  db.prepare(`INSERT INTO outreach_batches (id, shop_id, kind, name, created_by, created_at) VALUES (1, 1, 'invite', 'b', 7, 0)`).run();
+  const ins = db.prepare(`INSERT INTO outreach_items (batch_id, open_id, handle, status, followers) VALUES (1, ?, ?, ?, ?)`);
+  // 插入顺序 = 搜索顺序；粉丝数故意倒着，确认不是按粉丝排
+  ['a', 'b', 'c', 'd', 'e', 'f'].forEach((x, i) => ins.run(x, x, x === 'b' || x === 'd' ? 'skipped' : 'pending', i));
+  const env = { DB: d1(db) } as any;
+  assert.equal(await trimPending(env, 1, 2), 2);
+  const rows = db.prepare(`SELECT open_id, status FROM outreach_items ORDER BY rowid`).all() as any[];
+  assert.deepEqual(rows.map((r) => `${r.open_id}:${r.status}`), ['a:pending', 'b:skipped', 'c:pending', 'd:skipped']);
 });

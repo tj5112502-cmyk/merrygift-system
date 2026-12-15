@@ -1,6 +1,7 @@
 // 批量触达：达人广场全条件筛选 → 批量定向邀约 / 批量私信。
 // 规则（用户确认 2026-11-27）：发起人核对名单和内容后确认一次，整批进队列；TikTok 写接口不自动重试；
 // 发之前去掉已有同商品邀约（冲突检查）和近期已触达的达人；私信每店每天有上限（设置可调）。
+import { alert } from '../ops/alerts';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit, getSetting } from '../lib/db';
@@ -324,8 +325,35 @@ export async function runBatches(env: Env, budgetMs = 20_000) {
     if (b.kind === 'invite') await runInvite(env, b, deadline);
     else await runDm(env, b, deadline);
     const left = await env.DB.prepare(`SELECT COUNT(*) AS n FROM outreach_items WHERE batch_id = ? AND status = 'pending'`).bind(b.id).first<{ n: number }>();
-    if (!left?.n) await env.DB.prepare(`UPDATE outreach_batches SET status = 'done', finished_at = ? WHERE id = ? AND status = 'running'`).bind(now(), b.id).run();
+    if (!left?.n) {
+      await env.DB.prepare(`UPDATE outreach_batches SET status = 'done', finished_at = ? WHERE id = ? AND status = 'running'`).bind(now(), b.id).run();
+      if (b.kind === 'invite' && b.followup_dm && !b.followup_batch) await startFollowupDm(env, b);
+    }
   }
+}
+
+/** 邀约发完后配套私信：把这批「已发」的达人放进一个私信批次，直接排队发送（模板 / 直接邀约时已由人确认过内容） */
+export async function startFollowupDm(env: Env, b: any) {
+  const sent = (await env.DB.prepare(`SELECT open_id, handle, nickname, followers, gmv, level FROM outreach_items WHERE batch_id = ? AND status = 'sent'`).bind(b.id).all<any>()).results;
+  if (!sent.length) {
+    await env.DB.prepare('UPDATE outreach_batches SET followup_batch = 0 WHERE id = ?').bind(b.id).run();
+    return null;
+  }
+  const r = await env.DB.prepare(
+    `INSERT INTO outreach_batches (shop_id, kind, name, filters_json, params_json, status, created_by, created_at, confirmed_by, confirmed_at, auto_tpl) VALUES (?, 'dm', ?, ?, ?, 'running', ?, ?, ?, ?, ?)`,
+  )
+    .bind(b.shop_id, `配套私信 · #${b.id} ${b.name}`.slice(0, 80), b.filters_json ?? '{}', JSON.stringify({ template: b.followup_dm } satisfies DmParams), b.confirmed_by, now(), b.confirmed_by, now(), b.auto_tpl ?? null)
+    .run();
+  const dmId = Number(r.meta.last_row_id);
+  for (let i = 0; i < sent.length; i += 50)
+    await env.DB.batch(
+      sent.slice(i, i + 50).map((x) =>
+        env.DB.prepare(`INSERT OR IGNORE INTO outreach_items (batch_id, open_id, handle, nickname, followers, gmv, level) VALUES (?, ?, ?, ?, ?, ?, ?)`).bind(dmId, x.open_id, x.handle, x.nickname, x.followers, x.gmv, x.level),
+      ),
+    );
+  await env.DB.prepare('UPDATE outreach_batches SET followup_batch = ? WHERE id = ?').bind(dmId, b.id).run();
+  await audit(env, { actor_type: 'system', actor_id: b.confirmed_by, action: 'kol.outreach.dm.followup', target: String(dmId), shop_id: b.shop_id, after: { invite_batch: b.id, count: sent.length } });
+  return dmId;
 }
 
 async function mark(env: Env, batchId: number, openIds: string[], status: string, reason: string | null, ref: string | null) {
@@ -465,15 +493,15 @@ export const TPL_COUNTS = [20, 50, 100, 200] as const;
 const okCount = (n: number) => ((TPL_COUNTS as readonly number[]).includes(n) ? n : 50);
 
 /** 存模板：店铺 + 筛选条件 + 内容 + 每次邀约几个 */
-export async function saveTemplateRaw(env: Env, u: SessionUser, o: { shopId: number; kind: 'invite' | 'dm'; name: string; filters: Filters; params: InviteParams | DmParams; max: number; from?: string }) {
+export async function saveTemplateRaw(env: Env, u: SessionUser, o: { shopId: number; kind: 'invite' | 'dm'; name: string; filters: Filters; params: InviteParams | DmParams; max: number; from?: string; dm?: string | null }) {
   if (!canOutreach(u)) throw new KolError('只有管理员、电商主管和 BD 能发起批量触达');
   if (o.kind === 'invite' && !(o.params as InviteParams).products.length) throw new KolError('请至少选一个商品并填佣金');
   const nm = o.name.trim().slice(0, 60);
   if (!nm) throw new KolError('模板名称不能为空');
   const r = await env.DB.prepare(
-    `INSERT INTO outreach_templates (shop_id, kind, name, filters_json, params_json, max_creators, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO outreach_templates (shop_id, kind, name, filters_json, params_json, max_creators, created_by, created_at, updated_at, dm_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
-    .bind(o.shopId, o.kind, nm, JSON.stringify(o.filters), JSON.stringify(o.params), okCount(o.max), u.id, now(), now())
+    .bind(o.shopId, o.kind, nm, JSON.stringify(o.filters), JSON.stringify(o.params), okCount(o.max), u.id, now(), now(), o.dm?.trim().slice(0, 1000) || null)
     .run();
   const id = Number(r.meta.last_row_id);
   await audit(env, { actor_type: 'user', actor_id: u.id, action: 'kol.outreach.template.save', target: String(id), shop_id: o.shopId, after: { from: o.from ?? null, name: nm } });
@@ -493,16 +521,23 @@ export async function saveTemplate(env: Env, u: SessionUser, batchId: number, na
  * 按筛选条件顺序找达人（多找几倍，因为已邀约过的会被跳过）→ 建批次 → 发送前检查（同商品已有邀约、近期已触达的跳过）
  * → 只留前 want 个能发的 → 确认（点按钮的人就是确认人）。发送由调用方 runBatches 在后台排队。
  */
-export async function autoInvite(env: Env, u: SessionUser, o: { shopId: number; filters: Filters; params: InviteParams; want: number; name?: string; deadlineMs: number }) {
+export async function autoInvite(
+  env: Env,
+  u: SessionUser,
+  o: { shopId: number; filters: Filters; params: InviteParams; want: number; name?: string; deadlineMs: number; followupDm?: string | null; autoTpl?: number },
+) {
   if (!canOutreach(u)) throw new KolError('只有管理员、电商主管和 BD 能发起批量触达');
   if (!o.params.products.length) throw new KolError('请至少选一个商品并填佣金');
   if (!(await getSetting(env, 'kol_contact'))) throw new KolError('请管理员先在「系统设置」填写邀约联系方式（WhatsApp 或邮箱）');
-  const want = okCount(o.want);
+  const want = Math.max(1, Math.min(500, Math.round(o.want) || 50));
   const { creators } = await collectAll(env, o.shopId, o.filters, Math.min(want * 4, 400), o.deadlineMs);
   if (!creators.length) throw new KolError('按这些条件没找到达人，放宽一点再试');
   const id = await addToBatch(env, u, { shopId: o.shopId, kind: 'invite', filters: o.filters, creators });
   const d = new Date((now() + 7 * 3600) * 1000).toISOString().slice(5, 16).replace('T', ' ');
-  await env.DB.prepare('UPDATE outreach_batches SET name = ?, params_json = ? WHERE id = ?').bind((o.name ? `${o.name} ${d}` : `批量邀约 ${d}`).slice(0, 80), JSON.stringify(o.params), id).run();
+  const base = (o.name ?? '').replace(/(\s*\d{2}-\d{2} \d{2}:\d{2})+$/, '').trim();
+  await env.DB.prepare('UPDATE outreach_batches SET name = ?, params_json = ?, auto_tpl = ?, followup_dm = ? WHERE id = ?')
+    .bind(`${o.autoTpl ? '[自动] ' : ''}${base || '批量邀约'} ${d}`.slice(0, 80), JSON.stringify(o.params), o.autoTpl ?? null, o.followupDm?.trim() || null, id)
+    .run();
   const { conflicts } = await precheck(env, id); // 出错就抛出，批次停在草稿，不发
   const kept = await trimPending(env, id, want);
   if (!kept) throw new KolError(`按条件找到 ${creators.length} 个达人，都已经邀约过这些商品或近期触达过，换个条件或商品再试（批次 #${id} 留作草稿）`);
@@ -519,4 +554,98 @@ export async function trimPending(env: Env, batchId: number, want: number) {
     .run();
   const r = await env.DB.prepare(`SELECT COUNT(*) AS n FROM outreach_items WHERE batch_id = ? AND status = 'pending'`).bind(batchId).first<{ n: number }>();
   return r?.n ?? 0;
+}
+
+// ---------- 全自动（2026-12-15 机主定） ----------
+export const AUTO_CAP_DEFAULT = 500;
+export const canAuto = (u: { role: string }) => ['admin', 'supervisor'].includes(u.role);
+const nums = (s: string | null | undefined, lo: number, hi: number) =>
+  [...new Set(String(s ?? '').split(/[,，\s]+/).map((x) => parseInt(x, 10)).filter((n) => Number.isInteger(n) && n >= lo && n <= hi))].sort((a, b) => a - b);
+export const parseHours = (s: string | null | undefined) => nums(s, 0, 23);
+export const parseDays = (s: string | null | undefined) => nums(s, 1, 7);
+
+/** 这个模板此刻（雅加达 weekday 1–7、hour）该不该跑；同一小时只跑一次 */
+export function autoDue(t: { auto_on: number; auto_hours: string | null; auto_days: string | null; last_auto_at: number | null }, weekday: number, hour: number, hourStart: number) {
+  if (!t.auto_on) return false;
+  if (!parseHours(t.auto_hours).includes(hour)) return false;
+  const days = parseDays(t.auto_days);
+  if (days.length && !days.includes(weekday)) return false;
+  return !(t.last_auto_at && t.last_auto_at >= hourStart);
+}
+
+/** 今天（雅加达）这个店自动邀约已占用的名额：自动批次里已发 + 待发 */
+export async function autoUsedToday(env: Env, shopId: number, dayStart: number) {
+  const r = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM outreach_batches b JOIN outreach_items i ON i.batch_id = b.id WHERE b.shop_id = ? AND b.kind = 'invite' AND b.auto_tpl IS NOT NULL AND b.created_at >= ? AND i.status IN ('sent', 'pending')`,
+  )
+    .bind(shopId, dayStart)
+    .first<{ n: number }>();
+  return r?.n ?? 0;
+}
+
+/** 每小时：跑到点的自动模板。打开自动开关的管理员 / 主管即确认人。 */
+export async function runAutoInvites(env: Env, at = Date.now()) {
+  if ((await getSetting(env, 'outreach_auto_paused')) === '1') return [];
+  const jak = new Date(at + 7 * 3600_000);
+  const hour = jak.getUTCHours();
+  const weekday = ((jak.getUTCDay() + 6) % 7) + 1;
+  const hourStart = Math.floor(at / 3600_000) * 3600;
+  const dayStart = Math.floor((at / 1000 + 7 * 3600) / 86400) * 86400 - 7 * 3600;
+  const cap = Number(await getSetting(env, 'outreach_auto_daily_cap')) || AUTO_CAP_DEFAULT;
+  const tpls = (await env.DB.prepare(`SELECT * FROM outreach_templates WHERE auto_on = 1 AND kind = 'invite' ORDER BY id`).all<any>()).results;
+  const report: string[] = [];
+  const setMsg = (id: number, msg: string, off = false) =>
+    env.DB.prepare(`UPDATE outreach_templates SET last_auto_at = ?, last_auto_msg = ?${off ? ', auto_on = 0' : ''} WHERE id = ?`).bind(now(), msg.slice(0, 300), id).run();
+  for (const t of tpls) {
+    if (!autoDue(t, weekday, hour, hourStart)) continue;
+    // 保险：上一轮自动批次失败多于成功（且 ≥ 5 个）就关掉自动，等人看
+    const last = await env.DB.prepare(
+      `SELECT b.id, SUM(i.status = 'failed') AS f, SUM(i.status = 'sent') AS s FROM outreach_batches b JOIN outreach_items i ON i.batch_id = b.id WHERE b.auto_tpl = ? AND b.kind = 'invite' AND b.status = 'done' GROUP BY b.id ORDER BY b.id DESC LIMIT 1`,
+    )
+      .bind(t.id)
+      .first<{ id: number; f: number; s: number }>();
+    if (last && last.f >= 5 && last.f > last.s) {
+      const m = `已自动关闭：上一轮 #${last.id} 失败 ${last.f} 个、成功 ${last.s} 个，请检查商品和佣金后重新打开`;
+      await setMsg(t.id, m, true);
+      report.push(`⚠️ 模板「${t.name}」${m}`);
+      continue;
+    }
+    const by = await env.DB.prepare(`SELECT id, username, display_name, role, shop_scope, lang FROM users WHERE id = ? AND active = 1`).bind(t.auto_by).first<SessionUser>();
+    if (!by || !canAuto(by)) {
+      const m = '已自动关闭：打开自动的人已不是管理员 / 主管或已停用';
+      await setMsg(t.id, m, true);
+      report.push(`⚠️ 模板「${t.name}」${m}`);
+      continue;
+    }
+    const left = cap - (await autoUsedToday(env, t.shop_id, dayStart));
+    const want = Math.min(t.auto_count || t.max_creators, left);
+    if (want <= 0) {
+      await setMsg(t.id, `今天这个店的自动邀约已到上限 ${cap} 个，跳过`);
+      report.push(`模板「${t.name}」：今天已到上限 ${cap} 个，跳过`);
+      continue;
+    }
+    try {
+      const r = await autoInvite(env, by, {
+        shopId: t.shop_id,
+        filters: JSON.parse(t.filters_json || '{}'),
+        params: JSON.parse(t.params_json),
+        want,
+        name: t.name,
+        deadlineMs: Date.now() + 25_000,
+        followupDm: t.dm_text,
+        autoTpl: t.id,
+      });
+      await env.DB.prepare('UPDATE outreach_templates SET use_count = use_count + 1 WHERE id = ?').bind(t.id).run();
+      const m = `批次 #${r.batchId}：发送 ${r.sending} 个（找了 ${r.found} 个，跳过 ${r.skipped} 个）${t.dm_text ? '，发完配套私信' : ''}`;
+      await setMsg(t.id, m);
+      report.push(`模板「${t.name}」${m}`);
+    } catch (e) {
+      const m = `没有发：${(e as Error).message}`;
+      await setMsg(t.id, m);
+      report.push(`模板「${t.name}」${m}`);
+    }
+  }
+  if (report.length && (await getSetting(env, 'outreach_auto_notify')) !== '0')
+    await alert(env, `outreach_auto:${hourStart}`, `批量邀约自动运行（雅加达 ${hour}:00）\n${report.join('\n')}\n详情：/kol/outreach/templates`);
+  return report;
 }

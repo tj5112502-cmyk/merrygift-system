@@ -4,7 +4,7 @@ import { numLocale } from '../lib/fmt';
 import type { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
-import { audit, getSetting, inShopScope } from '../lib/db';
+import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import {
   addToBatch,
   AGE_RANGES,
@@ -28,6 +28,11 @@ import {
   type OutreachTemplate,
   saveTemplate,
   TPL_COUNTS,
+  AUTO_CAP_DEFAULT,
+  autoUsedToday,
+  canAuto,
+  parseDays,
+  parseHours,
   saveTemplateRaw,
 } from '../kol/outreach';
 import { imgTag, thumbsOf } from './products';
@@ -138,6 +143,27 @@ const O = {
   ads_rate: ['广告佣金', 'Shop Ads', 'Iklan'],
   ads_hint: ['广告佣金只算达人视频被投广告带来的订单；不填 = 广告订单按开放合作的广告佣金，没有就按这里的标准佣金。', 'Shop Ads commission applies only to orders from ads using the creator\'s video; empty = open-collaboration Shop Ads rate, else this standard rate.', 'Komisi iklan hanya untuk pesanan dari iklan yang memakai video kreator; kosong = komisi iklan kolaborasi terbuka, atau komisi standar ini.'],
   templates: ['模板', 'Templates', 'Template'],
+  dm_follow: ['邀约后配套私信（可不填）', 'Follow-up DM after the invite (optional)', 'DM lanjutan setelah undangan (opsional)'],
+  dm_follow_ph: ['邀约发完后自动给这些达人发这条私信。{name} = 达人昵称，{handle} = @账号', 'Sent to these creators after the invites go out. {name} = nickname, {handle} = @handle', 'Dikirim ke kreator setelah undangan. {name} = nama, {handle} = @akun'],
+  auto_h: ['自动邀约', 'Auto invites', 'Undangan otomatis'],
+  auto_note: ['打开了自动的模板，会在设定的星期和时间（雅加达，每个整点 07 分）按条件找新达人直接发邀约，已邀约过 / 14 天内触达过的跳过；设了配套私信的，邀约发完再发私信。只有管理员和主管能打开，打开的人即确认人。上一轮失败多于成功时自动关闭。每轮结果发 Lark。', 'Templates with auto on run at the set days and hours (Jakarta, :07), find new creators by the filters and send invites; already invited / contacted in 14 days are skipped; follow-up DMs go out after. Only admins and supervisors can turn it on; they are the approver. Auto turns itself off if the last run failed more than it succeeded. Results go to Lark.', 'Template otomatis berjalan pada hari dan jam yang diatur (Jakarta, menit 07), mencari kreator baru dan mengirim undangan. Hanya admin dan supervisor yang bisa menyalakan. Hasil dikirim ke Lark.'],
+  auto_running: ['运行中', 'Running', 'Berjalan'],
+  auto_paused: ['已暂停', 'Paused', 'Dijeda'],
+  auto_used: ['今天自动邀约已用', 'Auto invites used today', 'Undangan otomatis hari ini'],
+  auto_cap: ['每店每天上限', 'Daily cap per shop', 'Batas harian per toko'],
+  auto_pause_box: ['暂停全部自动邀约', 'Pause all auto invites', 'Jeda semua undangan otomatis'],
+  saved_btn: ['保存', 'Save', 'Simpan'],
+  auto_on: ['自动：开', 'Auto: on', 'Otomatis: aktif'],
+  auto_off: ['自动：关', 'Auto: off', 'Otomatis: mati'],
+  auto_everyday: ['每天', 'Every day', 'Setiap hari'],
+  auto_each: ['每次 {n} 个', '{n} each run', '{n} per jalan'],
+  auto_last: ['上次自动运行', 'Last auto run', 'Terakhir'],
+  auto_box: ['打开自动邀约（我已核对这个模板的条件、商品、佣金和私信内容）', 'Turn on auto invites (I have checked the filters, products, commission and DM)', 'Nyalakan undangan otomatis (filter, produk, komisi dan DM sudah dicek)'],
+  auto_hours: ['几点发（雅加达，逗号分隔）', 'Hours (Jakarta, comma-separated)', 'Jam (Jakarta, pisah koma)'],
+  auto_count: ['每次邀约几个', 'Creators per run', 'Kreator per jalan'],
+  auto_days: ['星期几发', 'Days of week', 'Hari'],
+  auto_need_hours: ['打开自动要先填几点发', 'Set the hours before turning auto on', 'Isi jam dulu'],
+  auto_on_ok: ['已打开自动邀约，到点自动发，结果发 Lark', 'Auto invites on; results go to Lark', 'Undangan otomatis aktif'],
   direct_h: ['直接批量邀约', 'Invite in bulk now', 'Undang massal sekarang'],
   direct_note: ['选好商品和佣金，点一次就按上面的条件按顺序找达人并发出定向邀约：已经有这些商品邀约的、14 天内邀约过的自动跳过，凑够你要的数量为止（找不够就发能找到的）。不用再挑达人。', 'Pick products and commission, click once: creators are found in order by the filters above and invited. Creators who already have an invite for these products or were contacted in the last 14 days are skipped until the count is reached. No need to pick creators.', 'Pilih produk dan komisi, klik sekali: kreator dicari berurutan sesuai filter dan diundang. Yang sudah punya undangan produk ini atau dihubungi 14 hari terakhir dilewati sampai jumlah terpenuhi.'],
   direct_want: ['这次邀约几个达人', 'Creators to invite', 'Jumlah kreator'],
@@ -266,6 +292,29 @@ async function productPicker(env: Env, L: Lang, shopId: number, picked: InvitePa
       return `<div class="or-prod"><label class="or-pick"><input type="checkbox" name="prod" value="${id}" ${r ? 'checked' : ''}>${imgTag(thumb({ shop_id: shopId, product_id: x.product_id }), 40)}<span>${esc((x.title ?? x.product_id).slice(0, 90))}<span class="muted f12"> · ${id}</span></span></label><span class="or-rates"><label>${esc(ot(L, 'std_rate'))}<input name="rate_${id}" type="number" min="1" max="80" step="0.5" value="${r ? r.rate / 100 : ''}" placeholder="%"></label><label>${esc(ot(L, 'ads_rate'))}<input name="ads_${id}" type="number" min="1" max="80" step="0.5" value="${r?.ads_rate ? r.ads_rate / 100 : ''}" placeholder="%"></label></span></div>`;
     })
     .join('')}</div><p class="muted f12">${esc(ot(L, 'ads_hint'))}</p>`;
+}
+
+const WEEK: Record<Lang, string[]> = { zh: ['一', '二', '三', '四', '五', '六', '日'], en: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], id: ['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min'] };
+/** 模板卡片上的自动运行：状态一行；管理员 / 主管可改 */
+function autoBlock(L: Lang, t: any, editable: boolean) {
+  const hours = parseHours(t.auto_hours);
+  const days = parseDays(t.auto_days);
+  const dayTxt = days.length && days.length < 7 ? days.map((d) => WEEK[L][d - 1]).join('、') : ot(L, 'auto_everyday');
+  const status = t.auto_on
+    ? `<span class="pill ok">${esc(ot(L, 'auto_on'))}</span> ${esc(dayTxt)} · ${esc(hours.map((h) => `${String(h).padStart(2, '0')}:07`).join(' / '))} · ${esc(ot(L, 'auto_each', { n: t.auto_count || t.max_creators }))}`
+    : `<span class="pill">${esc(ot(L, 'auto_off'))}</span>`;
+  const last = t.last_auto_at ? `<div class="f12 muted">${esc(ot(L, 'auto_last'))} ${ts(t.last_auto_at)}：${esc(t.last_auto_msg ?? '')}</div>` : '';
+  if (!editable) return `<div class="f12" style="margin:8px 0">${status}</div>${last}`;
+  return `<details class="more" style="margin:8px 0"><summary>${status}</summary>
+<form method="post" action="/kol/outreach/templates/${t.id}/auto" style="margin-top:8px">
+<label><input type="checkbox" name="auto_on" value="1" ${t.auto_on ? 'checked' : ''}> ${esc(ot(L, 'auto_box'))}</label>
+<div class="inline" style="margin-top:6px"><label>${esc(ot(L, 'auto_hours'))}<input name="hours" value="${esc(hours.join(','))}" placeholder="10,16" style="width:120px"></label>
+<label>${esc(ot(L, 'auto_count'))}<input name="count" type="number" min="1" max="500" value="${t.auto_count || t.max_creators}" style="width:90px"></label></div>
+<fieldset style="border:none;margin:6px 0;padding:0"><legend class="f12 muted">${esc(ot(L, 'auto_days'))}</legend>${WEEK[L]
+    .map((w, i) => `<label style="margin-right:8px"><input type="checkbox" name="days" value="${i + 1}" ${!days.length || days.includes(i + 1) ? 'checked' : ''}> ${esc(w)}</label>`)
+    .join('')}</fieldset>
+<label style="display:block;margin:6px 0">${esc(ot(L, 'dm_follow'))}<textarea name="dm_text" rows="2" maxlength="1000" style="width:100%" placeholder="${esc(ot(L, 'dm_follow_ph'))}">${esc(t.dm_text ?? '')}</textarea></label>
+<button>${esc(ot(L, 'saved_btn'))}</button></form></details>${last}`;
 }
 
 /** 从表单读邀约内容；出错返回错误文字 */
@@ -405,6 +454,7 @@ ${common}${more}
 <form method="post" action="/kol/outreach/direct" id="dir" data-q="${esc(ot(L, 'direct_q2'))}">
 ${await productPicker(c.env, L, shopId, [])}
 <label style="display:block;margin:8px 0">${esc(ot(L, 'message'))}<textarea name="message" rows="2" maxlength="500" style="width:100%"></textarea></label>
+<label style="display:block;margin:8px 0">${esc(ot(L, 'dm_follow'))}<textarea name="dm_text" rows="2" maxlength="1000" style="width:100%" placeholder="${esc(ot(L, 'dm_follow_ph'))}"></textarea></label>
 <div class="inline"><label>${esc(ot(L, 'days'))}<input name="days" type="number" min="1" max="180" value="30" style="width:80px"></label>
 <label><input type="checkbox" name="free_sample" value="1" checked> ${esc(ot(L, 'free_sample'))}</label>
 <label><input type="checkbox" name="sample_exempt" value="1"> ${esc(ot(L, 'sample_exempt'))}</label></div>
@@ -760,11 +810,22 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
           : `<div class="f12 or-msg">${esc((p as DmParams).template)}</div>`;
       cards.push(`<div class="card"><h3>${esc(t.name)} <span class="pill">${esc(ot(L, t.kind === 'dm' ? 'dm' : 'invite'))}</span></h3>
 <p class="muted f12">${esc(ot(L, 'tpl_shop'))} ${esc(shopName.get(t.shop_id) ?? String(t.shop_id))} · ${esc(t.who)} · ${esc(ot(L, 'tpl_max'))} ${t.max_creators} · ${esc(ot(L, 'filters_used'))} ${nf} · <a href="/kol/outreach/search?${filtersQs(f)}&shop=${t.shop_id}">${esc(ot(L, 'tpl_filters'))}</a>${t.last_used_at ? ` · ${esc(ot(L, 'tpl_used', { n: t.use_count }))} · ${ts(t.last_used_at)}` : ''}</p>
-${detail}
+${detail}${t.dm_text ? `<div class="f12 muted">${esc(ot(L, 'dm_follow'))}</div><div class="f12 or-msg">${esc(t.dm_text)}</div>` : ''}
+${t.kind === 'invite' ? autoBlock(L, t, canAuto(u)) : ''}
 <div class="or-tpl-act">${t.kind === 'invite' ? `<form method="post" action="/kol/outreach/templates/${t.id}/run" class="inline" onsubmit="return confirm(this.dataset.q)" data-q="${esc(ot(L, 'direct_q', { n: t.max_creators }))}"><button>${esc(ot(L, 'direct_go', { n: t.max_creators }))}</button></form>` : ''}
 ${canDel ? `<form method="post" action="/kol/outreach/templates/${t.id}/delete" class="inline" onsubmit="return confirm(this.dataset.q)" data-q="${esc(ot(L, 'tpl_del_q'))}"><button class="ghost">${esc(ot(L, 'tpl_del'))}</button></form>` : ''}</div></div>`);
     }
-    const body = rows.length ? `<div class="card muted f12">${esc(ot(L, 'direct_note'))}</div>${cards.join('')}` : `<div class="card muted">${esc(ot(L, 'tpl_none'))}</div>`;
+    const paused = (await getSetting(c.env, 'outreach_auto_paused')) === '1';
+    const cap = Number(await getSetting(c.env, 'outreach_auto_daily_cap')) || AUTO_CAP_DEFAULT;
+    const dayStart = Math.floor((now() + 7 * 3600) / 86400) * 86400 - 7 * 3600;
+    const used = await Promise.all(shops.map(async (s) => `${esc(s.name)} ${await autoUsedToday(c.env, s.id, dayStart)} / ${cap}`));
+    const autoCard = `<div class="card"><h3>${esc(ot(L, 'auto_h'))} <span class="pill ${paused ? 'bad' : 'ok'}">${esc(ot(L, paused ? 'auto_paused' : 'auto_running'))}</span></h3>
+<p class="muted f12">${esc(ot(L, 'auto_note'))}</p><p class="f12">${esc(ot(L, 'auto_used'))}：${used.join(' · ')}</p>${
+      canAuto(u)
+        ? `<form method="post" action="/kol/outreach/auto/settings" class="inline"><label>${esc(ot(L, 'auto_cap'))}<input name="cap" type="number" min="1" max="5000" value="${cap}" style="width:90px"></label><label><input type="checkbox" name="paused" value="1" ${paused ? 'checked' : ''}> ${esc(ot(L, 'auto_pause_box'))}</label><button class="ghost">${esc(ot(L, 'saved_btn'))}</button></form>`
+        : ''
+    }</div>`;
+    const body = rows.length ? `${autoCard}<div class="card muted f12">${esc(ot(L, 'direct_note'))}</div>${cards.join('')}` : `<div class="card muted">${esc(ot(L, 'tpl_none'))}</div>`;
     return render(c, ot(L, 'templates'), `${tabs(L, 'templates')}${body}`);
   });
 
@@ -776,7 +837,7 @@ ${canDel ? `<form method="post" action="/kol/outreach/templates/${t.id}/delete" 
   };
 
   // 直接批量邀约（搜索页面板和模板都走这里）：找达人 → 检查 → 只留能发的前 N 个 → 确认 → 后台发送
-  const runDirect = async (c: any, o: { shopId: number; filters: Filters; params: InviteParams; want: number; name?: string; errPath: string }) => {
+  const runDirect = async (c: any, o: { shopId: number; filters: Filters; params: InviteParams; want: number; name?: string; errPath: string; followupDm?: string | null }) => {
     const u = c.get('user') as SessionUser;
     const L = c.get('lang') as Lang;
     try {
@@ -795,7 +856,40 @@ ${canDel ? `<form method="post" action="/kol/outreach/templates/${t.id}/delete" 
     const t = await loadTpl(c);
     if (!t || t.kind !== 'invite') return back(c, '/kol/outreach/templates', ot(L, 'no_perm'), true);
     await c.env.DB.prepare('UPDATE outreach_templates SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?').bind(now(), t.id).run();
-    return runDirect(c, { shopId: t.shop_id, filters: JSON.parse(t.filters_json || '{}'), params: JSON.parse(t.params_json), want: t.max_creators, name: t.name, errPath: '/kol/outreach/templates' });
+    return runDirect(c, { shopId: t.shop_id, filters: JSON.parse(t.filters_json || '{}'), params: JSON.parse(t.params_json), want: t.max_creators, name: t.name, errPath: '/kol/outreach/templates', followupDm: (t as any).dm_text });
+  });
+
+  kol.post('/outreach/auto/settings', async (c) => {
+    const u = c.get('user') as SessionUser;
+    const L = c.get('lang') as Lang;
+    if (!canAuto(u)) return back(c, '/kol/outreach/templates', ot(L, 'no_perm'), true);
+    const f = await c.req.parseBody();
+    const cap = Math.max(1, Math.min(5000, Math.round(Number(f.cap)) || AUTO_CAP_DEFAULT));
+    await setSetting(c.env, 'outreach_auto_daily_cap', String(cap));
+    await setSetting(c.env, 'outreach_auto_paused', f.paused === '1' ? '1' : '0');
+    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'kol.outreach.auto.settings', target: 'outreach_auto', after: { cap, paused: f.paused === '1' } });
+    return back(c, '/kol/outreach/templates', ot(L, 'saved'));
+  });
+
+  kol.post('/outreach/templates/:tid{[0-9]+}/auto', async (c) => {
+    const u = c.get('user') as SessionUser;
+    const L = c.get('lang') as Lang;
+    const t = (await loadTpl(c)) as any;
+    if (!t || t.kind !== 'invite' || !canAuto(u)) return back(c, '/kol/outreach/templates', ot(L, 'no_perm'), true);
+    const f = await c.req.parseBody({ all: true });
+    const on = f.auto_on === '1';
+    const hours = parseHours(String(f.hours ?? '')).join(',');
+    const days = parseDays((Array.isArray(f.days) ? f.days : f.days ? [f.days] : []).map(String).join(',')).join(',');
+    const count = Math.max(1, Math.min(500, Math.round(Number(f.count)) || t.max_creators));
+    if (on && !hours) return back(c, '/kol/outreach/templates', ot(L, 'auto_need_hours'), true);
+    const dm = String(f.dm_text ?? '').trim().slice(0, 1000) || null;
+    await c.env.DB.prepare(
+      `UPDATE outreach_templates SET auto_on = ?, auto_hours = ?, auto_days = ?, auto_count = ?, dm_text = ?, auto_by = CASE WHEN ? = 1 THEN ? ELSE auto_by END, auto_set_at = CASE WHEN ? = 1 THEN ? ELSE auto_set_at END, updated_at = ? WHERE id = ?`,
+    )
+      .bind(on ? 1 : 0, hours || null, days || null, count, dm, on ? 1 : 0, u.id, on ? 1 : 0, now(), now(), t.id)
+      .run();
+    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: on ? 'kol.outreach.auto.on' : 'kol.outreach.auto.off', target: String(t.id), shop_id: t.shop_id, after: { hours, days, count, dm: !!dm, params: JSON.parse(t.params_json) } });
+    return back(c, '/kol/outreach/templates', ot(L, on ? 'auto_on_ok' : 'saved'));
   });
 
   kol.post('/outreach/direct', async (c) => {
@@ -821,12 +915,12 @@ ${canDel ? `<form method="post" action="/kol/outreach/templates/${t.id}/delete" 
     const tplName = String(b.tpl_name ?? '').trim();
     if (b.save_tpl === '1' && tplName) {
       try {
-        await saveTemplateRaw(c.env, u, { shopId, kind: 'invite', name: tplName, filters: f, params, max: want, from: 'search' });
+        await saveTemplateRaw(c.env, u, { shopId, kind: 'invite', name: tplName, filters: f, params, max: want, from: 'search', dm: String(b.dm_text ?? '') });
       } catch (e) {
         return back(c, errPath, (e as Error).message, true);
       }
     }
-    return runDirect(c, { shopId, filters: f, params, want, name: tplName || undefined, errPath });
+    return runDirect(c, { shopId, filters: f, params, want, name: tplName || undefined, errPath, followupDm: String(b.dm_text ?? '').slice(0, 1000) });
   });
 
   kol.post('/outreach/templates/:tid{[0-9]+}/delete', async (c) => {

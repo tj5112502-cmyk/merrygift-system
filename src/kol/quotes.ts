@@ -4,6 +4,7 @@ import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit } from '../lib/db';
 import { canOperate } from './rules';
+import { fillContact, normEmail, normWa } from './contact';
 import { createCollab, event, importAsNegotiating, importKocApproved, KolError, normHandle, upsertCreator } from './service';
 
 export const IMPORT_STAGES = ['draft', 'list_review', 'negotiating'];
@@ -18,6 +19,8 @@ export type Mapping = {
   linkCol: number | null;
   approvalCol: number | null;
   sampleCol: number | null;
+  waCol?: number | null; // WhatsApp（可选，只补达人库里空着的）
+  emailCol?: number | null;
 };
 
 export type PreviewRow = {
@@ -30,6 +33,8 @@ export type PreviewRow = {
   status: 'ok' | 'same' | 'change' | 'new' | 'new_collab' | 'done_in_lark' | 'locked' | 'bad_quote' | 'empty' | 'no_handle' | 'no_permission' | 'new_koc' | 'not_approved' | 'exists';
   sample?: string | null;
   bdName?: string | null;
+  wa?: string | null;
+  email?: string | null;
   collabId?: number;
   stage?: string;
   current?: number | null;
@@ -76,6 +81,8 @@ export function guessMapping(header: string[]): Mapping {
     linkCol: opt(find(/上传链接|发布链接|post link|upload|link video|link posting/i)),
     approvalCol: opt(approvalCol),
     sampleCol: opt(find(/^sample|样品|寄样/i)),
+    waCol: opt(find(/whats ?app|^wa$|^wa |no\.? ?wa|nomor wa|手机|电话|phone|^hp$|no\.? ?hp/i)),
+    emailCol: opt(find(/e-?mail|邮箱/i)),
   };
 }
 
@@ -87,6 +94,7 @@ export async function previewImport(env: Env, u: SessionUser, rows: string[][], 
     const rawHandle = (r[m.handleCol] ?? '').trim();
     const rawQuote = (r[m.quoteCol] ?? '').trim();
     if (!rawHandle && !rawQuote) continue;
+    const contact = { wa: m.waCol != null ? normWa(r[m.waCol]) : null, email: m.emailCol != null ? normEmail(r[m.emailCol]) : null };
     if (m.mode === 'koc') {
       const h1 = rawHandle ? normHandle(rawHandle) : '';
       const kh = /^[a-z0-9._]{2,30}$/.test(h1) ? h1 : null;
@@ -99,6 +107,7 @@ export async function previewImport(env: Env, u: SessionUser, rows: string[][], 
         note: m.noteCol != null ? (r[m.noteCol] ?? '').trim() || null : null,
         bdName: m.bdCol != null ? (r[m.bdCol] ?? '').trim() || null : null,
         sample: m.sampleCol != null ? (r[m.sampleCol] ?? '').trim() || null : null,
+        ...contact,
       };
       if (!kh) {
         if (rawHandle) out.push({ ...kbase, status: 'no_handle' });
@@ -125,7 +134,7 @@ export async function previewImport(env: Env, u: SessionUser, rows: string[][], 
     const note = m.noteCol != null ? (r[m.noteCol] ?? '').trim() || null : null;
     const bdName = m.bdCol != null ? (r[m.bdCol] ?? '').trim() || null : null;
     const published = m.linkCol != null && /tiktok\.com/i.test(r[m.linkCol] ?? '');
-    const base = { row: i + 1, handle, rawQuote, note, bdName, quote: parseQuote(rawQuote) };
+    const base = { row: i + 1, handle, rawQuote, note, bdName, quote: parseQuote(rawQuote), ...contact };
     if (!handle) {
       out.push({ ...base, status: 'no_handle' });
       continue;
@@ -219,5 +228,8 @@ export async function applyImport(env: Env, u: SessionUser, preview: PreviewRow[
     updated++;
   }
   if (!updated && !created) throw new KolError('没有可导入的行');
-  return { updated, created, remaining };
+  // 联系方式：表格里有的，补到达人库里空着的（不覆盖已有）
+  let contacts = 0;
+  for (const p of preview) if (p.handle && (p.wa || p.email) && Date.now() < deadline + 5_000) if (await fillContact(env, u.id, p.handle, { whatsapp: p.wa ?? null, email: p.email ?? null })) contacts++;
+  return { updated, created, remaining, contacts };
 }

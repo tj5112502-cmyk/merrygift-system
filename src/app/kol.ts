@@ -56,6 +56,7 @@ import type { WatchTrack } from '../hub/video_watch';
 import { amountIdr, toIdrMinor, usdIdr } from '../lib/fx';
 import { k, stageName, stepLabel } from './kol_i18n';
 import { esc, money, page, subnav as segNav, ts, type NavItem } from './layout';
+import { normEmail, normWa, saveContact, waLink, waShow } from '../kol/contact';
 
 type Vars = { user: SessionUser | null; lang: Lang; fx: number };
 export const kol = new Hono<{ Bindings: Env; Variables: Vars }>();
@@ -472,6 +473,22 @@ kol.post('/submit-list', async (c) => {
 });
 
 // ---------- 达人库 ----------
+/** 合作页右栏：达人联系方式（存在达人身上，这个达人的所有合作共用） */
+function contactBox(L: Lang, collabId: number, cr: any, names: Map<number, string>) {
+  const rows = [
+    cr.whatsapp ? `<div><span class="muted f12">WhatsApp</span> <a href="${waLink(cr.whatsapp)}" target="_blank" rel="noopener">${esc(waShow(cr.whatsapp))}</a></div>` : '',
+    cr.email ? `<div><span class="muted f12">${k(L, 'ct_email')}</span> <a href="mailto:${esc(cr.email)}">${esc(cr.email)}</a></div>` : '',
+    cr.contact_other ? `<div><span class="muted f12">${k(L, 'ct_other')}</span> ${esc(cr.contact_other)}</div>` : '',
+  ].join('');
+  const who = cr.contact_updated_at ? `<div class="muted f12">${esc(names.get(cr.contact_updated_by) ?? '')} · ${ts(cr.contact_updated_at)}</div>` : '';
+  return `<div class="card"><h3>${k(L, 'ct_title')}</h3>${rows || `<p class="muted f12">${k(L, 'ct_none')}</p>`}${who}
+<details class="more"><summary>${k(L, rows ? 'ct_edit' : 'ct_add')}</summary><form method="post" action="/kol/c/${collabId}/contact" style="margin-top:8px">
+<label>WhatsApp<input name="whatsapp" inputmode="tel" value="${esc(cr.whatsapp ? `+${cr.whatsapp}` : '')}" placeholder="0812… / +62 812…"></label>
+<label>${k(L, 'ct_email')}<input name="email" type="email" value="${esc(cr.email ?? '')}"></label>
+<label>${k(L, 'ct_other')}<input name="other" maxlength="300" value="${esc(cr.contact_other ?? '')}" placeholder="IG / Line / ${k(L, 'ct_agent')}"></label>
+<button>${k(L, 'save')}</button></form></details></div>`;
+}
+
 kol.get('/creators', async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
@@ -512,6 +529,7 @@ ${rows
         : '';
     return `<tr><td style="min-width:220px">${r.open_id && shops.length ? `<a href="/kol/market/creator/${encodeURIComponent(r.open_id)}?shop=${shops[0].id}"><b>@${esc(r.handle)}</b></a>` : `<b>@${esc(r.handle)}</b>`} <a href="https://www.tiktok.com/@${encodeURIComponent(r.handle)}" target="_blank" rel="noopener" title="${esc(k(L, 'open_tiktok'))}" aria-label="TikTok">↗</a>
 ${r.nickname && r.nickname.toLowerCase() !== String(r.handle).toLowerCase() ? `<div class="meta">${esc(r.nickname)}</div>` : ''}${noteHtml(r.notes)}</td>
+${r.whatsapp || r.email ? `<div class="meta">${r.whatsapp ? `<a href="${waLink(r.whatsapp)}" target="_blank" rel="noopener">WA ${esc(waShow(r.whatsapp))}</a>` : ''}${r.whatsapp && r.email ? ' · ' : ''}${r.email ? esc(r.email) : ''}</div>` : ''}</td>
 <td class="nowrap"><span class="pill">${esc(srcName(r.source))}</span></td>
 <td class="num">${r.follower_count != null ? Number(r.follower_count).toLocaleString(numLocale()) : '—'}<div class="meta">${r.creator_level ? `Lv${r.creator_level} · ` : ''}${enrich}</div></td>
 <td class="num">${gmv ? money(gmv, 'IDR') : '<span class="muted">—</span>'}</td>
@@ -1095,7 +1113,8 @@ ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" s
   const scoreBox = ['draft', 'list_review', 'negotiating', 'contract_review'].includes(col.stage) || sc ? scoreCard(L, sc, `/kol/c/${col.id}/score`) : '';
   // 两栏：左边是要做的事（待审批、合同、付款、内容、回收），右边固定看概况、合同要点（只读时）、打分、审批和进度记录
   const main = `${nextStepBanner(L, col, approvals, payments, versions)}${approveBox}${fieldsEditable ? contractCard : ''}${reviewCard}${payCard}${inviteCard}${samplePlanCard}${contentCard}${recoverCard}${cancelBox}`;
-  const aside = `${summary}${fieldsEditable ? '' : contractCard}${scoreBox}${approvalHistory}${timeline}`;
+  const contactCard = contactBox(L, col.id, cr, names);
+  const aside = `${summary}${contactCard}${fieldsEditable ? '' : contractCard}${scoreBox}${approvalHistory}${timeline}`;
   return c.html(page(u, L, '/kol', `@${cr.handle}`, `${subnav(L, '', await myPending(c.env, u))}${head}<div class="split"><div class="split-main">${main}</div><aside class="split-aside">${aside}</aside></div>`, flashOf(c)));
 });
 
@@ -1999,6 +2018,25 @@ ${issues
   .join('')}</table></body></html>`);
 });
 
+kol.post('/c/:id/contact', async (c) => {
+  const path = `/kol/c/${c.req.param('id')}`;
+  try {
+    const { u, col } = await loadForOp(c);
+    const f = await c.req.parseBody();
+    const rawWa = String(f.whatsapp ?? '').trim();
+    const rawEmail = String(f.email ?? '').trim();
+    const whatsapp = normWa(rawWa);
+    const email = normEmail(rawEmail);
+    if (rawWa && !whatsapp) throw new KolError('WhatsApp 号码认不出来：写成 08xx… 或 +62 8xx… 都行');
+    if (rawEmail && !email) throw new KolError('邮箱格式不对');
+    await saveContact(c.env, u.id, col.creator_id, { whatsapp, email, other: String(f.other ?? '').trim().slice(0, 300) || null });
+    await event(c.env, col.id, u.id, 'contact', '更新了达人联系方式');
+    return back(c, path, '联系方式已保存');
+  } catch (e) {
+    return back(c, path, (e as Error).message, true);
+  }
+});
+
 kol.post('/c/:id/fields', async (c) => {
   const path = `/kol/c/${c.req.param('id')}`;
   try {
@@ -2232,6 +2270,8 @@ kol.get('/quotes', async (c) => {
       linkCol: num('lc', guess.linkCol),
       approvalCol: num('ac', guess.approvalCol),
       sampleCol: num('spc', guess.sampleCol),
+      waCol: num('wc', guess.waCol ?? null),
+      emailCol: num('ec', guess.emailCol ?? null),
     };
     const shops = await visibleShops(c.env, u);
     const head = rows[headerRow - 1] ?? [];
@@ -2243,7 +2283,8 @@ kol.get('/quotes', async (c) => {
 <label>${k(L, 'q_handle_col')}<select name="hc">${colOpts(m.handleCol)}</select></label>
 ${m.mode === 'koc' ? `<label>${k(L, 'q_approval_col')}<select name="ac">${colOpts(m.approvalCol, true)}</select></label><label>${k(L, 'q_sample_col')}<select name="spc">${colOpts(m.sampleCol, true)}</select></label>` : `<label>${k(L, 'q_quote_col')}<select name="qc">${colOpts(m.quoteCol)}</select></label>`}
 <label>${k(L, 'q_note_col')}<select name="nc">${colOpts(m.noteCol, true)}</select></label>
-<label>${k(L, 'q_bd_col')}<select name="bc">${colOpts(m.bdCol, true)}</select></label><label>${k(L, 'q_link_col')}<select name="lc">${colOpts(m.linkCol, true)}</select></label><button class="ghost">${k(L, 'q_preview')}</button></form>`;
+<label>${k(L, 'q_bd_col')}<select name="bc">${colOpts(m.bdCol, true)}</select></label><label>${k(L, 'q_link_col')}<select name="lc">${colOpts(m.linkCol, true)}</select></label>
+<label>WhatsApp<select name="wc">${colOpts(m.waCol ?? null, true)}</select></label><label>${k(L, 'ct_email')}<select name="ec">${colOpts(m.emailCol ?? null, true)}</select></label><button class="ghost">${k(L, 'q_preview')}</button></form>`;
     const pv = await previewImport(c.env, u, rows, m);
     const counts = new Map<string, number>();
     for (const p of pv) counts.set(p.status, (counts.get(p.status) ?? 0) + 1);
@@ -2254,6 +2295,7 @@ ${m.mode === 'koc' ? `<label>${k(L, 'q_approval_col')}<select name="ac">${colOpt
 <input type="hidden" name="hrow" value="${m.headerRow}"><input type="hidden" name="hc" value="${m.handleCol}"><input type="hidden" name="qc" value="${m.quoteCol}"><input type="hidden" name="nc" value="${m.noteCol ?? ''}">
 <input type="hidden" name="bc" value="${m.bdCol ?? ''}"><input type="hidden" name="lc" value="${m.linkCol ?? ''}">
 <input type="hidden" name="mode" value="${m.mode}"><input type="hidden" name="ac" value="${m.approvalCol ?? ''}"><input type="hidden" name="spc" value="${m.sampleCol ?? ''}">
+<input type="hidden" name="wc" value="${m.waCol ?? ''}"><input type="hidden" name="ec" value="${m.emailCol ?? ''}">
 <p>${[...counts].map(([st, n]) => `<span class="pill"${['ok', 'change', 'new', 'new_collab', 'new_koc'].includes(st) ? ' style="background:var(--ok-bg)"' : ''}>${k(L, ('qs_' + st) as any)} ${n}</span>`).join(' ')}</p>
 <div style="overflow:auto;max-height:60vh"><table><tr><th></th><th>#</th><th>${k(L, 'handle')}</th><th>${m.mode === 'koc' ? 'APPROVAL' : k(L, 'quote')}</th><th>${k(L, 'q_current')}</th><th>${k(L, 'status')}</th></tr>
 ${pv
@@ -2306,13 +2348,15 @@ kol.post('/quotes/import', async (c) => {
       linkCol: opt('lc'),
       approvalCol: opt('ac'),
       sampleCol: opt('spc'),
+      waCol: opt('wc'),
+      emailCol: opt('ec'),
     };
     const shopId = Number(one('shop'));
     if (!(await visibleShops(c.env, u)).some((x) => x.id === shopId)) throw new KolError('请选择店铺');
     const pv = await previewImport(c.env, u, rows, m);
     const sel = new Set((Array.isArray(f.row) ? f.row : f.row != null ? [f.row] : []).map((x) => Number(x)));
     const r = await applyImport(c.env, u, pv, sel, `${sheet.name}/${tab.title}`, shopId);
-    return back(c, path, `已导入：新建合作 ${r.created} 个，更新报价 ${r.updated} 个${r.remaining ? `；还剩 ${r.remaining} 个，请再点一次「导入」继续` : ''}`);
+    return back(c, path, `已导入：新建合作 ${r.created} 个，更新报价 ${r.updated} 个${r.contacts ? `，补了 ${r.contacts} 个达人的联系方式` : ''}${r.remaining ? `；还剩 ${r.remaining} 个，请再点一次「导入」继续` : ''}`);
   } catch (e) {
     return back(c, path, e instanceof LarkError || e instanceof KolError ? e.message : `导入出错：${(e as Error).message}`, true);
   }

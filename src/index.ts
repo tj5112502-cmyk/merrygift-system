@@ -35,7 +35,7 @@ import { scanTickets } from './hub/tickets';
 import { kolDailyReminders } from './kol/reminders';
 import { syncAllSamples } from './kol/samples';
 import { refreshUnread } from './kol/messages';
-import { checkBackup, runMaintenance } from './ops/backup';
+import { dailyBackup, retention } from './ops/backup';
 import { esc } from './app/layout';
 
 const hub = new Hono<{ Bindings: Env }>();
@@ -150,17 +150,15 @@ export default {
           })(),
         );
         break;
-      case '35 19 * * *': // 雅加达 02:35，独立安排备份，避免与 45 天回看共享执行额度
-        ctx.waitUntil(runMaintenance(env, Math.floor(event.scheduledTime / 1000)));
-        break;
-      case '0 20 * * *': // 雅加达 03:00：检查备份、联盟回看 45 天
-        ctx.waitUntil(checkBackup(env, Math.floor(event.scheduledTime / 1000)));
+      case '0 20 * * *': // 每天 UTC 20:00 = 雅加达 03:00：联盟回看 45 天、备份、清理
         ctx.waitUntil(
           (async () => {
             await syncAllAffiliate(env, 45);
             await syncAllSamples(env, true);
             await syncAllFinance(env, 45); // 结算单到账状态可能晚几天才变
             await syncAllOwn(env, 7); // 自营数据偶尔晚几天补
+            await dailyBackup(env);
+            await retention(env);
           })(),
         );
         break;

@@ -8,24 +8,18 @@ export async function alert(env: Env, dedupeKey: string, text: string) {
     const lastKey = `alert_last.${dedupeKey}`;
     const last = Number((await getSetting(env, lastKey)) ?? 0);
     if (now() - last < 3600) return;
+    await setSetting(env, lastKey, String(now()));
     const hook = await getSetting(env, 'lark_webhook');
     if (!hook) {
       console.warn('[alert:no-webhook]', text);
       return;
     }
-    const response = await fetch(hook, {
-      signal: AbortSignal.timeout(10_000),
+    await fetch(hook, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ msg_type: 'text', content: { text } }),
     });
-    const body = await response.json<{ code?: number; StatusCode?: number }>().catch(() => null);
-    if (!response.ok || (body?.code ?? body?.StatusCode) !== 0) {
-      console.error('[alert:failed]', response.status, body?.code ?? body?.StatusCode);
-      return;
-    }
-    await setSetting(env, lastKey, String(now()));
-  } catch {
-    console.error('[alert:failed] 无法发送告警或记录发送状态');
+  } catch (e) {
+    console.error('[alert:failed]', e);
   }
 }

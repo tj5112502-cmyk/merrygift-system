@@ -71,3 +71,18 @@ test('配套私信：只给已发的达人建私信批次，直接排队', async
   assert.deepEqual((db.prepare('SELECT open_id FROM outreach_items WHERE batch_id = ? ORDER BY open_id').all(id) as any[]).map((r) => r.open_id), ['a', 'c']);
   assert.equal((db.prepare('SELECT followup_batch FROM outreach_batches WHERE id = 7').get() as any).followup_batch, id);
 });
+
+test('自动邀约：已邀约过这些商品 / 近期触达过的达人提前排除', async () => {
+  const { db, env } = setup();
+  const { knownCreators } = await import('../../src/kol/outreach');
+  const t = Math.floor(Date.now() / 1000);
+  db.prepare(`INSERT INTO outreach_batches (id, shop_id, kind, name, status, created_by, created_at, params_json) VALUES (8, 1, 'invite', 'a', 'done', 1, 0, ?)`).run(JSON.stringify({ products: [{ id: 'p1', rate: 800 }] }));
+  db.prepare(`INSERT INTO outreach_batches (id, shop_id, kind, name, status, created_by, created_at, params_json) VALUES (9, 1, 'invite', 'b', 'done', 1, 0, ?)`).run(JSON.stringify({ products: [{ id: 'p9', rate: 800 }] }));
+  const ins = db.prepare(`INSERT INTO outreach_items (batch_id, open_id, handle, status, sent_at) VALUES (?, ?, ?, ?, ?)`);
+  ins.run(8, 'old_same_product', 'x', 'sent', t - 90 * 86400); // 很久以前，但同商品
+  ins.run(9, 'recent_other', 'y', 'sent', t - 86400); // 近期，别的商品
+  ins.run(9, 'old_other', 'z', 'sent', t - 90 * 86400); // 很久以前，别的商品 → 可以再找
+  ins.run(8, 'failed_one', 'w', 'failed', t);
+  const s = await knownCreators(env, 1, ['p1']);
+  assert.deepEqual([...s].sort(), ['old_same_product', 'recent_other']);
+});

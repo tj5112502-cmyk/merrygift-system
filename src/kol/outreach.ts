@@ -128,7 +128,8 @@ export async function searchPage(env: Env, shopId: number, f: Filters, pageToken
 }
 
 /** 按筛选条件翻页拉，直到凑够 max 个或扫了 maxPages 页 */
-export async function collectAll(env: Env, shopId: number, f: Filters, max: number, deadlineMs: number) {
+/** skip：已知不用再找的达人（本系统邀约过这些商品 / 近期触达过），翻页时直接略过、不占名额，好往后找新人 */
+export async function collectAll(env: Env, shopId: number, f: Filters, max: number, deadlineMs: number, skip?: Set<string>) {
   const out: MarketCreator[] = [];
   let token: string | undefined;
   let key: string | undefined;
@@ -144,7 +145,7 @@ export async function collectAll(env: Env, shopId: number, f: Filters, max: numb
       if (e instanceof TtsError && e.isRateLimited && out.length) return { creators: out.slice(0, max), scanned, more: true, limited: true };
       throw e;
     }
-    out.push(...r.creators);
+    out.push(...(skip ? r.creators.filter((c) => !skip.has(String(c.creator_open_id ?? ''))) : r.creators));
     scanned += r.scanned;
     token = r.next;
     key = r.searchKey;
@@ -469,8 +470,12 @@ async function runDm(env: Env, b: any, deadline: number) {
       if (e instanceof TtsError && e.isRateLimited) return;
       const code = e instanceof TtsError ? e.code : 0;
       const why =
-        code === 16030100 ? '和这个达人的私信条数到上限了（等达人回复）' : code === 16030101 ? '店铺等级不够或账号异常，不能联系这个达人' : String((e as Error).message).slice(0, 200);
-      await mark(env, b.id, [it.open_id], code === 16030100 ? 'skipped' : 'failed', why, null);
+        code === 16030100 || code === 16032001
+          ? '和这个达人的私信到上限了：达人没回复前，店铺最多给他发 5 条（邀约卡片也算一条），等达人回复'
+          : code === 16030101
+            ? '店铺等级不够或账号异常，不能联系这个达人'
+            : String((e as Error).message).slice(0, 200);
+      await mark(env, b.id, [it.open_id], code === 16030100 || code === 16032001 ? 'skipped' : 'failed', why, null);
     }
     await new Promise((r) => setTimeout(r, 1200));
   }
@@ -535,8 +540,9 @@ export async function autoInvite(
   if (!o.params.products.length) throw new KolError('请至少选一个商品并填佣金');
   if (!(await getSetting(env, 'kol_contact'))) throw new KolError('请管理员先在「系统设置」填写邀约联系方式（WhatsApp 或邮箱）');
   const want = Math.max(1, Math.min(500, Math.round(o.want) || 50));
-  const { creators } = await collectAll(env, o.shopId, o.filters, Math.min(want * 4, 400), o.deadlineMs);
-  if (!creators.length) throw new KolError('按这些条件没找到达人，放宽一点再试');
+  const skip = await knownCreators(env, o.shopId, o.params.products.map((x) => x.id));
+  const { creators, scanned } = await collectAll(env, o.shopId, o.filters, Math.min(want * 3, 400), o.deadlineMs, skip);
+  if (!creators.length) throw new KolError(`按这些条件翻了 ${scanned} 个达人，没有新的（都已邀约过这些商品或近期触达过），放宽条件或换商品再试`);
   const id = await addToBatch(env, u, { shopId: o.shopId, kind: 'invite', filters: o.filters, creators });
   const d = new Date((now() + 7 * 3600) * 1000).toISOString().slice(5, 16).replace('T', ' ');
   const base = (o.name ?? '').replace(/(\s*\d{2}-\d{2} \d{2}:\d{2})+$/, '').trim();
@@ -548,6 +554,21 @@ export async function autoInvite(
   if (!kept) throw new KolError(`按条件找到 ${creators.length} 个达人，都已经邀约过这些商品或近期触达过，换个条件或商品再试（批次 #${id} 留作草稿）`);
   const n = await confirmBatch(env, u, id);
   return { batchId: id, found: creators.length, conflicts, skipped: creators.length - kept, sending: n };
+}
+
+/** 本系统里已邀约过这些商品、或近期（outreach_recent_days，默认 14 天）邀约过的达人 open_id */
+export async function knownCreators(env: Env, shopId: number, productIds: string[]) {
+  const days = Number((await getSetting(env, 'outreach_recent_days')) ?? 14) || 14;
+  const like = productIds.slice(0, 20).map(() => `x.params_json LIKE ?`).join(' OR ') || '0';
+  const rows = (
+    await env.DB.prepare(
+      `SELECT DISTINCT i.open_id FROM outreach_items i JOIN outreach_batches x ON x.id = i.batch_id
+        WHERE x.shop_id = ? AND x.kind = 'invite' AND i.status = 'sent' AND (i.sent_at >= ? OR ${like})`,
+    )
+      .bind(shopId, now() - days * 86400, ...productIds.slice(0, 20).map((p) => `%"id":"${p}"%`))
+      .all<{ open_id: string }>()
+  ).results;
+  return new Set(rows.map((r) => r.open_id));
 }
 
 /** 批次里只留按顺序的前 want 个待发达人，多出来的删掉（下次用同样条件还能找到他们） */
@@ -636,7 +657,7 @@ export async function runAutoInvites(env: Env, at = Date.now()) {
         params: JSON.parse(t.params_json),
         want,
         name: t.name,
-        deadlineMs: Date.now() + 25_000,
+        deadlineMs: Date.now() + 150_000, // 定时任务不受页面请求时长限制，多翻几页找新人
         followupDm: t.dm_text,
         autoTpl: t.id,
       });

@@ -3,6 +3,13 @@ import type { Lang } from './i18n';
 
 const d = {
   creators: { zh: '达人库', en: 'Creators', id: 'Kreator' },
+  ct_title: { zh: '达人联系方式', en: 'Creator contact', id: 'Kontak kreator' },
+  ct_email: { zh: '邮箱', en: 'Email', id: 'Email' },
+  ct_other: { zh: '其他', en: 'Other', id: 'Lainnya' },
+  ct_agent: { zh: '经纪人', en: 'agent', id: 'agensi' },
+  ct_none: { zh: '还没有联系方式', en: 'No contact yet', id: 'Belum ada kontak' },
+  ct_add: { zh: '添加联系方式', en: 'Add contact', id: 'Tambah kontak' },
+  ct_edit: { zh: '修改联系方式', en: 'Edit contact', id: 'Ubah kontak' },
   radar: { zh: '达人雷达', en: 'Creator radar', id: 'Radar kreator' },
   collabs: { zh: '合作', en: 'Collaborations', id: 'Kolaborasi' },
   board_overview: { zh: '合作总览', en: 'Overview', id: 'Ringkasan' },

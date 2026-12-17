@@ -44,6 +44,11 @@ const T = {
   by_basis: { zh: '拒收的判定依据', en: 'How rejections were identified', id: 'Dasar penentuan ditolak' },
   basis_track: { zh: '物流轨迹有派送失败', en: 'Tracking shows failed delivery', id: 'Pelacakan: gagal kirim' },
   basis_reason: { zh: '取消原因是派送失败 / 拒收', en: 'Cancel reason says failed / refused', id: 'Alasan batal: gagal / ditolak' },
+  cancel_list: { zh: '取消订单明细（按取消时间，最新在前）', en: 'Cancelled orders (latest cancel first)', id: 'Pesanan dibatalkan (terbaru dulu)' },
+  cancelled_at: { zh: '取消时间', en: 'Cancelled at', id: 'Waktu batal' },
+  cancel_gap: { zh: '下单后多久', en: 'After order', id: 'Setelah pesan' },
+  cancel_by: { zh: '谁取消', en: 'By', id: 'Oleh' },
+  reason_col: { zh: '原因', en: 'Reason', id: 'Alasan' },
   no_reason: { zh: '（TikTok 没给原因）', en: '(no reason from TikTok)', id: '(tanpa alasan)' },
   tab_sku: { zh: '容量 / 款式', en: 'Size / variant', id: 'Ukuran / varian' },
   tab_batch: { zh: '发货批次', en: 'Shipping batches', id: 'Batch pengiriman' },
@@ -157,6 +162,7 @@ interface Row {
   delivery_failed_at: number | null;
   cancel_reason: string | null;
   cancel_initiator: string | null;
+  cancel_time: number | null;
   create_time: number | null;
   day: string | null;
   ship_day: string | null;
@@ -363,7 +369,7 @@ export async function fulfillmentSection(env: Env, u: SessionUser, L: Lang, q: R
   const all = (
     await env.DB.prepare(
       `SELECT o.order_id, o.shop_id, o.status, o.total_minor, o.currency, o.order_type, o.is_cod, o.region_l1, o.creator_username, o.content_id,
-              o.collection_time, o.buyer_hash, o.delivery_failed_at, o.cancel_reason, o.cancel_initiator, o.create_time, o.day, o.ship_day, o.last_track_code, o.last_track_at, o.tracked_at,
+              o.collection_time, o.buyer_hash, o.delivery_failed_at, o.cancel_reason, o.cancel_initiator, o.cancel_time, o.create_time, o.day, o.ship_day, o.last_track_code, o.last_track_at, o.tracked_at,
               (SELECT GROUP_CONCAT(IFNULL(i.sku_name, ''), char(31)) FROM order_items i WHERE i.shop_id = o.shop_id AND i.order_id = o.order_id) AS skus,
               (SELECT GROUP_CONCAT(IFNULL(i.sku_name, '') || char(30) || IFNULL(i.sku_id, '') || char(30) || IFNULL(i.product_id, ''), char(31)) FROM order_items i WHERE i.shop_id = o.shop_id AND i.order_id = o.order_id) AS sku_refs
          FROM orders o WHERE o.shop_id IN (${shopIds.map(() => '?').join(',')}) AND o.day BETWEEN ? AND ?`,
@@ -465,7 +471,8 @@ ${shops.length > 1 ? `<label>${tr(L, 'shop')}<select name="shop">${opt('', q.sho
     const hit = rows.filter((r) => r.status === 'CANCELLED' || r.delivery_failed_at != null);
     body =
       table(L, tr(L, 'by_reason'), groupBy(hit, (r) => `${r.cancel_reason || tr(L, 'no_reason')}${r.cancel_initiator ? ` · ${r.cancel_initiator}` : ''}`)) +
-      table(L, tr(L, 'by_basis'), groupBy(rows.filter((r) => fate(r).rejected), (r) => tr(L, r.delivery_failed_at != null ? 'basis_track' : 'basis_reason')));
+      table(L, tr(L, 'by_basis'), groupBy(rows.filter((r) => fate(r).rejected), (r) => tr(L, r.delivery_failed_at != null ? 'basis_track' : 'basis_reason'))) +
+      cancelList(L, rows);
   } else if (tab === 'track') {
     body = trackTab(L, rows);
   } else if (tab === 'buyers') {
@@ -668,4 +675,25 @@ function buyersCsv(L: Lang, filtered: Row[], shops: { id: number; name: string }
       );
   }
   return '﻿' + lines.join('\r\n');
+}
+
+// 取消订单明细（取消原因页签）：按取消时间倒序，带下单到取消隔了多久，方便查「什么时候、谁取消的」
+function cancelList(L: Lang, rows: Row[]) {
+  const list = rows.filter((r) => r.status === 'CANCELLED').sort((a, b) => (b.cancel_time ?? 0) - (a.cancel_time ?? 0));
+  if (!list.length) return '';
+  const th = (ks: K[]) => `<thead><tr>${ks.map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(tr(L, h))} ↕</th>`).join('')}</tr></thead>`;
+  const sv = (html: string, v: string | number) => `<td data-v="${esc(v)}">${html}</td>`;
+  const body = list
+    .map((r) => {
+      const gap = r.cancel_time && r.create_time ? r.cancel_time - r.create_time : null;
+      return `<tr>${sv(esc(r.order_id), r.order_id)}${sv(wib(r.create_time), r.create_time ?? 0)}${sv(wib(r.cancel_time), r.cancel_time ?? 0)}${sv(gap == null ? '—' : hours(gap), gap ?? -1)}${sv(
+        esc(r.cancel_initiator ?? '—'),
+        r.cancel_initiator ?? '',
+      )}${sv(esc(r.cancel_reason || tr(L, 'no_reason')), r.cancel_reason ?? '')}${sv(esc(fate(r).shipped ? tr(L, 'st_post') : tr(L, 'st_pre')), fate(r).shipped ? 1 : 0)}${sv(
+        esc(String(r.skus ?? '').split('\x1f').filter(Boolean).join(' · ')),
+        r.skus ?? '',
+      )}${sv(esc(r.region_l1 ?? '—'), r.region_l1 ?? '')}</tr>`;
+    })
+    .join('');
+  return `<h3 style="margin:18px 0 8px">${esc(tr(L, 'cancel_list'))} · ${list.length}</h3><div style="overflow-x:auto"><table class="sortable">${th(['order_id', 'ordered_at', 'cancelled_at', 'cancel_gap', 'cancel_by', 'reason_col', 'status', 'sku', 'prov'])}<tbody>${body}</tbody></table></div>`;
 }

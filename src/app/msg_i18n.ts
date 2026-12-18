@@ -12,6 +12,7 @@ const EXACT: Record<string, Pair> = {
   '流水号或凭证已在其他付款使用，请核对': ['Transaction or proof already used for another payment', 'Nomor atau bukti telah dipakai untuk pembayaran lain'],
   付款申请已重新提交: ['Payment resubmitted', 'Pembayaran diajukan ulang'],
   请先核对付款金额: ['Check payment amount first', 'Periksa jumlah pembayaran'],
+  请填写付款代审原因: ['Explain why you are approving the payment on behalf of the supervisor','Jelaskan alasan menyetujui pembayaran atas nama supervisor'],
   请说明补件内容: ['Describe what changed', 'Jelaskan perbaikannya'],
   请核对银行流水号: ['Check bank transaction ID', 'Periksa nomor transaksi bank'],
   '凭证无法校验，请重新上传': ['Cannot verify proof. Upload again.', 'Bukti tidak dapat diverifikasi. Unggah ulang.'],

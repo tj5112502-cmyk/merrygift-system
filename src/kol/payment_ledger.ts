@@ -13,7 +13,7 @@ const last = `(SELECT a.id FROM kol_approvals a WHERE a.collab_id=p.collab_id AN
 const current = `SELECT p.*,c.shop_id,c.stage,c.bd_user_id,c.accepted_at,(${noChange}) unlocked,(${active}) active,
   (SELECT status FROM kol_approvals WHERE id=${last}) review_status
   FROM kol_payments p JOIN kol_collabs c ON c.id=p.collab_id WHERE p.id=?`;
-type Node = {id:number;collab_id:number;shop_id:number;amount_minor:number;approved_minor:number|null;label:string;
+type Node = {stage:Collab['stage'];id:number;collab_id:number;shop_id:number;amount_minor:number;approved_minor:number|null;label:string;
   status:string;bd_user_id:number|null;trigger:Trigger;paid_by:number|null;proof_key:string|null;proof_digest:string|null;
   proof_revision:string|null;transfer_ref:string|null;paid_date:string|null;payee_name:string|null;updated_at:number;review_status:string|null;
   unlocked:number;active:number;accepted_at:number|null};
@@ -42,10 +42,31 @@ export async function triggerPayments(env:Env,c:Collab,trigger:Trigger) {
   ]);
 }
 
-export async function checkPaymentApproval(env:Env,u:SessionUser,id:number,approvalId:number) {
+// 审批、付款节点、业务事件与审计同一事务提交。先用 NOT NULL 门闩验证最新一轮和金额。
+export async function decidePayment(env:Env,u:SessionUser,id:number,approvalId:number,ok:boolean,comment:string) {
+  if (!['supervisor','admin'].includes(u.role)) throw new KolError('没有这一步的审批权限');
+  const note=comment.trim().slice(0,500);
+  if (!note && !ok) throw new KolError('退回必须填写意见');
+  if (!note && u.role==='admin') throw new KolError('请填写付款代审原因');
   const p=await loadNode(env,u,id);
-  if (!p.active || !p.unlocked || p.status!=='pending_approval' || p.review_status!=='pending' ||
-    !await env.DB.prepare(`SELECT 1 FROM kol_payments p WHERE id=? AND ${last}=?`).bind(id,approvalId).first()) throw new KolError(mismatch);
+  const t=now();
+  await commit(env,[
+    env.DB.prepare(`INSERT INTO kol_events(collab_id,at,user_id,kind,text,payment_id,payment_meta)
+      VALUES((SELECT c.id FROM kol_payments p JOIN kol_collabs c ON c.id=p.collab_id JOIN kol_approvals a ON a.id=${last}
+        WHERE p.id=? AND p.amount_minor=? AND p.status='pending_approval' AND c.shop_id=?
+          AND a.id=? AND a.role='supervisor' AND a.status='pending' AND ${active} AND ${noChange}
+          AND (p.trigger<>'published' OR c.accepted_at IS NOT NULL)),?,?,'approval',?,?,?)`)
+      .bind(id,p.amount_minor,p.shop_id,approvalId,t,u.id,`付款审批 #${id} ${ok?'通过':'退回'} ${note}`,id,
+        JSON.stringify({approvalId,amount_minor:p.amount_minor,ok})),
+    env.DB.prepare('UPDATE kol_approvals SET status=?,decided_by=?,comment=?,decided_at=? WHERE id=?')
+      .bind(ok?'approved':'rejected',u.id,note||null,t,approvalId),
+    env.DB.prepare('UPDATE kol_payments SET status=?,updated_at=?,proof_revision=? WHERE id=?')
+      .bind(ok?'approved':'waiting',t,crypto.randomUUID(),id),
+    env.DB.prepare(`INSERT INTO audit_log(at,actor_type,actor_id,action,target,shop_id,after_json)
+      VALUES(?,'user',?,'kol.approve.payment',?,?,?)`)
+      .bind(t,String(u.id),String(p.collab_id),p.shop_id,JSON.stringify({approve:ok,comment:note,id,approvalId,amount_minor:p.amount_minor})),
+  ]);
+  return p.stage;
 }
 
 async function commit(env:Env,stmts:D1PreparedStatement[]) {

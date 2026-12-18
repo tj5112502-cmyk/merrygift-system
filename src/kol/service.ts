@@ -242,7 +242,7 @@ export async function submitContract(env: Env, user: SessionUser, c: Collab) {
 }
 
 // 某个付款节点的触发条件达成：进入待审批
-import { triggerPayments, checkPaymentApproval } from './payment_ledger';
+import { triggerPayments, decidePayment } from './payment_ledger';
 export { triggerPayments, submitPaymentProof, confirmPayment } from './payment_ledger';
 
 /**
@@ -252,7 +252,7 @@ export { triggerPayments, submitPaymentProof, confirmPayment } from './payment_l
 export async function decide(env: Env, user: SessionUser, approvalId: number, approve: boolean, comment: string) {
   const a = await env.DB.prepare('SELECT * FROM kol_approvals WHERE id = ?').bind(approvalId).first<any>();
   if (!a || a.status !== 'pending') throw new KolError('这条审批已处理或不存在');
-  if (a.step==='payment') await checkPaymentApproval(env,user,a.ref_id,a.id);
+  if (a.step==='payment') return decidePayment(env,user,a.ref_id,a.id,approve,comment);
   if (!(user.role === 'admin' || user.role === a.role)) throw new KolError('没有这一步的审批权限');
   if (!approve && !comment.trim()) throw new KolError('退回必须填写意见');
   await env.DB.prepare(`UPDATE kol_approvals SET status = ?, decided_by = ?, comment = ?, decided_at = ? WHERE id = ?`)
@@ -264,9 +264,9 @@ export async function decide(env: Env, user: SessionUser, approvalId: number, ap
 
   const siblings = await env.DB.prepare(
     // 同一轮审批（同一次提交时一起创建）才互相影响；之前被退回的旧轮次不算
-    `SELECT status FROM kol_approvals WHERE collab_id = ? AND step = ? AND IFNULL(ref_id, 0) = ? AND created_at = ? AND status != 'void' AND (step!='payment' OR id=?)`,
+    `SELECT status FROM kol_approvals WHERE collab_id = ? AND step = ? AND IFNULL(ref_id, 0) = ? AND created_at = ? AND status != 'void'`,
   )
-    .bind(c.id, a.step, a.ref_id ?? 0, a.created_at, a.id)
+    .bind(c.id, a.step, a.ref_id ?? 0, a.created_at)
     .all<{ status: string }>();
   const anyRejected = siblings.results.some((s) => s.status === 'rejected');
   const allApproved = siblings.results.every((s) => s.status === 'approved');

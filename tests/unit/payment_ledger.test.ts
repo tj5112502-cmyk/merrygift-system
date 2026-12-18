@@ -147,3 +147,23 @@ test('待核或已核调整的流水与原件也不能复用在普通付款，�
     .run(JSON.stringify({request:Number(req.lastInsertRowid)}));
   await submitPaymentProof(env,bd,1,proof());
 });
+
+test('代审和越权拦截；中途故障整轮回滚，两个审批人并发只有一个结果和一份审计',async()=>{
+  const {env,db,start,latest,node,row}=setup();
+  await start();
+  const id=latest().id;
+  await assert.rejects(decide(env,bd,id,true,''));
+  await assert.rejects(decide(env,{...sup,shop_scope:'2'},id,true,''));
+  await assert.rejects(decide(env,boss,id,true,''),/代审/);
+  db.exec("CREATE TRIGGER fail_audit BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ABORT,'simulate'); END");
+  await assert.rejects(decide(env,sup,id,true,''));
+  assert.equal(latest().status,'pending');
+  assert.equal(node().status,'pending_approval');
+  assert.equal(row("SELECT COUNT(*) n FROM kol_events WHERE kind='approval'").n,0);
+  db.exec('DROP TRIGGER fail_audit');
+  const decisions=await Promise.allSettled([decide(env,sup,id,true,''),decide(env,boss,id,false,'主管请假，待补件')]);
+  assert.equal(decisions.filter(x=>x.status==='fulfilled').length,1);
+  assert.equal(node().status,latest().status==='approved'?'approved':'waiting');
+  assert.equal(row("SELECT COUNT(*) n FROM kol_events WHERE kind='approval'").n,1);
+  assert.equal(row("SELECT COUNT(*) n FROM audit_log WHERE action='kol.approve.payment'").n,1);
+});

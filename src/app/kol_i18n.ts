@@ -42,6 +42,7 @@ const d = {
   publish_check_items: { zh: '核对：按审过的初稿发布、挂车商品正确、广告码已给（合同要求时）', en: "Check: matches the approved draft, correct product, ad code provided (if required)", id: 'Cek: sesuai draf, produk benar, kode iklan ada (jika wajib)' },
   see_change_below: { zh: '变更内容见下方「变更 / 取消」', en: "See the change under 'Change / cancel' below", id: 'Lihat perubahan di bagian "Ubah / batalkan" di bawah' },
   proof: { zh: '付款凭证', en: "Payment proof", id: 'Bukti bayar' },
+  history_checked: { zh: '仅限历史凭证缺失时，已另核银行流水并在意见中说明依据', en: 'For missing historical proof only, I checked the bank statement and documented the evidence in my comment', id: 'Khusus bukti lama yang hilang, saya sudah memeriksa mutasi bank dan mencatat dasarnya di komentar' },
   paid_date: { zh: '打款日期', en: "Paid on", id: 'Tanggal bayar' },
   payee_name: { zh: '收款人全名', en: "Payee full name", id: 'Nama penerima' },
   wait_supervisor_pay: { zh: '等主管登记付款', en: "Waiting for supervisor to record payment", id: 'Menunggu supervisor mencatat pembayaran' },

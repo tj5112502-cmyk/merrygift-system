@@ -640,6 +640,7 @@ function paymentConfirmForm(L:Lang,u:SessionUser,p:any) {
       <input type="hidden" name="stamp" value="${esc(paymentStamp(p))}">
       ${p.transfer_ref?'':`<label>${k(L,'transfer_ref')}<input name="transfer" maxlength="96"></label>`}
       <label>${k(L,'comment')}<input name="comment" maxlength="500"></label>
+      <label><input type="checkbox" name="history_checked" value="1"> ${k(L,'history_checked')}</label>
       <button name="decision" value="approve">${k(L,'confirm_paid')}</button>
       <button class="ghost" name="decision" value="reject">${k(L,'reject')}</button></form>`);
 }
@@ -2250,7 +2251,7 @@ kol.post('/payments/:id/confirm', async (c) => {
     if (!canView(u, col)) throw new KolError('没有权限');
     const ok = f.decision === 'approve';
     if (!ok && f.decision!=='reject') throw new KolError('请核对银行流水号');
-    await confirmPayment(c.env,u,Number(c.req.param('id')),ok,String(f.comment??''),String(f.stamp??''),String(f.transfer??''));
+    await confirmPayment(c.env,u,Number(c.req.param('id')),ok,String(f.comment??''),String(f.stamp??''),String(f.transfer??''),f.history_checked==='1');
     return back(c, path, ok ? '付款已确认' : '已退回凭证');
   } catch (e) {
     return back(c, path, (e as Error).message, true);

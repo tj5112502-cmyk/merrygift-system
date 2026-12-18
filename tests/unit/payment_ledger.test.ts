@@ -167,3 +167,137 @@ test('代审和越权拦截；中途故障整轮回滚，两个审批人并发�
   assert.equal(row("SELECT COUNT(*) n FROM kol_events WHERE kind='approval'").n,1);
   assert.equal(row("SELECT COUNT(*) n FROM audit_log WHERE action='kol.approve.payment'").n,1);
 });
+
+test('旧调价差额拦住审批、提交与复核，退回仍可用，所有入口都在写事务中复查',async()=>{
+  const {env,db,node,latest,start,proof,files,row}=setup();
+  await start();
+  const id=latest().id;
+  for(const amount of [60000000,100000000,80000001,null]){
+    db.prepare("UPDATE kol_collabs SET gross_minor=?").run(amount);
+    await assert.rejects(decide(env,sup,id,true,''),/含税/);
+    assert.equal(latest().status,'pending');
+    assert.equal(node().status,'pending_approval');
+  }
+  await decide(env,sup,id,false,'请对账');
+  assert.equal(node().status,'waiting');
+  db.exec('UPDATE kol_collabs SET gross_minor=80000000');
+  await resubmitPayment(env,bd,1,id,'核对后重提');
+  const race=()=>{
+    const batch=env.DB.batch;
+    env.DB.batch=async (stmts:any[])=>{
+      if(stmts.some(s=>/INSERT INTO kol_events/.test(s.__sql))){
+        env.DB.batch=batch;
+        db.exec('UPDATE kol_payments SET amount_minor=amount_minor+1 WHERE id=2');
+      }
+      return batch(stmts);
+    };
+  };
+  const reset=()=>db.exec('UPDATE kol_payments SET amount_minor=40000000 WHERE id=2');
+  race();
+  await assert.rejects(decide(env,sup,latest().id,true,''));
+  assert.equal(latest().status,'pending');reset();
+  await decide(env,sup,latest().id,true,'');
+  db.exec('UPDATE kol_payments SET amount_minor=30000000 WHERE id=2');
+  await assert.rejects(submitPaymentProof(env,bd,1,proof()),/含税/);
+  assert.equal(files.size,0);
+  reset();race();
+  await assert.rejects(submitPaymentProof(env,bd,1,proof()));
+  assert.equal(node().status,'approved');
+  assert.equal(row("SELECT COUNT(*) n FROM kol_events WHERE kind='payment_proof'").n,0);
+  reset();await submitPaymentProof(env,bd,1,proof());
+  const stamp=paymentStamp(node());
+  race();await assert.rejects(confirmPayment(env,sup,1,true,'',stamp));
+  assert.equal(node().status,'proof_submitted');
+  await assert.rejects(confirmPayment(env,sup,1,true,'',stamp),/含税/);
+  await confirmPayment(env,sup,1,false,'合同金额有差异',stamp);
+  assert.equal(node().status,'approved');
+  assert.equal(row("SELECT COUNT(*) n FROM audit_log WHERE action='kol.payment.confirm'").n,0);
+});
+
+test('无指纹旧原件和已换下的旧凭证按内容拦截，复核时再次比对，不能修改历史',async()=>{
+  const {env,db,node,proof,files,approve}=setup();
+  await approve();
+  const key='kol/1/older.pdf';
+  files.set(key,await proof().file.arrayBuffer());
+  db.prepare("UPDATE kol_payments SET status='paid',proof_key=? WHERE id=2").run(key);
+  const original=node(2);
+  await assert.rejects(submitPaymentProof(env,bd,1,{...proof(1,'NEW-REF'),file:new File([files.get(key)!],'rename.png')}),/其他付款/);
+  assert.deepEqual(node(2),original);assert.equal(files.size,1);
+  await submitPaymentProof(env,bd,1,proof(1,'TX-02','receipt B'));
+  const stamp=paymentStamp(node());
+  db.exec(`INSERT INTO kol_events(collab_id,payment_id,kind,proof_key,at) VALUES(1,2,'payment_proof','kol/1/replaced',1)`);
+  files.set('kol/1/replaced',await proof(1,'X','receipt B').file.arrayBuffer());
+  await assert.rejects(confirmPayment(env,sup,1,true,'',stamp),/其他付款/);
+  assert.equal(node().status,'proof_submitted');
+  assert.deepEqual(node(2),original);
+  await confirmPayment(env,sup,1,false,'原件重复',stamp);
+  await assert.rejects(submitPaymentProof(env,bd,1,proof(1,'TX-03','receipt B')),/其他付款/);
+  await submitPaymentProof(env,bd,1,proof(1,'TX-04','different'));
+  await confirmPayment(env,sup,1,true,'',paymentStamp(node()));
+  assert.equal(node().status,'paid');
+  assert.deepEqual(node(2),original);
+});
+
+test('提交后新增无摘要的旧凭证不能在同一事务放行，缺原件时不得自动通过复核',async()=>{
+  const {env,db,files,proof,approve,node}=setup();await approve();
+  const put=env.RAW.put;
+  env.RAW.put=async(...args:any[])=>{
+    db.exec("UPDATE kol_payments SET status='paid',proof_key='kol/1/old' WHERE id=2");
+    return put(...args);
+  };
+  await assert.rejects(submitPaymentProof(env,bd,1,proof()));
+  assert.equal(node().status,'approved');
+  env.RAW.put=put;
+  files.set('kol/1/old',await proof(1,'TX-07','other').file.arrayBuffer());
+  await submitPaymentProof(env,bd,1,proof());
+  files.delete('kol/1/old');
+  await assert.rejects(confirmPayment(env,sup,1,true,'',paymentStamp(node())),/核账/);
+  assert.equal(node().status,'proof_submitted');
+  db.exec("UPDATE kol_payments SET proof_key=NULL WHERE id=2");
+  await assert.rejects(confirmPayment(env,sup,1,true,'',paymentStamp(node())),/核账/);
+  assert.equal(node().status,'proof_submitted');
+  await confirmPayment(env,sup,1,false,'退回查账',paymentStamp(node()));
+  assert.equal(node().status,'approved');
+});
+
+test('历史缺件必须由异人核对银行流水并留依据，读取故障或确切重复均不能人工绕过',async()=>{
+  const {env,db,node,approve,proof,files,row}=setup();await approve();
+  db.exec("UPDATE kol_payments SET status='paid',proof_key='kol/1/old' WHERE id=2");
+  await submitPaymentProof(env,bd,1,proof());
+  const stamp=paymentStamp(node()), original=node(2);
+  const verify=(text:string,checked:boolean)=>confirmPayment(env,sup,1,true,text,stamp,'',checked);
+  await assert.rejects(verify('另核银行对账记录',false),/核账/);
+  await assert.rejects(verify('  ',true),/核账/);
+  await assert.rejects(confirmPayment(env,{...sup,id:bd.id},1,true,'另核银行对账记录',stamp,'',true),/另一位/);
+  env.RAW.head=async()=>{throw Error('private')};
+  await assert.rejects(verify('已核对',true),/读取失败/);
+  delete env.RAW.head;
+  files.set('kol/1/old',await proof().file.arrayBuffer());
+  await assert.rejects(verify('已核对',true),/其他付款/);
+  files.delete('kol/1/old');
+  await verify('银行对账记录第 30 行，与本次流水不同',true);
+  assert.equal(node().status,'paid');
+  assert.equal(JSON.parse(row("SELECT after_json FROM audit_log WHERE action='kol.payment.confirm'").after_json).historyChecked,true);
+  assert.deepEqual(node(2),original);
+});
+
+test('跨店旧凭证按 R2 元数据分页，只下载同长度且没有摘要的候选原件',async()=>{
+  const {env,db,proof,approve,files}=setup();await approve();
+  db.exec(`INSERT INTO kol_collabs(id,shop_id,creator_id,stage,created_at,updated_at) VALUES(2,2,2,'closed',1,1);
+    INSERT INTO kol_payments(id,collab_id,seq,label,amount_minor,trigger,status,created_at,updated_at)
+    VALUES(3,2,1,'past',1,'signing','paid',1,1)`);
+  for(let i=0;i<30;i++) {
+    const k='kol/2/'+i;
+    db.prepare("INSERT INTO kol_events(collab_id,payment_id,kind,proof_key,at) VALUES(2,3,'payment_proof',?,1)").run(k);
+    files.set(k,i===29?await proof().file.arrayBuffer():new ArrayBuffer(12));
+  }
+  let reads=0,pages=0;
+  const get=env.RAW.get;
+  env.RAW.get=async(k:string)=>{reads++;return get(k)};
+  env.RAW.list=async({cursor}:any)=>{
+    pages++;const i=Number(cursor||0), next=i+10;
+    return {objects:[...files].slice(i,next).map(([key,v])=>({key,size:v.byteLength})),truncated:next<30,cursor:String(next)};
+  };
+  await assert.rejects(submitPaymentProof(env,bd,1,proof()),/其他付款/);
+  assert.equal(pages,3);assert.equal(reads,1);assert.equal(files.size,30);
+});

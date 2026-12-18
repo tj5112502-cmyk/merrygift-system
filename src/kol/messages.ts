@@ -80,14 +80,14 @@ export async function fetchMessages(env: Env, shopId: number, convId: string, pa
 
 export async function markRead(env: Env, shopId: number, convId: string) {
   const ctx = await loadShopCtx(env, shopId);
-  await ttsCall(env, ctx, '/affiliate_seller/202412/conversatons/read', { method: 'POST', body: { conversation_ids: [convId] } });
+  await ttsCall(env, ctx, '/affiliate_seller/202412/conversatons/read', { method: 'POST', retries: 0, body: { conversation_ids: [convId] } });
   await env.DB.prepare('UPDATE kol_conversations SET unread_count = 0 WHERE shop_id = ? AND id = ?').bind(shopId, convId).run();
 }
 
 /** 用 Open ID 找到或新建和达人的会话（从达人详情、合作页发起） */
 export async function openConversation(env: Env, shopId: number, openId: string) {
   const ctx = await loadShopCtx(env, shopId);
-  const d = await ttsCall<any>(env, ctx, '/affiliate_seller/202508/conversations', { method: 'POST', body: { creator_open_id: openId, only_need_conversation_id: false } });
+  const d = await ttsCall<any>(env, ctx, '/affiliate_seller/202508/conversations', { method: 'POST', retries: 0, body: { creator_open_id: openId, only_need_conversation_id: false } });
   if (!d.conversation_id) throw new KolError('TikTok 没有返回会话');
   await upsertConversation(env, shopId, { ...d, id: d.conversation_id });
   return String(d.conversation_id);

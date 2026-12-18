@@ -1,0 +1,143 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { schemaDb } from './schema';
+import { d1 } from './d1shim';
+import { encryptString } from '../../src/lib/crypto';
+import { claim, reconcile, recoverInterrupted, settle } from '../../src/kol/outreach_delivery';
+import { autoUsedToday, confirmBatch, runAutoInvites, runBatches, startFollowupDm } from '../../src/kol/outreach';
+
+const boss = { id:1, role:'admin', shop_scope:'*', username:'boss', display_name:'Boss', lang:'zh' } as const;
+async function fixture() {
+  const db=schemaDb();
+  const key=Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64');
+  const enc=await encryptString(key,'offline');
+  db.exec(`PRAGMA foreign_keys=ON;
+    INSERT INTO users(id,username,display_name,role,shop_scope,pw_hash,active,created_at,updated_at) VALUES (1,'boss','Boss','admin','*','x',1,0,0);
+    INSERT INTO settings VALUES('kol_contact','test@example.invalid',0,0),('outreach_auto_notify','0',0,0);`);
+  db.prepare("INSERT INTO apps VALUES(1,'a','a',?,'test',1,1)").run(enc);
+  db.exec("INSERT INTO shops(id,app_id,name,created_at,updated_at) VALUES(1,1,'demo',1,1)");
+  db.prepare("INSERT INTO shop_credentials(shop_id,access_token_enc,refresh_token_enc,access_expires_at,refresh_expires_at,refreshed_at) VALUES(1,?,?,1,1,1)").run(enc,enc);
+  const env={ DB:d1(db), MASTER_KEY:key,TTS_API_BASE:'https://example.invalid' } as any;
+  const batch=(id:number,kind='invite',status='running',oid='a')=>{
+    const config=kind==='invite'?{products:[{id:'123456',rate:1000}],days:30}:{template:'Hi {name}',product_card:'123456'};
+    db.prepare("INSERT INTO outreach_batches(id,shop_id,kind,name,params_json,status,created_by,created_at,confirmed_by,filters_json) VALUES(?,1,?,'demo',?,?,1,unixepoch(),1,'{}')").run(id,kind,JSON.stringify(config),status);
+    db.prepare("INSERT INTO outreach_items(batch_id,open_id,handle) VALUES(?,?,'demo')").run(id,oid);
+  };
+  const row=(id=1)=>db.prepare("SELECT * FROM outreach_items WHERE batch_id=?").get(id);
+  return { db,env,batch,row };
+}
+
+test('并发收尾只创建一次配套私信，写入中途失败整笔回滚，重跑读取最新确认内容',async()=>{
+  const {db,env,batch}=await fixture();
+  batch(1);
+  db.exec(`UPDATE outreach_batches SET followup_dm='latest'; UPDATE outreach_items SET status='sent';
+    CREATE TRIGGER stop_test BEFORE INSERT ON outreach_items BEGIN SELECT RAISE(ABORT,'offline fault'); END;`);
+  await assert.rejects(startFollowupDm(env,{id:1}),/offline fault/);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM outreach_batches').get().n,1);
+  assert.equal(db.prepare('SELECT status FROM outreach_batches').get().status,'running');
+  db.exec('DROP TRIGGER stop_test');
+  const ids=await Promise.all(Array.from({length:10},()=>startFollowupDm(env,{id:1})));
+  assert.deepEqual([...new Set(ids)],[2]);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM outreach_items WHERE batch_id=2").get().n,1);
+  assert.equal(JSON.parse(db.prepare("SELECT params_json FROM outreach_batches WHERE id=2").get().params_json).template,'latest');
+});
+
+test('一组邀约一次领取，断线进入人工核实，旧请求和越权人员均不能重新放行',async()=>{
+  const {db,env,batch,row}=await fixture(); batch(1);
+  db.exec("INSERT INTO outreach_items(batch_id,open_id,handle) VALUES (1,'b','b'),(1,'c','c')");
+  const groups=await Promise.all([claim(env,1,'invite'),claim(env,1,'invite')]);
+  assert.deepEqual(groups.map(g=>g.length).sort(),[0,3]);
+  const token=row().attempt;
+  db.exec('UPDATE outreach_items SET claimed_at=1');
+  await recoverInterrupted(env);
+  assert.equal(row().status,'unknown');
+  assert.equal((await claim(env,1,'invite')).length,0);
+  await assert.rejects(reconcile(env,{...boss,shop_scope:'2'},1,'a',token,'retry',''));
+  await assert.rejects(reconcile(env,boss,1,'a',token,'sent',''));
+  await reconcile(env,boss,1,'a',token,'sent','12345678');
+  await assert.rejects(reconcile(env,boss,1,'a',token,'retry',''));
+  await settle(env,1,groups.flat(),'pending');
+  assert.equal(db.prepare("SELECT ref_id FROM outreach_items WHERE open_id='a'").get().ref_id,'12345678');
+});
+
+test('并发两轮执行同一自动模板，只有一轮能领取这个时段',async()=>{
+  const {db,env,batch}=await fixture(); batch(1);
+  db.exec(`INSERT INTO outreach_templates (id,shop_id,kind,name,params_json,filters_json,created_by,created_at,updated_at,auto_on,auto_hours,auto_by)
+    SELECT 1,1,'invite','t',params_json,'{}',1,0,0,1,'10',1 FROM outreach_batches;
+    UPDATE outreach_batches SET auto_tpl=1; INSERT INTO settings VALUES('outreach_auto_daily_cap','1',0,0);`);
+  const at=Date.UTC(2026,10,1,3,5);
+  const runs=await Promise.all([runAutoInvites(env,at),runAutoInvites(env,at)]);
+  assert.equal(runs.flat().length,1);
+  assert.equal(db.prepare('SELECT last_auto_at FROM outreach_templates').get().last_auto_at,Math.floor(at/3600000)*3600);
+});
+
+test('确认时跨批次排重，多个自动模板竞争最后一个名额时只放行一个',async()=>{
+  const {db,env,batch}=await fixture();
+  batch(1,'invite','draft');batch(2,'invite','draft');batch(3,'invite','draft','b');
+  db.exec(`INSERT INTO outreach_templates(id,shop_id,kind,name,params_json,filters_json,created_by,created_at,updated_at,auto_on,auto_by,last_auto_at)
+    SELECT id,1,'invite','t',params_json,'{}',1,0,0,1,1,1 FROM outreach_batches;
+    UPDATE outreach_batches SET auto_tpl=id; INSERT INTO settings VALUES('outreach_auto_daily_cap','1',0,0)`);
+  const result=await Promise.allSettled([confirmBatch(env,boss,1,1),confirmBatch(env,boss,3,1)]);
+  assert.equal(result.filter(x=>x.status==='fulfilled').length,1,JSON.stringify(result.map(x=>x.status==='rejected'?String(x.reason):'ok')));
+  assert.equal(await autoUsedToday(env,1,0),1);
+  const id=db.prepare("SELECT id FROM outreach_batches WHERE status='running'").get().id;
+  db.prepare('UPDATE outreach_items SET open_id=(SELECT open_id FROM outreach_items WHERE batch_id=?) WHERE batch_id=2').run(id);
+  await assert.rejects(confirmBatch(env,boss,2),/重复触达/);
+});
+
+test('两个发送进程只写一次。文字成功后商品卡超时，核实未发后只补商品卡',async t=>{
+  const {db,env,batch,row}=await fixture();batch(1,'dm');
+  const sent:string[]=[];
+  t.mock.method(globalThis,'fetch',async(url:string,opts:any)=>{
+    if(url.includes('202508/conversations')) return Response.json({code:0,data:{conversation_id:'600002'}});
+    const type=JSON.parse(opts.body).msg_type;
+    sent.push(type);
+    if(sent.length===2) throw Error('timeout');
+    return Response.json({code:0,data:{message_id:'m'+sent.length}});
+  });
+  await Promise.all([runBatches(env,900),runBatches(env,900)]);
+  assert.deepEqual(sent,['TEXT','PRODUCT_CARD']);
+  assert.equal(row().status,'unknown');
+  assert.equal(row().sent_parts,1);
+  assert.equal(row().part,'product');
+  await runBatches(env,900);
+  assert.equal(sent.length,2);
+  await reconcile(env,boss,1,'a',row().attempt,'retry','');
+  await runBatches(env,900);
+  assert.deepEqual(sent,['TEXT','PRODUCT_CARD','PRODUCT_CARD']);
+  assert.equal(row().sent_parts,3);
+  assert.equal(row().status,'sent');
+  assert.equal(db.prepare('SELECT status FROM outreach_batches').get().status,'done');
+});
+
+test('邀约卡明确失败保留文字，人工停止后不重新发送',async t=>{
+  const {db,env,batch,row}=await fixture();batch(1);
+  db.exec("UPDATE outreach_batches SET followup_dm='demo';UPDATE outreach_items SET status='sent',ref_id='12345678'");
+  await startFollowupDm(env,{id:1});
+  const sent:string[]=[];
+  t.mock.method(globalThis,'fetch',async(url:string,opts:any)=>{
+    if(url.includes('202508/conversations')) return Response.json({code:0,data:{conversation_id:'600002'}});
+    sent.push(JSON.parse(opts.body).msg_type);
+    return Response.json(sent.length===1?{code:0,data:{message_id:'m1'}}:{code:16030100,message:'limit'});
+  });
+  await runBatches(env,900);
+  assert.deepEqual(sent,['TEXT','TARGET_COLLABORATION_CARD']);
+  assert.equal(row(2).status,'partial');
+  assert.equal(row(2).sent_parts,1);
+  await reconcile(env,boss,2,'a',row(2).attempt,'stop','');
+  await runBatches(env,900);
+  assert.equal(sent.length,2);
+  assert.equal(row(2).status,'skipped');
+});
+
+test('邀约平台返回不明不会自动重发，核实后才创建配套私信',async t=>{
+  const {db,env,batch,row}=await fixture(); batch(1);db.exec("UPDATE outreach_batches SET followup_dm='hi'");
+  const api=t.mock.method(globalThis,'fetch',async()=>new Response('bad gateway',{status:502}));
+  await Promise.all([runBatches(env,900),runBatches(env,900)]);
+  await runBatches(env,900);
+  assert.equal(api.mock.callCount(),1);
+  assert.equal(row().status,'unknown');
+  await reconcile(env,boss,1,'a',row().attempt,'sent','111111');
+  await runBatches(env,900);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM outreach_batches WHERE kind='dm'").get().n,1);
+});

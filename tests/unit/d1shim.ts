@@ -11,15 +11,17 @@ export function d1(db: any) {
       const r = db.prepare(sql).get(...args) ?? null;
       return col ? (r ? r[col] : null) : r;
     },
-    async all() {
+    allSync() {
       stats.queries++;
       return { results: db.prepare(sql).all(...args), success: true, meta: {} };
     },
-    async run() {
+    async all() { return this.allSync(); },
+    runSync() {
       stats.queries++;
       const r = db.prepare(sql).run(...args);
       return { success: true, meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
     },
+    async run() { return this.runSync(); },
     async raw() {
       stats.queries++;
       return db.prepare(sql).all(...args).map((r: any) => Object.values(r));
@@ -32,7 +34,8 @@ export function d1(db: any) {
       db.exec('BEGIN');
       try {
         const out = [];
-        for (const s of list) out.push(/^\s*(SELECT|WITH)/i.test(s.__sql) ? await s.all() : await s.run());
+        // D1 batch 是一个事务。同步执行各语句，避免两个请求在 BEGIN 与 COMMIT 之间相互穿插。
+        for (const s of list) out.push(/^\s*(SELECT|WITH)/i.test(s.__sql) ? s.allSync() : s.runSync());
         db.exec('COMMIT');
         return out;
       } catch (e) {

@@ -1,3 +1,4 @@
+import { reconcile } from '../kol/outreach_delivery';
 // 批量触达页面：达人广场全条件筛选 → 勾选或整批加入 → 批次里填邀约 / 私信内容 → 发送前检查 → 发起人确认一次 → 后台排队发送
 import { TtsError } from '../lib/tts';
 import { numLocale } from '../lib/fmt';
@@ -124,7 +125,7 @@ const O = {
   dm: ['私信', 'DM', 'Pesan'],
   status: ['状态', 'Status', 'Status'],
   count: ['达人', 'Creators', 'Kreator'],
-  progress: ['已发 / 跳过 / 失败 / 待发', 'Sent / skipped / failed / pending', 'Terkirim / lewati / gagal / antre'],
+  progress: ['已发 / 跳过 / 失败 / 待发 / 待核实', 'Sent / skipped / failed / pending / verify', 'Terkirim / lewati / gagal / antre / verifikasi'],
   creator_by: ['发起人', 'By', 'Oleh'],
   created: ['创建', 'Created', 'Dibuat'],
   st_draft: ['草稿', 'Draft', 'Draf'],
@@ -134,6 +135,20 @@ const O = {
   it_pending: ['待发', 'Pending', 'Antre'],
   it_sent: ['已发', 'Sent', 'Terkirim'],
   it_skipped: ['跳过', 'Skipped', 'Dilewati'],
+  it_sending: ['发送中', 'Sending', 'Mengirim'],
+  it_partial: ['部分已发', 'Partly sent', 'Terkirim sebagian'],
+  it_unknown: ['待核实', 'Verify first', 'Perlu verifikasi'],
+  verify_steps: ['先到 TikTok 核实当前步骤，再选择处理方式。已发的步骤不会重发。', 'Verify this step in TikTok first. Completed steps will not be repeated.', 'Periksa langkah ini di TikTok dahulu. Langkah yang selesai tidak akan diulang.'],
+  step_open: ['打开会话','Open conversation','Buka percakapan'],
+  step_text: ['私信文字','Text','Teks'],
+  step_invite: ['邀约','Invitation','Undangan'],
+  step_product: ['商品卡','Product card','Kartu produk'],
+  step_card: ['邀约卡','Invitation card','Kartu undangan'],
+  verified: ['已核实发出，继续余下步骤','Verified sent, continue remaining steps','Sudah terkirim, lanjutkan sisanya'],
+  confirmed_not_sent: ['已核实未发，确认续发','Verified unsent, resume','Belum terkirim, lanjutkan'],
+  skip_rest: ['停止该达人的剩余步骤','Stop for this creator','Hentikan untuk kreator ini'],
+  invite_ref: ['已核实的邀约 ID','Verified invite ID','ID undangan terverifikasi'],
+  stale_step: ['状态已变化或凭据不完整，请刷新后核对','Refresh and check the status and reference.','Muat ulang dan periksa status dan referensi.'],
   it_failed: ['失败', 'Failed', 'Gagal'],
   no_batches: ['还没有批次。先去「筛选达人」。', 'No batches yet. Start with "Find creators".', 'Belum ada batch. Mulai dari "Cari kreator".'],
   s1: ['① 填内容', '① Content', '① Isi'],
@@ -575,7 +590,8 @@ ${
                 (SELECT COUNT(*) FROM outreach_items i WHERE i.batch_id = b.id AND i.status = 'sent') AS sent,
                 (SELECT COUNT(*) FROM outreach_items i WHERE i.batch_id = b.id AND i.status = 'skipped') AS skipped,
                 (SELECT COUNT(*) FROM outreach_items i WHERE i.batch_id = b.id AND i.status = 'failed') AS failed,
-                (SELECT COUNT(*) FROM outreach_items i WHERE i.batch_id = b.id AND i.status = 'pending') AS pending
+                (SELECT COUNT(*) FROM outreach_items i WHERE i.batch_id = b.id AND i.status IN ('pending','sending')) AS pending,
+                (SELECT COUNT(*) FROM outreach_items i WHERE i.batch_id = b.id AND i.status IN ('unknown','partial')) AS review
                FROM outreach_batches b JOIN users us ON us.id = b.created_by WHERE b.shop_id IN (${ids.map(() => '?').join(',')}) ORDER BY b.id DESC LIMIT 100`,
           )
             .bind(...ids)
@@ -588,7 +604,7 @@ ${
             (b) =>
               `<tr><td><a href="/kol/outreach/${b.id}">#${b.id} ${esc(b.name)}</a></td><td>${esc(ot(L, b.kind === 'dm' ? 'dm' : 'invite'))}</td><td><span class="pill ${b.status === 'done' ? 'ok' : ''}">${esc(
                 ot(L, `st_${b.status}` as keyof typeof O),
-              )}</span></td><td>${b.n}</td><td>${b.sent} / ${b.skipped} / ${b.failed ? `<span class="bad">${b.failed}</span>` : 0} / ${b.pending}</td><td>${esc(b.who)}</td><td class="muted">${ts(b.created_at)}</td></tr>`,
+              )}</span></td><td>${b.n}</td><td>${b.sent} / ${b.skipped} / ${b.failed ? `<span class="bad">${b.failed}</span>` : 0} / ${b.pending} / <b class="${b.review?'bad':''}">${b.review}</b></td><td>${esc(b.who)}</td><td class="muted">${ts(b.created_at)}</td></tr>`,
           )
           .join('')}</tbody></table></div>`
       : `<div class="card muted">${esc(ot(L, 'no_batches'))}</div>`;
@@ -615,7 +631,7 @@ ${
     const params = b.params_json ? JSON.parse(b.params_json) : null;
     const head = `<div class="card"><h2>#${b.id} ${esc(b.name)} <span class="pill">${esc(ot(L, b.kind === 'dm' ? 'dm' : 'invite'))}</span> <span class="pill ${b.status === 'done' ? 'ok' : ''}">${esc(ot(L, `st_${b.status}` as keyof typeof O))}</span></h2>
 <p class="muted">${esc(b.who)} · ${ts(b.created_at)}${b.confirmed_at ? ` · ✓ ${ts(b.confirmed_at)}` : ''}</p>
-<p>${esc(ot(L, 'it_sent'))} <b>${cnt('sent')}</b> · ${esc(ot(L, 'it_skipped'))} <b>${cnt('skipped')}</b> · ${esc(ot(L, 'it_failed'))} <b class="${cnt('failed') ? 'bad' : ''}">${cnt('failed')}</b> · ${esc(ot(L, 'it_pending'))} <b>${cnt('pending')}</b></p>
+<p>${esc(ot(L, 'it_sent'))} <b>${cnt('sent')}</b> · ${esc(ot(L, 'it_skipped'))} <b>${cnt('skipped')}</b> · ${esc(ot(L, 'it_failed'))} <b class="${cnt('failed') ? 'bad' : ''}">${cnt('failed')}</b> · ${esc(ot(L, 'it_pending'))} <b>${cnt('pending') + cnt('sending')}</b> · ${esc(ot(L,'it_unknown'))} <b>${cnt('unknown') + cnt('partial')}</b></p>
 ${b.kind === 'dm' ? `<p class="muted" style="font-size:12px">${esc(ot(L, 'dm_cap', { n: (Number((await getSetting(c.env, 'outreach_dm_daily_cap')) ?? DM_CAP_DEFAULT) || DM_CAP_DEFAULT).toLocaleString(numLocale()) }))}</p>` : ''}
 ${b.filters_json && b.filters_json !== '{}' ? `<details><summary class="muted">${esc(ot(L, 'filters_used'))}</summary><code style="font-size:12px">${esc(b.filters_json)}</code></details>` : ''}
 ${b.status === 'running' && (mine || ['admin', 'supervisor'].includes(u.role)) ? `<form method="post" action="/kol/outreach/${b.id}/stop" class="inline"><button class="ghost">${esc(ot(L, 'stop'))}</button></form>` : ''}
@@ -676,12 +692,23 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
     if (mine && params)
       content += `<div class="card"><h3>${esc(ot(L, 'save_tpl'))}</h3><p class="muted f12">${esc(ot(L, 'tpl_note'))}</p><form method="post" action="/kol/outreach/${b.id}/template" class="inline"><label>${esc(ot(L, 'tpl_name'))}<input name="name" required maxlength="60" value="${esc(String(b.name).replace(/（模板）$/, ''))}"></label><label>${esc(ot(L, 'tpl_max'))}<select name="max">${TPL_COUNTS.map((m) => opt(String(m), '50', String(m))).join('')}</select></label><button class="ghost">${esc(ot(L, 'save_tpl'))}</button></form></div>`;
 
+    const review = items.filter(i => ['unknown', 'partial'].includes(i.status));
+    if (review.length && b.status === 'running' && (mine || canAuto(u))) {
+      content += `<div class="card"><h3>${esc(ot(L,'it_unknown'))}</h3><p>${esc(ot(L,'verify_steps'))}</p>${review.map(i =>
+        `<form method="post" action="/kol/outreach/${b.id}/verify" class="inline">
+          <input type="hidden" name="oid" value="${esc(i.open_id)}"><input type="hidden" name="attempt" value="${esc(i.attempt)}">
+          <b>@${esc(i.handle)} · ${esc(ot(L, `step_${i.part}` as keyof typeof O))}</b>
+          ${i.part==='invite'?`<label>${esc(ot(L,'invite_ref'))}<input name="ref_id" inputmode="numeric" maxlength="30"></label>`:''}
+          ${i.status==='unknown' && i.part!=='open'?`<button name="decision" value="sent" class="ghost">${esc(ot(L,'verified'))}</button>`:''}
+          <button name="decision" value="retry" class="ghost">${esc(ot(L,'confirmed_not_sent'))}</button>
+          <button name="decision" value="stop" class="ghost">${esc(ot(L,'skip_rest'))}</button></form>`).join('')}</div>`;
+    }
     const list = `<div class="card"><form method="post" action="/kol/outreach/${b.id}/remove"><div style="overflow-x:auto"><table><thead><tr>${draft && mine ? `<th><input type="checkbox" onclick="this.closest('table').querySelectorAll('[name=rm]').forEach(x=>x.checked=this.checked)"></th>` : ''}<th>${esc(ot(L, 'handle'))}</th><th>${esc(ot(L, 'followers'))}</th><th>${esc(ot(L, 'gmv30'))}</th><th>${esc(ot(L, 'level'))}</th><th>${esc(ot(L, 'status'))}</th><th>${esc(ot(L, 'reason'))}</th><th>${esc(ot(L, 'sent_at'))}</th></tr></thead><tbody>${items
       .map(
         (i) =>
           `<tr>${draft && mine ? `<td><input type="checkbox" name="rm" value="${esc(i.open_id)}"></td>` : ''}<td><a href="https://www.tiktok.com/@${encodeURIComponent(i.handle)}" target="_blank" rel="noopener">@${esc(i.handle)}</a><div class="muted" style="font-size:12px">${esc(i.nickname ?? '')}</div></td><td>${num(i.followers)}</td><td>${esc(i.gmv ?? '—')}</td><td>${i.level ?? '—'}</td><td><span class="pill ${i.status === 'sent' ? 'ok' : i.status === 'failed' ? 'bad' : ''}">${esc(
             ot(L, `it_${i.status}` as keyof typeof O),
-          )}</span></td><td style="font-size:12px">${esc(i.reason ?? '')}</td><td class="muted">${i.sent_at ? ts(i.sent_at) : ''}</td></tr>`,
+          )}</span></td><td style="font-size:12px">${esc(i.reason ?? '')}${(['text','product','card'] as const).map((k,n)=>i.sent_parts & (1<<n) ? `<div class="ok">${esc(ot(L,`step_${k}`))} ✓</div>`:'').join('')}</td><td class="muted">${i.sent_at ? ts(i.sent_at) : ''}</td></tr>`,
       )
       .join('')}</tbody></table></div>${draft && mine && items.length ? `<p><button class="ghost">${esc(ot(L, 'remove'))}</button></p>` : ''}</form></div>`;
     return render(c, b.name, `${tabs(L, 'batches')}${head}${content}${list}`);
@@ -710,8 +737,21 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
       const pc = String(f.product_card ?? '');
       params = { template: t, ...(/^[\w-]{1,30}$/.test(pc) ? { product_card: pc } : {}) };
     }
-    await c.env.DB.prepare('UPDATE outreach_batches SET params_json = ? WHERE id = ?').bind(JSON.stringify(params), b.id).run();
+    await c.env.DB.prepare('UPDATE outreach_batches SET params_json = ? WHERE id = ? AND status = \'draft\'').bind(JSON.stringify(params), b.id).run();
     return back(c, path, ot(L, 'saved'));
+  });
+
+  kol.post('/outreach/:id{[0-9]+}/verify', async (c) => {
+    const b = await loadBatch(c);
+    const L = c.get('lang') as Lang;
+    if (!b) return back(c,'/kol/outreach',ot(L,'no_perm'),true);
+    const f = await c.req.parseBody();
+    const path = `/kol/outreach/${b.id}`;
+    try {
+      await reconcile(c.env,c.get('user')!,b.id,String(f.oid),String(f.attempt),String(f.decision),String(f.ref_id ?? '').trim());
+      c.executionCtx.waitUntil(runBatches(c.env,25_000));
+      return back(c,path,ot(L,'saved'));
+    } catch { return back(c,path,ot(L,'stale_step'),true); }
   });
 
   kol.post('/outreach/:id{[0-9]+}/followup', async (c) => {
@@ -722,10 +762,13 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
     if (!b || b.kind !== 'invite' || !(b.created_by === u.id || canAuto(u))) return back(c, path, ot(L, 'no_perm'), true);
     if (b.followup_batch) return back(c, path, ot(L, 'fu_started'), true);
     const text = String((await c.req.parseBody()).dm_text ?? '').trim().slice(0, 1000) || null;
-    await c.env.DB.prepare('UPDATE outreach_batches SET followup_dm = ?, followup_batch = NULL WHERE id = ?').bind(text, b.id).run();
+    const updated = await c.env.DB.prepare(`UPDATE outreach_batches SET followup_dm=? WHERE id=? AND followup_batch IS NULL
+      AND status IN ('draft','running','done') AND followup_dm IS ? RETURNING status`)
+      .bind(text,b.id,b.followup_dm).first<{status:string}>();
+    if (!updated) return back(c,path,ot(L,'fu_started'),true);
     await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'kol.outreach.dm.followup_set', target: String(b.id), shop_id: b.shop_id, after: { text: !!text } });
-    if (text && b.status === 'done') {
-      const id = await startFollowupDm(c.env, { ...b, followup_dm: text, confirmed_by: b.confirmed_by ?? u.id });
+    if (text && updated.status === 'done') {
+      const id = await startFollowupDm(c.env, b);
       if (!id) return back(c, path, ot(L, 'fu_none'), true);
       c.executionCtx.waitUntil(runBatches(c.env, 25_000));
       return back(c, `/kol/outreach/${id}`, ot(L, 'fu_started'));
@@ -741,7 +784,7 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
     const f = await c.req.parseBody({ all: true });
     const ids = (Array.isArray(f.rm) ? f.rm : f.rm ? [f.rm] : []).map(String);
     for (let i = 0; i < ids.length; i += 50)
-      await c.env.DB.batch(ids.slice(i, i + 50).map((o) => c.env.DB.prepare('DELETE FROM outreach_items WHERE batch_id = ? AND open_id = ?').bind(b.id, o)));
+      await c.env.DB.batch(ids.slice(i, i + 50).map((o) => c.env.DB.prepare(`DELETE FROM outreach_items WHERE batch_id = ?1 AND open_id = ?2 AND EXISTS(SELECT 1 FROM outreach_batches WHERE id=?1 AND status='draft')`).bind(b.id, o)));
     return back(c, path, ot(L, 'saved'));
   });
 
@@ -803,7 +846,7 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
       .run();
     const nid = Number(r.meta.last_row_id);
     await c.env.DB.prepare(
-      `INSERT INTO outreach_items (batch_id, open_id, handle, nickname, followers, gmv, level) SELECT ?, open_id, handle, nickname, followers, gmv, level FROM outreach_items WHERE batch_id = ? AND status = 'failed'`,
+      `INSERT INTO outreach_items (batch_id, open_id, handle, nickname, followers, gmv, level) SELECT ?, open_id, handle, nickname, followers, gmv, level FROM outreach_items WHERE batch_id = ? AND status = 'failed' AND sent_parts=0`,
     )
       .bind(nid, b.id)
       .run();

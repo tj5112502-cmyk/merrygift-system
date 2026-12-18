@@ -183,6 +183,14 @@ test('每张迁移表都有明确备份或排除策略，恢复顺序满足外�
   assert.deepEqual([...BACKUP_TABLES, ...excluded].sort(), tables.map((t: any) => t.name).sort());
   for (const [i, table] of BACKUP_TABLES.entries()) {
     for (const fk of db.prepare(`PRAGMA foreign_key_list(${table})`).all()) {
+      // 同表引用也必须按备份的 rowid 升序可恢复。只允许有向前约束的指定父记录。
+      if (fk.table===table && ['kol_versions.parent_script','kol_deliverables.makeup_for'].includes(table+'.'+fk.from)) {
+        assert.equal(fk.to,'id');
+        const ddl=db.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?").get(table).sql.toLowerCase().replace(/\s/g,'');
+        assert.ok(ddl.includes('idintegerprimarykey'));
+        assert.ok(ddl.includes('check('+fk.from+'isnullor'+fk.from+'<id)'));
+        continue;
+      }
       assert.ok(BACKUP_TABLES.slice(0, i).includes(fk.table), table + ' 依赖 ' + fk.table);
     }
   }
@@ -193,6 +201,13 @@ test('原 11 张表及所有业务板块可按清单恢复到全新隔离库，�
   seed(fixture);
   seedOtherModules(fixture);
   const { db, env, files } = fixture;
+  if (db.prepare("SELECT 1 FROM pragma_table_info('kol_versions') WHERE name='parent_script'").get()) {
+    db.exec(`INSERT INTO kol_versions(id,collab_id,kind,version,status,created_at) VALUES(2,1,'script',1,'approved',2);
+      INSERT INTO kol_versions(id,collab_id,kind,version,parent_script,created_at) VALUES(3,1,'draft',2,2,3)`);
+  }
+  if (db.prepare("SELECT 1 FROM pragma_table_info('kol_deliverables') WHERE name='makeup_for'").get()) {
+    db.exec("INSERT INTO kol_deliverables(id,collab_id,seq,kind,makeup_for,created_at,updated_at) VALUES(2,1,2,'live',1,1,1)");
+  }
   const changes = db.prepare('SELECT total_changes() AS n').get().n;
   await dailyBackup(env, at);
   assert.equal(db.prepare('SELECT total_changes() AS n').get().n, changes);

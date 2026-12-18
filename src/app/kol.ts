@@ -1045,7 +1045,7 @@ ${
           <input type="hidden" name="kind" value="${kind}"><input type="hidden" name="delivery_seq" value="${seq??''}">
           <input type="hidden" name="previous_id" value="${last?.id??0}">
           <label>${k(L,'text_or_link')}<textarea name="body" rows="3"></textarea></label>
-          <div class="bar"><label>${k(L,'link')}<input type="url" name="link"></label><label>${k(L,kind)}<input type="file" name="file"></label>
+          <div class="inline"><label>${k(L,'link')}<input type="url" name="link"></label><label>${k(L,kind)}<input type="file" name="file"></label>
           <button class="ghost">${label}${k(L,'submit_version')} ${k(L,kind)}</button></div></form></details>`;
       }).join('');
       const history=(v:any)=>{

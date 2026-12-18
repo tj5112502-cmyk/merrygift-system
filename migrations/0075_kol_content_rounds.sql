@@ -1,7 +1,7 @@
 -- 合作历史版本号不变。新稿件另记对应交付序号、该条第几版以及依据的脚本。
 ALTER TABLE kol_versions ADD COLUMN delivery_seq INTEGER;
 ALTER TABLE kol_versions ADD COLUMN round_no INTEGER;
-ALTER TABLE kol_versions ADD COLUMN parent_script INTEGER REFERENCES kol_versions(id);
+ALTER TABLE kol_versions ADD COLUMN parent_script INTEGER REFERENCES kol_versions(id) CHECK(parent_script IS NULL OR parent_script<id);
 ALTER TABLE kol_versions ADD COLUMN revision_due TEXT;
 CREATE UNIQUE INDEX kol_round_version ON kol_versions(collab_id,kind,delivery_seq,round_no) WHERE delivery_seq IS NOT NULL;
 CREATE UNIQUE INDEX kol_round_pending ON kol_versions(collab_id,delivery_seq) WHERE delivery_seq IS NOT NULL AND status='submitted';

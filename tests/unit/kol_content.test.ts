@@ -57,6 +57,7 @@ test('两条脚本独立送审、初稿绑定本条脚本；退回意见和截�
   await assert.rejects(send('script',1),/刷新/);
   await send('draft',2);
   assert.equal(row("SELECT parent_script FROM kol_versions WHERE id=5").parent_script,4);
+  assert.throws(()=>db.exec("UPDATE kol_versions SET parent_script=5 WHERE id=1"),/CHECK/);
   assert.equal(row("SELECT COUNT(*) n FROM kol_events WHERE kind='warn'").n,0);
 });
 

@@ -141,3 +141,30 @@ test('跟进时间线的历史佣金缺失不作零，合法的零与比例保�
   assert.equal(outreachProducts(JSON.stringify([{id:'a'},{id:'b',rate:null},{id:'c',rate:0},{id:'d',rate:350},{id:'e',rate:'bad'}])),
     'a · —, b · —, c · 0%, d · 3.5%, e · —');
 });
+
+test('跟进可看本人的申请，但不能翻到同一达人另一经办人的寄样和身份冲突的申请',async()=>{
+  const {env,db}=lead();
+  db.exec(`INSERT INTO kol_collabs(id,shop_id,creator_id,bd_user_id,stage,created_at,updated_at)
+      VALUES(1,1,1,5,'content',1,1);
+    INSERT INTO kol_samples(shop_id,id,creator_username,creator_open_id,collab_id,status,first_seen_at,status_changed_at,updated_at)
+      VALUES (1,'my&sample','alpha',NULL,NULL,'PENDING',1,1,1),
+        (1,'other','alpha',NULL,1,'PENDING',2,2,2),(1,'mismatch','alpha','id-b',NULL,'PENDING',3,3,3)`);
+  const samples=async (user:typeof bd | typeof sup)=>(await leadContext(env,user,await leadFor(env,user,1,'alpha')))[4];
+  assert.deepEqual((await samples(bd)).map(x=>x.id),['my&sample']);
+  assert.equal((await samples(sup)).length,3);
+  const app=new Hono<any>();
+  app.use('*',async(c,next)=>{c.set('lang','zh');c.set('user',bd);await next();});
+  app.route('/kol',kol);
+  const detail=await (await app.request('/kol/follow/1/alpha',{},env)).text();
+  assert.ok(detail.includes('/kol/samples?tab=all&amp;shop=1&amp;sample=my%26sample'));
+  assert.ok(!detail.includes('sample=other'));
+});
+
+test('旧账号不能重新变成可认领的公海线索',async()=>{
+  const {env,db,row}=lead();
+  if(row("SELECT 1 FROM sqlite_schema WHERE name='kol_creator_names'"))
+    db.exec(`UPDATE creators SET prior_handles='["former"]' WHERE id=2`);
+  else db.exec("CREATE VIEW kol_creator_names AS SELECT 2 creator_id,'former' handle");
+  await assert.rejects(leadFor(env,bd,1,'former'),/权限/);
+  assert.equal((await leadFor(env,sup,1,'former')).handle,'beta');
+});

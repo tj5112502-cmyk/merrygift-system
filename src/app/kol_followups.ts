@@ -113,7 +113,7 @@ export function registerFollowups(app:Router,shopsFor:(env:Env,u:SessionUser)=>P
     <p>${esc(r.next_step??'')}</p>
     ${convs.map(v=>`<a href="/kol/inbox/${s}/${encodeURIComponent(v.id)}">${k(L,'inbox')} →</a>`).join(' · ')}
     ${deals.map(x=>`<a href="/kol/c/${x.id}">#${x.id} ${esc(stageName(L,x.stage))}</a>`).join(' · ')}
-    ${samples.map(x=>`<p><a href="/kol/samples?shop=${s}">${k(L,'samples')} #${esc(x.id)}</a> · ${esc(x.product_title??x.product_id??'')} · ${esc(x.status)}</p>`).join('')}
+    ${samples.map(x=>`<p><a href="/kol/samples?tab=all&amp;shop=${s}&amp;sample=${encodeURIComponent(x.id)}">${k(L,'samples')} #${esc(x.id)}</a> · ${esc(x.product_title??x.product_id??'')} · ${esc(x.status)}</p>`).join('')}
     <details class="more"><summary>${k(L,'creators')} / ${k(L,'new_collab')}</summary>${extra}</details></div>
     ${form(L,r,await leadVersion(r),deals,projects)}
     <div class="card"><h2>${l('timeline')}</h2>${events.slice(0,40).map(e=>history(L,e)).join('')||k(L,'none')}

@@ -21,8 +21,12 @@ function handleOf(input:string) {
 }
 
 export async function leadFor(env:Env,u:SessionUser,shop:number,input:string):Promise<Lead> {
-  const handle=handleOf(input);
+  const key=handleOf(input);
   if(!canFollow(u)||!inShopScope(u.shop_scope,shop)) throw new KolError(denied);
+  const named=await env.DB.prepare("SELECT 1 FROM sqlite_schema WHERE type='view' AND name='kol_creator_names'").first();
+  // 改名前的入口沿用当前归属，旧名不能重新成为所有人可见的线索。
+  const handle=named?(await env.DB.prepare(`SELECT c.handle FROM creators c JOIN kol_creator_names n ON n.creator_id=c.id
+    WHERE n.handle=?`).bind(key).first<string>('handle')??key):key;
   const r=await env.DB.prepare(`SELECT s.id shop_id,? handle,c.id creator_id,COALESCE(q.owner_id,c.owner_user_id) owner_id,
     q.followup_id,q.revision,COALESCE(q.state,'open') state,q.due,q.next_at,q.next_step,COALESCE(q.fresh,0) fresh,
     q.signal,q.reply_key,q.sample_key,q.unread_key FROM shops s
@@ -129,7 +133,11 @@ export async function leadContext(env:Env,u:SessionUser,r:Lead,offset=0) {
   const latest=await leadFor(env,u,r.shop_id,r.handle);
   if(r.owner_id!==latest.owner_id || r.creator_id!==latest.creator_id || r.followup_id!==latest.followup_id) throw new KolError(stale);
   const {shop_id:s,creator_id:id,handle:h,followup_id:f}=latest;
-  const verified=await env.DB.prepare("SELECT 1 FROM sqlite_schema WHERE name='kol_outreach_history'").first();
+  const features=await env.DB.prepare("SELECT name FROM sqlite_schema WHERE name IN ('kol_outreach_history','kol_creator_accounts')").all<{name:string}>();
+  const verified=features.results.some(x=>x.name==='kol_outreach_history');
+  const accounts=features.results.some(x=>x.name==='kol_creator_accounts');
+  const match=accounts?`UNION ALL SELECT creator_id FROM kol_creator_accounts a
+    WHERE a.shop_id=s.shop_id AND a.open_id=s.creator_open_id`:'';
   const history=verified?`SELECT batch_id,kind,origin_kind,origin_tpl,version_key,products,status,sent_at,amended
     FROM kol_outreach_history WHERE shop_id=? AND handle=? AND status<>'pending' ORDER BY batch_id DESC LIMIT 50`:
     `SELECT b.id batch_id,b.kind,i.status,i.sent_at,json_extract(CASE WHEN json_valid(b.params_json) THEN b.params_json END,'$.products') products
@@ -143,8 +151,15 @@ export async function leadContext(env:Env,u:SessionUser,r:Lead,offset=0) {
     env.DB.prepare('SELECT id,name FROM kol_projects WHERE shop_id IS NULL OR shop_id=? ORDER BY id DESC LIMIT 150').bind(s),
     env.DB.prepare(`SELECT id FROM kol_conversations WHERE shop_id=? AND (creator_id=? OR (creator_id IS NULL AND username=?))
       ORDER BY synced_at DESC LIMIT 5`).bind(s,id,h),
-    env.DB.prepare(`SELECT id,status,product_title,product_id,first_seen_at FROM kol_samples WHERE shop_id=?
-      AND (creator_id=? OR (creator_id IS NULL AND creator_username=?)) ORDER BY first_seen_at DESC LIMIT 10`).bind(s,id,h),
+    env.DB.prepare(`SELECT s.id,s.status,s.product_title,s.product_id,s.first_seen_at FROM kol_samples s WHERE s.shop_id=?1
+      AND (s.creator_id=?2 OR (s.creator_id IS NULL AND s.creator_username=?3))
+      AND (?4 OR (s.collab_id IS NULL AND (s.source<>'manual' OR COALESCE(
+          (SELECT owner_user_id FROM creators WHERE id=?2),s.reviewed_by)=?5)
+        AND NOT EXISTS(SELECT 1 FROM creators r WHERE r.owner_user_id<>?5 AND r.id IN (
+          SELECT ?2 UNION ALL SELECT id FROM creators WHERE open_id=s.creator_open_id ${match})))
+        OR EXISTS(SELECT 1 FROM kol_collabs k WHERE k.id=s.collab_id AND k.shop_id=s.shop_id
+          AND k.creator_id=?2 AND k.bd_user_id=?5))
+      ORDER BY s.first_seen_at DESC,s.id LIMIT 10`).bind(s,id,h,Number(u.role!=='bd'),u.id),
     env.DB.prepare(history).bind(s,h),
   ])).map(x=>x.results as any[]);
 }

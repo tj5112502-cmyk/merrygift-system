@@ -80,8 +80,12 @@ const transfer = (raw:string) => {
   return ref;
 };
 const unused = `NOT EXISTS(SELECT 1 FROM kol_events WHERE payment_id<>? AND (transfer_ref=? OR proof_digest=?))
-  AND NOT EXISTS(SELECT 1 FROM kol_payments WHERE id<>? AND (transfer_ref=? OR proof_digest=?))`;
-function reuseArgs(id:number,ref:string,digest:string) { return [id,ref,digest,id,ref,digest]; }
+  AND NOT EXISTS(SELECT 1 FROM kol_payments WHERE id<>? AND (transfer_ref=? OR proof_digest=?))
+  AND NOT EXISTS(SELECT 1 FROM kol_events e WHERE e.kind='settle_request'
+    AND (json_extract(e.text,'$.ref')=? OR json_extract(e.text,'$.digest')=?)
+    AND NOT EXISTS(SELECT 1 FROM kol_events d WHERE d.collab_id=e.collab_id AND d.kind='settle_return'
+      AND json_extract(d.text,'$.request')=e.id))`;
+function reuseArgs(id:number,ref:string,digest:string) { return [id,ref,digest,id,ref,digest,ref,digest]; }
 async function unique(env:Env,id:number,ref:string,digest:string) {
   if (!await env.DB.prepare(`SELECT 1 WHERE ${unused}`).bind(...reuseArgs(id,ref,digest)).first()) throw new KolError(duplicate);
 }

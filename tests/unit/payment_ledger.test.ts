@@ -134,3 +134,16 @@ test('旧节点的待确认凭证须核实流水及原件；尾款未验收不�
   assert.equal(node().status,'paid');
   assert.equal(node().proof_digest.length,64);
 });
+
+test('待核或已核调整的流水与原件也不能复用在普通付款，退回的调整可以更正',async()=>{
+  const {env,db,proof,approve}=setup();
+  await approve();
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('receipt A'));
+  const req=db.prepare("INSERT INTO kol_events(collab_id,at,kind,text) VALUES(1,0,'settle_request',?)")
+    .run(JSON.stringify({ref:'TX-01',digest:Buffer.from(digest).toString('hex')}));
+  await assert.rejects(submitPaymentProof(env,bd,1,proof(1,'TX-01','other')),/核对/);
+  await assert.rejects(submitPaymentProof(env,bd,1,proof(1,'TX-02')),/核对/);
+  db.prepare("INSERT INTO kol_events(collab_id,at,kind,text) VALUES(1,0,'settle_return',?)")
+    .run(JSON.stringify({request:Number(req.lastInsertRowid)}));
+  await submitPaymentProof(env,bd,1,proof());
+});

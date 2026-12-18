@@ -807,7 +807,8 @@ kol.get('/c/:id', async (c) => {
   const DB = c.env.DB;
   const [batch, names] = await Promise.all([
     DB.batch([
-      DB.prepare(`SELECT cr.*,(SELECT open_id FROM kol_creator_accounts WHERE creator_id=cr.id AND shop_id=? AND handle=cr.handle) scoped_id
+      DB.prepare(`SELECT cr.*,(SELECT open_id FROM kol_creator_accounts WHERE creator_id=cr.id AND shop_id=? AND handle=cr.handle) scoped_id,
+        (SELECT effective FROM kol_contact_rules WHERE id=cr.id) contact_state
         FROM creators cr WHERE cr.id=?`).bind(col.shop_id,col.creator_id),
       DB.prepare('SELECT name FROM shops WHERE id = ?').bind(col.shop_id),
       DB.prepare('SELECT * FROM kol_approvals WHERE collab_id = ? ORDER BY id DESC').bind(col.id),
@@ -1115,7 +1116,10 @@ ${col.stage === 'negotiating' ? '' : `<label>${k(L, 'new_quote')}<input name="qu
 
 
   // 标题行（整宽）+ 右栏概况
-  const head = `<p><a href="/kol/identities/${col.creator_id}?shop=${col.shop_id}">${k(L,'idTitle')} →</a></p><div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 16px"><h1 style="margin:0"><a href="https://www.tiktok.com/@${encodeURIComponent(cr.handle)}" target="_blank" rel="noopener" style="color:inherit">@${esc(cr.handle)} ↗</a></h1><span class="pill">${esc(stageName(L, col.stage))}</span>${cr.open_id ? `<a href="/kol/market/creator/${encodeURIComponent(cr.open_id)}?shop=${col.shop_id}" style="font-size:14px">${k(L, 'creator_detail')}</a><form method="post" action="/kol/inbox/open" style="display:inline"><input type="hidden" name="shop_id" value="${col.shop_id}"><input type="hidden" name="open_id" value="${esc(cr.open_id)}"><button class="ghost" style="min-height:32px;padding:4px 14px;font-size:13px">${k(L, 'message_creator')}</button></form>` : ''}</div>`;
+  const canMessage=cr.open_id && u.role!=='brand_manager' && !['stop','later'].includes(cr.contact_state)
+    && (u.role!=='bd' || cr.owner_user_id==null || cr.owner_user_id===u.id);
+  const messageButton=canMessage ? `<form method="post" action="/kol/inbox/open" style="display:inline"><input type="hidden" name="shop_id" value="${col.shop_id}"><input type="hidden" name="open_id" value="${esc(cr.open_id)}"><button class="ghost">${k(L, 'message_creator')}</button></form>` : '';
+  const head = `<p><a href="/kol/identities/${col.creator_id}?shop=${col.shop_id}">${k(L,'idTitle')} →</a></p><div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 16px"><h1 style="margin:0"><a href="https://www.tiktok.com/@${encodeURIComponent(cr.handle)}" target="_blank" rel="noopener" style="color:inherit">@${esc(cr.handle)} ↗</a></h1><span class="pill">${esc(stageName(L, col.stage))}</span>${cr.open_id ? `<a href="/kol/market/creator/${encodeURIComponent(cr.open_id)}?shop=${col.shop_id}" style="font-size:14px">${k(L, 'creator_detail')}</a>${messageButton}` : ''}</div>`;
   const dl = (label: string, v: string) => `<div class="kv"><span class="muted">${label}</span><span>${v}</span></div>`;
   const summary = `<div class="card"><h3>${k(L, 'summary')}</h3>${dl(k(L, 'shop'), esc(shop?.name ?? ''))}${dl(k(L, 'kind'), k(L, col.kind === 'live' ? 'kind_live' : 'kind_video'))}${dl(k(L, 'owner'), esc(names.get(col.bd_user_id ?? 0) ?? '—'))}${dl(k(L, 'followers'), cr.follower_count?.toLocaleString(numLocale()) ?? '—')}${dl(k(L, 'gmv30'), money(toIdrMinor(cr.gmv_minor, cr.gmv_currency, c.get('fx')), 'IDR'))}${dl(k(L, 'quote'), money(col.quote_minor, col.currency))}${col.delivery_date ? dl(k(L, 'delivery_date'), esc(col.delivery_date)) : ''}
 ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" style="margin-top:10px"><input type="hidden" name="ids" value="${col.id}"><button>${k(L, 'submit_list')}</button></form>` : ''}</div>`;

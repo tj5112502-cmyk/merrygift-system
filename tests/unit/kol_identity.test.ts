@@ -90,3 +90,31 @@ test('审批后发生停止复投，批量领取及配套私信都不出队，�
   db.exec("INSERT INTO kol_events(collab_id,kind,at,user_id) VALUES(1,'koc_stop',5,3)");
   assert.equal((await identity(env,1,1)).effective,'stop');
 });
+
+import { Hono } from 'hono';
+import { kol } from '../../src/app/kol';
+
+test('合作详情只为可联系本店账号的经办人显示发私信，移动端保留触控高度',async()=>{
+  const {env,db}=fixture();
+  db.exec("INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,stage,created_at,updated_at) VALUES(1,1,1,2,'negotiating',1,1)");
+  const app=new Hono<any>();
+  app.use('*',async(c,next)=>{c.set('user',c.env.actor);c.set('lang','zh');await next();});
+  app.route('/kol',kol);
+  const form=/<form [^>]*action="\/kol\/inbox\/open"/;
+  async function page(actor:unknown){
+    const r=await app.request('/kol/c/1',{},{...env,actor});
+    assert.equal(r.status,200);
+    return r.text();
+  }
+  assert.doesNotMatch(await page(bd),form);
+  await bindAccount(env,1,1,'id-a','alpha');
+  const html=await page(bd);
+  assert.match(html,form);
+  assert.doesNotMatch(html.match(/<form [^>]*action="\/kol\/inbox\/open"[^>]*>.*?<\/form>/)?.[0]??'',/min-height:32px/);
+  assert.doesNotMatch(await page(bm),form);
+  db.exec('UPDATE creators SET owner_user_id=5 WHERE id=1');
+  assert.doesNotMatch(await page(bd),form);
+  assert.match(await page(sup),form);
+  db.exec("UPDATE creators SET contact_policy='stop' WHERE id=1");
+  assert.doesNotMatch(await page(sup),form);
+});

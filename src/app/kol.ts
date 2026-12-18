@@ -1075,11 +1075,13 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
     return `<div class="li"><div>${esc(text)}</div><div class="muted" style="font-size:12px">${esc(names.get(e.user_id) ?? k(L, 'system'))} · ${ts(e.at)}</div></div>`;
   };
   const SHOW_EV = 5;
-  const timeline = events.length
+  const renewal=investor(u) && col.published_at && !['cancelled','rejected'].includes(col.stage)?
+    `<div class="card"><a href="/kol/renewal/${col.id}">${k(L,'rn_title')} →</a></div>`:'';
+  const timeline = renewal+(events.length
     ? `<div class="card"><h3>${k(L, 'timeline')}</h3>${events.slice(0, SHOW_EV).map(evHtml).join('')}${
         events.length > SHOW_EV ? `<details><summary class="muted" style="font-size:13px;padding:6px 0">${esc(k(L, 'older_n').replace('{n}', String(events.length - SHOW_EV)))}</summary>${events.slice(SHOW_EV).map(evHtml).join('')}</details>` : ''
       }</div>`
-    : '';
+    : '');
 
   const ended = ['accepted', 'closed', 'cancelled', 'rejected'].includes(col.stage);
   const changeList = changes.length
@@ -2873,5 +2875,39 @@ kol.post('/c/:id/close', async (c) => {
     return back(c, path, '合作已完成');
   } catch (e) {
     return back(c, path, (e as Error).message, true);
+  }
+});
+
+import { assessmentPage,portfolio } from './kol_renewal';
+import { evaluate,investor } from '../kol/reinvestment';
+kol.get('/renewal',async c=>{
+  const u=c.get('user')!,L=c.get('lang');
+  if(!investor(u)) return c.notFound();
+  try {
+    const panel=await portfolio(c.env,u,L,await visibleShops(c.env,u),c.req.query());
+    return c.html(page(u,L,'/kol',k(L,'rn_title'),subnav(L,'analytics',await myPending(c.env,u))+panel,flashOf(c)));
+  } catch(e) {
+    if(e instanceof KolError) return back(c,'/kol/analytics',k(L,'rn_filter'),true);
+    throw e;
+  }
+});
+kol.on(['GET','POST'],'/renewal/:id',async c=>{
+  const u=c.get('user')!,L=c.get('lang'),id=Number(c.req.param('id'));
+  if(!investor(u)||!Number.isSafeInteger(id)||id<1) return c.notFound();
+  const f:Record<string,string>={};
+  try {
+    let preview;
+    if(c.req.method==='POST'){
+      const data=await c.req.parseBody();
+      for(const [key,value] of Object.entries(data)) if(typeof value==='string') f[key]=value;
+      preview=await evaluate(c.env,u,id,f);
+      if(f.commit) return back(c,'/kol/renewal/'+id,k(L,'rn_saved'));
+    }
+    const panel=await assessmentPage(c.env,u,L,id,f,preview);
+    return c.html(page(u,L,'/kol',k(L,'rn_title'),subnav(L,'analytics',await myPending(c.env,u))+panel,flashOf(c)));
+  } catch(e) {
+    if(e instanceof KolError && c.req.method==='POST') return back(c,'/kol/renewal/'+id,e.message,true);
+    if(e instanceof KolError) return c.notFound();
+    throw e;
   }
 });

@@ -77,6 +77,9 @@ const EXACT: Record<string, Pair> = {
   请勾选确认: ['Tick the confirmation box', 'Centang kotak konfirmasi'],
   '请填写内容、链接或上传文件': ['Enter text, a link, or upload a file', 'Isi teks, tautan, atau unggah berkas'],
   请填写取消原因: ['Enter a reason for cancelling', 'Isi alasan pembatalan'],
+  "请核对收支、商品、依据和已扣费用，已知为零请填零": ["Check values, product, basis and charges already settled. Enter zero explicitly.","Periksa jumlah, produk, dasar dan potongan. Isikan nol bila memang nol."],
+  "核算依据已变化，请刷新后重新核对": ["Assessment changed. Refresh and verify.","Dasar berubah. Muat ulang dan periksa."],
+  "无权核算这笔合作": ["This assessment is not available","Perhitungan ini tidak tersedia"],
   请填写快递单号: ['Enter the tracking number', 'Isi nomor resi'],
   请填写税前报价: ['Enter the pre-tax quote', 'Isi harga sebelum pajak'],
   '请管理员先在「系统设置」填写邀约联系方式（WhatsApp 或邮箱）': [

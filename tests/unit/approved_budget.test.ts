@@ -113,3 +113,32 @@ test('按月分配项目既检查审批，又检查经办人与目标项目的�
   env.actor={...bd,id:5};
   assert.doesNotMatch(await page('payments'),/DP-ACCEPT/);
 });
+
+test('进度与分析从查询起限定店铺和 BD，不把其他人的付款、审查意见或脚本文本带入页面',async()=>{
+  const {env,db,page}=high();
+  db.exec(`INSERT INTO kol_collabs(id,shop_id,creator_id,stage,bd_user_id,created_at,updated_at)
+    VALUES(2,2,2,'content',2,1,1),(3,1,2,'content',5,1,1);
+    INSERT INTO kol_payments(collab_id,seq,label,amount_minor,trigger,status,created_at,updated_at)
+      VALUES(2,1,'OUTSIDE',100,'signing','approved',1,1),(3,1,'OTHER',100,'signing','approved',1,1);
+    INSERT INTO kol_versions(collab_id,kind,version,body,created_at) VALUES
+      (1,'script',1,'draft text',1),(2,'draft',1,'not mine',1),(3,'draft',1,'not mine',1);
+    UPDATE kol_approvals SET comment='note'`);
+  env.actor=bd;
+  const batch=env.DB.batch;
+  let read=0;
+  env.DB.batch=async (stmts:any[])=>{
+    const result=await batch(stmts);
+    if(stmts.length===9 && stmts[1].__sql.includes('kol_approvals')) {
+      ++read;
+      assert.deepEqual(result[0].results.map((r:any)=>r.id),[1]);
+      for(const set of result.slice(1)) for(const r of set.results) {
+        assert.equal(r.collab_id,1);
+        assert.ok(!('body' in r || 'comment' in r || 'proof_key' in r));
+      }
+    }
+    return result;
+  };
+  for(const url of ['overview?only=all','analytics'])
+    assert.doesNotMatch(await page(url),/OUTSIDE|OTHER|draft text/);
+  assert.equal(read,2);
+});

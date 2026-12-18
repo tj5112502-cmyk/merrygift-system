@@ -7,7 +7,7 @@
 // - 主类型 = TikTok 达人资料里的第一个类目（单人主营类目）；粉丝段 <100k / 100k–500k / 500k–1M / ≥1M
 // - 同一条视频挂在两个合作下算冲突，不计入效果
 import type { Hono } from 'hono';
-import { APPROVED_AT_SQL } from '../kol/approved_budget';
+import { APPROVED_AT_SQL, SHOP_FILTER, scopeArgs } from '../kol/approved_budget';
 import { numLocale } from '../lib/fmt';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
@@ -187,20 +187,24 @@ type Row = Collab & { handle: string; follower_count: number | null; category_id
 
 // 当前用户能看的短视频 KOL 合作，以及每个合作的子记录
 async function load(env: Env, u: SessionUser) {
-  const base = `JOIN kol_collabs k ON k.id = x.collab_id WHERE k.kind = 'video' AND IFNULL(k.is_koc, 0) = 0`;
+  // 在读取子记录前统一限定权限。总览只需要状态和关联字段，不读取脚本文本、凭证或审批意见。
+  const eligible = `k.kind='video' AND IFNULL(k.is_koc,0)=0 AND ${SHOP_FILTER}${seesAllCollabs(u)?'':' AND k.bd_user_id=?'}`;
+  const args = [...scopeArgs(u.shop_scope), ...(seesAllCollabs(u)?[]:[u.id])];
+  const base = `JOIN kol_collabs k ON k.id=x.collab_id WHERE ${eligible}`;
+  const select = (sql:string) => env.DB.prepare(sql).bind(...args);
   const [cols, aps, pays, vers, dels, chg, plans, smp, trk] = await env.DB.batch([
-    env.DB.prepare(
-      `SELECT k.*, (${APPROVED_AT_SQL}) AS approved_at, cr.handle, cr.follower_count, cr.category_ids FROM kol_collabs k JOIN creators cr ON cr.id = k.creator_id
-        WHERE k.kind = 'video' AND IFNULL(k.is_koc, 0) = 0 ORDER BY k.updated_at DESC`,
-    ),
-    env.DB.prepare(`SELECT x.* FROM kol_approvals x ${base} ORDER BY x.id DESC`),
-    env.DB.prepare(`SELECT x.* FROM kol_payments x ${base} ORDER BY x.seq`),
-    env.DB.prepare(`SELECT x.* FROM kol_versions x ${base} ORDER BY x.kind, x.version DESC`),
-    env.DB.prepare(`SELECT x.* FROM kol_deliverables x ${base} ORDER BY x.seq`),
-    env.DB.prepare(`SELECT x.* FROM kol_changes x ${base} AND x.status = 'pending'`),
-    env.DB.prepare(`SELECT x.* FROM kol_sample_plans x ${base} ORDER BY x.id`),
-    env.DB.prepare(`SELECT x.collab_id, x.status FROM kol_samples x ${base}`),
-    env.DB.prepare(`SELECT x.id, x.collab_id, x.video_id, x.deliverable_id FROM video_tracks x ${base} AND x.video_id IS NOT NULL`),
+    select(`SELECT k.*, (${APPROVED_AT_SQL}) AS approved_at, cr.handle, cr.follower_count, cr.category_ids
+      FROM kol_collabs k JOIN creators cr ON cr.id=k.creator_id WHERE ${eligible} ORDER BY k.updated_at DESC,k.id DESC`),
+    select(`SELECT x.collab_id,x.role,x.step,x.status,x.ref_id FROM kol_approvals x ${base} ORDER BY x.id DESC`),
+    select(`SELECT x.id,x.collab_id,x.status,x.trigger,x.label,x.reject_note IS NOT NULL AS reject_note
+      FROM kol_payments x ${base} ORDER BY x.seq`),
+    select(`SELECT x.collab_id,x.kind,x.status FROM kol_versions x ${base} ORDER BY x.kind,x.version DESC`),
+    select(`SELECT x.collab_id,x.kind,x.status FROM kol_deliverables x ${base} ORDER BY x.seq`),
+    select(`SELECT x.collab_id,x.kind FROM kol_changes x ${base} AND x.status='pending'`),
+    select(`SELECT x.collab_id,x.status FROM kol_sample_plans x ${base} ORDER BY x.id`),
+    select(`SELECT x.collab_id,x.status FROM kol_samples x ${base} AND x.shop_id=k.shop_id`),
+    select(`SELECT x.id,x.collab_id,x.video_id,x.deliverable_id FROM video_tracks x ${base}
+      AND x.video_id IS NOT NULL AND (x.shop_id IS NULL OR x.shop_id=k.shop_id)`),
   ]);
   const rows = (cols.results as Row[]).filter((r) => inShopScope(u.shop_scope, r.shop_id) && (seesAllCollabs(u) || r.bd_user_id === u.id));
   const ids = new Set(rows.map((r) => r.id));

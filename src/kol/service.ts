@@ -259,6 +259,7 @@ export async function triggerPayments(env: Env, c: Collab, trigger: Trigger) {
  */
 export async function decide(env: Env, user: SessionUser, approvalId: number, approve: boolean, comment: string) {
   const a = await env.DB.prepare('SELECT * FROM kol_approvals WHERE id = ?').bind(approvalId).first<any>();
+  if (a?.step === 'change') return decideChange(env,user,a,approve,comment);
   if (!a || a.status !== 'pending') throw new KolError('这条审批已处理或不存在');
   if (!(user.role === 'admin' || user.role === a.role)) throw new KolError('没有这一步的审批权限');
   if (!approve && !comment.trim()) throw new KolError('退回必须填写意见');
@@ -286,7 +287,6 @@ export async function decide(env: Env, user: SessionUser, approvalId: number, ap
     if (a.step === 'list') await setStage(env, c, 'draft', user, comment);
     else if (a.step === 'contract') await setStage(env, c, 'negotiating', user, comment);
     else if (a.step === 'payment') await env.DB.prepare(`UPDATE kol_payments SET status = 'waiting', updated_at = ? WHERE id = ?`).bind(now(), a.ref_id).run();
-    else if (a.step === 'change') await env.DB.prepare(`UPDATE kol_changes SET status = 'rejected', decided_at = ? WHERE id = ?`).bind(now(), a.ref_id).run();
     else if (a.step === 'sample') await env.DB.prepare(`UPDATE kol_sample_plans SET status = 'rejected', updated_at = ? WHERE id = ?`).bind(now(), a.ref_id).run();
     else if (a.step === 'publish') await decidePublish(env, user, c, a.ref_id ?? null, false, comment);
     else if (a.ref_id) await env.DB.prepare(`UPDATE kol_versions SET status = 'rejected' WHERE id = ?`).bind(a.ref_id).run();
@@ -316,9 +316,6 @@ export async function decide(env: Env, user: SessionUser, approvalId: number, ap
       break;
     case 'publish':
       await decidePublish(env, user, c, a.ref_id ?? null, true, comment);
-      break;
-    case 'change':
-      await applyChange(env, user, c, a.ref_id);
       break;
     case 'sample':
       await env.DB.prepare(`UPDATE kol_sample_plans SET status = 'approved', updated_at = ? WHERE id = ?`).bind(now(), a.ref_id).run();
@@ -560,60 +557,14 @@ export async function setAdCode(env: Env, user: SessionUser, c: Collab, code: st
 }
 
 // ---------- 合作变更 / 取消 ----------
+import { openChange, decideChange, type ChangeForm } from './reprice';
 export const DIRECT_CANCEL_STAGES = ['draft', 'list_review'];
 
-export async function requestChange(env: Env, user: SessionUser, c: Collab, f: { kind: 'cancel' | 'quote' | 'delivery'; quote_minor?: number | null; delivery_date?: string | null; reason: string }) {
+export async function requestChange(env: Env, user: SessionUser, c: Collab, f: ChangeForm) {
   if (['accepted', 'closed', 'cancelled', 'rejected'].includes(c.stage)) throw new KolError('这个合作已经结束');
   const reason = f.reason.trim();
   if (!reason) throw new KolError('请填写原因');
-  const pending = await env.DB.prepare(`SELECT id FROM kol_changes WHERE collab_id = ? AND status = 'pending'`).bind(c.id).first();
-  if (pending) throw new KolError('已有一个变更在审批中，处理完再提');
-  let old = '';
-  if (f.kind === 'quote') {
-    if (!f.quote_minor || f.quote_minor <= 0) throw new KolError('请填写新的税前报价');
-    if (['draft', 'list_review', 'negotiating'].includes(c.stage)) throw new KolError('签约前直接在合同要点里改报价');
-    old = String(c.quote_minor ?? '');
-  } else if (f.kind === 'delivery') {
-    if (!f.delivery_date || !/^\d{4}-\d{2}-\d{2}$/.test(f.delivery_date)) throw new KolError('请填写新的交付日期');
-    old = c.delivery_date ?? '';
-  }
-  const t = now();
-  const r = await env.DB.prepare(
-    'INSERT INTO kol_changes (collab_id, kind, new_quote_minor, new_delivery_date, old_value, reason, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-  )
-    .bind(c.id, f.kind, f.quote_minor ?? null, f.delivery_date ?? null, old || null, reason, user.id, t)
-    .run();
-  const id = r.meta.last_row_id as number;
-  // 按变更前的金额分档；没有报价的（谈判中取消）给电商主管
-  await openApprovals(env, c, 'change', id, c.quote_minor ? approverRoles('change', c.quote_minor) : ['supervisor']);
-  const label = f.kind === 'cancel' ? '取消合作' : f.kind === 'quote' ? `改报价 ${(c.quote_minor ?? 0) / 100} → ${(f.quote_minor ?? 0) / 100}` : `改交付日期 ${c.delivery_date ?? '—'} → ${f.delivery_date}`;
-  await event(env, c.id, user.id, 'change', `申请${label}：${reason}`);
-  return id;
-}
-
-async function applyChange(env: Env, user: SessionUser, c: Collab, changeId: number) {
-  const ch = await env.DB.prepare('SELECT * FROM kol_changes WHERE id = ?').bind(changeId).first<any>();
-  if (!ch || ch.status !== 'pending') return;
-  await env.DB.prepare(`UPDATE kol_changes SET status = 'approved', decided_at = ? WHERE id = ?`).bind(now(), ch.id).run();
-  if (ch.kind === 'cancel') {
-    await env.DB.prepare(`UPDATE kol_approvals SET status = 'void' WHERE collab_id = ? AND status = 'pending'`).bind(c.id).run();
-    await setStage(env, c, 'cancelled', user, ch.reason);
-  } else if (ch.kind === 'quote') {
-    // 含税总额按同比例跟着改（变更只填了税前报价）
-    const gross = c.gross_minor && c.quote_minor ? Math.round((c.gross_minor * ch.new_quote_minor) / c.quote_minor) : null;
-    await env.DB.prepare('UPDATE kol_collabs SET quote_minor = ?, gross_minor = COALESCE(?, gross_minor), updated_at = ? WHERE id = ?').bind(ch.new_quote_minor, gross, now(), c.id).run();
-    // 还没付的节点按新金额重算
-    const ps = (await env.DB.prepare(`SELECT id, percent_bp FROM kol_payments WHERE collab_id = ? AND status IN ('waiting','pending_approval')`).bind(c.id).all<any>()).results;
-    for (const p of ps) {
-      if (p.percent_bp == null) continue;
-      await env.DB.prepare('UPDATE kol_payments SET amount_minor = ?, updated_at = ? WHERE id = ?').bind(paymentAmount(gross ?? ch.new_quote_minor, p.percent_bp), now(), p.id).run();
-    }
-    await event(env, c.id, user.id, 'change', `报价已改为 ${ch.new_quote_minor / 100}，未付节点 ${ps.length} 个已按新报价重算`);
-  } else if (ch.kind === 'delivery') {
-    await env.DB.prepare('UPDATE kol_collabs SET delivery_date = ?, updated_at = ? WHERE id = ?').bind(ch.new_delivery_date, now(), c.id).run();
-    await event(env, c.id, user.id, 'change', `交付日期已改为 ${ch.new_delivery_date}`);
-  }
-  await audit(env, { actor_type: 'user', actor_id: user.id, action: `kol.change.${ch.kind}`, target: String(c.id), shop_id: c.shop_id, before: { value: ch.old_value }, after: { quote: ch.new_quote_minor, delivery: ch.new_delivery_date } });
+  return openChange(env,user,c,f);
 }
 
 // 超过合同交付日还没贴发布链接的合作（定时任务每天提醒）

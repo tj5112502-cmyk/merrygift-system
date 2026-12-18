@@ -1082,25 +1082,36 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
     : '';
 
   const ended = ['accepted', 'closed', 'cancelled', 'rejected'].includes(col.stage);
+  const changePlan = (x:any) => {
+    if (!x.plan_json || x.kind!=='quote') return '';
+    const plan=JSON.parse(x.plan_json);
+    return `<div>${k(L,'gross')} ${money(x.new_gross_minor,col.currency)} · ${k(L,'paid')} ${money(plan.paid,col.currency)} · ${k(L,'change_balance')} ${money(plan.balance,col.currency)}</div>
+      ${plan.changes.map((p:any)=>`<div class="muted">#${p.id} ${esc(payments.find(r=>r.id===p.id)?.label??'')} ${money(p.old,col.currency)} → ${money(p.amount,col.currency)}</div>`).join('')}`;
+  };
+  const reopen = canActAs(u,'supervisor') && (!ended || col.stage==='accepted') ? payments.filter(p=>p.status==='approved' && !p.proof_key && !p.paid_at)
+    .map(p=>`<details class="card"><summary>${k(L,'reopen_payment')} · ${esc(p.label)} ${money(p.amount_minor,col.currency)}</summary>
+      <form method="post" action="/kol/c/${col.id}/reopen/${p.id}" class="inline"><input type="hidden" name="amount" value="${p.amount_minor}">
+      <label><input type="checkbox" name="verified" required> ${k(L,'verify_unpaid')}</label><label>${k(L,'reason')}<input name="reason" required></label>
+      <button class="ghost">${k(L,'reopen_payment')}</button></form></details>`).join('') : '';
   const changeList = changes.length
     ? `<table style="margin-bottom:10px">${changes
         .map(
-          (x) => `<tr><td>${esc(k(L, ('chg_' + x.kind) as any))}</td><td>${x.kind === 'quote' ? `${money(Number(x.old_value) || null, col.currency)} → ${money(x.new_quote_minor, col.currency)}` : x.kind === 'delivery' ? `${esc(x.old_value ?? '—')} → ${esc(x.new_delivery_date)}` : ''}</td><td>${esc(x.reason)}</td><td>${esc(k(L, x.status))}</td><td class="muted">${esc(names.get(x.created_by) ?? '')} · ${ts(x.created_at)}</td></tr>`,
+          (x) => `<tr><td>${esc(k(L, ('chg_' + x.kind) as any))}</td><td>${x.kind === 'quote' ? `${money(Number(x.old_value) || null, col.currency)} → ${money(x.new_quote_minor, col.currency)}${changePlan(x)}` : x.kind === 'delivery' ? `${esc(x.old_value ?? '—')} → ${esc(x.new_delivery_date)}` : ''}</td><td>${esc(x.reason)}</td><td>${esc(k(L, x.status))}</td><td class="muted">${esc(names.get(x.created_by) ?? '')} · ${ts(x.created_at)}</td></tr>`,
         )
         .join('')}</table>`
     : '';
-  const cancelBox =
-    op && !ended
+  const cancelBox = reopen + (
+    op && !ended && col.stage!=='contract_review'
       ? DIRECT_CANCEL_STAGES.includes(col.stage)
         ? `<details class="card"><summary>${k(L, 'cancel')}</summary><form method="post" action="/kol/c/${col.id}/cancel" class="inline" style="margin-top:8px"><input name="reason" required placeholder="${esc(k(L, 'reason'))}"><button class="ghost">${k(L, 'cancel')}</button></form></details>`
         : `<details class="card" ${changes.some((x) => x.status === 'pending') ? 'open' : ''}><summary>${k(L, 'change_or_cancel')}</summary><div style="margin-top:8px">${changeList}
 <form method="post" action="/kol/c/${col.id}/change" class="inline"><label>${k(L, 'change_kind')}<select name="kind">${col.stage === 'negotiating' ? '' : `<option value="quote">${k(L, 'chg_quote')}</option><option value="delivery">${k(L, 'chg_delivery')}</option>`}<option value="cancel">${k(L, 'chg_cancel')}</option></select></label>
-${col.stage === 'negotiating' ? '' : `<label>${k(L, 'new_quote')}<input name="quote" placeholder="5jt"></label><label>${k(L, 'new_delivery')}<input type="date" name="delivery_date"></label>`}
+${col.stage === 'negotiating' ? '' : `<label>${k(L, 'new_quote')}<input name="quote" placeholder="5jt"></label><label>${k(L, 'change_gross')}<input name="gross"></label><label>${k(L, 'new_delivery')}<input type="date" name="delivery_date"></label>`}
 <label>${k(L, 'reason')}<input name="reason" required style="min-width:220px"></label><button class="ghost">${k(L, 'submit_change')}</button></form>
 <p class="muted">${k(L, 'change_hint')}</p></div></details>`
       : changeList
         ? `<div class="card"><h2>${k(L, 'change_or_cancel')}</h2>${changeList}</div>`
-        : '';
+        : '');
 
 
   // 标题行（整宽）+ 右栏概况
@@ -2164,13 +2175,24 @@ kol.post('/c/:id/cancel', async (c) => {
   }
 });
 
+import { reopenUnpaid } from '../kol/reprice';
+kol.post('/c/:id/reopen/:payment',async c=>{
+  const path=`/kol/c/${c.req.param('id')}`;
+  try {
+    const {u,col}=await loadForOp(c);
+    const f=await c.req.parseBody();
+    await reopenUnpaid(c.env,u,col,Number(c.req.param('payment')),Number(f.amount),f.verified==='on',String(f.reason??''));
+    return back(c,path,'已撤销放行，付款前需重新审批');
+  } catch(e) { return back(c,path,(e as Error).message,true); }
+});
+
 kol.post('/c/:id/change', async (c) => {
   const path = `/kol/c/${c.req.param('id')}`;
   try {
     const { u, col } = await loadForOp(c);
     const f = await c.req.parseBody();
     const kind = f.kind === 'delivery' ? 'delivery' : f.kind === 'cancel' ? 'cancel' : 'quote';
-    await requestChange(c.env, u, col, { kind, quote_minor: kind === 'quote' ? parseIdr(f.quote) : null, delivery_date: kind === 'delivery' ? String(f.delivery_date ?? '') : null, reason: String(f.reason ?? '') });
+    await requestChange(c.env, u, col, { kind, gross_minor: kind==='quote'?parseIdr(f.gross):null, quote_minor: kind === 'quote' ? parseIdr(f.quote) : null, delivery_date: kind === 'delivery' ? String(f.delivery_date ?? '') : null, reason: String(f.reason ?? '') });
     return back(c, path, '变更申请已提交，等审核人审批');
   } catch (e) {
     return back(c, path, (e as Error).message, true);

@@ -1110,7 +1110,7 @@ ${col.stage === 'negotiating' ? '' : `<label>${k(L, 'new_quote')}<input name="qu
 ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" style="margin-top:10px"><input type="hidden" name="ids" value="${col.id}"><button>${k(L, 'submit_list')}</button></form>` : ''}</div>`;
 
   const sc = (await latestScores(c.env, [col.creator_id])).get(col.creator_id);
-  const scoreBox = ['draft', 'list_review', 'negotiating', 'contract_review'].includes(col.stage) || sc ? scoreCard(L, sc, `/kol/c/${col.id}/score`) : '';
+  const scoreBox = await archiveCard(c.env,L,u,col) + (['draft', 'list_review', 'negotiating', 'contract_review'].includes(col.stage) || sc ? scoreCard(L, sc, `/kol/c/${col.id}/score`) : '');
   // 两栏：左边是要做的事（待审批、合同、付款、内容、回收），右边固定看概况、合同要点（只读时）、打分、审批和进度记录
   const main = `${nextStepBanner(L, col, approvals, payments, versions)}${approveBox}${fieldsEditable ? contractCard : ''}${reviewCard}${payCard}${inviteCard}${samplePlanCard}${contentCard}${recoverCard}${cancelBox}`;
   const contactCard = contactBox(L, col.id, cr, names);
@@ -2553,8 +2553,8 @@ ${rows
 const ASSET_MAX = 100 * 1024 * 1024; // Workers 单次请求体上限
 const fmtSize = (n: number | null) => (n == null ? '' : n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`);
 
-function canDeleteAsset(u: SessionUser, a: { uploaded_by: number | null }) {
-  return seesAllCollabs(u) || a.uploaded_by === u.id;
+function canDeleteAsset(u: SessionUser, a: { uploaded_by: number | null;archive_by?:number|null }) {
+  return !a.archive_by && (u.role==='admin'||u.role==='supervisor'||a.uploaded_by===u.id);
 }
 
 function assetRows(L: Lang, u: SessionUser, list: any[], names: Map<number, string>, withCollab: boolean) {
@@ -2567,6 +2567,28 @@ ${withCollab ? `<td><a href="/kol/c/${a.collab_id}">@${esc(a.handle ?? '')}</a><
     )
     .join('');
 }
+
+import { archiveCard,archiveFile,issueResolution } from './kol_closure';
+import { agree,archiveDecision,resolveIssue,verifyOriginal } from '../kol/closure';
+
+kol.post('/c/:id/archive',async c=>{
+  const id=Number(c.req.param('id')),path=`/kol/c/${id}`;
+  try {
+    const {u,col}=await loadForOp(c);
+    const f=await c.req.parseBody(),key=String(f.key||''),reason=String(f.reason||'');
+    switch(f.op) {
+      case 'terms':
+        await agree(c.env,u,col,{raw:Number(f.raw),rights:['edit','post','ads'].filter(x=>f[x]==='1'),note:reason,previous:key});
+        break;
+      case 'file':
+        if (f.checked!=='1') throw new KolError('请核对原片数量、授权约定和处理依据');
+        await verifyOriginal(c.env,u,col,Number(f.asset));break;
+      case 'resolve': await resolveIssue(c.env,u,col,Number(f.issue),reason);break;
+      default: await archiveDecision(c.env,u,col,{item:String(f.op||''),reason,key,proof:String(f.proof||'')});
+    }
+    return back(c,path+(f.op==='resolve'||f.op==='file'?'#recover':'#archive'),'已记录');
+  } catch(e) { return back(c,path,(e as Error).message,true); }
+});
 
 async function assetsCard(env: Env, L: Lang, u: SessionUser, col: any) {
   const list = (await env.DB.prepare('SELECT * FROM kol_assets WHERE collab_id = ? ORDER BY id DESC').bind(col.id).all<any>()).results;
@@ -2584,7 +2606,7 @@ bigPut(file,'/kol/c/${col.id}/assets?name='+encodeURIComponent(file.name)+'&note
 .catch(function(err){document.getElementById('assetMsg').textContent=String(err);b.disabled=false})})})()</script>`
     : '';
   return `<div class="card"><h2>${k(L, 'assets')}</h2><p class="muted">${k(L, 'assets_hint')}</p>
-${list.length ? `<table>${assetRows(L, u, list, names, false)}</table>` : `<p class="muted">${k(L, 'none')}</p>`}${forms}</div>`;
+${list.length ? `<table>${assetRows(L, u, list, names, false)}</table>` : `<p class="muted">${k(L, 'none')}</p>`}${list.map(a=>archiveFile(L,u,col,a)).join('')}${forms}</div>`;
 }
 
 // 直接把请求体流进 R2（不经 multipart，省内存）
@@ -2661,8 +2683,14 @@ kol.get('/assets/:aid{[0-9]+}', async (c) => {
 kol.post('/assets/:aid{[0-9]+}/delete', async (c) => {
   const x = await loadAsset(c);
   if (!x || !canDeleteAsset(x.u, x.a)) return back(c, '/kol/assets', '没有权限删除', true);
+  // 先在 D1 的同一条语句中复核原片、授权和用料，再处理对象，防止先删文件后发现仍需留存。
+  const deleted=await c.env.DB.prepare(`DELETE FROM kol_assets WHERE id=? AND collab_id=?
+    AND NOT EXISTS(SELECT 1 FROM cut_assets WHERE source='kol' AND asset_id=?)
+    AND NOT EXISTS(SELECT 1 FROM audit_log WHERE action='media.rights.grant' AND target=?)
+    AND NOT EXISTS(SELECT 1 FROM kol_events WHERE collab_id=? AND kind='archive_file' AND json_extract(text,'$.asset')=?)`)
+    .bind(x.a.id,x.col.id,x.a.id,'kol:'+x.a.id,x.col.id,x.a.id).run();
+  if (!deleted.meta.changes) return back(c,`/kol/c/${x.col.id}`,'授权或已使用的素材需保留存档',true);
   if (x.a.r2_key) await c.env.RAW.delete(x.a.r2_key);
-  await c.env.DB.prepare('DELETE FROM kol_assets WHERE id = ?').bind(x.a.id).run();
   await event(c.env, x.col.id, x.u.id, 'file', `删除素材：${x.a.name}`);
   await audit(c.env, { actor_type: 'user', actor_id: x.u.id, action: 'kol.asset.delete', target: String(x.col.id), shop_id: x.col.shop_id, before: { name: x.a.name, key: x.a.r2_key, url: x.a.url } });
   const ref = c.req.header('referer') ?? '';
@@ -2788,8 +2816,8 @@ async function buildRecoverCard(env: Env, L: Lang, u: SessionUser, col: any, ds:
   const names = await userNames(env);
   const canNote = op || seesAllCollabs(u);
   parts.push(`<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)"><h3 style="margin:0 0 8px">${k(L, 'issues')}</h3>
-${issues.length ? `<table>${issues.map((i) => `<tr><td style="width:110px"><span class="pill">${esc(k(L, ('iss_' + i.category) as any))}</span></td><td>${esc(i.text)}</td><td class="muted" style="width:170px">${esc(names.get(i.created_by) ?? '')} · ${ts(i.created_at)}</td></tr>`).join('')}</table>` : `<p class="muted">${k(L, 'none')}</p>`}
-${canNote ? `<form method="post" action="/kol/c/${col.id}/issue" class="inline"><select name="category">${ISSUE_CATEGORIES.map((x) => `<option value="${x}">${k(L, ('iss_' + x) as any)}</option>`).join('')}</select><input name="text" required placeholder="${esc(k(L, 'issue_ph'))}" style="min-width:300px"><button class="ghost">${k(L, 'add_issue')}</button></form>` : ''}</div>`);
+${issues.length ? `<table>${issues.map((i) => `<tr><td style="width:110px"><span class="pill">${esc(k(L, ('iss_' + i.category) as any))}</span></td><td>${esc(i.text)}${issueResolution(L,u,col,i)}</td><td class="muted" style="width:170px">${esc(names.get(i.created_by) ?? '')} · ${ts(i.created_at)}</td></tr>`).join('')}</table>` : `<p class="muted">${k(L, 'none')}</p>`}
+${canNote ? `<form method="post" action="/kol/c/${col.id}/issue" class="inline"><select name="category">${ISSUE_CATEGORIES.map((x) => `<option value="${x}">${k(L, ('iss_' + x) as any)}</option>`).join('')}</select><input name="text" required placeholder="${esc(k(L, 'issue_ph'))}"><label><input type="checkbox" name="serious" value="1"> ${k(L,'arSerious')}</label><button class="ghost">${k(L, 'add_issue')}</button></form>` : ''}</div>`);
   // 配合度评价
   const rs = await ratingsOf(env, col.id);
   const done = new Set(rs.map((r) => r.role));
@@ -2803,7 +2831,7 @@ ${asRole ? `<form method="post" action="/kol/c/${col.id}/rate" class="inline"><l
 <label>${k(L, 'comment')}<input name="comment" style="min-width:220px"></label><button class="ghost">${k(L, 'submit_rating')}</button></form>` : ''}</div>`);
   // 完成合作
   if (col.stage === 'accepted') {
-    const b = await closeBlockers(env, col);
+    const b = await closeBlockers(env, col, L);
     parts.push(`<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">${
       b.length ? `<p class="muted">${k(L, 'close_blocked')}：${esc(b.join('；'))}</p>` : op ? `<form method="post" action="/kol/c/${col.id}/close"><button>${k(L, 'close_collab')}</button></form>` : ''
     }</div>`);
@@ -2844,7 +2872,7 @@ kol.post('/c/:id/issue', async (c) => {
     const col = await getCollab(c.env, Number(c.req.param('id')));
     if (!canView(u, col) || !(canOperate(u, col.bd_user_id) || seesAllCollabs(u))) throw new KolError('没有权限');
     const f = await c.req.parseBody();
-    await addIssue(c.env, u, col, String(f.category ?? ''), String(f.text ?? ''));
+    await addIssue(c.env, u, col, String(f.category ?? ''), String(f.text ?? ''),f.serious==='1');
     return back(c, path, '已记录');
   } catch (e) {
     return back(c, path, (e as Error).message, true);

@@ -1,17 +1,18 @@
 // 回收收尾：合作过程中的问题记录、配合度评价、完成合作
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
-import { audit } from '../lib/db';
-import { approverRoles } from './rules';
-import { type Collab, event, KolError, setStageExported } from './service';
+import { inShopScope } from '../lib/db';
+import { sha256Hex } from '../lib/crypto';
+import { archiveBlockers, archiveState, commitClosure, noteIssue, type Agreement } from './closure';
+import { approverRoles,canOperate } from './rules';
+import { type Collab, event, KolError } from './service';
 
 export const ISSUE_CATEGORIES = ['delay', 'content', 'communication', 'sample', 'payment', 'other'] as const;
 
-export async function addIssue(env: Env, user: SessionUser, c: Collab, category: string, text: string) {
+export async function addIssue(env: Env, user: SessionUser, c: Collab, category: string, text: string, serious=false) {
   if (!ISSUE_CATEGORIES.includes(category as any)) throw new KolError('请选择问题类型');
   if (!text.trim()) throw new KolError('请写清楚是什么问题');
-  await env.DB.prepare('INSERT INTO kol_issues (collab_id, category, text, created_by, created_at) VALUES (?, ?, ?, ?, ?)').bind(c.id, category, text.trim().slice(0, 1000), user.id, now()).run();
-  await event(env, c.id, user.id, 'issue', `记录问题（${category}）：${text.trim().slice(0, 200)}`);
+  await noteIssue(env,user,c,category,text,serious);
 }
 
 /** 谁要评价：负责 BD + 当档审核人（≤1jt 只有主管；1–5jt 品牌经理；≥5jt 品牌经理 + 主管）。KOC 没有报价，归主管 */
@@ -52,26 +53,51 @@ export async function rate(env: Env, u: SessionUser, c: Collab, f: { cooperation
 }
 
 /** 完成合作前还差什么（空数组 = 可以完成） */
-export async function closeBlockers(env: Env, c: Collab & { is_koc?: number }): Promise<string[]> {
-  const out: string[] = [];
-  if (c.stage !== 'accepted') out.push('发布核对还没全部通过');
-  const unpaid = await env.DB.prepare(`SELECT COUNT(*) AS n FROM kol_payments WHERE collab_id = ? AND status != 'paid'`).bind(c.id).first<{ n: number }>();
-  if (unpaid?.n) out.push(`还有 ${unpaid.n} 个付款节点没确认`);
-  if (c.need_ad_code) {
-    const miss = await env.DB.prepare(`SELECT COUNT(*) AS n FROM kol_deliverables WHERE collab_id = ? AND kind = 'video' AND (ad_code IS NULL OR ad_code = '')`).bind(c.id).first<{ n: number }>();
-    if (miss?.n) out.push(`${miss.n} 条视频还没有广告码`);
-  }
-  const done = new Set((await ratingsOf(env, c.id)).map((r) => r.role));
-  const missing = raterRoles(c).filter((r) => !done.has(r));
-  const nm: Record<string, string> = { bd: '负责 BD', supervisor: '电商主管', brand_manager: '品牌经理' };
-  if (missing.length) out.push(`还差评价：${missing.map((r) => nm[r] ?? r).join('、')}`);
+export async function closeBlockers(env: Env, c: Collab & { is_koc?: number },lang:'zh'|'en'|'id'='zh'): Promise<string[]> {
+  const [v,rs,remaining]=await Promise.all([
+    archiveState(env,c.id),ratingsOf(env,c.id),
+    env.DB.prepare(`SELECT
+      (SELECT COUNT(*) FROM kol_payments WHERE collab_id=? AND status!='paid') unpaid,
+      (SELECT COUNT(*) FROM kol_deliverables WHERE collab_id=? AND status<>'accepted') due,
+      (SELECT COUNT(*) FROM kol_deliverables WHERE collab_id=? AND kind='video' AND COALESCE(trim(ad_code),'')='') missing`)
+      .bind(c.id,c.id,c.id).first<{unpaid:number;due:number;missing:number}>(),
+  ]);
+  const out=archiveBlockers(v,lang), i=lang==='zh'?0:lang==='en'?1:2;
+  if (c.stage!=='accepted'||remaining?.due) out.push(['发布核对还没全部通过','Deliveries not all accepted','Verifikasi publikasi belum lengkap'][i]);
+  if (remaining?.unpaid) out.push([`还有 ${remaining.unpaid} 个付款节点没确认`,`Unconfirmed payments · ${remaining.unpaid}`,`Pembayaran belum dikonfirmasi · ${remaining.unpaid}`][i]);
+  if (remaining?.missing && c.need_ad_code) out.push([`${remaining.missing} 条视频还没有广告码`,`Missing ad codes · ${remaining.missing}`,`Kode iklan belum ada · ${remaining.missing}`][i]);
+  const done=new Set(rs.map(r=>r.role));
+  const missing=raterRoles(c).filter(r=>!done.has(r));
+  const nm:Record<string,string[]>={bd:['负责 BD','BD','BD'],supervisor:['电商主管','Supervisor','Supervisor'],brand_manager:['品牌经理','Brand manager','Manajer merek']};
+  if (missing.length) out.push(['还差评价','Pending ratings','Penilaian tertunda'][i]+' · '+missing.map(r=>nm[r]?.[i]||r).join(' / '));
   return out;
 }
 
-export async function closeCollab(env: Env, u: SessionUser, c: Collab) {
-  const b = await closeBlockers(env, c);
-  if (b.length) throw new KolError(`还不能完成：${b.join('；')}`);
-  await env.DB.prepare('UPDATE kol_collabs SET closed_at = ?, updated_at = ? WHERE id = ?').bind(now(), now(), c.id).run();
-  await setStageExported(env, c, 'closed', u, '合作完成（素材、数据、广告码、评价已回收）');
-  await audit(env, { actor_type: 'user', actor_id: u.id, action: 'kol.close', target: String(c.id), shop_id: c.shop_id });
+export async function closeCollab(env:Env,u:SessionUser,c:Collab) {
+  if (!inShopScope(u.shop_scope,c.shop_id) || !canOperate(u,c.bd_user_id)) throw new KolError('没有权限');
+  const b=await closeBlockers(env,c,u.lang);
+  if (b.length) throw new KolError(b.join(' · '));
+  const v=await archiveState(env,c.id);
+  const a:Agreement|null=v?.agreement && JSON.parse(v.agreement);
+  if (a?.raw && !v!.raw_waived) {
+    const files=await env.DB.prepare('SELECT r2_key,size,archive_digest FROM kol_assets WHERE collab_id=? AND archive_by IS NOT NULL ORDER BY id LIMIT ?')
+      .bind(c.id,a.raw).all<{r2_key:string;size:number;archive_digest:string}>();
+    for (let i=0;i<files.results.length;i+=5) await Promise.all(files.results.slice(i,i+5).map(async f=>{
+      const h=await env.RAW.head(f.r2_key);
+      if (!h || h.size!==f.size || await sha256Hex(h.etag+':'+h.size)!==f.archive_digest) throw new KolError('原片缺失或大小不符');
+    }));
+  }
+  const t=now();
+  await commitClosure(env,[
+    env.DB.prepare(`INSERT INTO kol_events(collab_id,at,user_id,kind,text) VALUES((
+      SELECT c.id FROM kol_collabs c WHERE c.id=? AND c.stage='accepted' AND c.shop_id=? AND c.bd_user_id IS ?
+       AND c.archive_key IS ? AND c.quote_minor IS ? AND c.is_koc=? AND NOT EXISTS(
+         SELECT 1 FROM json_each(?) req WHERE NOT EXISTS(SELECT 1 FROM kol_ratings r WHERE r.collab_id=c.id AND r.role=req.value))
+      ),?,?,'stage','accepted → closed')`)
+      .bind(c.id,c.shop_id,c.bd_user_id,v?.archive_key??null,c.quote_minor,c.is_koc??0,JSON.stringify(raterRoles(c)),t,u.id),
+    env.DB.prepare("UPDATE kol_collabs SET stage='closed',closed_at=?,updated_at=? WHERE id=?").bind(t,t,c.id),
+    env.DB.prepare(`INSERT INTO audit_log(at,actor_type,actor_id,action,target,shop_id,after_json) VALUES(?,'user',?,'kol.close',?,?,?)`)
+      .bind(t,String(u.id),String(c.id),c.shop_id,JSON.stringify({agreement:v?.archive_key,originals:v?.originals,covered:v?.covered,proof:v?.proof,rawWaiver:v?.raw_waived,rightsWaiver:v?.rights_waived})),
+  ]);
+  c.stage='closed';c.closed_at=t;
 }

@@ -80,8 +80,9 @@ export async function fetchMessages(env: Env, shopId: number, convId: string, pa
 
 export async function markRead(env: Env, shopId: number, convId: string) {
   const ctx = await loadShopCtx(env, shopId);
+  const started = now();
   await ttsCall(env, ctx, '/affiliate_seller/202412/conversatons/read', { method: 'POST', retries: 0, body: { conversation_ids: [convId] } });
-  await env.DB.prepare('UPDATE kol_conversations SET unread_count = 0 WHERE shop_id = ? AND id = ?').bind(shopId, convId).run();
+  await env.DB.prepare('UPDATE kol_conversations SET unread_count=0,synced_at=? WHERE shop_id=? AND id=? AND synced_at<=?').bind(now(), shopId, convId, started).run();
 }
 
 /** 用 Open ID 找到或新建和达人的会话（从达人详情、合作页发起） */

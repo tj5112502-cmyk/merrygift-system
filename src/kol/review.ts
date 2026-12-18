@@ -156,7 +156,7 @@ export async function runContractReview(env: Env, user: SessionUser, collabId: n
     const products: Array<{ product_id: string; commission_bp: number }> = c.products ? JSON.parse(c.products) : [];
 
     const payPlan = (await env.DB.prepare('SELECT label, percent_bp, amount_minor, due_mode, due_days, due_date FROM kol_payments WHERE collab_id = ? ORDER BY seq').bind(c.id).all<any>()).results
-      .map((p) => `${p.label} ${p.percent_bp / 100}% Rp ${(p.amount_minor / 100).toLocaleString('en-US')}，${p.due_mode === 'date' ? `付款日 ${p.due_date}` : p.due_mode === 'signing' ? `签约后 ${p.due_days} 天` : p.due_mode === 'published' ? `发布后 ${p.due_days} 天` : '付款时间未填'}`)
+      .map((p) => `${p.label} ${p.percent_bp / 100}% Rp ${(p.amount_minor / 100).toLocaleString('en-US')}，${p.due_mode === 'date' ? `付款日 ${p.due_date}` : p.due_mode === 'signing' ? `签约后 ${p.due_days} 天` : p.due_mode === 'published' ? `首发后 ${p.due_days} 天` : p.due_mode === 'accepted' ? `全部验收后 ${p.due_days} 天` : '付款时间未填'}`)
       .join('；');
     const prompt = `【我方系统记录】
 店铺：${shop?.name ?? ''}

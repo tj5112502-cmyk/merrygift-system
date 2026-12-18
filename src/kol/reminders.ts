@@ -36,7 +36,7 @@ export async function kolDailyReminders(env: Env) {
   if (pays.length) {
     const signed = await signedAtMap(env, [...new Set(pays.map((p) => p.collab_id as number))]);
     const today = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
-    const due = pays.map((p) => ({ ...p, due: dueOf(p, signed.get(p.collab_id), p.published_at) })).filter((p) => p.due && p.due <= today).sort((a, b) => a.due.localeCompare(b.due));
+    const due = pays.map((p) => ({ ...p, due: dueOf(p, signed.get(p.collab_id), p.published_at, signed.accepted.get(p.collab_id)) })).filter((p) => p.due && p.due <= today).sort((a, b) => a.due.localeCompare(b.due));
     if (due.length) {
       lines.push(`今天到期或已逾期未付的款（${due.length}）：`);
       for (const p of due.slice(0, 30)) lines.push(`· @${p.handle} ${p.label} Rp ${(p.amount_minor / 100).toLocaleString('en-US')}，应付 ${p.due}${p.due < today ? '（已逾期）' : ''}，BD ${p.bd ?? '未分配'}（#${p.collab_id}）`);

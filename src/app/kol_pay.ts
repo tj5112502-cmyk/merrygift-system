@@ -7,7 +7,7 @@ import { now } from '../env';
 import { allIn, audit, inShopScope } from '../lib/db';
 import { JT, seesAllCollabs, STAGES } from '../kol/rules';
 import { dueOf, listProjects, signedAtMap, type Project } from '../kol/payplan';
-import { stageName } from './kol_i18n';
+import { k,stageName } from './kol_i18n';
 import type { Lang } from './i18n';
 import { esc, money, page, subnav as segNav } from './layout';
 
@@ -180,7 +180,7 @@ export function registerPayBoard(kol: Hono<{ Bindings: Env; Variables: any }>, d
     const total = blank();
     const sched: Array<PayRow & { col: any }> = [];
     const ruleText = (p: any) =>
-      p.due_mode === 'date' ? '' : p.due_mode === 'signing' ? (L === 'zh' ? `签约后 ${p.due_days} 天` : L === 'id' ? `${p.due_days} hari setelah TTD` : `${p.due_days}d after signing`) : p.due_mode === 'published' ? (L === 'zh' ? `发布后 ${p.due_days} 天` : L === 'id' ? `${p.due_days} hari setelah posting` : `${p.due_days}d after posting`) : '';
+      ['signing','published','accepted'].includes(p.due_mode) ? k(L,`due_${p.due_mode}` as any).replace('N',String(p.due_days)) : '';
     for (const col of cols) {
       const key = col.project_id ? String(col.project_id) : 'none';
       const a = agg.get(key) ?? agg.set(key, blank()).get(key)!;
@@ -204,7 +204,7 @@ export function registerPayBoard(kol: Hono<{ Bindings: Env; Variables: any }>, d
       add(total);
       for (const p of ps) {
         if (p.status === 'paid') continue;
-        const due = dueOf(p, signed.get(col.id), col.published_at);
+        const due = dueOf(p, signed.get(col.id), col.published_at, signed.accepted.get(col.id));
         const bucket: Bucket = !due ? 'tbd' : due < today ? 'overdue' : due <= soonEnd ? 'soon' : 'later';
         a[bucket] += Number(p.amount_minor);
         total[bucket] += Number(p.amount_minor);
@@ -303,7 +303,7 @@ ${shops.length > 1 ? `<label>${t(L, 'shop')}<select name="shop">${opt('', shopSe
         }
         if (!signed.has(col.id) || ['rejected', 'cancelled'].includes(col.stage)) continue; // 合同没批的还不算欠款；取消的合作没付的款不再算待付
         b.unpaid += amt;
-        const due = dueOf(p, signed.get(col.id), col.published_at);
+        const due = dueOf(p, signed.get(col.id), col.published_at, signed.accepted.get(col.id));
         if (due && due < today) b.overdue += amt;
         else if (due && due <= soonEnd) b.soon += amt;
       }

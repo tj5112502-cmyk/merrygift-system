@@ -178,8 +178,8 @@ export interface ContractFields {
 }
 
 /** 付款时间：固定日期 / 签约（合同审批通过）后 N 天 / 发布后 N 天 */
-export type DueMode = 'date' | 'signing' | 'published';
-export const DUE_MODES: DueMode[] = ['date', 'signing', 'published'];
+export type DueMode = 'date' | 'signing' | 'published' | 'accepted';
+export const DUE_MODES: DueMode[] = ['date', 'signing', 'published', 'accepted'];
 
 import { decideContract } from './contract_rounds';
 export { saveContractFields, submitContract } from './contract_rounds';

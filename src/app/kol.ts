@@ -154,9 +154,9 @@ function parsePayRows(f: Record<string, unknown>) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(dv)) throw new KolError(`「${label}」的付款日期格式是 2026-12-20`);
       due_mode = 'date';
       due_date = dv;
-    } else if (mode === 'signing' || mode === 'published') {
+    } else if (mode === 'signing' || mode === 'published' || mode === 'accepted') {
       const n = Number(dv);
-      if (!Number.isInteger(n) || n < 0 || n > 365) throw new KolError(`「${label}」请填几天（0–365）`);
+      if (!/^\d{1,3}$/.test(dv) || !Number.isInteger(n) || n < 0 || n > 365) throw new KolError(`「${label}」请填几天（0–365）`);
       due_mode = mode;
       due_days = n;
     } else if (dv) throw new KolError(`「${label}」先选付款时间的方式`);
@@ -944,8 +944,8 @@ ${col.kind === 'live' ? `<tr><th>${k(L, 'live_sessions')}</th><td>${col.live_ses
 
   const signedAt = payments.length ? (await signedAtMap(c.env, [col.id])).get(col.id) ?? null : null;
   const dueCell = (p: any) => {
-    const d = dueOf(p, signedAt, col.published_at);
-    const rule = p.due_mode === 'signing' || p.due_mode === 'published' ? `<div class="muted" style="font-size:12px">${k(L, `due_${p.due_mode}` as any).replace('N', String(p.due_days))}</div>` : '';
+    const d = dueOf(p, signedAt, col.published_at,col.accepted_at);
+    const rule = ['signing','published','accepted'].includes(p.due_mode) ? `<div class="muted" style="font-size:12px">${k(L, `due_${p.due_mode}` as any).replace('N', String(p.due_days))}</div>` : '';
     const today = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
     return d ? `<span class="${p.status !== 'paid' && d < today ? 'bad' : ''}">${esc(d)}</span>${rule}` : p.due_mode ? `<span class="muted">${k(L, 'due_pending')}</span>${rule}` : '—';
   };

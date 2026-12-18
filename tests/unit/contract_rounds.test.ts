@@ -178,3 +178,22 @@ test('送审锁定原片数量和授权依据，不能用约定变更前打开�
   db.prepare("INSERT INTO kol_events(collab_id,user_id,at,kind,text) VALUES(1,2,1,'archive_terms',?)").run(JSON.stringify({...terms,raw:0}));
   await assert.rejects(decide(env,sup,pending().id,true,''),/刷新/);
 });
+
+test('合同应付日可指定全部验收后，跨雅加达午夜按实际事件计算，首发当天不能推算验收日',async()=>{
+  const {env,get,pending,row,db}=await setup();
+  const payment=fields(80000000).payments;
+  await saveContractFields(env,bd,await get(),{...fields(80000000),payments:[payment[0],{...payment[1],due_mode:'accepted'}]});
+  await submitContract(env,bd,await get());
+  const id=pending().id;
+  const terms=row('SELECT terms_json FROM kol_reviews WHERE id=?',pending().ref_id);
+  assert.equal(JSON.parse(terms.terms_json).payments[1].mode,'accepted');
+  await decide(env,sup,id,true,'');
+  const p=row('SELECT * FROM kol_payments WHERE seq=2');
+  const first=Date.parse('2026-01-01T16:59:59Z')/1000, last=Date.parse('2026-01-03T17:00:00Z')/1000;
+  assert.equal(dueOf(p,null,first),null);
+  db.prepare("UPDATE kol_collabs SET stage='accepted',published_at=?,accepted_at=? WHERE id=1").run(first,last);
+  const dates=await signedAtMap(env,[1]);
+  assert.equal(dates.get(1),undefined);
+  assert.equal(dueOf(p,null,first,dates.accepted.get(1)),'2026-01-09');
+  assert.equal(dueOf({...p,due_mode:'published'},null,first,last),'2026-01-06');
+});

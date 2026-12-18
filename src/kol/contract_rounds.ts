@@ -124,8 +124,8 @@ export async function submitContract(env:Env,user:SessionUser,c:Collab) {
   const ps=(await env.DB.prepare('SELECT * FROM kol_payments WHERE collab_id=?').bind(c.id).all<any>()).results;
   if (!ps.length || ps.some(p=>p.amount_minor<=0) || ps.reduce((a,p)=>a+p.amount_minor,0)!==c.gross_minor
     || ps.reduce((a,p)=>a+p.percent_bp,0)!==10000) throw new KolError('请重新保存付款计划并核对合计');
-  if (ps.some(p=>!(p.due_mode==='date' ? validDay(p.due_date) : ['signing','published'].includes(p.due_mode)
-    && Number.isSafeInteger(p.due_days) && p.due_days>=0))) throw new KolError('每笔款都要填付款时间（固定日期，或签约 / 发布后几天）');
+  if (ps.some(p=>!(p.due_mode==='date' ? validDay(p.due_date) : ['signing','published','accepted'].includes(p.due_mode)
+    && Number.isSafeInteger(p.due_days) && p.due_days>=0 && p.due_days<=365))) throw new KolError('请填写每笔付款的固定日期或签约、首发、全部验收后的天数');
   const nonce=crypto.randomUUID(), t=now();
   const roles=approverRoles('contract',c.quote_minor);
   await commit(env,[

@@ -73,6 +73,7 @@ const EXACT: Record<string, Pair> = {
   没有权限: ['Not allowed', 'Tidak diizinkan'],
   没有权限操作这个合作: ['You cannot change this collaboration', 'Anda tidak bisa mengubah kolaborasi ini'],
   没有权限验收: ['You cannot accept this collaboration', 'Anda tidak bisa menerima kolaborasi ini'],
+  '请填写每笔付款的固定日期或签约、首发、全部验收后的天数': ['Enter a fixed date or days after signing, first publication or final acceptance','Isi tanggal atau hari setelah tanda tangan, publikasi pertama atau persetujuan akhir'],
   没有这一步的审批权限: ['You are not an approver for this step', 'Anda bukan penyetuju tahap ini'],
   没有这个合作的权限: ['You have no access to this collaboration', 'Anda tidak punya akses ke kolaborasi ini'],
   没有这个店铺的权限: ['You have no access to this shop', 'Anda tidak punya akses ke toko ini'],

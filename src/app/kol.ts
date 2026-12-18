@@ -34,6 +34,7 @@ import {
 } from '../kol/service';
 import { dueOf, listProjects, projectBudget, signedAtMap } from '../kol/payplan';
 import { registerPayBoard } from './kol_pay';
+import { paymentStamp, resubmitPayment } from '../kol/payment_ledger';
 import { DIMENSIONS, latestScores, scoreCreator, type ScoreDetail } from '../kol/scoring';
 import { fetchMessages, listConversations, markRead, openConversation, sendMessage, type MsgType } from '../kol/messages';
 import { recordManualSample, REJECT_REASONS, reviewSample, setManualStatus, syncSamples, ACTIVE_STATUSES, type RejectReason, createSamplePlan, shipSamplePlan, receiveSamplePlan } from '../kol/samples';
@@ -342,6 +343,8 @@ function nextStep(L: Lang, col: Collab, approvals: any[], payments: any[], versi
   const live = !['draft', 'list_review', 'cancelled', 'rejected'].includes(col.stage);
   const proofPay = payments.find((p) => p.status === 'proof_submitted');
   if (proofPay && live) return { text: `${k(L, 'ns_confirm_paid')}：${proofPay.label}`, who: 'payer' };
+  const returnedPay = payments.find(p=>p.status==='waiting' && approvals.find(a=>a.step==='payment' && a.ref_id===p.id)?.status==='rejected');
+  if (returnedPay && live) return {text:`${k(L,'payment_resubmit')} · ${returnedPay.label}`,who:'bd'};
   const approvedPay = payments.find((p) => p.status === 'approved');
   if (approvedPay && live) return { text: `${k(L, 'ns_upload_proof')}：${approvedPay.label}${approvedPay.reject_note ? `（${k(L, 'proof_returned')}）` : ''}`, who: 'bd' };
   const paidHead = !payments.some((p) => p.trigger === 'signing' && p.status !== 'paid');
@@ -629,6 +632,18 @@ function precheckHtml(L: Lang, colId: number, v: { id: number }, chk: any) {
 }
 
 // ---------- 待我审批 ----------
+function paymentConfirmForm(L:Lang,u:SessionUser,p:any) {
+  const ref=esc(p.transfer_ref??'—');
+  return `<p>${k(L,'transfer_ref')} · ${ref}</p>`+
+    (p.paid_by===u.id ? `<span class="muted">${k(L,'other_verifier')}</span>` :
+    `<form method="post" class="inline" action="/kol/payments/${p.id}/confirm">
+      <input type="hidden" name="stamp" value="${esc(paymentStamp(p))}">
+      ${p.transfer_ref?'':`<label>${k(L,'transfer_ref')}<input name="transfer" maxlength="96"></label>`}
+      <label>${k(L,'comment')}<input name="comment" maxlength="500"></label>
+      <button name="decision" value="approve">${k(L,'confirm_paid')}</button>
+      <button class="ghost" name="decision" value="reject">${k(L,'reject')}</button></form>`);
+}
+
 kol.get('/approvals', async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
@@ -703,7 +718,7 @@ ${otherRows
         .map(
           (p) => `<tr><td><a href="/kol/c/${p.collab_id}">@${esc(p.handle)}</a></td><td>${esc(p.label)}</td><td>${money(p.amount_minor, p.currency)}</td>
 <td><a href="/kol/payments/${p.id}/proof" target="_blank">${k(L, 'proof')}</a> · ${esc(p.paid_date ?? '')} · ${esc(p.payee_name ?? '')}<div class="muted" style="font-size:12px">${esc(names.get(p.paid_by) ?? '')} · ${ts(p.updated_at)}</div></td>
-<td><form method="post" action="/kol/payments/${p.id}/confirm" class="inline"><input name="comment" placeholder="${esc(k(L, 'comment'))}" size="12"><button name="decision" value="approve">${k(L, 'confirm_paid')}</button><button name="decision" value="reject" class="ghost">${k(L, 'reject')}</button></form></td></tr>`,
+<td>${paymentConfirmForm(L,u,p)}</td></tr>`,
         )
         .join('')}</table></div>`
     : '';
@@ -943,23 +958,36 @@ ${col.kind === 'live' ? `<tr><th>${k(L, 'live_sessions')}</th><td>${col.live_ses
     col.gross_minor != null && col.quote_minor != null
       ? `<p class="muted" style="font-size:13px">${k(L, 'gross')}：${money(col.gross_minor, col.currency)} · ${k(L, 'tax')} ${money(col.gross_minor - col.quote_minor, col.currency)}${col.tax_unverified ? ` · <span class="bad">${k(L, 'tax_unverified')}</span>` : ''}</p>`
       : '';
+  const resubmit = (p:any) => {
+    const previous=approvals.find(x=>x.step==='payment' && x.ref_id===p.id);
+    if (!op || previous?.status!=='rejected' || p.status!=='waiting' || ['cancelled','closed','rejected'].includes(col.stage)) return '';
+    return `<p class="bad">${k(L,'payment_returned')} · ${esc(previous.comment??'')}</p>
+      <form method="post" class="inline" action="/kol/payments/${p.id}/resubmit">
+      <input type="hidden" name="prior" value="${previous.id}"><label>${k(L,'payment_addendum')}<input name="note" required maxlength="500"></label>
+      <button>${k(L,'payment_resubmit')}</button></form>`;
+  };
+  const proofHistory = (p:any) => events.filter(e=>e.payment_id===p.id && e.proof_key && e.proof_key!==p.proof_key)
+    .map(e=>`<div><a href="/kol/payments/${p.id}/proof?event=${e.id}">${k(L,'proof')} · ${ts(e.at)}</a></div>`).join('');
   const payCard = payments.length
     ? `<div class="card"><h2>${k(L, 'payments')}</h2>${taxLine}<table><tr><th>#</th><th>${k(L, 'payments')}</th><th>%</th><th>${k(L, 'amount')}</th><th>${k(L, 'due_at')}</th><th>${k(L, 'status')}</th><th></th></tr>
 ${payments
   .map(
     (p) => `<tr><td>${p.seq}</td><td>${esc(p.label)} <span class="muted">${k(L, `trig_${p.trigger}` as any)}</span></td><td>${p.percent_bp / 100}%</td><td>${money(p.amount_minor, col.currency)}</td><td>${dueCell(p)}</td>
-<td>${esc(k(L, p.status))}${p.paid_at ? `<div class="muted">${ts(p.paid_at)} ${esc(p.paid_note ?? '')}</div>` : ''}</td>
+<td>${esc(k(L, p.status))}${resubmit(p)}${proofHistory(p)}${p.status==='paid'&&p.transfer_ref?`<div>${esc(p.transfer_ref)}</div>`:''}${p.paid_at ? `<div class="muted">${ts(p.paid_at)} ${esc(p.paid_note ?? '')}</div>` : ''}</td>
 <td>${
       p.status === 'paid'
         ? `${p.proof_key ? `<a href="/kol/payments/${p.id}/proof" target="_blank">${k(L, 'proof')}</a> · ` : ''}${esc(p.paid_date ?? '')} ${esc(p.payee_name ?? '')}${p.paid_by ? ` <span class="muted">(${esc(names.get(p.paid_by) ?? '')})</span>` : ''}`
         : p.status === 'proof_submitted'
           ? `${p.proof_key ? `<a href="/kol/payments/${p.id}/proof" target="_blank">${k(L, 'proof')}</a> · ` : ''}${esc(p.paid_date ?? '')} ${esc(p.payee_name ?? '')}${p.paid_by ? ` <span class="muted">(${esc(names.get(p.paid_by) ?? '')})</span>` : ''}${
               u.role === 'admin' || u.role === 'supervisor'
-                ? `<form method="post" action="/kol/payments/${p.id}/confirm" class="inline" style="margin-top:6px"><input name="comment" placeholder="${esc(k(L, 'comment'))}"><button name="decision" value="approve">${k(L, 'confirm_paid')}</button><button name="decision" value="reject" class="ghost">${k(L, 'reject')}</button></form>`
+                ? paymentConfirmForm(L,u,p)
                 : `<div class="muted">${k(L, 'wait_supervisor_confirm')}</div>`
             }`
           : p.status === 'approved' && op
-            ? `${p.reject_note ? `<div class="bad">${k(L, 'proof_returned')}：${esc(p.reject_note)}</div>` : ''}<form method="post" action="/kol/payments/${p.id}/paid" enctype="multipart/form-data" class="inline"><label>${k(L, 'proof')}<input type="file" name="proof" accept=".pdf,.jpg,.jpeg,.png" required></label>
+            ? `${p.reject_note ? `<div class="bad">${k(L, 'proof_returned')}：${esc(p.reject_note)}</div>` : ''}<form method="post" action="/kol/payments/${p.id}/paid" enctype="multipart/form-data" class="inline">
+<input type="hidden" name="stamp" value="${esc(paymentStamp(p))}">
+<label><input type="checkbox" name="verified" value="1" required> ${k(L,'check_amount')} · ${money(p.amount_minor,col.currency)}</label>
+<label>${k(L,'transfer_ref')}<input name="transfer" maxlength="96" required autocomplete="off"></label><label>${k(L, 'proof')}<input type="file" name="proof" accept=".pdf,.jpg,.jpeg,.png" required></label>
 <label>${k(L, 'paid_date')}<input type="date" name="paid_date" value="${new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10)}" required></label>
 <label>${k(L, 'payee_name')}<input name="payee_name" value="${esc(payments.find((x) => x.payee_name)?.payee_name ?? '')}" required></label><label>${k(L, 'paid_note')}<input name="note"></label><button>${k(L, 'submit_proof')}</button></form>`
             : p.status === 'approved'
@@ -2177,6 +2205,19 @@ kol.post('/c/:id/change', async (c) => {
   }
 });
 
+kol.post('/payments/:id/resubmit',async c=>{
+  const u=c.get('user')!;
+  const id=Number(c.req.param('id'));
+  const p=await c.env.DB.prepare('SELECT collab_id FROM kol_payments WHERE id=?').bind(id).first<{collab_id:number}>();
+  if (!p) return c.notFound();
+  const path=`/kol/c/${p.collab_id}`;
+  try {
+    const f=await c.req.parseBody();
+    await resubmitPayment(c.env,u,id,Number(f.prior),String(f.note??''));
+    return back(c,path,'付款申请已重新提交');
+  } catch(e) { return back(c,path,(e as Error).message,true); }
+});
+
 kol.post('/payments/:id/paid', async (c) => {
   const u = c.get('user')!;
   const p = await c.env.DB.prepare('SELECT collab_id FROM kol_payments WHERE id = ?').bind(Number(c.req.param('id'))).first<{ collab_id: number }>();
@@ -2186,17 +2227,11 @@ kol.post('/payments/:id/paid', async (c) => {
     const col = await getCollab(c.env, p.collab_id);
     if (!canView(u, col) || !canOperate(u, col.bd_user_id)) throw new KolError('只有负责的 BD、电商主管和管理员能登记付款');
     const f = await c.req.parseBody();
-    const file = f.proof as File;
-    if (!(file instanceof File) || !file.size) throw new KolError('请上传付款凭证');
-    if (file.size > MAX_FILE) throw new KolError('凭证不能超过 20MB');
-    const key = `kol/${col.id}/payment-${c.req.param('id')}-${now()}-${file.name.replace(/[^\w.\-]+/g, '_').slice(-60)}`;
-    await c.env.RAW.put(key, file.stream(), { httpMetadata: { contentType: file.type || 'application/octet-stream' } });
-    try {
-      await submitPaymentProof(c.env, u, Number(c.req.param('id')), { proof_key: key, paid_date: String(f.paid_date ?? ''), payee_name: String(f.payee_name ?? ''), note: String(f.note ?? '') });
-    } catch (e) {
-      await c.env.RAW.delete(key);
-      throw e;
-    }
+    if (f.verified!=='1') throw new KolError('请先核对付款金额');
+    await submitPaymentProof(c.env,u,Number(c.req.param('id')),{
+      file:f.proof as File,stamp:String(f.stamp??''),transfer:String(f.transfer??''),
+      paid_date:String(f.paid_date??''),payee_name:String(f.payee_name??''),note:String(f.note??''),
+    });
     return back(c, path, '已上传凭证，等电商主管确认');
   } catch (e) {
     return back(c, path, (e as Error).message, true);
@@ -2214,7 +2249,8 @@ kol.post('/payments/:id/confirm', async (c) => {
     const col = await getCollab(c.env, p.collab_id);
     if (!canView(u, col)) throw new KolError('没有权限');
     const ok = f.decision === 'approve';
-    await confirmPayment(c.env, u, Number(c.req.param('id')), ok, String(f.comment ?? ''));
+    if (!ok && f.decision!=='reject') throw new KolError('请核对银行流水号');
+    await confirmPayment(c.env,u,Number(c.req.param('id')),ok,String(f.comment??''),String(f.stamp??''),String(f.transfer??''));
     return back(c, path, ok ? '付款已确认' : '已退回凭证');
   } catch (e) {
     return back(c, path, (e as Error).message, true);
@@ -2227,9 +2263,16 @@ kol.get('/payments/:id/proof', async (c) => {
   if (!p?.proof_key) return c.notFound();
   const col = await getCollab(c.env, p.collab_id).catch(() => null);
   if (!col || !canView(u, col)) return c.text('forbidden', 403);
-  const obj = await c.env.RAW.get(p.proof_key);
+  const eid=c.req.query('event');
+  const old=eid?await c.env.DB.prepare("SELECT proof_key FROM kol_events WHERE id=? AND collab_id=? AND payment_id=? AND kind='payment_proof'")
+    .bind(Number(eid)||0,p.collab_id,Number(c.req.param('id'))).first<{proof_key:string|null}>():null;
+  const key=eid?old?.proof_key:p.proof_key;
+  if (!key) return c.notFound();
+  const obj=await c.env.RAW.get(key);
   if (!obj) return c.notFound();
-  return new Response(obj.body, { headers: { 'Content-Type': obj.httpMetadata?.contentType ?? 'application/octet-stream' } });
+  const mime=obj.httpMetadata?.contentType??'';
+  return new Response(obj.body,{headers:{'Content-Type':['application/pdf','image/png','image/jpeg'].includes(mime)?mime:'application/octet-stream',
+    'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}});
 });
 
 // Lark 报价表：只读预览（主管 / 品牌经理 / 管理员）

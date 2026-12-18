@@ -1,5 +1,7 @@
 // 工作台 · 达人联盟（第 1 期）：达人库、名单、审批、报价与合同、付款节点
 import { BIG_UPLOAD_JS, takeStaged } from './bigupload';
+import { checkRecipient } from '../kol/identity';
+import { registerIdentity } from './kol_identity';
 import { numLocale } from '../lib/fmt';
 import { ensureFootage } from './footage';
 import { Hono } from 'hono';
@@ -472,6 +474,8 @@ kol.post('/submit-list', async (c) => {
   return back(c, '/kol', `已提交 ${n} 个达人的名单审核`);
 });
 
+registerIdentity(kol,visibleShops,back,flashOf);
+
 // ---------- 达人库 ----------
 /** 合作页右栏：达人联系方式（存在达人身上，这个达人的所有合作共用） */
 function contactBox(L: Lang, collabId: number, cr: any, names: Map<number, string>) {
@@ -496,9 +500,9 @@ kol.get('/creators', async (c) => {
   const rows = (
     await c.env.DB.prepare(
       `SELECT cr.*, (SELECT COUNT(*) FROM kol_collabs k WHERE k.creator_id = cr.id) AS collabs FROM creators cr
-        ${q ? 'WHERE cr.handle LIKE ? OR LOWER(IFNULL(cr.nickname, \'\')) LIKE ?' : ''} ORDER BY cr.updated_at DESC LIMIT 300`,
+        ${q ? 'WHERE cr.handle LIKE ? OR cr.id IN (SELECT creator_id FROM kol_creator_names WHERE handle LIKE ?) OR LOWER(IFNULL(cr.nickname, \'\')) LIKE ?' : ''} ORDER BY cr.updated_at DESC LIMIT 300`,
     )
-      .bind(...(q ? [`%${q}%`, `%${q}%`] : []))
+      .bind(...(q ? [`%${q}%`, `%${q}%`, `%${q}%`] : []))
       .all<any>()
   ).results;
   const shops = await visibleShops(c.env, u);
@@ -527,7 +531,7 @@ ${rows
       : shops.length
         ? `<form method="post" action="/kol/creators/${r.id}/enrich" style="display:inline"><button class="link" title="${esc(r.profile_synced_at ? ts(r.profile_synced_at) : '')}">${k(L, 'enrich')}</button></form>`
         : '';
-    return `<tr><td style="min-width:220px">${r.open_id && shops.length ? `<a href="/kol/market/creator/${encodeURIComponent(r.open_id)}?shop=${shops[0].id}"><b>@${esc(r.handle)}</b></a>` : `<b>@${esc(r.handle)}</b>`} <a href="https://www.tiktok.com/@${encodeURIComponent(r.handle)}" target="_blank" rel="noopener" title="${esc(k(L, 'open_tiktok'))}" aria-label="TikTok">↗</a>
+    return `<tr><td style="min-width:220px"><a href="/kol/identities/${r.id}"><b>@${esc(r.handle)}</b> · ${k(L,'idTitle')}</a> <a href="https://www.tiktok.com/@${encodeURIComponent(r.handle)}" target="_blank" rel="noopener" title="${esc(k(L, 'open_tiktok'))}" aria-label="TikTok">↗</a>
 ${r.nickname && r.nickname.toLowerCase() !== String(r.handle).toLowerCase() ? `<div class="meta">${esc(r.nickname)}</div>` : ''}${noteHtml(r.notes)}</td>
 ${r.whatsapp || r.email ? `<div class="meta">${r.whatsapp ? `<a href="${waLink(r.whatsapp)}" target="_blank" rel="noopener">WA ${esc(waShow(r.whatsapp))}</a>` : ''}${r.whatsapp && r.email ? ' · ' : ''}${r.email ? esc(r.email) : ''}</div>` : ''}</td>
 <td class="nowrap"><span class="pill">${esc(srcName(r.source))}</span></td>
@@ -798,7 +802,8 @@ kol.get('/c/:id', async (c) => {
   const DB = c.env.DB;
   const [batch, names] = await Promise.all([
     DB.batch([
-      DB.prepare('SELECT * FROM creators WHERE id = ?').bind(col.creator_id),
+      DB.prepare(`SELECT cr.*,(SELECT open_id FROM kol_creator_accounts WHERE creator_id=cr.id AND shop_id=? AND handle=cr.handle) scoped_id
+        FROM creators cr WHERE cr.id=?`).bind(col.shop_id,col.creator_id),
       DB.prepare('SELECT name FROM shops WHERE id = ?').bind(col.shop_id),
       DB.prepare('SELECT * FROM kol_approvals WHERE collab_id = ? ORDER BY id DESC').bind(col.id),
       DB.prepare('SELECT * FROM kol_payments WHERE collab_id = ? ORDER BY seq').bind(col.id),
@@ -812,6 +817,7 @@ kol.get('/c/:id', async (c) => {
   ]);
   const rows = batch.map((r) => r.results as any[]);
   const cr = rows[0][0];
+  cr.open_id=cr.scoped_id;
   const shop = rows[1][0] as { name: string } | undefined;
   const [approvals, payments, events, versions, delivs, plans, changes] = rows.slice(2);
 
@@ -1104,7 +1110,7 @@ ${col.stage === 'negotiating' ? '' : `<label>${k(L, 'new_quote')}<input name="qu
 
 
   // 标题行（整宽）+ 右栏概况
-  const head = `<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 16px"><h1 style="margin:0"><a href="https://www.tiktok.com/@${encodeURIComponent(cr.handle)}" target="_blank" rel="noopener" style="color:inherit">@${esc(cr.handle)} ↗</a></h1><span class="pill">${esc(stageName(L, col.stage))}</span>${cr.open_id ? `<a href="/kol/market/creator/${encodeURIComponent(cr.open_id)}?shop=${col.shop_id}" style="font-size:14px">${k(L, 'creator_detail')}</a><form method="post" action="/kol/inbox/open" style="display:inline"><input type="hidden" name="shop_id" value="${col.shop_id}"><input type="hidden" name="open_id" value="${esc(cr.open_id)}"><button class="ghost" style="min-height:32px;padding:4px 14px;font-size:13px">${k(L, 'message_creator')}</button></form>` : ''}</div>`;
+  const head = `<p><a href="/kol/identities/${col.creator_id}?shop=${col.shop_id}">${k(L,'idTitle')} →</a></p><div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 16px"><h1 style="margin:0"><a href="https://www.tiktok.com/@${encodeURIComponent(cr.handle)}" target="_blank" rel="noopener" style="color:inherit">@${esc(cr.handle)} ↗</a></h1><span class="pill">${esc(stageName(L, col.stage))}</span>${cr.open_id ? `<a href="/kol/market/creator/${encodeURIComponent(cr.open_id)}?shop=${col.shop_id}" style="font-size:14px">${k(L, 'creator_detail')}</a><form method="post" action="/kol/inbox/open" style="display:inline"><input type="hidden" name="shop_id" value="${col.shop_id}"><input type="hidden" name="open_id" value="${esc(cr.open_id)}"><button class="ghost" style="min-height:32px;padding:4px 14px;font-size:13px">${k(L, 'message_creator')}</button></form>` : ''}</div>`;
   const dl = (label: string, v: string) => `<div class="kv"><span class="muted">${label}</span><span>${v}</span></div>`;
   const summary = `<div class="card"><h3>${k(L, 'summary')}</h3>${dl(k(L, 'shop'), esc(shop?.name ?? ''))}${dl(k(L, 'kind'), k(L, col.kind === 'live' ? 'kind_live' : 'kind_video'))}${dl(k(L, 'owner'), esc(names.get(col.bd_user_id ?? 0) ?? '—'))}${dl(k(L, 'followers'), cr.follower_count?.toLocaleString(numLocale()) ?? '—')}${dl(k(L, 'gmv30'), money(toIdrMinor(cr.gmv_minor, cr.gmv_currency, c.get('fx')), 'IDR'))}${dl(k(L, 'quote'), money(col.quote_minor, col.currency))}${col.delivery_date ? dl(k(L, 'delivery_date'), esc(col.delivery_date)) : ''}
 ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" style="margin-top:10px"><input type="hidden" name="ids" value="${col.id}"><button>${k(L, 'submit_list')}</button></form>` : ''}</div>`;
@@ -1740,6 +1746,8 @@ kol.post('/inbox/open', async (c) => {
   const f = await c.req.parseBody();
   const shopId = Number(f.shop_id);
   if (u.role === 'brand_manager' || !inShopScope(u.shop_scope, shopId)) return back(c, '/kol/inbox', '没有权限', true);
+  const valid = await checkRecipient(c.env,shopId,String(f.open_id??'').trim(),undefined,u).then(()=>true,()=>false);
+  if (!valid) return back(c,'/kol/inbox','联系受限或身份待核实',true);
   try {
     const id = await openConversation(c.env, shopId, String(f.open_id ?? ''));
     return c.redirect(`/kol/inbox/${shopId}/${encodeURIComponent(id)}`);

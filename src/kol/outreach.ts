@@ -8,6 +8,7 @@ import { audit, getSetting } from '../lib/db';
 import { loadShopCtx, TtsError, ttsCall } from '../lib/tts';
 import { amountIdr, usdIdr } from '../lib/fx';
 import type { MarketCreator } from './tiktok';
+import { skipRestricted } from './identity';
 import { openConversation, sendMessage } from './messages';
 import { KolError } from './service';
 
@@ -273,6 +274,7 @@ export async function precheck(env: Env, batchId: number) {
   )
     .bind(batchId, `${days} 天内已${b.kind === 'dm' ? '私信' : '邀约'}过`, b.kind, b.shop_id, now() - days * 86400)
     .run();
+  await skipRestricted(env,batchId);
   let conflicts = 0;
   if (b.kind === 'invite') {
     const p: InviteParams | null = b.params_json ? JSON.parse(b.params_json) : null;
@@ -380,6 +382,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const isEditLock = (code: number) => code === 16024040;
 
 async function runInvite(env: Env, b: any, deadline: number) {
+  await skipRestricted(env,b.id);
   const p: InviteParams = JSON.parse(b.params_json);
   const contact = (await getSetting(env, 'kol_contact')) ?? '';
   const ctx = await loadShopCtx(env, b.shop_id);
@@ -443,6 +446,7 @@ async function runInvite(env: Env, b: any, deadline: number) {
 }
 
 async function runDm(env: Env, b: any, deadline: number) {
+  await skipRestricted(env,b.id);
   const p: DmParams = JSON.parse(b.params_json);
   // TikTok 私信接口每店每天 10,000 次调用，一条私信要 2 次（开会话 + 发送），默认 4,000 条，给收件箱同步留余量
   const cap = Math.min(4800, Number((await getSetting(env, 'outreach_dm_daily_cap')) ?? DM_CAP_DEFAULT) || DM_CAP_DEFAULT);

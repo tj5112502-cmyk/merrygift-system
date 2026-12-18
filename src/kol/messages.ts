@@ -2,6 +2,7 @@
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit } from '../lib/db';
+import { checkRecipient } from './identity';
 import { loadShopCtx, ttsCall } from '../lib/tts';
 import { KolError, normHandle } from './service';
 
@@ -85,16 +86,21 @@ export async function markRead(env: Env, shopId: number, convId: string) {
 }
 
 /** 用 Open ID 找到或新建和达人的会话（从达人详情、合作页发起） */
-export async function openConversation(env: Env, shopId: number, openId: string) {
+export async function openConversation(env: Env, shopId: number, openId: string, user?:SessionUser) {
+  await checkRecipient(env,shopId,openId,undefined,user);
   const ctx = await loadShopCtx(env, shopId);
-  const d = await ttsCall<any>(env, ctx, '/affiliate_seller/202508/conversations', { method: 'POST', body: { creator_open_id: openId, only_need_conversation_id: false } });
+  const d = await ttsCall<any>(env, ctx, '/affiliate_seller/202508/conversations', { method: 'POST', retries: 0, body: { creator_open_id: openId, only_need_conversation_id: false } });
   if (!d.conversation_id) throw new KolError('TikTok 没有返回会话');
   await upsertConversation(env, shopId, { ...d, id: d.conversation_id });
+  await checkRecipient(env,shopId,openId,String(d.conversation_id),user);
+  await env.DB.prepare(`UPDATE kol_conversations SET scoped_open_id=? WHERE shop_id=? AND id=? AND scoped_open_id IS NULL`)
+    .bind(openId,shopId,String(d.conversation_id)).run();
   return String(d.conversation_id);
 }
 
 /** 发消息：由用户在页面上点发送触发，不自动重试，避免重复发出 */
 export async function sendMessage(env: Env, user: SessionUser, shopId: number, convId: string, type: MsgType, value: string) {
+  await checkRecipient(env,shopId,null,convId,user);
   const v = value.trim();
   if (!v) throw new KolError('内容不能为空');
   let content: Record<string, string>;

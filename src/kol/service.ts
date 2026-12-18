@@ -83,6 +83,8 @@ export async function upsertCreator(
   const t = now();
   const existing = await env.DB.prepare('SELECT id FROM creators WHERE handle = ?').bind(handle).first<{ id: number }>();
   if (existing) return { id: existing.id, created: false };
+  if (await env.DB.prepare('SELECT 1 FROM kol_creator_names WHERE handle=?').bind(handle).first())
+    throw new KolError('达人身份有冲突或已变更，请主管核实本店账号');
   const r = await env.DB.prepare(
     `INSERT INTO creators (handle, nickname, source, owner_user_id, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
   )

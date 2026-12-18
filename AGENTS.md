@@ -20,6 +20,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 |---|---|
 | 入口、域名分流、cron 接线 | src/index.ts |
 | 页面外壳、CSS、菜单、`esc`、子菜单 `subnav()`、已选条件 `chips()`、表单网格 `.fgrid` / 筛选面板 `details.more` + `.fbar` | src/app/layout.ts（规范见 .interface-design/system.md「页面整理规范」） |
+| 达人跟进 /kol/follow，按店铺和账号合并新回复、申样及回访。未读清零不结单，冷邀约不建合作，外部沟通仅存授权摘要与引用，报价按轮留存，不自动改合同或授权。 | src/kol/followups.ts、src/app/kol_followups.ts、migrations/0082_kol_followups.sql |
 | 曲线图（2026-12-08 统一）：所有折线图用 `lineChart()` / `chartBlock()`（刻度网格、紧凑数字 `compact` / `compactIdr`、面积、末点、图例最新值、悬停读数；SVG 只画线、文字用 HTML 叠加不随宽度缩放）；报表表格 `table.rpt`（首列固定、数字右对齐、分组行 `tr.sec`）；`sortScript` 自动把整列数字右对齐 | src/app/charts.ts；样式在 layout.ts |
 | 首页「今日」、订单、系统设置、店铺管理 | src/app/web.ts |
 | 订单与经营页面（2026-12-09 优化）：经营主页 /orders 吸顶分区导航（概览 · 走势 · 利润 · 退货退款 · 来源 · 商品 · 地区，手机上不吸顶）、筛选 `periodFilter()`（今天 / 昨天 / 近 7 / 近 30 / 本月 / 上月，?p=today\|yday\|7\|30\|month\|lastm；手机收起）、KPI 数字滚动（data-cu + COUNTUP_JS）、环比胶囊 .dchip、面板标题 `panelHead()`；利润块和经营分析各块先出骨架屏 `skeleton()`，FRAG_JS 依次从 /orders/frag/profit、/orders/insights/frag?card= 取（`profitSection()` / `insightsCard()`）；商品排行：签收率（发货后）= 已签收 ÷ 有结果的发货件数（签收 + 拒收 + 发货后取消），比例列 `rateBar()`（比本期整体差 5 个百分点以上标红），前 30 / 全部（翻页 ?pall=1&ppg=）+ 搜索 ?pq=；表头排序 ▲▼ + 行平滑换位（≤200 行）；页签切换用 View Transitions；减少动态效果时全部动效关闭 | src/app/biz.ts（bizPage / profitSection / insightsPage / insightsCard / periodFilter）；组件和样式在 layout.ts；排序脚本 fulfillment.ts `sortScript` |

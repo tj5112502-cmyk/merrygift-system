@@ -114,3 +114,29 @@ test('同店同商品在途批次与合约邀约双向互斥，配套私信不�
   db.exec("UPDATE outreach_batches SET kind='dm'; UPDATE outreach_items SET status='pending'; UPDATE outreach_items SET status='sending'");
   assert.equal(row('SELECT status FROM outreach_items').status,'sending');
 });
+
+test('D1 计入触发器写入时，手工登记与审核重放仍只认一次',async()=>{
+  const {env,db,deal,row}=await contract();
+  const prepare=env.DB.prepare;
+  env.DB.prepare=(sql:string)=>{
+    const s=prepare(sql);
+    if (!sql.startsWith('UPDATE kol_collabs SET invite_state=')) return s;
+    return {...s, bind:(...values:unknown[])=>{
+      const bound=s.bind(...values);
+      return {...bound,run:async()=>{
+        const before=row('SELECT total_changes() n').n;
+        const result=await bound.run();
+        result.meta.changes=row('SELECT total_changes() n').n-before;
+        return result;
+      }};
+    }};
+  };
+  const save=()=>reconcileInvite(env,bd,1,'','888888','');
+  const saves=await Promise.allSettled([save(),save()]);
+  assert.equal(saves.filter(r=>r.status==='fulfilled').length,1);
+  assert.equal(deal().stage,'invited');
+  assert.equal(row("SELECT COUNT(*) n FROM kol_events WHERE kind='stage'").n,1);
+  assert.equal(row("SELECT COUNT(*) n FROM audit_log WHERE action='kol.invite.sent'").n,1);
+  await assert.rejects(save(),/刷新/);
+  db.close();
+});

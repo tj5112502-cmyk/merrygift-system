@@ -524,7 +524,7 @@ ${r.whatsapp || r.email ? `<div class="meta">${r.whatsapp ? `<a href="${waLink(r
 <label class="wide">${k(L, 'handle')}<textarea name="handles" required placeholder="@username" style="min-height:76px"></textarea><span class="meta">${k(L, 'handle_hint')}</span></label>
 <label>${k(L, 'source')}<select name="source">${['bd', 'inbound', 'existing', 'marketplace'].map((s) => `<option value="${s}">${esc(srcName(s))}</option>`).join('')}</select></label>
 <label>${k(L, 'notes')}<input name="notes"></label><label>&nbsp;<button>${k(L, 'add_creator')}</button></label></form></details></div>
-<div class="card"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><form method="get" style="display:flex;gap:6px;max-width:100%;flex-wrap:wrap"><input name="q" value="${esc(q)}" placeholder="@username" aria-label="@username" style="width:220px"><button class="ghost sm">${k(L, 'search')}</button></form>
+<div class="card"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><form method="get" action="/kol/creators" style="display:flex;gap:6px;max-width:100%;flex-wrap:wrap"><input name="q" value="${esc(q)}" placeholder="@username" aria-label="@username" style="width:220px;max-width:100%"><button class="ghost">${k(L, 'search')}</button></form>
 <span class="meta">${esc(k(L, 'shown_n').replace('{n}', String(rows.length)))}</span><span style="flex:1"></span>
 ${unscored.length ? `<form method="post" action="/kol/score-batch">${unscored.slice(0, 20).map((r) => `<input type="hidden" name="ids" value="${r.id}">`).join('')}<button class="ghost sm">${k(L, 'score_batch')}</button></form>` : ''}</div>${list}</div>`;
   return c.html(page(u, L, '/kol', k(L, 'creators'), body, flashOf(c)));

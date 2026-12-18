@@ -86,6 +86,8 @@ test('搜索按雅加达创建日、指定店内商品、BD、达人和项目，
 
 test('合作列表、总览与原片库可达末页，移动窄屏保留表内滚动',async()=>{
   const {html}=setup();
+  const creators=await html('/creators');
+  assert.match(creators,/<form method="get" action="\/kol\/creators"[^>]*>[^]*?name="q"[^>]*><button class="ghost">/);
   const page=await html('?stage=all&pg=3');
   assert.match(page,/class="tbl-scroll"/);
   assert.match(page,/href="\/kol\/c\/1"/);

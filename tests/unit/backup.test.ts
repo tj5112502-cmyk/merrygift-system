@@ -451,14 +451,19 @@ test('凭证已替换，事件里留存的原件仍参与备份校验', async t 
   t.mock.method(console, 'error', () => {});
   if (!db.prepare("SELECT 1 FROM pragma_table_info('kol_events') WHERE name='proof_key'").get())
     db.exec('ALTER TABLE kol_events ADD COLUMN proof_key TEXT');
-  const key = 'kol/1/proof-v1';
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('kol_events') WHERE name='settlement_key'").get())
+    db.exec('ALTER TABLE kol_events ADD COLUMN settlement_key TEXT');
+  const key = 'kol/1/proof-v1', extra = 'kol/1/adjustment-1';
   db.prepare("INSERT INTO kol_events(collab_id,at,kind,proof_key) VALUES(1,0,'proof_return',?)").run(key);
   await assert.rejects(dailyBackup(env,at), /kol_events/);
   assert.ok(!files.has(manifest));
   files.set(key,Buffer.from('old'));
+  db.prepare("UPDATE kol_events SET settlement_key=? WHERE kind='create'").run(extra);
+  await assert.rejects(dailyBackup(env,at), /kol_events/);
+  files.set(extra,Buffer.from('extra'));
   await dailyBackup(env,at);
   const m = JSON.parse(files.get(manifest)!.toString());
-  assert.equal(m.attachments,6);
+  assert.equal(m.attachments,7);
   const part = m.tables.find((t:any) => t.table==='kol_events').parts[0];
   assert.equal(JSON.parse(files.get(part.key)!.toString().split('\n').at(-1)!).proof_key,key);
 });

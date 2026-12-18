@@ -97,6 +97,7 @@ const d = {
   wd_creator: { zh: "等达人回复", en: "Waiting for creator", id: "Menunggu kreator" },
   wd_team: { zh: "等团队处理", en: "Waiting for team", id: "Menunggu tim" },
   wd_issue: { zh: "处理严重问题", en: "Resolve critical issue", id: "Atasi masalah serius" },
+  wd_intake: { zh: "核对未结合作", en: "Reconcile open deal", id: "Cocokkan kerja sama" },
   wd_renew: { zh: "核对素材授权", en: "Check usage rights", id: "Cek izin aset" },
   wd_conflict: { zh: "核对多人跟进", en: "Review split ownership", id: "Cek beberapa penanggung jawab" },
   wd_batch: { zh: "核实触达异常", en: "Review outreach exceptions", id: "Cek masalah pengiriman pesan" },

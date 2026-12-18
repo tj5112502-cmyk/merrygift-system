@@ -18,7 +18,7 @@ async function features(env:Env) {
   // 分支可独立审核。只从静态清单选已启用的业务来源，不把缺失的字段当成金额或日期。
   const items=(await env.DB.prepare(`SELECT name,sql FROM sqlite_schema WHERE name IN (
     'kol_events','kol_collabs','kol_deliverables','kol_versions','kol_samples','kol_sample_plans','kol_issues',
-    'kol_follow_queue','kol_koc_gate','kol_usage_rights','kol_review_due','kol_contact_rules','outreach_items')`)
+    'kol_intake','kol_follow_queue','kol_koc_gate','kol_usage_rights','kol_review_due','kol_contact_rules','outreach_items')`)
     .all<{name:string;sql:string}>()).results;
   const found=new Map(items.map(x=>[x.name,x.sql]));
   return (name:string,key='')=>!!found.get(name)?.includes(key);
@@ -119,7 +119,11 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser) {
     WHERE (w.manager OR r.bd_user_id=w.uid)`,'r.window_days','r.due_at','NULL','NULL','r.shop_id,r.bd_user_id,r.collab_id,r.handle');
   if(has('kol_issues','serious')) add('risk','issue',`work k JOIN kol_issues i ON i.collab_id=k.id
     WHERE i.serious=1 AND i.resolved_at IS NULL`,'i.id','i.created_at+172800');
-  if(has('kol_usage_rights')) add('risk','renew',`kol_usage_rights r JOIN work k ON r.collab_id=k.id WHERE r.source='kol'
+  if(manager && has('kol_intake')) add('risk','intake',`kol_intake i JOIN allowed a ON a.id=i.shop_id
+    WHERE i.void_at IS NULL AND i.verified_at IS NULL`,'i.id','NULL','i.document','NULL','i.shop_id,i.created_by,NULL,i.handle');
+  // 合作可早于素材使用期结束。结案不移除仍需核对的授权提醒，保持店铺和 BD 边界。
+  if(has('kol_usage_rights')) add('risk','renew',`kol_usage_rights r JOIN all_deals k ON r.collab_id=k.id
+    CROSS JOIN who w WHERE r.source='kol' AND r.shop_id=k.shop_id AND (w.manager OR k.bd_user_id=w.uid)
     AND r.end_day BETWEEN date('now','+7 hours','-7 day') AND date('now','+7 hours','+7 day')`,'r.asset_id',end('r.end_day'),'r.purpose');
   if(manager && has('kol_contact_rules')) add('risk','conflict',`work k WHERE k.id=(SELECT MIN(x.id) FROM work x WHERE x.creator_id=k.creator_id)
     AND EXISTS(SELECT 1 FROM work other WHERE other.creator_id=k.creator_id AND other.bd_user_id IS NOT k.bd_user_id)`,'k.creator_id');
@@ -146,9 +150,19 @@ export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;filter?:st
   const has=await features(env);
   const arms=sources(has,u);
   const links={follow:has('kol_follow_queue'),handover:has('kol_collabs','assignment_revision')};
-  // D1 一条复合查询最多五个 SELECT；每四个来源合为一组，仍在同一条 SQL 内排序分页。
-  const groups=Array.from({length:Math.ceil(arms.length/4)},(_,i)=>`part${i} AS MATERIALIZED (${arms.slice(i*4,i*4+4).join(' UNION ALL ')})`);
-  const union=groups.map((_,i)=>`SELECT * FROM part${i}`).join(' UNION ALL ');
+  // D1 一条复合查询最多五个 SELECT。每层分组，新增来源超过 25 项也不会溢出。
+  const groups:string[]=[];
+  let level=arms;
+  do {
+    const next:string[]=[];
+    for(let i=0;i<level.length;i+=5) {
+      const name='part'+groups.length;
+      groups.push(`${name} AS MATERIALIZED (${level.slice(i,i+5).join(' UNION ALL ')})`);
+      next.push('SELECT * FROM '+name);
+    }
+    level=next;
+  } while(level.length>5);
+  const union=level.join(' UNION ALL ');
   const query=`WITH who AS (SELECT ? uid,? role,? manager),allowed AS (
       SELECT id,name FROM shops WHERE status='active' AND (? OR id IN (SELECT value FROM json_each(?))) AND (?=0 OR id=?)),
     all_deals AS (SELECT k.*,c.handle FROM kol_collabs k JOIN creators c ON c.id=k.creator_id JOIN allowed sh ON sh.id=k.shop_id),
@@ -167,6 +181,7 @@ export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;filter?:st
 
 export function taskUrl(t:Work){
   if(t.area==='follow') return `/kol/follow/${t.shop_id}/${encodeURIComponent(t.handle??'')}`;
+  if(t.task==='intake') return `/kol/intake/${Number(t.ref)}`;
   if(t.task==='batch') return `/kol/outreach/${Number(t.ref)}`;
   if(t.task==='conflict') return `/kol/identities/${Number(t.ref)}?shop=${t.shop_id}`;
   if(t.area==='review') return `/kol/reviews/${t.deal}?day=${Number(t.ref)}`;

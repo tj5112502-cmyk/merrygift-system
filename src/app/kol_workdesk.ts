@@ -26,7 +26,7 @@ export async function taskPanel(env:Env,u:SessionUser,L:Lang,shops:{id:number;na
       ${soon?`<span class="pill${urgent?' bad':''}">${label(urgent?'overdue':'soon')}</span>`:''}</div>
       ${t.note && !vote?`<div class="bad" style="overflow-wrap:anywhere">${esc(t.note)}</div>`:''}</div>`;
   };
-  return `<section class="card"><div class="bar"><h2>${esc(k(L,'todo'))} · ${result.total}</h2>
+  return `<section class="card"><div class="inline" style="align-items:center"><h2>${esc(k(L,'todo'))} · ${result.total}</h2>
       ${result.links.follow && u.role!=='brand_manager'?`<a href="/kol/follow${shop?'?shop='+shop:''}">${label('follow')} →</a>`:''}
       ${result.links.handover && canActAs(u,'supervisor')?`<a href="/kol/handover">${label('handover')} →</a>`:''}</div>
     <form action="/kol/approvals" method="get" class="inline">
@@ -36,6 +36,6 @@ export async function taskPanel(env:Env,u:SessionUser,L:Lang,shops:{id:number;na
       <button>${label('apply')}</button></form>
     <p class="muted">${label('hint')}</p>
     ${result.items.map(line).join('') || `<p>${label('none')}</p>`}
-    <div class="bar">${page>1?`<a href="${url(page-1)}">← ${label('prev')}</a>`:''}
+    <div class="inline" style="align-items:center">${page>1?`<a href="${url(page-1)}">← ${label('prev')}</a>`:''}
       ${page*50<result.total?`<a href="${url(page+1)}">${label('next')} →</a>`:''}</div></section>`;
 }

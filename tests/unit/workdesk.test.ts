@@ -68,6 +68,7 @@ test('BD 只见自己和可认领的线索，退回可直达，处理后消失�
   for(const lang of ['zh','en','id'] as const) {
     const html=await taskPanel(env,bd,lang,[{id:1,name:'<shop>'}],{task:'returned'});
     assert.ok(html.includes('&lt;script&gt;'));
+    assert.doesNotMatch(html,/class="bar"/);
     assert.doesNotMatch(html,/<script>|<shop>|undefined/);
   }
   db.exec("UPDATE kol_payments SET status='pending_approval' WHERE id=2");
@@ -83,4 +84,27 @@ test('先按店铺筛选再分页，表头数和逐页待办数相同',async ()=
   const rows=(await Promise.all([1,2,3].map(page=>desk(env,bd,{page})))).flatMap(v=>v.items);
   assert.equal(new Set(rows.map(t=>t.deal)).size,105);
   assert.equal(rows.length,(await desk(env,bd,{count:true})).total);
+});
+
+test('结案后仍提醒授权到期，核对旧账只给本店主管和管理员，作废后撤下',async()=>{
+  const {db,env,row}=fixture();
+  db.exec(`INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,stage,created_at,updated_at)
+    VALUES(4,1,1,2,'closed',1,1)`);
+  if(row("SELECT 1 FROM sqlite_schema WHERE name='kol_usage_rights'"))
+    db.exec(`INSERT INTO kol_assets(id,collab_id,creator_id,kind,name,r2_key,size,created_at) VALUES(3,4,1,'file','a','kol/a',1,1);
+      INSERT INTO footage_meta(source,asset_id,origin,rights_json,grant_version,grant_user,updated_at)
+        VALUES('kol',3,'creator',json_object('edit',json_object('s','yes','start','2024-01-01','exp',date('now','+3 day'),
+          'shop',1,'proof','A12')),'v1',1,1)`);
+  else db.exec(`CREATE VIEW kol_usage_rights AS SELECT 'kol' source,3 asset_id,4 collab_id,1 shop_id,'edit' purpose,date('now','+3 day') end_day`);
+  if(!row("SELECT 1 FROM sqlite_schema WHERE name='kol_intake'"))
+    db.exec('CREATE TABLE kol_intake(id,shop_id,project_id,created_by,created_at,document,as_of,handle,format,remaining,verified_at,void_at,void_by,void_reason)');
+  db.exec(`INSERT INTO kol_intake(id,shop_id,project_id,created_by,created_at,document,as_of,handle,format,remaining)
+    VALUES(7,1,1,1,1,'R-7','2024-01-01','alpha','video',1)`);
+  const paths=async(u:typeof sup|typeof bd|typeof boss)=>(await desk(env,u,{filter:'risk'})).items.map(taskUrl);
+  assert.deepEqual(await paths(bd),['/own/assets/kol/3#rights']);
+  assert.deepEqual(await paths({...sup,shop_scope:'2'} as any),[]);
+  assert.deepEqual(await paths({...bd,id:5} as any),[]);
+  assert.deepEqual(await paths(sup),['/own/assets/kol/3#rights','/kol/intake/7']);
+  db.exec("UPDATE kol_intake SET void_at=10,void_by=1,void_reason='错单'");
+  assert.deepEqual(await paths(boss),['/own/assets/kol/3#rights']);
 });

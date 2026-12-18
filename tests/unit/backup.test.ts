@@ -443,3 +443,22 @@ test('D1 导出失败与 Lark 网络异常只记录脱敏阶段，原来的业�
   assert.equal(send.mock.callCount(), 3);
   assert.match(String(send.mock.calls[2].arguments[1]!.body), /普通业务提醒/);
 });
+
+test('凭证已替换，事件里留存的原件仍参与备份校验', async t => {
+  const fixture = setup();
+  seed(fixture, false);
+  const { db,files,env } = fixture;
+  t.mock.method(console, 'error', () => {});
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('kol_events') WHERE name='proof_key'").get())
+    db.exec('ALTER TABLE kol_events ADD COLUMN proof_key TEXT');
+  const key = 'kol/1/proof-v1';
+  db.prepare("INSERT INTO kol_events(collab_id,at,kind,proof_key) VALUES(1,0,'proof_return',?)").run(key);
+  await assert.rejects(dailyBackup(env,at), /kol_events/);
+  assert.ok(!files.has(manifest));
+  files.set(key,Buffer.from('old'));
+  await dailyBackup(env,at);
+  const m = JSON.parse(files.get(manifest)!.toString());
+  assert.equal(m.attachments,6);
+  const part = m.tables.find((t:any) => t.table==='kol_events').parts[0];
+  assert.equal(JSON.parse(files.get(part.key)!.toString().split('\n').at(-1)!).proof_key,key);
+});

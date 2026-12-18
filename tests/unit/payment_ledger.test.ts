@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { schemaDb } from './schema';
 import { d1 } from './d1shim';
+import { sha256Hex } from '../../src/lib/crypto';
 
 const boss = {id:1,role:'admin',shop_scope:'*',username:'boss',display_name:'Boss',lang:'zh'} as const;
 const bd = {...boss,id:2,role:'bd',username:'bd1',shop_scope:'1'} as const;
@@ -23,6 +24,7 @@ function fixture() {
 }
 import { decide,getCollab,triggerPayments,submitPaymentProof,confirmPayment } from '../../src/kol/service';
 import { paymentStamp,resubmitPayment } from '../../src/kol/payment_ledger';
+import { closeBlockers,closeCollab,rate } from '../../src/kol/wrapup';
 
 function setup() {
   const f=fixture();
@@ -300,4 +302,104 @@ test('跨店旧凭证按 R2 元数据分页，只下载同长度且没有摘要�
   };
   await assert.rejects(submitPaymentProof(env,bd,1,proof()),/其他付款/);
   assert.equal(pages,3);assert.equal(reads,1);assert.equal(files.size,30);
+});
+
+async function acceptedPayment() {
+  const f=setup();
+  f.db.exec(`UPDATE kol_collabs SET stage='accepted',accepted_at=5,need_ad_code=0 WHERE id=1;
+    UPDATE kol_payments SET status='paid',paid_at=4 WHERE collab_id=1;`);
+  const c=await getCollab(f.env,1);
+  for (const actor of [bd,sup]) await rate(f.env,actor,c,{cooperation:4,quality:4,punctuality:4,rehire:'yes'});
+  return {...f,c};
+}
+
+test('从付款版本起，旧实付少于或超过合同、缺计划或缺含税额均不能结案，原记录保持不变',async()=>{
+  for (const sql of [
+    "UPDATE kol_collabs SET quote_minor=100000000,gross_minor=100000000;UPDATE kol_payments SET amount_minor=50000000 WHERE id=2",
+    "UPDATE kol_collabs SET quote_minor=60000000,gross_minor=60000000;UPDATE kol_payments SET amount_minor=30000000 WHERE id=2",
+    "DELETE FROM kol_payments", "UPDATE kol_collabs SET gross_minor=NULL",
+  ]) {
+    const {env,db,row}=await acceptedPayment();
+    db.exec(sql);
+    const before=await getCollab(env,1), paid=db.prepare('SELECT * FROM kol_payments').all();
+    assert.match((await closeBlockers(env,before)).join(' '),/付款计划/);
+    await assert.rejects(closeCollab(env,bd,before),/付款计划/);
+    assert.deepEqual(await getCollab(env,1),before);
+    assert.deepEqual(db.prepare('SELECT * FROM kol_payments').all(),paid);
+    assert.equal(row("SELECT COUNT(*) n FROM audit_log WHERE action='kol.close'").n,0);
+  }
+});
+
+test('金额或实付状态在提交前改变时完整回滚，不能留下完成时间、事件或审计',async()=>{
+  for (const update of ["amount_minor=amount_minor-1","status='approved'"]) {
+    const {db,env,c,row}=await acceptedPayment();
+    const batch=env.DB.batch;
+    let changed=false;
+    env.DB.batch=(list:any[])=>{
+      if (list.some(s=>s.__sql.includes("SET stage='closed'"))) {
+        db.exec(`UPDATE kol_payments SET ${update} WHERE id=2`);
+        changed=true;
+      }
+      return batch(list);
+    };
+    await assert.rejects(closeCollab(env,bd,c),/刷新|变化/);
+    assert.ok(changed);
+    assert.deepEqual(await getCollab(env,1),c);
+    assert.equal(row("SELECT COUNT(*) n FROM kol_events WHERE kind='stage'").n,0);
+    assert.equal(row("SELECT COUNT(*) n FROM audit_log WHERE action='kol.close'").n,0);
+  }
+});
+
+test('待核调整或待批变更挡住结案，不因归档视图尚未安装而放行',async()=>{
+  for (const sql of [
+    "INSERT INTO kol_events(collab_id,at,kind,text) VALUES(1,1,'settle_request','{}')",
+    "INSERT INTO kol_changes(collab_id,kind,reason,status,created_by,created_at) VALUES(1,'quote','核账','pending',2,1)",
+  ]) {
+    const {db,env,c}=await acceptedPayment();
+    db.exec(sql);
+    await assert.rejects(closeCollab(env,bd,c),/待复核|待审批/);
+    assert.deepEqual(await getCollab(env,1),c);
+  }
+});
+
+test('实付与合同相符以及无现金 KOC 仍可结案，跨店和并发重复提交不生效',async()=>{
+  for (const koc of [false,true]) {
+    const {env,db,row}=await acceptedPayment();
+    if (koc) db.exec('DELETE FROM kol_payments; UPDATE kol_collabs SET is_koc=1,quote_minor=NULL,gross_minor=NULL');
+    const c=await getCollab(env,1);
+    assert.deepEqual(await closeBlockers(env,c),[]);
+    await assert.rejects(closeCollab(env,{...bd,shop_scope:'2'},c),/权限/);
+    const results=await Promise.allSettled([closeCollab(env,bd,{...c}),closeCollab(env,bd,{...c})]);
+    assert.equal(results.filter(x=>x.status==='fulfilled').length,1);
+    assert.equal((await getCollab(env,1)).stage,'closed');
+    assert.equal(row("SELECT COUNT(*) n FROM audit_log WHERE action='kol.close'").n,1);
+    assert.equal(row("SELECT COUNT(*) n FROM kol_events WHERE kind='stage'").n,1);
+  }
+});
+
+test('核账通过后普通文字日志不影响结案，回单被替换仍拦截，原付款不改写',async()=>{
+  const {env,db,c,files}=await acceptedPayment();
+  // 此分支单测只装到 0068。在内存里补齐 0070 使用的列，组合测试直接用后续迁移。
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('kol_events') WHERE name='settlement_status'").get())
+    db.exec(`ALTER TABLE kol_events ADD COLUMN settlement_key TEXT;
+      ALTER TABLE kol_events ADD COLUMN settlement_status TEXT;
+      CREATE INDEX idx_settlement_status ON kol_events(settlement_status,collab_id) WHERE settlement_status IS NOT NULL;`);
+  db.exec(`UPDATE kol_payments SET amount_minor=30000000 WHERE id=2;
+    UPDATE kol_events SET at=1 WHERE kind='rating';
+    INSERT INTO kol_events(collab_id,at,user_id,kind,text) VALUES(1,1,2,'note','普通沟通记录');`);
+  const key='kol/1/adjustment-original.pdf', bytes=await new File(['bank receipt'],'slip.pdf').arrayBuffer();
+  const data={type:'shortfall',gross:80000000,amount:10000000,ref:'REF-01',digest:await sha256Hex(bytes)};
+  const req=db.prepare(`INSERT INTO kol_events(collab_id,at,user_id,kind,text,settlement_key,settlement_status)
+    VALUES(1,2,2,'settle_request',?,?,'approved')`).run(JSON.stringify(data),key);
+  db.prepare("INSERT INTO kol_events(collab_id,at,user_id,kind,text) VALUES(1,3,3,'settle_ok',?)")
+    .run(JSON.stringify({request:req.lastInsertRowid,type:data.type,amount:data.amount,note:'已核对到账'}));
+  db.exec("INSERT INTO kol_events(collab_id,at,kind,text) VALUES(1,4,'note','复核后备注')");
+  const paid=db.prepare('SELECT * FROM kol_payments').all();
+  files.set(key,new ArrayBuffer(bytes.byteLength));
+  await assert.rejects(closeCollab(env,bd,c),/差额回单/);
+  assert.deepEqual(await getCollab(env,1),c);
+  files.set(key,bytes);
+  await closeCollab(env,bd,c);
+  assert.equal((await getCollab(env,1)).stage,'closed');
+  assert.deepEqual(db.prepare('SELECT * FROM kol_payments').all(),paid);
 });

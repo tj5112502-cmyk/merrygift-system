@@ -2847,7 +2847,7 @@ ${asRole ? `<form method="post" action="/kol/c/${col.id}/rate" class="inline"><l
 <label>${k(L, 'comment')}<input name="comment" style="min-width:220px"></label><button class="ghost">${k(L, 'submit_rating')}</button></form>` : ''}</div>`);
   // 完成合作
   if (col.stage === 'accepted') {
-    const b = await closeBlockers(env, col);
+    const b = await closeBlockers(env, col, L);
     parts.push(`<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">${
       b.length ? `<p class="muted">${k(L, 'close_blocked')}：${esc(b.join('；'))}</p>` : op ? `<form method="post" action="/kol/c/${col.id}/close"><button>${k(L, 'close_collab')}</button></form>` : ''
     }</div>`);

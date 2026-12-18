@@ -45,7 +45,7 @@ test('较新的外店直播不抢报价，只有勾选行补空联系方式，�
   assert.equal(row('SELECT whatsapp FROM creators WHERE id=1').whatsapp,'628123456789');
   assert.equal(row('SELECT whatsapp FROM creators WHERE id=2').whatsapp,null);
   assert.equal(row('SELECT COUNT(*) n FROM kol_events').n,1);
-  db.exec("UPDATE kol_collabs SET stage='closed' WHERE id=1");
+  db.exec("UPDATE kol_collabs SET stage='accepted' WHERE id=1; UPDATE kol_collabs SET stage='closed' WHERE id=1");
   assert.equal((await previewImport(env,boss,rows,m,scope))[0].status,'imported');
   await assert.rejects(applyImport(env,boss,pv,new Set([2]),'表1',scope));
 });

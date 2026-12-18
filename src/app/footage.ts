@@ -548,7 +548,7 @@ export function registerFootage(app: Hono<{ Bindings: Env; Variables: { user: Se
       <input type="hidden" name="version" value="${esc(f.grant_version||'')}">
       ${RIGHTS.map(([k,lab])=>{
         const x=r[k];
-        return `<div class="bar">
+        return `<div class="inline">
           <label>${esc(ft(L,lab))}<select name="r_${k}" ${read}>${opt('tbd',x.s,ft(L,'s_tbd'))}${opt('yes',x.s,ft(L,'s_yes'))}${opt('no',x.s,ft(L,'s_no'))}</select></label>
           <label>${esc(ft(L,'grantStart'))}<input type="date" name="b_${k}" value="${esc(x.start||'')}" ${read}></label>
           <label>${esc(ft(L,'exp'))}<input type="date" name="e_${k}" value="${esc(x.exp||'')}" ${read}></label>

@@ -1,7 +1,7 @@
 // 达人联盟的数据操作：建达人、建合作、提交和处理审批、付款节点
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
-import { startTrack } from './tracking';
+import { register, voteDelivery, type PublicationForm } from './publication';
 import { audit } from '../lib/db';
 import { approverRoles, paymentAmount, type Stage, type Step, type Trigger } from './rules';
 
@@ -257,7 +257,9 @@ export async function triggerPayments(env: Env, c: Collab, trigger: Trigger) {
  * 处理一条审批。全部通过才推进；任何一条退回就退回上一步。
  * 返回推进后的阶段（可能不变）。
  */
-export async function decide(env: Env, user: SessionUser, approvalId: number, approve: boolean, comment: string) {
+export async function decide(env: Env, user: SessionUser, approvalId: number, approve: boolean, comment: string, revisionDue?: string | null) {
+  const delivery = await env.DB.prepare("SELECT * FROM kol_approvals WHERE id=? AND step='publish' AND delivery_key IS NOT NULL").bind(approvalId).first<any>();
+  if (delivery) return voteDelivery(env,user,delivery,approve,comment,revisionDue);
   const a = await env.DB.prepare('SELECT * FROM kol_approvals WHERE id = ?').bind(approvalId).first<any>();
   if (!a || a.status !== 'pending') throw new KolError('这条审批已处理或不存在');
   if (!(user.role === 'admin' || user.role === a.role)) throw new KolError('没有这一步的审批权限');
@@ -464,48 +466,17 @@ export async function deliverablesOf(env: Env, c: Collab): Promise<Deliverable[]
 }
 
 /** 贴一条交付的链接 → 这一条进发布核对；全部贴完合作进「已发布」 */
-export async function publish(env: Env, user: SessionUser, c: Collab, f: { deliverable_id?: number | null; url: string; ad_code?: string | null; matches_draft: boolean; product_ok: boolean }) {
+export async function publish(env: Env, user: SessionUser, c: Collab, f: PublicationForm) {
   if (c.stage !== 'content') throw new KolError('当前阶段不能登记发布');
   const ds = await deliverablesOf(env, c);
   const d = f.deliverable_id ? ds.find((x) => x.id === f.deliverable_id) : ds.find((x) => x.status === 'pending');
   if (!d || d.status !== 'pending') throw new KolError('这条交付已经登记过');
-  const url = f.url.trim();
-  if (!/^https:\/\/(www\.|vt\.|vm\.|m\.)?tiktok\.com\//i.test(url)) throw new KolError('请贴 TikTok 视频或直播链接');
-  if (d.kind === 'video' && !(c as any).is_koc && c.draft_rounds !== 0) {
-    // 每条视频都要有一版审过的初稿：审过的初稿数 ≥ 已发布的视频数 + 1
-    const ok = await env.DB.prepare(`SELECT COUNT(*) AS n FROM kol_versions WHERE collab_id = ? AND kind = 'draft' AND status = 'approved'`).bind(c.id).first<{ n: number }>();
-    const used = ds.filter((x) => x.kind === 'video' && x.status !== 'pending').length;
-    if ((ok?.n ?? 0) < used + 1) throw new KolError(used ? `第 ${d.seq} 条视频还没有审过的初稿` : '初稿审批通过后才能发布');
-  }
-  if (!f.matches_draft || !f.product_ok) throw new KolError('请确认：按审过的初稿发布、挂车商品正确');
   // KOL-18：直播时长接口拿不到，贴链接前先登记实际时长（合作页「直播排期」）
   if (d.kind === 'live') {
     const a = await env.DB.prepare('SELECT actual_minutes FROM kol_deliverables WHERE id = ?').bind(d.id).first<{ actual_minutes: number | null }>();
     if (a?.actual_minutes == null) throw new KolError(`第 ${d.seq} 场直播还没登记实际时长，请先在「直播排期」里登记`);
   }
-  // 同一条链接不能登记两次（同一个合作的另一条交付，或别的合作）
-  const dup = await env.DB.prepare('SELECT collab_id FROM kol_deliverables WHERE publish_url = ? UNION SELECT collab_id FROM video_tracks WHERE url = ? LIMIT 1').bind(url, url).first<{ collab_id: number }>();
-  if (dup) throw new KolError(dup.collab_id === c.id ? '这个链接已经登记过了，每条交付要贴不同的视频' : `这个链接已经登记在合作 #${dup.collab_id}`);
-  const code = (f.ad_code ?? '').trim() || null;
-  const t = now();
-  await env.DB.prepare(`UPDATE kol_deliverables SET status = 'published', publish_url = ?, published_at = ?, ad_code = COALESCE(?, ad_code), updated_at = ? WHERE id = ?`).bind(url, t, code, t, d.id).run();
-  // 合作上留第一条链接（投入产出、旧页面用）
-  await env.DB.prepare('UPDATE kol_collabs SET publish_url = COALESCE(publish_url, ?), published_at = COALESCE(published_at, ?), ad_code = COALESCE(ad_code, ?), updated_at = ? WHERE id = ?')
-    .bind(url, t, code, t, c.id)
-    .run();
-  c.publish_url = c.publish_url ?? url;
-  c.published_at = c.published_at ?? t;
-  await event(env, c.id, user.id, 'publish', `第 ${d.seq} 条${d.kind === 'live' ? '直播' : '视频'}已发布：${url}`);
-  // 发布核对：当档审核人确认链接、挂车商品、广告码（BD 不能自己验收）
-  await openApprovals(env, c, 'publish', d.id, approverRoles('publish', c.quote_minor || null));
-  if (!ds.some((x) => x.id !== d.id && x.status === 'pending')) await setStage(env, c, 'published', user, '全部交付已贴链接');
-  // KOL-14：视频贴了链接就开始 15 分钟曲线追踪（直播不追）
-  if (d.kind === 'video') {
-    const cr = await env.DB.prepare('SELECT handle FROM creators WHERE id = ?').bind(c.creator_id).first<{ handle: string }>();
-    // 进视频监测采集器（7 天周期，爆款可延长到 14 天）
-    const w = await startTrack(env, { url, shopId: c.shop_id, collabId: c.id, handle: cr?.handle ?? null, userId: user.id }).catch(() => null);
-    if (w) await env.DB.prepare('UPDATE video_tracks SET deliverable_id = COALESCE(deliverable_id, ?) WHERE id = ?').bind(d.id, w.id).run();
-  }
+  await register(env,user,c,ds,d,f);
 }
 
 /** 发布核对结果：通过 → 这条验收，全部验收后合作验收、尾款进审批；退回 → 这条回到待发布 */
@@ -540,6 +511,8 @@ export async function requestPublishCheck(env: Env, user: SessionUser, c: Collab
   for (const d of ds) {
     const p = await env.DB.prepare(`SELECT id FROM kol_approvals WHERE collab_id = ? AND step = 'publish' AND IFNULL(ref_id, 0) = ? AND status = 'pending'`).bind(c.id, d.id).first();
     if (p) continue;
+    // 新交付和审批始终同时写入，作废的轮次不可从旧接口复活。
+    if ((d as any).delivery_key) continue;
     await openApprovals(env, c, 'publish', d.id, approverRoles('publish', c.quote_minor || null));
     n++;
   }

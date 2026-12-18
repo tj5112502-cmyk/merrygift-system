@@ -776,7 +776,7 @@ kol.post('/approvals/:id', async (c) => {
   const a = await c.env.DB.prepare('SELECT collab_id FROM kol_approvals WHERE id = ?').bind(Number(c.req.param('id'))).first<{ collab_id: number }>();
   if (!a) return back(c, '/kol/approvals', '审批不存在', true);
   try {
-    await decide(c.env, u, Number(c.req.param('id')), f.decision === 'approve', String(f.comment ?? ''));
+    await decide(c.env, u, Number(c.req.param('id')), f.decision === 'approve', String(f.comment ?? ''), String(f.revision_due ?? ''));
     return back(c, `/kol/c/${a.collab_id}`, '已处理');
   } catch (e) {
     return back(c, `/kol/c/${a.collab_id}`, (e as Error).message, true);
@@ -851,6 +851,7 @@ kol.get('/c/:id', async (c) => {
                 : '';
           return `${ver ? `<div class="card" style="background:var(--hover)">${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" class="inline" style="margin-bottom:8px"><b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
 <span class="muted">（${esc(roleNames[a.role]?.[L] ?? a.role)}）</span><input name="comment" placeholder="${esc(k(L, 'comment'))}" style="min-width:260px">
+${a.delivery_key ? `<label>${k(L,'deliveryDue')}<input type="date" name="revision_due" value="${esc(col.delivery_date||'')}"></label>` : ''}
 <button name="decision" value="approve">${k(L, 'approve')}</button><button name="decision" value="reject" class="ghost">${k(L, 'reject')}</button></form>`;
         })
         .join('')}<p class="muted">${k(L, 'comment_required')}</p></div>`
@@ -1032,7 +1033,7 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
     // KOC 不走 brief / 脚本 / 初稿审批
     if (!isKoc) contentCard = `<div class="card"><h2>${k(L, 'content')}</h2>${section('brief')}${col.script_rounds === 0 ? '' : section('script')}${col.draft_rounds === 0 ? '' : section('draft')}</div>`;
     const ds = await deliverablesOf(c.env, col);
-    contentCard += deliverablesCard(L, col, ds, approvals, op);
+    contentCard += await deliverablesCard(c.env, L, col, ds, approvals, op, versions, c.req.query('claim'));
     if (col.kind === 'live') contentCard = (await liveCard(c.env, L, col, op)) + contentCard;
     if (ds.some((d) => d.status !== 'pending')) recoverCard = await buildRecoverCard(c.env, L, u, col, ds, op);
   }
@@ -1907,7 +1908,10 @@ kol.post('/c/:id/publish', async (c) => {
   try {
     const { u, col } = await loadForOp(c);
     const f = await c.req.parseBody();
-    await publish(c.env, u, col, { deliverable_id: Number(f.deliverable_id) || null, url: String(f.url ?? ''), ad_code: String(f.ad_code ?? ''), matches_draft: f.matches_draft === '1', product_ok: f.product_ok === '1' });
+    await publish(c.env, u, col, {
+      claim:String(f.claim??''),published_at:String(f.published_at??''),authorization_ref:String(f.authorization_ref??''),
+      product_id:String(f.product_id??''),draft_id:Number(f.draft_id)||undefined,script_id:Number(f.script_id)||undefined,
+      revision:String(f.delivery_revision??''), deliverable_id: Number(f.deliverable_id) || null, url: String(f.url ?? ''), ad_code: String(f.ad_code ?? ''), matches_draft: f.matches_draft === '1', product_ok: f.product_ok === '1' });
     const live = col.kind === 'live';
     return back(c, path, live ? '已登记发布，等审核人核对' : '已登记发布，等审核人核对；曲线追踪已开始');
   } catch (e) {
@@ -2720,27 +2724,50 @@ async function samplePlansCard(env: Env, L: Lang, col: any, plans: any[], op: bo
 }
 
 // ---------- 交付卡：每条视频 / 直播单独贴链接、单独核对 ----------
-function deliverablesCard(L: Lang, col: any, ds: Deliverable[], approvals: any[], op: boolean) {
-  const pendingCheck = (d: Deliverable) => approvals.some((a) => a.step === 'publish' && a.status === 'pending' && a.ref_id === d.id);
-  const rows = ds
-    .map(
-      (d) => `<tr><td>#${d.seq} ${k(L, d.kind === 'live' ? 'kind_live' : 'kind_video')}</td><td>${d.publish_url ? `<a href="${esc(d.publish_url)}" target="_blank" rel="noopener">${esc(d.publish_url)}</a>` : '<span class="muted">—</span>'}</td>
-<td>${d.ad_code ? esc(d.ad_code) : d.kind === 'video' && d.status !== 'pending' && col.need_ad_code ? `<span class="bad">${k(L, 'none')}</span>` : '<span class="muted">—</span>'}</td>
-<td>${esc(k(L, ('dv_' + d.status) as any))}${d.status === 'published' && !pendingCheck(d) ? ` <span class="bad">${k(L, 'no_check_yet')}</span>` : ''}</td></tr>`,
-    )
-    .join('');
-  const next = ds.find((d) => d.status === 'pending');
-  const form =
-    op && col.stage === 'content' && next
-      ? `<form method="post" action="/kol/c/${col.id}/publish" style="margin-top:12px"><input type="hidden" name="deliverable_id" value="${next.id}"><b>${k(L, 'publish')} #${next.seq}</b>
-<div class="inline" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px"><label>${k(L, 'publish_url')}<input name="url" required placeholder="https://www.tiktok.com/@…/video/…" style="min-width:340px"></label>
-${next.kind === 'video' ? `<label>${k(L, 'ad_code')}${col.need_ad_code ? ` <span class="muted">（${k(L, 'need_ad_code')}）</span>` : ''}<input name="ad_code"></label>` : ''}</div>
-<label><input type="checkbox" name="matches_draft" value="1" required> ${k(L, col.is_koc ? 'matches_brief_koc' : 'matches_draft')}</label><br><label><input type="checkbox" name="product_ok" value="1" required> ${k(L, 'product_ok')}</label>
-<p class="muted">${k(L, 'publish_check_hint')}</p><button>${k(L, 'publish')}</button></form>`
-      : '';
-  const recheck = op && ds.some((d) => d.status === 'published' && !pendingCheck(d)) ? `<form method="post" action="/kol/c/${col.id}/request-check" style="margin-top:8px"><button class="ghost">${k(L, 'request_publish_check')}</button></form>` : '';
-  return `<div class="card"${form ? ' style="border-color:var(--accent)"' : ''}><h2>${k(L, 'deliverables')} <span class="muted" style="font-weight:400;font-size:13px">${ds.filter((d) => d.status === 'accepted').length}/${ds.length}</span></h2>
-<table><tr><th>#</th><th>${k(L, 'publish_url')}</th><th>${k(L, 'ad_code')}</th><th>${k(L, 'status')}</th></tr>${rows}</table>${form}${recheck}</div>`;
+import { claimList, eligibleVersions, type Slot } from '../kol/publication';
+async function deliverablesCard(env:Env,L: Lang, col: Collab, ds: Slot[], approvals: any[], op: boolean, versions:any[], selected?:string) {
+  const pendingCheck = (d: Slot) => approvals.some((a) => a.step === 'publish' && a.status === 'pending' && a.ref_id === d.id);
+  const rows = ds.map(d => {
+    const ref = (id?:number|null)=>id ? ' v'+(versions.find(v=>v.id===id)?.version??'—') : ' —';
+    return `<tr><td>#${d.seq} ${k(L, d.kind === 'live' ? 'kind_live' : 'kind_video')}
+      <div class="muted">${k(L,'script')}${esc(ref(d.script_ref))} · ${k(L,'draft')}${esc(ref(d.draft_ref))}</div></td>
+      <td>${d.publish_url?`<a href="${esc(d.publish_url)}" target="_blank" rel="noopener">${esc(d.platform_video_id||d.publish_url)}</a> · ${ts(d.published_at)}`:'—'}
+        <div class="muted">${esc(d.product_id??'')} ${esc(d.authorization_ref??'')}</div></td>
+      <td>${d.ad_code?esc(d.ad_code):d.kind==='video' && d.status!=='pending' && col.need_ad_code?`<span class="bad">${k(L,'none')}</span>`:'—'}</td>
+      <td>${esc(k(L, ('dv_' + d.status) as any))}${d.status==='published' && !pendingCheck(d)?` <span class="bad">${k(L, 'no_check_yet')}</span>`:''}
+        ${d.return_note?`<div class="bad">${esc(d.return_note)} · ${esc(d.revision_due||'')}</div>`:''}</td></tr>`;
+  }).join('');
+  const pending = op && col.stage==='content' ? ds.filter(d=>d.status==='pending') : [];
+  const claims = pending.length && col.kind==='video' ? await claimList(env,col,selected) : [];
+  const items = (col.products?JSON.parse(col.products):[]) as {product_id:string}[];
+  const forms=pending.map((d,i)=>{
+    const select=(kind:'script'|'draft',current?:number|null)=>{
+      const options=eligibleVersions(versions,ds,d,kind);
+      return !options.length?'':`<label>${k(L,kind)}<select name="${kind}_id"><option value="">—</option>${options.map(v=>
+        `<option value="${v.id}" ${v.id===current||options.length===1?'selected':''}>v${v.version}</option>`).join('')}</select></label>`;
+    };
+    return `<details id="delivery-${d.id}" ${i===0?'open':''}><summary>${k(L,'publish')} #${d.seq}</summary>
+      <form method="post" action="/kol/c/${col.id}/publish">
+        <input type="hidden" name="deliverable_id" value="${d.id}"><input type="hidden" name="delivery_revision" value="${esc(d.delivery_key||'')}">
+        <div class="bar">
+          ${claims.length?`<label>${k(L,'deliveryClaim')}<select name="claim"><option value="">—</option>${claims.map(v=>
+            `<option value="${esc(v.video_id)}" ${v.video_id===selected && i===0?'selected':''}>${ts(v.post_time)} · ${esc(v.video_id)} ${esc((v.title||'').slice(0,24))}</option>`).join('')}</select></label>`:''}
+          <label>${k(L,'publish_url')}<input type="url" name="url" value="${esc(i===0&&selected?'':d.publish_url||'')}" placeholder="https://www.tiktok.com/@…/${d.kind==='live'?'live':'video/…'}" ${claims.length?'':'required'}></label>
+          <label>${k(L,'deliveryAt')}<input type="datetime-local" name="published_at"></label>
+        </div>
+        <div class="bar">${select('script',d.script_ref)}${select('draft',d.draft_ref)}
+        <label>${k(L,'product')}${items.length?`<select name="product_id"><option value="">—</option>${items.map(p=>`<option ${p.product_id===d.product_id || items.length===1?'selected':''}>${esc(p.product_id)}</option>`).join('')}</select>`:'<input name="product_id" maxlength="80">'}</label>
+        <label>${k(L,'deliveryRights')}<input name="authorization_ref" maxlength="300" value="${esc(d.authorization_ref||'')}"></label>
+        ${d.kind==='video'?`<label>${k(L,'ad_code')}<input name="ad_code" maxlength="512" value="${esc(d.ad_code||'')}"></label>`:''}
+        </div>
+        <label><input type="checkbox" name="matches_draft" value="1" required> ${k(L,col.is_koc?'matches_brief_koc':'matches_draft')}</label>
+        <label><input type="checkbox" name="product_ok" value="1" required> ${k(L,'product_ok')}</label>
+        <p class="muted">${k(L,'deliveryHint')}</p><button>${k(L,'publish')} #${d.seq}</button>
+      </form></details>`;
+  }).join('');
+  const recheck=op && ds.some(d=>d.status==='published' && !d.delivery_key && !pendingCheck(d)) ? `<form method="post" action="/kol/c/${col.id}/request-check"><button class="ghost">${k(L,'request_publish_check')}</button></form>`:'';
+  return `<div class="card" id="deliverables"><h2>${k(L,'deliverables')} <span class="muted">${ds.filter(d=>d.status==='accepted').length}/${ds.length}</span></h2>
+    <table><tr><th>#</th><th>${k(L,'publish_url')}</th><th>${k(L,'ad_code')}</th><th>${k(L,'status')}</th></tr>${rows}</table>${forms}${recheck}</div>`;
 }
 
 async function purposeBox(L: Lang, col: any, op: boolean) {

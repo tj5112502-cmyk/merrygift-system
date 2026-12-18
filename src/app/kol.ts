@@ -49,7 +49,7 @@ import { roleNames, type Lang } from './i18n';
 import { registerOutreach } from './outreach';
 import { registerBoard } from './kol_board';
 import { registerRadar } from './kol_radar';
-import { liveCard, registerLives } from './kol_lives';
+import { liveCardFor, registerLives } from './kol_lives';
 import { watchCard } from './video_monitor';
 import { issueCount, latestCheck, runScriptPrecheck, type CheckResult } from '../kol/precheck';
 import type { WatchTrack } from '../hub/video_watch';
@@ -1006,6 +1006,7 @@ ${
   }
 
   let contentCard = '';
+  const liveCard=liveCardFor(u);
   let recoverCard = '';
   const isKoc = !!(col as any).is_koc;
   (col as any)._plans = plans.length;

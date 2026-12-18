@@ -36,6 +36,7 @@ import { dueOf, listProjects, projectBudget, signedAtMap } from '../kol/payplan'
 import { registerPayBoard } from './kol_pay';
 import { DIMENSIONS, latestScores, scoreCreator, type ScoreDetail } from '../kol/scoring';
 import { fetchMessages, listConversations, markRead, openConversation, sendMessage, type MsgType } from '../kol/messages';
+import { sampleQuiet, sampleScope, scopedSamples, releaseReview } from '../kol/sample_review';
 import { recordManualSample, REJECT_REASONS, reviewSample, setManualStatus, syncSamples, ACTIVE_STATUSES, type RejectReason, createSamplePlan, shipSamplePlan, receiveSamplePlan } from '../kol/samples';
 import { latestReview, runContractReview, type ReviewResult } from '../kol/review';
 import { enrichCreator, enrichOrQueue, getMarketCreator, getQuota, inviteEndTime, searchMarketplace, sendTargetInvite } from '../kol/tiktok';
@@ -1320,11 +1321,11 @@ kol.get('/samples', async (c) => {
     where.push(`s.status IN (${t.statuses.map(() => '?').join(',')})`);
     binds.push(...t.statuses);
   }
+  const scope=seesAllCollabs(u)?'':sampleScope(await scopedSamples(c.env));
   // BD 只看自己负责达人的样品，以及还没分配给任何人的新申请
   if (!seesAllCollabs(u)) {
-    where.push(`((s.collab_id IS NULL AND (cr.owner_user_id=? OR cr.owner_user_id IS NULL)) OR EXISTS(
-      SELECT 1 FROM kol_collabs c WHERE c.id=s.collab_id AND c.shop_id=s.shop_id AND c.bd_user_id=?))`);
-    binds.push(u.id,u.id);
+    where.push(scope);
+    binds.push(u.id,u.id,u.id);
   }
   const rows = (
     await c.env.DB.prepare(
@@ -1336,11 +1337,10 @@ kol.get('/samples', async (c) => {
   ).results;
   const counts = new Map(
     (
-      await c.env.DB.prepare(`SELECT s.status,COUNT(*) n FROM kol_samples s LEFT JOIN creators cr ON cr.id=s.creator_id
+      await c.env.DB.prepare(`SELECT s.status,COUNT(*) n FROM kol_samples s
          WHERE s.shop_id IN (${shopIds.map(() => '?').join(',')})
-         ${seesAllCollabs(u)?'':`AND ((s.collab_id IS NULL AND (cr.owner_user_id=? OR cr.owner_user_id IS NULL))
-           OR EXISTS(SELECT 1 FROM kol_collabs c WHERE c.id=s.collab_id AND c.shop_id=s.shop_id AND c.bd_user_id=?))`} GROUP BY s.status`)
-        .bind(...shopIds,...(seesAllCollabs(u)?[]:[u.id,u.id]))
+         ${scope?'AND '+scope:''} GROUP BY s.status`)
+        .bind(...shopIds,...(seesAllCollabs(u)?[]:[u.id,u.id,u.id]))
         .all<{ status: string; n: number }>()
     ).results.map((r) => [r.status, r.n]),
   );
@@ -1362,15 +1362,23 @@ kol.get('/samples', async (c) => {
         : '—';
       const actions =
         r.source === 'tiktok' && r.status === 'PENDING' && canWrite
-          ? r.is_approvable === 0
+          ? r.review_started!=null || r.reviewed_at!=null ? `<span class="bad">${k(L,'srCheck')}</span>
+              ${r.review_started!=null?`<p>${k(L,r.review_intent==='reject'?'reject':'approve')} · ${ts(r.review_started)}</p>`:''}
+              ${r.review_started!=null && canActAs(u,'supervisor') && r.review_started<=now()-sampleQuiet?`
+              <form method="post" action="/kol/samples/${r.shop_id}/${encodeURIComponent(r.id)}/release">
+                <input type="hidden" name="attempt" value="${esc(r.review_token)}">
+                <label>${k(L,'srNote')}<input name="note" required maxlength="250"></label>
+                <label><input type="checkbox" name="confirm" value="1" required> ${k(L,'srConfirm')}</label>
+                <button class="ghost">${k(L,'srRelease')}</button></form>`:''}`
+            : r.is_approvable === 0
             ? `<span class="bad">${k(L, 'not_approvable')}</span><div class="muted">${esc(r.disapprovable ?? '')}</div>`
-            : `<form method="post" action="/kol/samples/${r.shop_id}/${encodeURIComponent(r.id)}/reject" class="inline"><select name="reason" required><option value="">${k(L, 'reject_reason')}</option>${REJECT_REASONS.map((x) => `<option value="${x}">${esc(k(L, ('rr_' + x) as any))}</option>`).join('')}</select><button class="ghost">${k(L, 'reject')}</button></form>`
+            : `<form method="post" action="/kol/samples/${r.shop_id}/${encodeURIComponent(r.id)}/reject" class="inline"><input type="hidden" name="token" value="${esc(r.review_token??'')}"><select name="reason" required><option value="">${k(L, 'reject_reason')}</option>${REJECT_REASONS.map((x) => `<option value="${x}">${esc(k(L, ('rr_' + x) as any))}</option>`).join('')}</select><button class="ghost">${k(L, 'reject')}</button></form>`
           : r.source === 'manual' && ['SHIPPED', 'CONTENT_PENDING'].includes(r.status) && canWrite
             ? `<form method="post" action="/kol/samples/${r.shop_id}/${encodeURIComponent(r.id)}/manual" class="inline">${r.status==='SHIPPED'?receiveFields(L):''}<button class="ghost" name="status" value="${r.status === 'SHIPPED' ? 'CONTENT_PENDING' : 'COMPLETED'}">${k(L, r.status === 'SHIPPED' ? 'mark_received' : 'mark_completed')}</button></form>`
             : r.reject_reason
               ? esc(k(L, ('rr_' + r.reject_reason) as any))
               : '';
-      const pick = tab === 'pending' && canWrite ? `<td>${r.status === 'PENDING' && r.is_approvable !== 0 ? `<input class="sp" type="checkbox" name="ids" value="${r.shop_id}:${esc(r.id)}">` : ''}</td>` : '';
+      const pick = tab === 'pending' && canWrite ? `<td>${r.status === 'PENDING' && r.review_started==null && r.reviewed_at==null && r.is_approvable !== 0 ? `<input class="sp" type="checkbox" form="sampleApproval" aria-label="${esc(r.shop_name)} #${esc(r.id)}" name="ids" value="${r.shop_id}:${esc(r.id)}${r.review_token?`:${esc(r.review_token)}`:''}">` : ''}</td>` : '';
       return `<tr>${pick}<td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ` · ${k(L, 'manual_tag')}` : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div></td>
 <td>${esc(r.product_title ?? '')}${r.sku_name ? `<div class="muted">${esc(r.sku_name)}</div>` : ''}${r.tracking_number ? `<div class="muted">${esc(r.courier ?? '')} ${esc(r.tracking_number)}</div>` : ''}</td>
 <td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>
@@ -1380,8 +1388,8 @@ kol.get('/samples', async (c) => {
     .join('');
   const table = rows.length
     ? tab === 'pending' && canWrite
-      ? `<form method="post" action="/kol/samples/approve"><table>${head}${body}</table><p><label><input type="checkbox" name="confirm" value="1" required> ${k(L, 'confirm_tiktok')}</label> <button>${k(L, 'approve_samples')}</button></p></form>`
-      : `<table>${head}${body}</table>`
+      ? `<div class="tbl-scroll"><table style="min-width:840px">${head}${body}</table></div><form id="sampleApproval" method="post" action="/kol/samples/approve"><p><label><input type="checkbox" name="confirm" value="1" required> ${k(L, 'confirm_tiktok')}</label> <button>${k(L, 'approve_samples')}</button></p></form>`
+      : `<div class="tbl-scroll"><table style="min-width:840px">${head}${body}</table></div>`
     : `<p class="muted">${k(L, 'none')}</p>`;
   const shopOpts = shops.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
   const manual = canWrite
@@ -1406,11 +1414,11 @@ kol.post('/samples/approve', async (c) => {
   let ok = 0;
   const errs: string[] = [];
   for (const pair of ids) {
-    const [shopStr, id] = pair.split(':');
+    const [shopStr, id, token] = pair.split(':');
     const shopId = Number(shopStr);
     if (!inShopScope(u.shop_scope, shopId)) continue;
     try {
-      await reviewSample(c.env, u, shopId, id, true, null);
+      await reviewSample(c.env, u, shopId, id, true, null, token);
       ok++;
     } catch (e) {
       errs.push(`${id}：${(e as Error).message}`);
@@ -1419,13 +1427,22 @@ kol.post('/samples/approve', async (c) => {
   return back(c, '/kol/samples', `已通过 ${ok} 个${errs.length ? `；失败 ${errs.length} 个：${errs.slice(0, 3).join('；')}` : ''}`, errs.length > 0 && ok === 0);
 });
 
+kol.post('/samples/:shop/:id/release', async (c) => {
+  const f=await c.req.parseBody();
+  if(f.confirm!=='1') return back(c,'/kol/samples','请勾选确认',true);
+  try {
+    await releaseReview(c.env,c.get('user')!,Number(c.req.param('shop')),c.req.param('id'),String(f.attempt??''),String(f.note??''));
+    return back(c,'/kol/samples','已解锁，请重新核对再操作');
+  } catch(e) { return back(c,'/kol/samples',(e as Error).message,true); }
+});
+
 kol.post('/samples/:shop/:id/reject', async (c) => {
   const u = c.get('user')!;
   const shopId = Number(c.req.param('shop'));
   if (u.role === 'brand_manager' || !inShopScope(u.shop_scope, shopId)) return back(c, '/kol/samples', '没有权限', true);
   const f = await c.req.parseBody();
   try {
-    await reviewSample(c.env, u, shopId, c.req.param('id'), false, String(f.reason ?? '') as RejectReason);
+    await reviewSample(c.env, u, shopId, c.req.param('id'), false, String(f.reason ?? '') as RejectReason, String(f.token??''));
     return back(c, '/kol/samples', '已拒绝');
   } catch (e) {
     return back(c, '/kol/samples', (e as Error).message, true);

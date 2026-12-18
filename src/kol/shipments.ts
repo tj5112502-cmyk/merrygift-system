@@ -100,11 +100,13 @@ export async function recordManualSample(env:Env,u:SessionUser,f:Manual) {
       dispatched_at,shipped_seen_at,parent_sample,package_key,sample_revision,sku_id,sku_name)
       VALUES((SELECT ? WHERE
         (? IS NULL OR EXISTS(SELECT 1 FROM kol_collabs c WHERE c.id=? AND c.shop_id=? AND c.creator_id=? AND c.bd_user_id IS ? AND ${allowed}))
+        AND (? IS NOT NULL OR ?=1 OR EXISTS(SELECT 1 FROM creators r WHERE r.id=? AND r.handle=? AND r.owner_user_id=?))
         AND (? IS NULL OR EXISTS(SELECT 1 FROM kol_sample_plans WHERE id=? AND collab_id=? AND status='approved'))
         AND (? IS NULL OR EXISTS(SELECT 1 FROM kol_samples WHERE shop_id=? AND id=? AND collab_id=? AND incident IN ('damaged','returned','lost')))
         AND NOT EXISTS(SELECT 1 FROM kol_samples WHERE shop_id=? AND source='manual' AND package_key IS NULL
             AND UPPER(REPLACE(tracking_number,' ',''))=?)),?,'manual','SHIPPED',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .bind(shop,f.collab_id??null,f.collab_id??null,shop,creator,owner,f.plan??null,f.plan??null,f.collab_id??null,
+      .bind(shop,f.collab_id??null,f.collab_id??null,shop,creator,owner,
+        f.collab_id??null,+(u.role!=='bd'),creator,handle,u.id,f.plan??null,f.plan??null,f.collab_id??null,
         parent,shop,parent,f.collab_id??null,shop,key,id,handle,creator,f.collab_id??null,f.product.trim(),f.courier.trim()||null,tracking,
         f.note?.trim()||null,u.id,t,t,t,t,JSON.stringify(items),freight,sent,t,parent,key,crypto.randomUUID(),
         items.length===1?items[0].sku:null,items.length===1?items[0].spec:null),
@@ -129,9 +131,12 @@ type Shipment={id:string;source:string;status:string;collected:number|null;colla
   dispatched_at:number|null;shipped_seen_at:number|null;received_at:number|null;shipment_lines:string|null;freight_minor:number|null;
   incident:string|null;cost_decision:string|null;sample_revision:string|null;sku_id:string|null};
 async function load(env:Env,u:SessionUser,shop:number,id:string) {
-  const s=await env.DB.prepare(`SELECT s.*,o.collection_time collected,c.bd_user_id owner FROM kol_samples s LEFT JOIN orders o ON o.shop_id=s.shop_id AND o.order_id=s.order_id LEFT JOIN kol_collabs c ON c.id=s.collab_id AND c.shop_id=s.shop_id
+  const s=await env.DB.prepare(`SELECT s.*,o.collection_time collected,
+    CASE WHEN s.collab_id IS NOT NULL THEN c.bd_user_id ELSE COALESCE(r.owner_user_id,s.reviewed_by) END owner
+    FROM kol_samples s LEFT JOIN creators r ON r.id=COALESCE(s.creator_id,(SELECT id FROM creators WHERE handle=s.creator_username))
+    LEFT JOIN orders o ON o.shop_id=s.shop_id AND o.order_id=s.order_id LEFT JOIN kol_collabs c ON c.id=s.collab_id AND c.shop_id=s.shop_id
     WHERE s.shop_id=? AND s.id=? AND (s.collab_id IS NULL OR c.id IS NOT NULL)`).bind(shop,id).first<Shipment>();
-  if (!s || !inShopScope(u.shop_scope,shop) || !canOperate(u,s.collab_id?s.owner:s.reviewed_by)) throw new KolError('没有权限');
+  if (!s || !inShopScope(u.shop_scope,shop) || !canOperate(u,s.owner)) throw new KolError('没有权限');
   return s;
 }
 
@@ -147,8 +152,11 @@ export async function setManualStatus(env:Env,u:SessionUser,shop:number,id:strin
     env.DB.prepare(`UPDATE kol_samples SET status=?,status_changed_at=?,updated_at=?,sample_revision=?,
       received_at=CASE WHEN ? THEN ? ELSE received_at END,receipt_note=CASE WHEN ? THEN ? ELSE receipt_note END
       WHERE shop_id=? AND id=? AND status=? AND sample_revision IS ? AND incident IS NULL
-      AND (collab_id IS NULL OR EXISTS(SELECT 1 FROM kol_collabs c WHERE c.id=kol_samples.collab_id AND c.bd_user_id IS ?))`)
-      .bind(status,t,t,crypto.randomUUID(),+signing,at,+signing,note,shop,id,s.status,s.sample_revision,s.owner),
+      AND collab_id IS ? AND CASE WHEN collab_id IS NOT NULL THEN
+          (SELECT bd_user_id FROM kol_collabs c WHERE c.id=kol_samples.collab_id AND c.shop_id=kol_samples.shop_id)
+        ELSE COALESCE((SELECT owner_user_id FROM creators r WHERE r.id=COALESCE(kol_samples.creator_id,
+          (SELECT id FROM creators WHERE handle=kol_samples.creator_username))),reviewed_by) END IS ?`)
+      .bind(status,t,t,crypto.randomUUID(),+signing,at,+signing,note,shop,id,s.status,s.sample_revision,s.collab_id,s.owner),
     changed(env,u,shop,id,'status',s.status,{status,at,note}),
   ];
   if (s.collab_id && signing) stmts.push(

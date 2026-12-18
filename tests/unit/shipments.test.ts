@@ -114,3 +114,13 @@ test('同一计划重复提交只留一轮，审批写入失败时不残留无�
   assert.equal(row("SELECT COUNT(*) n FROM kol_sample_plans").n,1);
   assert.equal(row("SELECT COUNT(*) n FROM kol_approvals WHERE step='sample'").n,1);
 });
+
+test('没有合作单的手工寄样跟随关系负责人交接，保留原出库人',async()=>{
+  const {env,db,pack,sample}=await start();
+  const id=await recordManualSample(env,bd,{...pack,collab_id:undefined});
+  db.exec("UPDATE creators SET owner_user_id=5 WHERE id=1");
+  await assert.rejects(setManualStatus(env,bd,1,id,'CONTENT_PENDING'),/权限/);
+  await setManualStatus(env,{...bd,id:5},1,id,'CONTENT_PENDING');
+  assert.equal(sample(id).reviewed_by,2);
+  assert.equal(sample(id).status,'CONTENT_PENDING');
+});

@@ -61,7 +61,12 @@ const salesSql=`${orderValues}
     MAX(create_time) updated FROM charges GROUP BY id`;
 const paidSql=`WITH ids AS (SELECT value id FROM json_each(?))
   SELECT x.id,
-    COALESCE((SELECT SUM(amount_minor) FROM kol_payments p WHERE p.collab_id=x.id AND p.status='paid'),0) paid,
+    -- 对账差额已包含在合同含税额，只补正现金端，普通退款、罚款等仍单列 adjustment。
+    COALESCE((SELECT SUM(amount_minor) FROM kol_payments p WHERE p.collab_id=x.id AND p.status='paid'),0)
+      + COALESCE((SELECT SUM(CASE json_extract(e.text,'$.type')
+        WHEN 'shortfall' THEN json_extract(e.text,'$.amount')
+        WHEN 'excess' THEN -json_extract(e.text,'$.amount') ELSE 0 END)
+        FROM kol_events e WHERE e.collab_id=x.id AND e.kind='settle_ok'),0) paid,
     COALESCE((SELECT SUM(CASE json_extract(e.text,'$.type')
         WHEN 'refund' THEN -json_extract(e.text,'$.amount')
         WHEN 'penalty' THEN json_extract(e.text,'$.amount')

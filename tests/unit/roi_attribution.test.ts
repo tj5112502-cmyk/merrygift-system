@@ -191,3 +191,21 @@ test('播放量以最后有效采集时间为准，重算汇总不能冒充最�
   assert.equal((await roi()).lastViewAt,3);
   assert.equal((await roi()).views,1200);
 });
+
+test('已核补款与收回差额只校正实际净支出，不重复增加或减少合同成本',async()=>{
+  for(const [kind,paid] of [['shortfall',70000000],['excess',90000000]] as const) {
+    const {db,roi}=deals();
+    db.prepare(`INSERT INTO kol_payments(collab_id,seq,label,amount_minor,trigger,status,created_at,updated_at)
+      VALUES(1,1,'pay',?,'signing','paid',1,1)`).run(paid);
+    const entry=db.prepare("INSERT INTO kol_events(collab_id,at,kind,text) VALUES(1,1,?,?)");
+    const id=entry.run('settle_request',JSON.stringify({type:kind,amount:10000000})).lastInsertRowid;
+    const pending=await roi();
+    assert.deepEqual([pending.paid,pending.fee,pending.pendingAdjustments],[paid,80000000,1]);
+    entry.run('settle_ok',JSON.stringify({request:id,type:kind,amount:10000000}));
+    const done=await roi();
+    assert.deepEqual([done.paid,done.fee,done.adjustment,done.pendingAdjustments],[80000000,80000000,0,0]);
+    entry.run('settle_ok',JSON.stringify({type:'refund',amount:2000}));
+    const other=await roi();
+    assert.deepEqual([other.paid,other.fee,other.adjustment],[79998000,79998000,-2000]);
+  }
+});

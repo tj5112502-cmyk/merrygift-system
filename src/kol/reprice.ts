@@ -145,18 +145,19 @@ export async function decideChange(env:Env,u:SessionUser,a:{id:number;status:str
         AND (?=0 OR (${fingerprint}=? AND ch.plan_json=?
           AND (c.stage<>'accepted' OR (ch.created_by<>? AND ch.new_quote_minor=c.quote_minor AND ch.new_gross_minor=c.gross_minor))
           AND NOT EXISTS (SELECT 1 FROM kol_approvals b
-          WHERE b.step='change' AND b.ref_id=ch.id AND b.status='approved' AND b.decided_by=?)))),
+          WHERE b.collab_id=ch.collab_id AND b.step='change' AND b.ref_id=ch.id AND b.status='approved' AND b.decided_by=?)))),
         ?,?,'approval',?)`)
       .bind(c.id,c.shop_id,ch.id,a.id,a.role,+ok,plan?.before??null,ch.plan_json,u.id,u.id,t,u.id,
         `变更 #${ch.id} ${ok?'通过':'退回'} ${note.trim()}`),
     env.DB.prepare("UPDATE kol_approvals SET status=?,decided_by=?,decided_at=?,comment=? WHERE id=?")
       .bind(ok?'approved':'rejected',u.id,t,note.trim()||null,a.id),
     env.DB.prepare(`UPDATE kol_changes SET status=?,decided_at=? WHERE id=? AND (?=0 OR NOT EXISTS
-      (SELECT 1 FROM kol_approvals WHERE step='change' AND ref_id=? AND status!='approved'))`)
+      (SELECT 1 FROM kol_approvals WHERE collab_id=kol_changes.collab_id AND step='change' AND ref_id=? AND status!='approved'))`)
       .bind(ok?'approved':'rejected',t,ch.id,+ok,ch.id),
     audit(env,u,c,'kol.approve.change',{id:ch.id,vote:a.id,ok,kind:ch.kind}),
   ];
-  if (!ok) stmts.push(env.DB.prepare("UPDATE kol_approvals SET status='void' WHERE step='change' AND ref_id=? AND status='pending'").bind(ch.id));
+  if (!ok) stmts.push(env.DB.prepare("UPDATE kol_approvals SET status='void' WHERE collab_id=? AND step='change' AND ref_id=? AND status='pending'")
+    .bind(c.id,ch.id));
   else if (ch.kind==='quote') {
     if (!plan?.repair) stmts.push(env.DB.prepare(`UPDATE kol_collabs SET quote_minor=?,gross_minor=?,updated_at=? WHERE id=? AND ${passed}`)
       .bind(ch.new_quote_minor,ch.new_gross_minor,t,c.id,ch.id));

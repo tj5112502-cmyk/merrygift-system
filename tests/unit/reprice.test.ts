@@ -168,3 +168,23 @@ test('纠错保留退回重提路径，不得改动已付、带凭证或结案�
   db.exec("UPDATE kol_payments SET status='paid' WHERE id=2; UPDATE kol_collabs SET stage='closed'");
   await assert.rejects(submit());
 });
+
+test('另一家店同编号的孤立旧审批不影响本单核正，退回也不改动旧票',async()=>{
+  for (const ok of [false,true]) {
+    const {env,row,db}=deal();
+    db.exec(`UPDATE kol_collabs SET stage='accepted',accepted_at=1,quote_minor=100000000,gross_minor=100000000;
+      INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,stage,created_at,updated_at) VALUES(2,2,2,5,'content',0,0);
+      INSERT INTO kol_approvals(collab_id,step,ref_id,role,status,decided_by,created_at)
+        VALUES(2,'change',1,'brand_manager','pending',NULL,1),(2,'change',1,'supervisor','approved',3,1)`);
+    const old=()=>db.prepare('SELECT * FROM kol_approvals WHERE collab_id=2 ORDER BY id').all();
+    const before=old();
+    await requestChange(env,bd,await getCollab(env,1),{kind:'quote',quote_minor:100000000,gross_minor:100000000,
+      repair_total:80000000,reason:'按本单合同纠错'});
+    const a=row("SELECT id,ref_id FROM kol_approvals WHERE collab_id=1 AND step='change'");
+    assert.equal(a.ref_id,1);
+    await decide(env,sup,a.id,ok,'核对本单');
+    assert.deepEqual(old(),before);
+    assert.equal(row('SELECT status FROM kol_changes WHERE id=1').status,ok?'approved':'rejected');
+    assert.equal(row('SELECT amount_minor FROM kol_payments WHERE id=2').amount_minor,ok?60000000:40000000);
+  }
+});

@@ -56,7 +56,7 @@ export async function performancePanel(env:Env,u:SessionUser,L:Lang,shops:{id:nu
     <p>${l('produced')} · ${ratio(koc.produced,koc.mature)} · ${l('unit')} · ${moneyOf(koc.perVideo)} (${koc.videos})</p></div>
   <div class="li"><a href="${url('live')}"><b>${l('live')} →</b></a>
     <p>${l('length')} · ${ratio(live.credit,live.required)} · ${l('hours')} · ${live.hours.toFixed(2)} · ${l('hourly')} · ${moneyOf(live.perHour)}</p></div>
-  <p class="muted">${l('facts')}</p><div id="breakdown" class="bar"><h3>${l('details')} · ${l(view as keyof typeof labels)} · ${shown.length}</h3>
+  <p class="muted">${l('facts')}</p><div id="breakdown" class="inline"><h3>${l('details')} · ${l(view as keyof typeof labels)} · ${shown.length}</h3>
     <a href="${url('all')}">${l('all')} · ${rows.length}</a>
     <a href="${url('gaps')}">${l('gaps')} · ${gaps} →</a></div>
   ${shown.slice((page-1)*40,page*40).map(r=>`<div class="li">
@@ -66,6 +66,6 @@ export async function performancePanel(env:Env,u:SessionUser,L:Lang,shops:{id:nu
       r.kind==='koc'?`${l('due')} · ${esc(r.sampleDue??'—')} · ${l('accepted')} · ${r.done} · ${l('cost')} · ${moneyOf(r.cost)}`:
       `${l('length')} · ${ratio(r.credit,r.required)} · ${r.actual} ${l('minutes')} · ${l('net')} · ${moneyOf(r.net)}`}
     </div>`).join('') || `<p>${k(L,'none')}</p>`}
-  <div class="bar">${page>1?`<a href="${url(view,page-1)}">← ${l('prev')}</a>`:''}
+  <div class="inline">${page>1?`<a href="${url(view,page-1)}">← ${l('prev')}</a>`:''}
     ${page*40<shown.length?`<a href="${url(view,page+1)}">${l('next')} →</a>`:''}</div></section>`;
 }

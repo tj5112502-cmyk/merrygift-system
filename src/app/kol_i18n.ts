@@ -270,6 +270,8 @@ const d = {
   draft: { zh: '初稿', en: 'Draft', id: 'Draf' },
   version: { zh: '版本', en: 'Version', id: 'Versi' },
   submitted: { zh: '审批中', en: 'In review', id: 'Ditinjau' },
+  contentDue: { zh: "退稿后下次提交日", en: "Due on return", id: "Batas kirim ulang" },
+  contentRound: { zh: "该条版次", en: "Item revision", id: "Revisi konten" },
   submit_version: { zh: '提交', en: 'Submit', id: 'Kirim' },
   text_or_link: { zh: '文字内容', en: 'Text', id: 'Teks' },
   link: { zh: '链接（Google Drive、TikTok 草稿等）', en: 'Link (Google Drive, etc.)', id: 'Tautan (Google Drive, dll.)' },

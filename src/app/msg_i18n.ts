@@ -6,6 +6,9 @@ type Pair = [en: string, id: string];
 const EXACT: Record<string, Pair> = {
   'TikTok 没有返回会话': ['TikTok did not return a conversation', 'TikTok tidak mengembalikan percakapan'],
   '上一次审核还在进行中，请稍后刷新': ['The previous review is still running — refresh in a moment', 'Tinjauan sebelumnya masih berjalan — muat ulang sebentar lagi'],
+  "这条交付或稿件已变化，请刷新核对": ["Delivery or version changed. Refresh and verify.","Konten atau versi berubah. Muat ulang dan periksa."],
+  "请写明修改意见或代审依据": ["Enter revision notes or the reason for proxy review.","Tuliskan revisi atau alasan persetujuan pengganti."],
+  "退稿请注明下次提交日期": ["Set a resubmission date for the returned version.","Tentukan tanggal kirim ulang untuk versi yang dikembalikan."],
   上一版还在审批中: ['The previous version is still in review', 'Versi sebelumnya masih ditinjau'],
   不支持的消息类型: ['Unsupported message type', 'Jenis pesan tidak didukung'],
   付款节点不存在: ['Payment milestone not found', 'Termin pembayaran tidak ditemukan'],

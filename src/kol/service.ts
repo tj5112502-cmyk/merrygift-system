@@ -378,58 +378,7 @@ export function stepName(step: string) {
 // ---------- 内容环节（KOL-13 至 KOL-15） ----------
 export type VersionKind = 'brief' | 'script' | 'draft';
 
-async function headPaymentDone(env: Env, c: Collab) {
-  // 合同里有「签约后」节点的，要付完才开放脚本环节
-  const r = await env.DB.prepare(`SELECT COUNT(*) AS n FROM kol_payments WHERE collab_id = ? AND trigger = 'signing' AND status != 'paid'`)
-    .bind(c.id)
-    .first<{ n: number }>();
-  return (r?.n ?? 0) === 0;
-}
-
-async function latestVersion(env: Env, c: Collab, kind: VersionKind) {
-  return env.DB.prepare('SELECT * FROM kol_versions WHERE collab_id = ? AND kind = ? ORDER BY version DESC LIMIT 1').bind(c.id, kind).first<any>();
-}
-
-export async function submitVersion(
-  env: Env,
-  user: SessionUser,
-  c: Collab,
-  kind: VersionKind,
-  v: { body?: string | null; link?: string | null; file_key?: string | null },
-) {
-  if (!['invited', 'content'].includes(c.stage)) throw new KolError('发出邀约后才能提交 brief、脚本和初稿');
-  if (!v.body && !v.link && !v.file_key) throw new KolError('请填写内容、链接或上传文件');
-  if (kind !== 'brief') {
-    if (!(await headPaymentDone(env, c))) throw new KolError('合同的头款还没登记已付，暂不开放脚本和初稿');
-    const pending = await latestVersion(env, c, kind);
-    if (pending?.status === 'submitted') throw new KolError('上一版还在审批中');
-    // 短视频：脚本通过后才能交初稿；合同写明脚本 0 轮（不需要脚本）的除外
-    if (kind === 'draft' && c.kind === 'video' && c.script_rounds !== 0) {
-      const script = await latestVersion(env, c, 'script');
-      if (script?.status !== 'approved') throw new KolError('脚本通过后才能提交初稿');
-    }
-  }
-  const last = await latestVersion(env, c, kind);
-  const version = (last?.version ?? 0) + 1;
-  const r = await env.DB.prepare(
-    `INSERT INTO kol_versions (collab_id, kind, version, body, file_key, link, status, submitted_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(c.id, kind, version, v.body ?? null, v.file_key ?? null, v.link ?? null, kind === 'brief' ? 'approved' : 'submitted', user.id, now())
-    .run();
-  const vid = r.meta.last_row_id as number;
-  if (c.stage === 'invited') await setStage(env, c, 'content', user);
-  const label = ({ brief: 'brief', script: '脚本', draft: '初稿' } as const)[kind];
-  await event(env, c.id, user.id, 'version', `提交${label}第 ${version} 版`);
-  if (kind !== 'brief') {
-    await openApprovals(env, c, kind, vid, approverRoles(kind, c.quote_minor));
-    // 合同约定的修改轮次：第 N+1 版起提醒
-    const limit = kind === 'script' ? c.script_rounds : c.draft_rounds;
-    if (limit != null && version > limit + 1) {
-      await event(env, c.id, null, 'warn', `${label}已到第 ${version} 版，超过合同约定的 ${limit} 轮修改`);
-    }
-  }
-  return { id: vid, version };
-}
+export { submitVersion } from './content';
 
 // ---------- 交付内容（一个合作多条视频 / 多场直播） ----------
 export type Deliverable = { id: number; collab_id: number; seq: number; kind: 'video' | 'live'; status: 'pending' | 'published' | 'accepted'; publish_url: string | null; published_at: number | null; ad_code: string | null; accepted_at: number | null };

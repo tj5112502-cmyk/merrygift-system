@@ -132,3 +132,12 @@ test('三语跟进详情和队列转义沟通内容，不回显站外原文或�
     assert.equal((await app.request('/kol/follow/1/beta',{},env)).status,404);
   }
 });
+
+import {outreachProducts} from '../../src/app/kol_followups';
+test('跟进时间线的历史佣金缺失不作零，合法的零与比例保留',()=>{
+  assert.equal(outreachProducts(null),'');
+  assert.equal(outreachProducts('[null,{}]'),'');
+  assert.equal(outreachProducts('bad'),'');
+  assert.equal(outreachProducts(JSON.stringify([{id:'a'},{id:'b',rate:null},{id:'c',rate:0},{id:'d',rate:350},{id:'e',rate:'bad'}])),
+    'a · —, b · —, c · 0%, d · 3.5%, e · —');
+});

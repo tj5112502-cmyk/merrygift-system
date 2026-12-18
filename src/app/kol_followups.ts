@@ -55,6 +55,20 @@ function history(L:Lang,t:any) {
     ${t.next_at?ts(t.next_at):''}</p></div></div>`;
 }
 
+// 历史手动邀约可能没有佣金。未知值不能显示成 0% 或 NaN%。
+export function outreachProducts(raw:string|null) {
+  if(!raw) return '';
+  let data:unknown;
+  try {data=JSON.parse(raw);} catch {return '';}
+  if(!Array.isArray(data)) return '';
+  return data.flatMap(x=>{
+    const id=String(x?.id??'').trim();
+    if(!id) return [];
+    const rate=String(x.rate??'').trim();
+    return [id+' · '+(/^\d+$/.test(rate) && Number(rate)<=10000?Number(rate)/100+'%':'—')];
+  }).join(', ');
+}
+
 export function registerFollowups(app:Router,shopsFor:(env:Env,u:SessionUser)=>Promise<{id:number;name:string}[]>,
   nav:(c:any)=>Promise<string>,back:(c:any,path:string,msg:string,err?:boolean)=>Response,flash:(c:any)=>any) {
   app.get('/follow',async c=>{
@@ -105,8 +119,7 @@ export function registerFollowups(app:Router,shopsFor:(env:Env,u:SessionUser)=>P
     <div class="card"><h2>${l('timeline')}</h2>${events.slice(0,40).map(e=>history(L,e)).join('')||k(L,'none')}
     ${events.length>40?`<a href="?offset=${offset+40}">${k(L,'more')} →</a>`:''}</div>
     <div class="card"><h2>${l('touches')}</h2>${touches.map(t=>{
-      let products='';
-      try {products=(JSON.parse(t.products??'[]') as any[]).map(x=>x.id+' · '+Number(x.rate)/100+'%').join(', ');} catch { /* 旧格式 */ }
+      const products=outreachProducts(t.products);
       return `<div class="li"><div>#${t.batch_id} · ${esc(t.kind)} · ${esc(t.status)} · ${ts(t.sent_at)}
       <p class="muted">${origins.includes(t.origin_kind)?l(t.origin_kind):l('unknown')} ${t.origin_tpl?'#'+esc(t.origin_tpl):''} · ${esc(t.version_key?.slice(0,12)??'—')} · ${esc(products)} ${t.amended?l('amended'):''}</p></div></div>`;
     }).join('')||k(L,'none')}</div>`;

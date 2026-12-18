@@ -47,6 +47,7 @@ import { addIssue, closeBlockers, closeCollab, ISSUE_CATEGORIES, rate, rateAs, r
 import { curveSvg, getTrack, lastHourGain, markPotential, samplesOf, setPaused, trackForCollab, type Track } from '../kol/tracking';
 import { roleNames, type Lang } from './i18n';
 import { registerOutreach } from './outreach';
+import { registerHandover } from './kol_handover';
 import { registerBoard } from './kol_board';
 import { registerRadar } from './kol_radar';
 import { liveCard, registerLives } from './kol_lives';
@@ -543,6 +544,7 @@ ${r.whatsapp || r.email ? `<div class="meta">${r.whatsapp ? `<a href="${waLink(r
   const body = `${subnav(L, 'creators', await myPending(c.env, u))}
 <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap"><div><h2 style="margin:0">${k(L, 'creators')}</h2><div class="meta">${esc(k(L, 'market_hint'))}</div></div>
 <a href="/kol/outreach/search"><b>${k(L, 'market_search')} →</b></a></div>
+${canActAs(u,'supervisor')?`<p><a href="/kol/handover">${k(L,'handover')} →</a></p>`:''}
 <details class="more"><summary>${k(L, 'add_creator')}</summary><form method="post" action="/kol/creators" class="fgrid" style="margin-top:10px">
 <label class="wide">${k(L, 'handle')}<textarea name="handles" required placeholder="@username" style="min-height:76px"></textarea><span class="meta">${k(L, 'handle_hint')}</span></label>
 <label>${k(L, 'source')}<select name="source">${['bd', 'inbound', 'existing', 'marketplace'].map((s) => `<option value="${s}">${esc(srcName(s))}</option>`).join('')}</select></label>
@@ -552,6 +554,8 @@ ${r.whatsapp || r.email ? `<div class="meta">${r.whatsapp ? `<a href="${waLink(r
 ${unscored.length ? `<form method="post" action="/kol/score-batch">${unscored.slice(0, 20).map((r) => `<input type="hidden" name="ids" value="${r.id}">`).join('')}<button class="ghost sm">${k(L, 'score_batch')}</button></form>` : ''}</div>${list}</div>`;
   return c.html(page(u, L, '/kol', k(L, 'creators'), body, flashOf(c)));
 });
+
+registerHandover(kol,back,flashOf);
 
 kol.post('/creators', async (c) => {
   const u = c.get('user')!;

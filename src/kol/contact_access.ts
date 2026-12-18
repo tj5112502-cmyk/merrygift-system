@@ -16,8 +16,12 @@ async function permit(env:Env,u:SessionUser,creator:number,deal:number|null) {
     .all<{name:string}>()).results.map(x=>x.name);
   const locations=['SELECT shop_id FROM kol_contact_locations WHERE creator_id=c.id'];
   if(schema.includes('kol_creator_accounts')) locations.push('SELECT shop_id FROM kol_creator_accounts WHERE creator_id=c.id');
-  if(schema.includes('kol_followups')) locations.push('SELECT shop_id FROM kol_followups WHERE creator_id=c.id');
   const loc=locations.join(' UNION ALL ');
+  // 已有明确归属时必须匹配该店。新线索尚未立项时只给实际关系维护人和全店主管。
+  const firstShop=schema.includes('kol_followups')?`AND (NOT EXISTS(
+        SELECT 1 FROM kol_followups f WHERE f.creator_id=c.id)
+        OR EXISTS(SELECT 1 FROM kol_followups f WHERE f.creator_id=c.id AND f.shop_id=shops.id AND f.owner_id=u.id))`:'';
+
   // 有合作时复用该合作所属店铺和当前经办人。无合作入口只开放给维护人和有门店依据的主管。
   const query=`SELECT c.id FROM creators c JOIN users u ON u.id=? AND u.active=1 AND COALESCE(u.role_ext,u.role)=?
     AND u.shop_scope=? WHERE c.id=? AND ${deal===null?`
@@ -25,9 +29,11 @@ async function permit(env:Env,u:SessionUser,creator:number,deal:number|null) {
       AND (u.shop_scope='*' OR EXISTS(SELECT 1 FROM (${loc}) x JOIN shops s ON x.shop_id=s.id AND s.status='active'
         WHERE x.shop_id IN (SELECT value FROM json_each(?)))
         OR (c.owner_user_id=u.id AND NOT EXISTS(SELECT 1 FROM (${loc})) AND EXISTS(
-          SELECT 1 FROM shops WHERE status='active' AND id IN (SELECT value FROM json_each(?)))))`:`
+          SELECT 1 FROM shops WHERE status='active' AND id IN (SELECT value FROM json_each(?)) ${firstShop})))`:`
       EXISTS(SELECT 1 FROM kol_collabs k WHERE k.id=? AND k.creator_id=c.id
-        AND (u.shop_scope='*' OR k.shop_id IN (SELECT value FROM json_each(?)))
+        AND (u.shop_scope='*' OR (k.shop_id IN (SELECT value FROM json_each(?))
+          AND EXISTS(SELECT 1 FROM shops s WHERE s.id=k.shop_id AND s.status='active')
+          AND EXISTS(SELECT 1 FROM (${loc}) x WHERE x.shop_id=k.shop_id)))
         AND (? OR (k.bd_user_id=u.id AND (c.owner_user_id=u.id OR k.stage NOT IN ('draft','list_review','closed','rejected','cancelled')))))`}`;
   const supervisor=Number(canActAs(u,'supervisor'));
   return {query,args:[u.id,u.role,u.shop_scope,creator,...(deal===null?[supervisor,shopIds,shopIds]:[deal,shopIds,supervisor])]};

@@ -91,3 +91,26 @@ test('合同文件只对可见合作开放，下载有记录；查询内容、�
   assert.equal(row("SELECT COUNT(*) n FROM audit_log WHERE action='kol.file.read'").n,1);
   assert.doesNotMatch(JSON.stringify(db.prepare("SELECT * FROM audit_log").all()),/private|contact.pdf/);
 });
+
+test('另一店同名申请、会话、草稿不能授予主管查看或编辑权，名单通过后按店放行',async()=>{
+  const {env,db,get,row}=setup();
+  db.exec(`UPDATE users SET shop_scope='2' WHERE id=3;
+    UPDATE kol_collabs SET stage='list_review' WHERE id=3;
+    INSERT INTO kol_samples(shop_id,id,status,creator_username,first_seen_at,status_changed_at,updated_at)
+      VALUES(2,'same','PENDING','alpha',1,1,1);
+    INSERT INTO kol_conversations(shop_id,id,username,synced_at) VALUES(2,'unverified','alpha',1)`);
+  const local={...sup,shop_scope:'2'};
+  const revision=row('SELECT contact_revision FROM creators WHERE id=1').contact_revision;
+  const edit={whatsapp:null,email:'not-allowed@example.invalid',other:null};
+  for(const deal of [null,2,3]) {
+    await assert.rejects(revealContact(env,local,1,deal),/权限/);
+    await assert.rejects(updateContact(env,local,1,deal,revision,edit),/没有权限/);
+  }
+  assert.equal((await get(local,'/contacts/1')).status,404);
+  assert.equal(row("SELECT COUNT(*) n FROM audit_log WHERE action='kol.contact.view'").n,0);
+  assert.equal(row("SELECT email FROM creators WHERE id=1").email,'private@example.invalid');
+  db.exec("UPDATE kol_collabs SET stage='negotiating' WHERE id=3");
+  assert.equal((await get(local,'/contacts/1')).status,200);
+  assert.equal((await get(local,'/contacts/1?deal=3')).status,200);
+  assert.equal((await get(local,'/contacts/1?deal=1')).status,404);
+});

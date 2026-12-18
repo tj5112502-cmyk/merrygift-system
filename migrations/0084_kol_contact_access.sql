@@ -9,7 +9,6 @@ BEGIN
    json_object('phone_changed',OLD.whatsapp IS NOT NEW.whatsapp,'email_changed',OLD.email IS NOT NEW.email,
      'other_changed',OLD.contact_other IS NOT NEW.contact_other));
 END;
+-- 确认过的合作才建立门店依据。入站申请与会话按用户名猜出的关系、草稿都不能给另一店授权。
 CREATE VIEW kol_contact_locations AS
- SELECT k.creator_id,k.shop_id FROM kol_collabs k
- UNION ALL SELECT COALESCE(v.creator_id,(SELECT id FROM creators WHERE handle=v.username)),v.shop_id FROM kol_conversations v
- UNION ALL SELECT COALESCE(s.creator_id,(SELECT id FROM creators WHERE handle=s.creator_username)),s.shop_id FROM kol_samples s;
+ SELECT k.creator_id,k.shop_id FROM kol_collabs k WHERE k.stage NOT IN ('draft','list_review','rejected');

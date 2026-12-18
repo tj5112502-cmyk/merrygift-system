@@ -521,3 +521,84 @@ test('历史未结清单与核对汇总必须同时存在，否则告警并保�
     assert.deepEqual(files.get(manifest),last);
   }
 });
+
+test('审批、付款或事件在导出中变化时不发布混合清单，保留已验证副本并告警', async t => {
+  const f = setup();
+  seed(f, false);
+  const { env, db, files } = f;
+  db.exec(`INSERT INTO settings VALUES ('lark_webhook','https://example.invalid/test',0,0);
+    UPDATE kol_collabs SET accepted_at=1 WHERE id=1;
+    UPDATE kol_payments SET status='pending_approval' WHERE seq=2;
+    INSERT INTO kol_approvals(collab_id,step,ref_id,role,status,created_at) VALUES(1,'payment',2,'supervisor','pending',0);`);
+  const send = t.mock.method(globalThis, 'fetch', async () => Response.json({code:0}));
+  const log = t.mock.method(console, 'error', () => {});
+  await dailyBackup(env, at);
+  const prior = files.get(manifest);
+  files.set(old, Buffer.from('keep'));
+  const put = env.RAW.put;
+  for (const [hook, write] of [
+    ['kol_approvals', `BEGIN;
+      UPDATE kol_approvals SET status='approved',decided_at=1 WHERE step='payment';
+      UPDATE kol_payments SET status='approved' WHERE seq=2;
+      INSERT INTO kol_events(collab_id,at,kind,text) VALUES(1,1,'approval','private');
+      COMMIT;`],
+    ['kol_payments', 'UPDATE kol_payments SET amount_minor=amount_minor+1 WHERE seq=2'],
+    ['users', "INSERT INTO kol_events(collab_id,at,kind,text) VALUES(1,2,'payment','private')"],
+  ]) {
+    env.RAW.put = async (...args:any[]) => {
+      const result = await put(...args);
+      if (args[0].endsWith('/'+hook+'.000.ndjson')) db.exec(write);
+      return result;
+    };
+    await assert.rejects(dailyBackup(env, at), /一致性/);
+    assert.equal(files.get(manifest), prior);
+    assert.ok(files.has(old));
+  }
+  assert.equal(send.mock.callCount(),3);
+  assert.doesNotMatch(JSON.stringify([send.mock.calls.map(x=>x.arguments[1]?.body), log.mock.calls.map(x=>x.arguments)]), /private|example.invalid/);
+  env.RAW.put = put;
+  await dailyBackup(env, at);
+  const m = JSON.parse(files.get(manifest)!.toString());
+  const rows = (table:string) => files.get(m.tables.find((r:any)=>r.table===table).parts[0].key)!.toString().split('\n').map(line=>JSON.parse(line));
+  assert.equal(rows('kol_approvals').at(-1).status,'approved');
+  assert.equal(rows('kol_payments').at(-1).status,'approved');
+  assert.equal(rows('kol_events').length,3);
+  db.exec("UPDATE kol_payments SET status='pending_approval' WHERE seq=2");
+  await assert.rejects(dailyBackup(env, at), /一致性/);
+  assert.deepEqual(JSON.parse(files.get(manifest)!.toString()), m);
+});
+
+test('独立巡检从当日分片复核原件，发现备份后丢件或同大小替换，不依赖当前业务行', async t => {
+  const f = setup();
+  seed(f,false);
+  const {env, db, files} = f;
+  db.exec("INSERT INTO settings VALUES ('lark_webhook','https://example.invalid/test',0,0)");
+  const send = t.mock.method(globalThis,'fetch',async()=>Response.json({code:0}));
+  const log = t.mock.method(console,'error',()=>{});
+  await dailyBackup(env,at);
+  const prior = files.get(manifest);
+  const k = 'kol/1/contract';
+  const original = files.get(k)!;
+  db.exec("UPDATE kol_collabs SET contract_key=NULL; UPDATE kol_reviews SET contract_key='kol/1/invoice'");
+  await checkBackup(env,at);
+  assert.equal(send.mock.callCount(),0);
+  files.set(k,Buffer.alloc(original.length));
+  await checkBackup(env,at);
+  assert.equal(send.mock.callCount(),1);
+  files.delete(k);
+  await checkBackup(env,at);
+  assert.equal(send.mock.callCount(),2);
+  files.set(k,original);
+  await checkBackup(env,at);
+  assert.equal(send.mock.callCount(),2);
+  assert.equal(files.get(manifest),prior);
+  assert.doesNotMatch(JSON.stringify([send.mock.calls.map(r=>r.arguments[1]?.body),log.mock.calls.map(r=>r.arguments)]), /kol\/1|example.invalid/);
+  const legacy = JSON.parse(prior!.toString());
+  delete legacy.attachmentDigest;
+  files.set(manifest,Buffer.from(JSON.stringify(legacy)));
+  await checkBackup(env,at);
+  assert.equal(send.mock.callCount(),2);
+  files.delete(k);
+  await checkBackup(env,at);
+  assert.equal(send.mock.callCount(),3);
+});

@@ -116,34 +116,83 @@ async function readBounds(db: D1Database, names: string[]) {
   ));
 }
 
-async function exportTable(env: Env, prefix: string, table: string, bounds: Bounds, files: Files) {
+async function* readPages(db: D1Database, table: string, bounds: Bounds, files?: Files) {
   if (!bounds) throw new Error('缺少表行数');
-  const parts = [];
   const limit = pageSizes[table] ?? 5000;
   const hasFiles = fileFields[table] || table === 'products' || table === 'product_skus';
   let rows = 0;
   let cursor: number | null = null;
   while (rows < bounds.n) {
-    const page: D1Result<{ __cursor: number } & Record<string, unknown>> = await env.DB.prepare(
+    const page: D1Result<{ __cursor: number } & Record<string, unknown>> = await db.prepare(
       `SELECT rowid AS __cursor, * FROM ${table} NOT INDEXED WHERE rowid <= ? ${cursor === null ? '' : 'AND rowid > ?'}
        ORDER BY rowid LIMIT ${limit}`,
     ).bind(bounds.last, ...(cursor === null ? [] : [cursor])).all();
     if (!page.results.length) break;
     cursor = page.results[page.results.length - 1].__cursor;
     const body = page.results.map(({ __cursor, ...row }) => {
-      if (hasFiles) collectFiles(files, table, row);
+      if (files && hasFiles) collectFiles(files, table, row);
       return JSON.stringify(row);
     }).join('\n');
-    const key: string = `${prefix}/${table}.${String(parts.length).padStart(3, '0')}.ndjson`;
-    parts.push({ ...await putVerified(env.RAW, key, body), rows: page.results.length });
     rows += page.results.length;
+    yield { body, rows: page.results.length };
   }
   if (rows !== bounds.n || cursor !== bounds.last) throw new Error('行数或末行不匹配');
-  return { table, rows, parts };
 }
 
+async function exportTable(env: Env, prefix: string, table: string, bounds: Bounds, files: Files) {
+  const parts = [];
+  for await (const {body, rows} of readPages(env.DB, table, bounds, files)) {
+    const key: string = `${prefix}/${table}.${String(parts.length).padStart(3, '0')}.ndjson`;
+    parts.push({ ...await putVerified(env.RAW, key, body), rows });
+  }
+  return { table, rows: bounds.n, parts };
+}
+
+type BackupTable = Awaited<ReturnType<typeof exportTable>>;
+
+// 导出全部完成后再按原边界复读核心表，逐页比对原文。只看行数、时间戳会漏掉同秒审批。
+// 新合作及其关联行留给下一轮，旧合作在本轮上界外新增的审批、凭证事件等则使本轮失效。
+async function verifyCollabs(db: D1Database, tables: BackupTable[], bounds: D1Result<Bounds>[]) {
+  const related = ['kol_versions','kol_reviews','kol_changes','kol_approvals','kol_payments','kol_deliverables','kol_events'];
+  const limit = (name: string) => bounds[tables.findIndex(t => t.table === name)].results[0];
+  for (const table of ['kol_collabs', ...related]) {
+    const parts = tables.find(t => t.table === table)!.parts;
+    let n = 0;
+    for await (const {body, rows} of readPages(db, table, limit(table))) {
+      const part = parts[n++];
+      if (rows !== part?.rows || await sha(new TextEncoder().encode(body)) !== part.sha256)
+        throw new Error('合作内容发生变化');
+    }
+    if (n !== parts.length) throw new Error('合作分片发生变化');
+  }
+  const last = limit('kol_collabs').last;
+  if (last === null) return;
+  const guards = related.map(table => db.prepare(
+    `SELECT 1 FROM ${table} WHERE rowid > ? AND collab_id <= ? LIMIT 1`,
+  ).bind(limit(table).last ?? 0, last));
+  // 旧程序分步写入，复读期间也可能一直停在两次写入中间。只比较付款审批的最后一轮。
+  guards.push(db.prepare(`WITH latest AS (
+      SELECT collab_id,ref_id,MAX(id) AS id FROM kol_approvals
+      WHERE step='payment' AND collab_id<=? GROUP BY collab_id,ref_id
+    ) SELECT 1 FROM latest l JOIN kol_approvals a ON a.id=l.id
+      JOIN kol_payments p ON p.collab_id=l.collab_id AND p.id=l.ref_id
+    WHERE (a.status='pending' AND p.status IN ('approved','proof_submitted','paid'))
+       OR (a.status IN ('approved','rejected') AND p.status='pending_approval') LIMIT 1`).bind(last));
+  if ((await db.batch(guards)).some(r => r.results.length)) throw new Error('合作状态不一致');
+}
+
+const attachmentPrefixes = ['kol/', 'assets/', 'thumbs/', 'media/', 'cuts/', 'kb/', 'img/'];
+
 // 按前缀翻页对照私有 R2 元数据，不下载原片或抓取外链。核对后只留下异常项。
-async function verifyFiles(bucket: R2Bucket, prefixes: string[], files: Files) {
+async function verifyFiles(bucket: R2Bucket, prefixes: string[], files: Files, fingerprint?: { hash: string }) {
+  // R2 在每个前缀内按键排序。按固定对象数分组，摘要与 R2 分页无关，清单不暴露原件名。
+  const group: string[] = [];
+  async function flush() {
+    if (fingerprint && group.length) {
+      fingerprint.hash = await sha(new TextEncoder().encode(fingerprint.hash + group.join('\n')));
+      group.length = 0;
+    }
+  }
   for (const prefix of prefixes) {
     let cursor: string | undefined;
     if (!files.size) break;
@@ -156,15 +205,38 @@ async function verifyFiles(bucket: R2Bucket, prefixes: string[], files: Files) {
           const hash = obj.checksums.sha256 ?? (await bucket.head(obj.key))?.checksums.sha256;
           if (!hash || toHex(hash) !== expected.sha256) continue;
         }
+        if (fingerprint) {
+          const identity = obj.etag || (obj.checksums.sha256 && toHex(obj.checksums.sha256)) || obj.version;
+          if (!identity) throw new Error('附件缺少对象标识');
+          group.push(JSON.stringify([obj.key, obj.size, identity]));
+          if (group.length === 512) await flush();
+        }
         files.delete(obj.key);
       }
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor && files.size);
   }
+  await flush();
   return files.size === 0;
 }
 
-type BackupTable = Awaited<ReturnType<typeof exportTable>>;
+// 巡检只能用该次备份的引用。之后更换的凭证、移除的引用都不能代替原件。
+async function verifyArchivedFiles(bucket: R2Bucket, m: {tables: BackupTable[]; attachments: number; attachmentDigest?: string}) {
+  const files: Files = new Map();
+  for (const {table, parts} of m.tables) {
+    if (!fileFields[table] && table !== 'products' && table !== 'product_skus') continue;
+    for (const part of parts) {
+      const obj = await bucket.get(part.key);
+      if (!obj || obj.size !== part.bytes) throw new Error('缺少附件索引分片');
+      const body = await obj.text();
+      if (await sha(new TextEncoder().encode(body)) !== part.sha256) throw new Error('附件索引分片校验失败');
+      for (const line of body.split('\n')) collectFiles(files, table, JSON.parse(line));
+    }
+  }
+  const fp = m.attachmentDigest === undefined ? undefined : {hash: ''}; // 兼容旧清单
+  if (files.size !== m.attachments || !await verifyFiles(bucket, attachmentPrefixes, files, fp) || fp?.hash !== m.attachmentDigest)
+    throw new Error('附件复核失败');
+}
 
 async function verifyTables(bucket: R2Bucket, day: string, tables: BackupTable[], names: string[]) {
   if (!Array.isArray(tables) || tables.length !== names.length) throw new Error('表数不符');
@@ -214,15 +286,18 @@ export async function dailyBackup(env: Env, started = now()) {
     }
     stage = '附件缺失、大小不符或无法读取';
     const attachments = files.size;
-    if (!(await verifyFiles(env.RAW, ['kol/', 'assets/', 'thumbs/', 'media/', 'cuts/', 'kb/', 'img/'], files))) {
+    const fp = {hash: ''};
+    if (!(await verifyFiles(env.RAW, attachmentPrefixes, files, fp))) {
       // 只报告静态表名及数量，文件名可能包含人员或合同信息。
       stage = `附件校验失败（${files.values().next().value?.table} 等共 ${files.size} 个文件）`;
       throw new Error(stage);
     }
     stage = '备份分片不完整或校验失败';
     await verifyTables(env.RAW, day, tables, names);
+    stage = '合同、审批、付款与事件一致性校验失败，请重跑备份';
+    await verifyCollabs(env.DB, tables, bounds);
     stage = '发布清单失败';
-    const manifest = { version: 1, day, started, finished: now(), attachments, tables };
+    const manifest = { version: 1, day, started, finished: now(), attachments, attachmentDigest: fp.hash, tables };
     await putVerified(env.RAW, `${root}/manifest.json`, JSON.stringify(manifest), true);
     console.log('[backup:ok]', day, tables.length, tables.reduce((n, t) => n + t.rows, 0), attachments);
     stage = '已完成备份，清理过期备份失败';
@@ -244,11 +319,12 @@ export async function checkBackup(env: Env, scheduled: number) {
       const m = JSON.parse(text);
       if (obj.size === data.byteLength && toHex(obj.checksums.sha256) === (await sha(data)) && m.version === 1 && m.day === day) {
         await verifyTables(env.RAW, day, m.tables, await backupTables(env.DB));
+        await verifyArchivedFiles(env.RAW, m);
         return;
       }
     }
   } catch { /* R2 故障或清单损坏，也要告警 */ }
-  await report(env, day, '当日清单或分片校验失败，可能漏跑或中断');
+  await report(env, day, '当日清单、分片或附件校验失败，可能漏跑或中断');
 }
 
 async function pruneBackups(bucket: R2Bucket, cutoff: string) {

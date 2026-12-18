@@ -538,7 +538,7 @@ ${visible.length > LIMIT ? `<p class="muted">${esc(bt(L, 'more', { n: LIMIT }))}
 
     // ----- 页面 -----
     const catIds = [...new Set([...metas.values()].map((m) => m.type).filter((x) => x !== 'unknown'))];
-    const form = `<div class="card"><h2>${esc(bt(L, 'analytics'))}</h2><p class="muted" style="margin-top:0">${esc(bt(L, 'scope_note'))}${seesAllCollabs(u) ? '' : ' · ' + esc(bt(L, 'bd_only'))}</p>
+    const form = `<div class="card"><h2>${esc(bt(L, 'analytics'))}</h2>${u.role==='brand_manager'?'':`<p><a href="/kol/week">${esc(k(L,'cw_title'))} →</a></p>`}<p class="muted" style="margin-top:0">${esc(bt(L, 'scope_note'))}${seesAllCollabs(u) ? '' : ' · ' + esc(bt(L, 'bd_only'))}</p>
 <form class="inline" method="get" action="/kol/analytics">
 <label>${esc(bt(L, 'start'))}<input type="date" name="start" value="${esc(start)}" required></label><label>${esc(bt(L, 'end'))}<input type="date" name="end" value="${esc(end)}" required></label>
 <label>${esc(bt(L, 'direction'))}<select name="dir">${opt('all', dir, bt(L, 'all'))}${opt('seeding', dir, bt(L, 'seeding'))}${opt('sales', dir, bt(L, 'sales'))}${opt('none', dir, bt(L, 'unset'))}</select></label>

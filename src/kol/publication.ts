@@ -41,8 +41,9 @@ export async function claimList(env:Env,c:Collab,selected?:string) {
 }
 
 export function eligibleVersions(list:Version[],ds:Slot[],d:Slot,kind:'script'|'draft') {
+  const latest=list.filter(v=>v.kind===kind && v.delivery_seq===d.seq).sort((a,b)=>b.id-a.id)[0];
   const available = list.filter(v=>v.status==='approved' && v.kind===kind
-    && (v.delivery_seq==null || v.delivery_seq===d.seq)
+    && (latest ? v.id===latest.id : v.delivery_seq==null)
     && (kind!=='draft' || !ds.some(x=>x.id!==d.id && x.draft_ref===v.id)));
   // 旧版本没有逐条绑定，不能把已发视频原来使用的份额再次用掉。
   const reserved = kind==='draft' ? ds.filter(x=>x.kind==='video' && x.id!==d.id && x.status!=='pending' && !x.draft_ref).length : 0;
@@ -93,7 +94,7 @@ async function content(env:Env,c:Collab,d:Slot,f:PublicationForm,handle:string,t
 async function transact(env:Env,sql:D1PreparedStatement[],message:string) {
   try { return await env.DB.batch(sql); }
   catch(e) {
-    if (/NOT NULL constraint failed: kol_events.collab_id|UNIQUE constraint failed: (kol_deliverables|video_tracks|kol_approvals)|KOC sample unresolved/i.test(String(e))) throw new KolError(message);
+    if (/NOT NULL constraint failed: kol_events.collab_id|UNIQUE constraint failed: (kol_deliverables|video_tracks|kol_approvals)|KOC sample unresolved|content review pending|live evidence unresolved/i.test(String(e))) throw new KolError(message);
     throw e;
   }
 }
@@ -111,6 +112,10 @@ export async function register(env:Env,user:SessionUser,c:Collab,ds:Slot[],d:Slo
   const t=now(),key=crypto.randomUUID();
   const {url,vid,at,source,v}=await content(env,c,d,f,handle,t);
   const paidVideo=!c.is_koc && d.kind==='video';
+  const latest=Math.max(0,...versions.results.map(v=>v.id));
+  if (versions.results.some(v=>v.status==='submitted' && (v.delivery_seq==null || v.delivery_seq===d.seq))) {
+    throw new KolError('上一版还在审批中');
+  }
   const draft=choose(eligibleVersions(versions.results,ds,d,'draft'),f.draft_id,paidVideo && c.draft_rounds!==0);
   const script=choose(eligibleVersions(versions.results,ds,d,'script'),f.script_id || draft?.parent_script || undefined,
     paidVideo && (c.script_rounds??0)>0);
@@ -118,7 +123,8 @@ export async function register(env:Env,user:SessionUser,c:Collab,ds:Slot[],d:Slo
   const agreed=products(c.products,'product_id'), seen=products(v?.products_json,'id');
   const matching=agreed.length ? agreed.filter(id=>!seen.length || seen.includes(id)) : seen;
   const product=f.product_id?.trim() || (matching.length===1?matching[0]:null);
-  if ((agreed.length || seen.length) && (!product || !matching.includes(product))) throw new KolError(invalid);
+  if (d.kind==='video' && (agreed.length || seen.length) && (!product || !matching.includes(product))) throw new KolError(invalid);
+  if (d.kind==='live' && product && agreed.length && !agreed.includes(product)) throw new KolError(invalid);
   const rights=f.authorization_ref?.trim()||null, code=f.ad_code?.trim()||null;
   if ((product?.length||0)>80 || (rights?.length||0)>300 || (code?.length||0)>512 || url.length>500) throw new KolError(invalid);
   const snapshot=JSON.stringify({slot:d.id,seq:d.seq,key,previous:d.delivery_key??null,vid,url,at,source,product,rights,
@@ -128,12 +134,14 @@ export async function register(env:Env,user:SessionUser,c:Collab,ds:Slot[],d:Slo
     VALUES((SELECT c.id FROM kol_collabs c JOIN kol_deliverables d ON d.collab_id=c.id JOIN creators cr ON cr.id=c.creator_id
       WHERE c.id=? AND c.shop_id=? AND c.creator_id=? AND c.bd_user_id IS ? AND c.stage='content' AND c.kind=d.kind
         AND c.quote_minor IS ? AND c.products IS ? AND cr.handle=? AND d.id=? AND d.status='pending' AND d.delivery_key IS ?
+        AND COALESCE((SELECT MAX(v.id) FROM kol_versions v WHERE v.collab_id=c.id),0)=?
         AND NOT EXISTS(SELECT 1 FROM kol_deliverables other WHERE other.id<>d.id AND (
           (other.publish_url=? AND (? IS NOT NULL OR ? IS NULL))
           OR (? IS NOT NULL AND (other.platform_video_id=? OR (other.platform_video_id IS NULL
             AND instr(replace(replace(other.publish_url,'?','/'),'#','/')||'/', '/video/'||?||'/')>0)))))
         AND (? IS NULL OR (
-          NOT EXISTS(SELECT 1 FROM creator_videos v WHERE v.video_id=? AND
+          (?=0 OR EXISTS(SELECT 1 FROM creator_videos cv WHERE cv.shop_id=c.shop_id AND cv.video_id=?))
+          AND NOT EXISTS(SELECT 1 FROM creator_videos v WHERE v.video_id=? AND
             (v.kind='own' OR (v.shop_id=c.shop_id AND (v.collab_id IS NOT NULL AND v.collab_id<>c.id
                OR v.creator_id IS NOT NULL AND v.creator_id<>c.creator_id OR LOWER(LTRIM(v.username,'@'))<>LOWER(cr.handle)
                OR v.products_json IS NOT ? OR v.post_time IS NOT ?))))
@@ -145,8 +153,8 @@ export async function register(env:Env,user:SessionUser,c:Collab,ds:Slot[],d:Slo
             LOWER(LTRIM(COALESCE(x.account,x.creator_handle,cr.handle),'@'))<>LOWER(cr.handle)))
           AND (? IS NULL OR EXISTS(SELECT 1 FROM video_tracks x WHERE x.id=? AND x.video_id=?))
         ))),?,?,'publish',?,?)`)
-    .bind(c.id,c.shop_id,c.creator_id,c.bd_user_id,c.quote_minor,c.products,creator!.handle,d.id,d.delivery_key??null,
-      url,vid,d.room_id??null,vid,vid,vid,vid,vid,v?.products_json??null,v?.post_time??null,vid,url,vid,url,vid,v?.track_id??null,v?.track_id??null,vid,
+    .bind(c.id,c.shop_id,c.creator_id,c.bd_user_id,c.quote_minor,c.products,creator!.handle,d.id,d.delivery_key??null,latest,
+      url,vid,d.room_id??null,vid,vid,vid,vid,Number(!!v),vid,vid,v?.products_json??null,v?.post_time??null,vid,url,vid,url,vid,v?.track_id??null,v?.track_id??null,vid,
       t,user.id,`#${d.seq} · ${url}`,snapshot)];
   if (vid) {
     // 换链后原曲线仍保留在原交付历史里，退出当期归因，不可挪给另一条。

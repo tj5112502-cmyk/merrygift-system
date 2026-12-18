@@ -118,3 +118,12 @@ test('旧链接带参数也禁止按视频 ID 重发，另一页面抢先发布�
   assert.equal(row('SELECT COUNT(*) n FROM kol_approvals').n,1);
   assert.equal(row('SELECT COUNT(*) n FROM kol_events').n,1);
 });
+
+test('逐条版本存在时，只允许本条最近审过的版本，不用旧脚本替代待审或已退回的新稿',async()=>{
+  const {eligibleVersions}=await import('../../src/kol/publication');
+  const d:any={id:1,seq:1,kind:'video'};
+  const one={id:1,kind:'draft',status:'approved',delivery_seq:1,version:1};
+  const other={...one,id:2,delivery_seq:2,version:2};
+  assert.deepEqual(eligibleVersions([one,other,{...one,id:3,version:3,status:'rejected'}],[d],d,'draft'),[]);
+  assert.deepEqual(eligibleVersions([other,one],[d],d,'draft'),[one]);
+});

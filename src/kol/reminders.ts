@@ -2,6 +2,7 @@
 import { dueOf, signedAtMap } from './payplan';
 import type { Env } from '../env';
 import { now } from '../env';
+import { renewals } from './rights';
 import { alert } from '../ops/alerts';
 import { overdueCollabs, stepName } from './service';
 
@@ -41,6 +42,11 @@ export async function kolDailyReminders(env: Env) {
       lines.push(`今天到期或已逾期未付的款（${due.length}）：`);
       for (const p of due.slice(0, 30)) lines.push(`· @${p.handle} ${p.label} Rp ${(p.amount_minor / 100).toLocaleString('en-US')}，应付 ${p.due}${p.due < today ? '（已逾期）' : ''}，BD ${p.bd ?? '未分配'}（#${p.collab_id}）`);
     }
+  }
+  const grants=await renewals(env);
+  if (grants.length) {
+    lines.push('素材授权续期（近 7 天，含刚到期）');
+    for (const g of grants) lines.push(`· ${g.day} https://${env.APP_HOST}/own/assets/${g.source}/${g.asset_id}#rights`);
   }
   if (lines.length) await alert(env, 'kol-daily', `【MerryGift 达人联盟】每日提醒\n${lines.join('\n')}`);
 }

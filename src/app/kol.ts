@@ -2561,6 +2561,7 @@ function assetRows(L: Lang, u: SessionUser, list: any[], names: Map<number, stri
   return list
     .map(
       (a) => `<tr><td>${a.kind === 'file' ? `📹 <a href="/kol/assets/${a.id}">${esc(a.name)}</a>` : `🔗 <a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.name)}</a>`}
+${a.kind==='file' && ['admin','supervisor','brand_manager'].includes(u.role)?`<a href="/own/assets/kol/${a.id}#rights">${k(L,'usageRights')}</a>`:''}
 ${a.note ? `<div class="muted">${esc(a.note)}</div>` : ''}</td>
 ${withCollab ? `<td><a href="/kol/c/${a.collab_id}">@${esc(a.handle ?? '')}</a></td>` : ''}<td class="muted">${fmtSize(a.size)}</td><td class="muted">${esc(names.get(a.uploaded_by) ?? '')} · ${ts(a.created_at)}</td>
 <td>${canDeleteAsset(u, a) ? `<form method="post" action="/kol/assets/${a.id}/delete" onsubmit="return confirm('${esc(k(L, 'asset_delete_confirm'))}')"><button class="ghost">${k(L, 'delete')}</button></form>` : ''}</td></tr>`,
@@ -2661,6 +2662,9 @@ kol.get('/assets/:aid{[0-9]+}', async (c) => {
 kol.post('/assets/:aid{[0-9]+}/delete', async (c) => {
   const x = await loadAsset(c);
   if (!x || !canDeleteAsset(x.u, x.a)) return back(c, '/kol/assets', '没有权限删除', true);
+  if (await c.env.DB.prepare(`SELECT 1 FROM footage_meta WHERE source='kol' AND asset_id=? AND grant_version IS NOT NULL
+    UNION ALL SELECT 1 FROM cut_assets WHERE source='kol' AND asset_id=?`).bind(x.a.id,x.a.id).first())
+    return back(c,`/kol/c/${x.col.id}`,'授权或已使用的素材需保留存档',true);
   if (x.a.r2_key) await c.env.RAW.delete(x.a.r2_key);
   await c.env.DB.prepare('DELETE FROM kol_assets WHERE id = ?').bind(x.a.id).run();
   await event(c.env, x.col.id, x.u.id, 'file', `删除素材：${x.a.name}`);

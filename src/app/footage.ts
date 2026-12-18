@@ -2,6 +2,7 @@
 // 素材文件标记（来源、形态、达人 / 拍摄人、香型 / 通用、使用授权、缩略图）→ 可用镜头（默认整段，另可标几秒）→ 成片按镜头登记用料（人工勾选，可补录纠错）
 // → 双向追溯（成片 ↔ 镜头 ↔ 文件）。登记靠人工，系统用待办提醒（成片没登记用料、素材没标记完、审核通过没回填发布链接）。
 // 发布记录多条、观察周期数据、高表现排行是二期 / 三期。
+import { authorizeFootage,grantIsActive,mayGrant,readGrants,rightsBatch,rightsGuard,RightsError,type Grants } from '../kol/rights';
 import type { Hono } from 'hono';
 import { numLocale } from '../lib/fmt';
 import type { Env, SessionUser } from '../env';
@@ -24,6 +25,16 @@ const F = {
   person: ['达人账号 / 拍摄人', 'Creator / shooter', 'Kreator / perekam'],
   scents: ['香型', 'Scent', 'Aroma'],
   generic: ['通用素材', 'Generic', 'Umum'],
+  grantKeep: ['授权或已使用的素材需保留存档','Keep licensed or used footage on file','Simpan arsip materi berizin atau terpakai'],
+  grantStart: ['授权开始','Valid from','Mulai berlaku'],
+  grantShop: ['适用店铺','Shop','Toko'],
+  grantAccounts: ['账号（逗号分隔）','Accounts, comma separated','Akun, pisahkan dengan koma'],
+  grantReason: ['依据或变更原因','Reason or basis','Alasan atau dasar'],
+  grantProof: ['凭据链接或存档号','Proof URL or archive ID','Tautan bukti atau ID arsip'],
+  grantOk: ['可用','Available','Tersedia'],
+  grantWait: ['暂停新增使用','New uses on hold','Penggunaan baru ditunda'],
+  grantConfirm: ['已核对，保存授权','Confirm and save rights','Konfirmasi dan simpan izin'],
+  grantHint: ['主管或管理员核对后生效。有效期含首尾日（WIB），只适用于本店。发布及投放请填写具体账号，凭据用存档号或无临时参数的 HTTPS 链接。','A supervisor or admin confirms each grant for this shop. Dates include both days (WIB). List posting and ad accounts. Use an archive ID or HTTPS URL without query parameters.','Supervisor atau admin mengonfirmasi izin untuk toko ini. Termasuk hari awal dan akhir (WIB). Isi akun posting dan iklan. Gunakan ID arsip atau URL HTTPS tanpa parameter.'],
   rights: ['使用授权', 'Usage rights', 'Hak pakai'],
   r_edit: ['可二次剪辑', 'Re-edit', 'Boleh diedit'],
   r_post: ['可在品牌账号发布', 'Post on brand accounts', 'Posting di akun brand'],
@@ -203,17 +214,10 @@ const RIGHTS = [
   ['post', 'r_post'],
   ['ads', 'r_ads'],
 ] as const;
-type Rights = Record<'edit' | 'post' | 'ads', { s: 'yes' | 'no' | 'tbd'; exp?: string; proof?: string }>;
-const parseRights = (j: string | null | undefined): Rights => {
-  let r: any = {};
-  try {
-    r = JSON.parse(j ?? '{}') ?? {};
-  } catch {}
-  const one = (x: any) => ({ s: ['yes', 'no', 'tbd'].includes(x?.s) ? x.s : 'tbd', exp: x?.exp || undefined, proof: x?.proof || undefined });
-  return { edit: one(r.edit), post: one(r.post), ads: one(r.ads) };
-};
+type Rights=Grants;
+const parseRights=readGrants;
 const pillOf = (L: Lang, s: string, label: string) => `<span class="pill ${s === 'yes' ? 'ok' : s === 'no' ? 'bad' : ''}" title="${esc(ft(L, `s_${s}` as FK))}">${esc(label)}${s === 'yes' ? ' ✓' : s === 'no' ? ' ✕' : ' ?'}</span>`;
-const rightsPills = (L: Lang, r: Rights) => RIGHTS.map(([k, lab]) => pillOf(L, r[k].s, ft(L, lab))).join(' ');
+const rightsPills = (L: Lang, r: Rights) => RIGHTS.map(([k, lab]) => pillOf(L, grantIsActive(r[k],k)?'yes':r[k].s==='no'?'no':'tbd', ft(L, lab))).join(' ');
 const sec1 = (n: number | null | undefined) => (n == null ? '?' : String(Math.round(n * 10) / 10));
 const parseList = (j: string | null | undefined): string[] => {
   try {
@@ -258,6 +262,7 @@ export interface FileRow {
   duration: number | null;
   thumb_key: string | null;
   rights_json: string | null;
+  grant_version:string|null;
   full_url: string | null;
   full_pos: string | null;
   shot_date: string | null;
@@ -279,13 +284,16 @@ export async function ensureFootage(env: Env, source: 'own' | 'kol', id: number,
   ]);
 }
 
+const mediaTeam=(u:SessionUser)=>['admin','supervisor','brand_manager','editor'].includes(u.role);
+const mayReadCreatorFile=(u:SessionUser,bd:number|null)=>mediaTeam(u) || (u.role==='bd' && u.id===bd);
 async function loadFile(env: Env, u: SessionUser, source: string, id: number): Promise<FileRow | null> {
   if (source !== 'own' && source !== 'kol') return null;
   const base =
     source === 'own'
       ? await env.DB.prepare('SELECT id, name, shop_id, mime, uploaded_by, created_at FROM media_assets WHERE id = ? AND deleted_at IS NULL').bind(id).first<any>()
-      : await env.DB.prepare(`SELECT a.id, a.name, k.shop_id, a.mime, a.uploaded_by, a.created_at FROM kol_assets a JOIN kol_collabs k ON k.id = a.collab_id WHERE a.id = ? AND a.kind = 'file'`).bind(id).first<any>();
+      : await env.DB.prepare(`SELECT a.id, a.name, k.shop_id,k.bd_user_id, a.mime, a.uploaded_by, a.created_at FROM kol_assets a JOIN kol_collabs k ON k.id = a.collab_id WHERE a.id = ? AND a.kind = 'file'`).bind(id).first<any>();
   if (!base || (base.shop_id && !inShopScope(u.shop_scope, base.shop_id))) return null;
+  if (source==='kol' && !mayReadCreatorFile(u,base.bd_user_id)) return null;
   await ensureFootage(env, source, id);
   const m = await env.DB.prepare('SELECT * FROM footage_meta WHERE source = ? AND asset_id = ?').bind(source, id).first<any>();
   return { ...m, source, asset_id: id, name: base.name, shop_id: base.shop_id, mime: base.mime, uploaded_by: base.uploaded_by, created_at: base.created_at };
@@ -325,7 +333,7 @@ interface ClipRow {
 }
 const CLIP_SQL = `SELECT c.id, c.source, c.asset_id, c.start_s, c.end_s, c.is_full, c.tags, c.scent, c.quote,
        COALESCE(ma.name, ka.name) AS fname, m.person, m.origin, m.form, m.scents, m.generic, m.thumb_key, m.rights_json, m.duration AS fdur, m.shot_date,
-       COALESCE(ma.shop_id, kc.shop_id) AS shop_id,
+       COALESCE(ma.shop_id, kc.shop_id) AS shop_id,kc.bd_user_id,
        (SELECT COUNT(DISTINCT cc.cut_id) FROM cut_clips cc JOIN cuts x ON x.id = cc.cut_id WHERE cc.clip_id = c.id AND x.status != 'rejected') AS uses
   FROM clips c JOIN footage_meta m ON m.source = c.source AND m.asset_id = c.asset_id
   LEFT JOIN media_assets ma ON c.source = 'own' AND ma.id = c.asset_id AND ma.deleted_at IS NULL
@@ -373,26 +381,51 @@ q.addEventListener('input',function(){var s=q.value.toLowerCase();f.querySelecto
 
 /** 解析勾选的镜头 id，只保留存在且在权限范围内的 */
 export async function validClips(env: Env, u: SessionUser, raw: string | undefined) {
-  const want = [...new Set((raw ?? '').split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 100);
+  const want=[...new Set((raw||'').split(',').filter(Boolean).map(Number))];
+  if (want.length>100 || want.some(i=>!Number.isSafeInteger(i) || i<1)) throw new RightsError(u);
   if (!want.length) return [] as Array<{ id: number; source: string; asset_id: number }>;
   const ids = await scopedIds(env, u);
   const rows = (await env.DB.prepare(`${CLIP_SQL} AND c.id IN (${want.map(() => '?').join(',')})`).bind(...want).all<ClipRow>()).results;
-  return rows.filter((r) => !r.shop_id || ids.includes(r.shop_id)).map((r) => ({ id: r.id, source: r.source, asset_id: r.asset_id }));
+  if (rows.length!==want.length || rows.some(r=>r.shop_id && !ids.includes(r.shop_id))) throw new RightsError(u);
+  return rows.map(r=>({id:r.id,source:r.source,asset_id:r.asset_id}));
 }
 
 /** 保存成片用料（替换），同步 cut_assets（按文件，给旧的同质化统计用） */
-export async function saveCutClips(env: Env, u: SessionUser, cutId: number, clips: Array<{ id: number; source: string; asset_id: number }>) {
-  const before = (await env.DB.prepare('SELECT clip_id FROM cut_clips WHERE cut_id = ?').bind(cutId).all<{ clip_id: number }>()).results.map((r) => r.clip_id);
-  const t = now();
-  const files = [...new Map(clips.map((c) => [`${c.source}:${c.asset_id}`, c])).values()];
-  await env.DB.batch([
-    env.DB.prepare('DELETE FROM cut_clips WHERE cut_id = ?').bind(cutId),
-    env.DB.prepare('DELETE FROM cut_assets WHERE cut_id = ?').bind(cutId),
-    ...clips.map((c) => env.DB.prepare('INSERT OR IGNORE INTO cut_clips (cut_id, clip_id, added_by, added_at) VALUES (?, ?, ?, ?)').bind(cutId, c.id, u.id, t)),
-    ...files.map((c) => env.DB.prepare('INSERT OR IGNORE INTO cut_assets (cut_id, source, asset_id) VALUES (?, ?, ?)').bind(cutId, c.source, c.asset_id)),
-  ]);
-  await audit(env, { actor_type: 'user', actor_id: u.id, action: 'media.cut.clips', target: String(cutId), before, after: clips.map((c) => c.id) });
+export function bindClips(env:Env,u:SessionUser,cut:number|string,shop:number,ids:number[]) {
+  const key=typeof cut==='string'?'upload_token':'id';
+  const wanted=JSON.stringify(ids);
+  return [
+    rightsGuard(env,u,{cut,shop,clips:ids,purpose:'edit'}),
+    env.DB.prepare(`DELETE FROM cut_clips WHERE cut_id=(SELECT id FROM cuts WHERE ${key}=?)`).bind(cut),
+    env.DB.prepare(`DELETE FROM cut_assets WHERE cut_id=(SELECT id FROM cuts WHERE ${key}=?)`).bind(cut),
+    env.DB.prepare(`INSERT INTO cut_clips(cut_id,clip_id,added_by,added_at)
+      SELECT x.id,cl.id,?,? FROM cuts x JOIN clips cl ON cl.id IN (SELECT value FROM json_each(?))
+      WHERE x.${key}=? AND cl.deleted_at IS NULL`).bind(u.id,now(),wanted,cut),
+    env.DB.prepare(`INSERT INTO cut_assets(cut_id,source,asset_id,grant_version)
+      SELECT DISTINCT x.id,cl.source,cl.asset_id,m.grant_version FROM cuts x JOIN cut_clips cc ON cc.cut_id=x.id
+      JOIN clips cl ON cl.id=cc.clip_id LEFT JOIN footage_meta m ON m.source=cl.source AND m.asset_id=cl.asset_id
+      WHERE x.${key}=?`).bind(cut),
+  ];
 }
+
+export async function saveCutClips(env:Env,u:SessionUser,cutId:number,clips:{id:number;source:string;asset_id:number}[]) {
+  const cut=await env.DB.prepare('SELECT shop_id,editor_id,status FROM cuts WHERE id=?').bind(cutId).first<{shop_id:number;editor_id:number;status:string}>();
+  if (!cut || !inShopScope(u.shop_scope,cut.shop_id) || (!mayGrant(u) && cut.editor_id!==u.id)) throw new RightsError(u);
+  const before=(await env.DB.prepare('SELECT clip_id FROM cut_clips WHERE cut_id=?').bind(cutId).all<{clip_id:number}>()).results.map(c=>c.clip_id);
+  const ids=clips.map(c=>c.id);
+  // 成片已审后若含达人用料，剪辑不能靠先清空用料绕过发布授权。
+  await rightsBatch(env,u,[
+    env.DB.prepare(`INSERT INTO audit_log(at,actor_type,actor_id,action,target,shop_id,before_json,after_json)
+      VALUES(?,'user',?,CASE WHEN ?=1 OR NOT EXISTS(
+        SELECT 1 FROM cuts x JOIN cut_assets a ON a.cut_id=x.id LEFT JOIN footage_meta m ON m.source=a.source AND m.asset_id=a.asset_id
+        WHERE x.id=? AND x.status IN ('approved','published') AND (a.source='kol' OR m.origin='creator')
+        AND NOT EXISTS(SELECT 1 FROM clips cl WHERE cl.id IN (SELECT value FROM json_each(?)) AND cl.source=a.source AND cl.asset_id=a.asset_id)
+      ) THEN 'media.cut.clips' END,?,?,?,?)`).bind(now(),u.id,Number(mayGrant(u)),cutId,JSON.stringify(ids),String(cutId),
+        cut.shop_id,JSON.stringify(before),JSON.stringify(ids)),
+    ...bindClips(env,u,cutId,cut.shop_id,ids),
+  ]);
+}
+
 
 /** 成片详情：用到的镜头（可点开预览） */
 export async function cutClipsHtml(env: Env, L: Lang, cutId: number) {
@@ -495,28 +528,49 @@ export function registerFootage(app: Hono<{ Bindings: Env; Variables: { user: Se
     const clips = (await c.env.DB.prepare(`${CLIP_SQL} AND c.source = ? AND c.asset_id = ? ORDER BY c.is_full DESC, c.start_s`).bind(src, id).all<ClipRow>()).results;
     const cuts = (
       await c.env.DB.prepare(
-        `SELECT DISTINCT x.id, x.title, x.status, x.video_id FROM cut_clips cc JOIN clips cl ON cl.id = cc.clip_id JOIN cuts x ON x.id = cc.cut_id
+        `SELECT DISTINCT x.id, x.title, x.status, x.video_id,x.shop_id FROM cut_clips cc JOIN clips cl ON cl.id = cc.clip_id JOIN cuts x ON x.id = cc.cut_id
           WHERE cl.source = ? AND cl.asset_id = ? ORDER BY x.id DESC`,
-      ).bind(src, id).all<{ id: number; title: string; status: string; video_id: string | null }>()
-    ).results;
+      ).bind(src, id).all<{ id: number; title: string; status: string; video_id: string | null;shop_id:number }>()
+    ).results.filter(x=>inShopScope(u.shop_scope,x.shop_id));
     const isVideo = (f.mime ?? '').startsWith('video/') || src === 'kol';
     const opt = (v: string, cur: string, label: string) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
     const dis = edit ? '' : 'disabled';
     const player = isVideo
       ? `<video id="fv" src="${fileUrl(src, id)}" controls preload="metadata" playsinline style="max-width:100%;width:360px;max-height:560px;background:#000;border-radius:var(--r-thumb)"></video>`
       : `<img src="${fileUrl(src, id)}" alt="" style="max-width:360px;border-radius:var(--r-thumb)">`;
+    const creatorSource=src==='kol'||f.origin==='creator';
+    const grantEdit=mayGrant(u),read=grantEdit?'':'disabled';
+    const past=creatorSource && grantEdit?(await c.env.DB.prepare(`SELECT at,actor_id,after_json FROM audit_log
+      WHERE action='media.rights.grant' AND target=? AND shop_id=? ORDER BY id DESC LIMIT 20`).bind(src+':'+id,f.shop_id)
+      .all<{at:number;actor_id:string;after_json:string}>()).results:[];
+    const rightsForm=creatorSource?`<div class="card" id="rights"><h3>${esc(ft(L,'rights'))} · ${esc(ft(L,'grantShop'))} #${f.shop_id??'—'}</h3>
+      <p class="muted">${esc(ft(L,'grantHint'))}</p><form method="post" action="${detailUrl(src,id)}/rights">
+      <input type="hidden" name="version" value="${esc(f.grant_version||'')}">
+      ${RIGHTS.map(([k,lab])=>{
+        const x=r[k];
+        return `<div class="bar">
+          <label>${esc(ft(L,lab))}<select name="r_${k}" ${read}>${opt('tbd',x.s,ft(L,'s_tbd'))}${opt('yes',x.s,ft(L,'s_yes'))}${opt('no',x.s,ft(L,'s_no'))}</select></label>
+          <label>${esc(ft(L,'grantStart'))}<input type="date" name="b_${k}" value="${esc(x.start||'')}" ${read}></label>
+          <label>${esc(ft(L,'exp'))}<input type="date" name="e_${k}" value="${esc(x.exp||'')}" ${read}></label>
+          ${k==='edit'?'':`<label>${esc(ft(L,'grantAccounts'))}<input name="a_${k}" value="${esc((x.accounts||[]).join(', '))}" ${read}></label>`}
+          ${grantEdit?`<label>${esc(ft(L,'grantProof'))}<input name="p_${k}" value="${esc(x.proof??'')}" maxlength="500"></label>`:''}
+          <span class="pill ${f.grant_version && grantIsActive(x,k)?'ok':'bad'}">${esc(ft(L,f.grant_version && grantIsActive(x,k)?'grantOk':'grantWait'))}</span>
+        </div>`;
+      }).join('')}
+      ${grantEdit?`<label>${esc(ft(L,'grantReason'))}<input name="reason" required maxlength="300"></label><button>${esc(ft(L,'grantConfirm'))}</button>`:''}</form>
+      ${past.map(row=>{
+        const record=JSON.parse(row.after_json),g=readGrants(JSON.stringify(record.rights));
+        return `<details><summary>${ts(row.at)} · #${esc(row.actor_id)} · ${esc(record.reason)}</summary>${RIGHTS.map(([k,lab])=>
+          `<p>${esc(ft(L,lab))} · ${esc(ft(L,`s_${g[k].s}` as FK))} · ${esc(g[k].start||'—')} → ${esc(g[k].exp||'—')} · ${esc((g[k].accounts||[]).join(', '))} · ${esc(g[k].proof||'')}</p>`).join('')}</details>`;
+      }).join('')}</div>`:'';
     const meta = `<form method="post" action="${detailUrl(src, id)}/meta" style="flex:1;min-width:300px">
 <div class="inline" style="display:flex;flex-wrap:wrap;gap:10px">
-<label>${esc(ft(L, 'origin'))}<select name="origin" ${dis}>${opt('brand', f.origin, ft(L, 'o_brand'))}${opt('creator', f.origin, ft(L, 'o_creator'))}</select></label>
+<label>${esc(ft(L, 'origin'))}<select name="origin" ${creatorSource?'disabled':dis}>${opt('brand', f.origin, ft(L, 'o_brand'))}${opt('creator', f.origin, ft(L, 'o_creator'))}</select></label>
 <label>${esc(ft(L, 'form'))}<select name="form" ${dis}>${opt('unknown', f.form, ft(L, 'f_unknown'))}${opt('clip', f.form, ft(L, 'f_clip'))}${opt('full', f.form, ft(L, 'f_full'))}</select></label>
 <label>${esc(ft(L, 'person'))}<input name="person" value="${esc(f.person ?? '')}" ${dis} style="width:160px"></label>
 <label>${esc(ft(L, 'shot_date'))}<input type="date" name="shot_date" value="${esc(f.shot_date ?? '')}" ${dis}></label></div>
 <p style="margin:10px 0 4px">${esc(ft(L, 'scents'))}　<label style="display:inline"><input type="checkbox" name="generic" value="1" ${f.generic ? 'checked' : ''} ${dis}> ${esc(ft(L, 'generic'))}</label></p>
 <div style="display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px">${[...new Set([...scents, ...fs])].map((s) => `<label style="display:inline"><input type="checkbox" name="scent" value="${esc(s)}" ${fs.includes(s) ? 'checked' : ''} ${dis}> ${esc(s)}</label>`).join('')}</div>
-<p style="margin:12px 0 4px">${esc(ft(L, 'rights'))}</p><table>${RIGHTS.map(
-      ([k, lab]) =>
-        `<tr><td>${esc(ft(L, lab))}</td><td><select name="r_${k}" ${dis}>${opt('tbd', r[k].s, ft(L, 's_tbd'))}${opt('yes', r[k].s, ft(L, 's_yes'))}${opt('no', r[k].s, ft(L, 's_no'))}</select></td><td><input type="date" name="e_${k}" value="${esc(r[k].exp ?? '')}" ${dis} title="${esc(ft(L, 'exp'))}"></td><td><input name="p_${k}" value="${esc(r[k].proof ?? '')}" placeholder="${esc(ft(L, 'proof'))}" ${dis} style="width:200px"></td></tr>`,
-    ).join('')}</table>
 <div class="inline" style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px"><label>${esc(ft(L, 'full_url'))}<input name="full_url" value="${esc(f.full_url ?? '')}" ${dis} style="width:240px"></label><label>${esc(ft(L, 'full_pos'))}<input name="full_pos" value="${esc(f.full_pos ?? '')}" ${dis} style="width:160px"></label></div>
 ${edit ? `<p><label style="display:inline"><input type="checkbox" name="done" value="1" ${f.tagged_at ? 'checked' : ''}> ${esc(ft(L, 'mark_done'))}</label>　<button>${esc(ft(L, 'save'))}</button></p>` : ''}</form>`;
     const { groups, i18n: ti } = await tagDict(c.env);
@@ -558,10 +612,24 @@ v.addEventListener('seeked',once);v.currentTime=t});${clips.some((x) => x.id ===
       : '';
     const body = `<p><a href="/own/assets">← ${esc(ft(L, 'file'))}</a> · <a href="/own/clips">${esc(ft(L, 'clips'))}</a></p>
 <div class="card"><h2>${esc(f.name)} ${f.tagged_at ? `<span class="pill ok">${esc(ft(L, 'mark_done'))}</span>` : ''}</h2><p class="muted">${esc(ft(L, f.origin === 'creator' ? 'o_creator' : 'o_brand'))}${f.person ? ` · @${esc(f.person)}` : ''}${f.shot_date ? ` · ${esc(ft(L, 'shot_date'))} ${esc(f.shot_date)}` : ''} · ${sec1(f.duration)}s · ${ts(f.created_at)}</p>
-<div style="display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start"><div>${player}</div>${meta}</div></div>
+<div style="display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start"><div>${player}</div>${meta}</div></div>${rightsForm}
 <div class="card"><h2>${esc(ft(L, 'clip_list'))}</h2><div style="overflow-x:auto"><table>${clipRows}</table></div>${addForm}</div>
 <div class="card"><h3>${esc(ft(L, 'used_in'))}</h3>${usedIn}</div>${script}`;
     return deps.render(c, 'assets', f.name, body);
+  });
+
+  app.post('/assets/:src{own|kol}/:id{[0-9]+}/rights', async c=>{
+    const u=c.get('user')!,L=c.get('lang'),source=c.req.param('src'),id=Number(c.req.param('id'));
+    const path=detailUrl(source,id),f=await c.req.parseBody(),grants={} as Grants;
+    for (const [k] of RIGHTS) grants[k]={s:String(f['r_'+k]||'tbd') as 'yes'|'no'|'tbd',
+      start:String(f['b_'+k]||''),exp:String(f['e_'+k]||''),proof:String(f['p_'+k]||''),accounts:String(f['a_'+k]||'').split(/[,，]/)};
+    try {
+      await authorizeFootage(c.env,u,source,id,String(f.version||''),grants,String(f.reason||''));
+      return back(c,path,ft(L,'saved'));
+    } catch (err) {
+      if (err instanceof RightsError) return back(c,path,err.message,true);
+      throw err;
+    }
   });
 
   app.post('/assets/:src{own|kol}/:id{[0-9]+}/meta', async (c) => {
@@ -575,33 +643,25 @@ v.addEventListener('seeked',once);v.currentTime=t});${clips.some((x) => x.id ===
     const b = await c.req.parseBody({ all: true });
     const one = (k: string) => String(Array.isArray(b[k]) ? (b[k] as unknown[])[0] : (b[k] ?? '')).trim();
     const many = (k: string) => (Array.isArray(b[k]) ? (b[k] as unknown[]) : b[k] ? [b[k]] : []).map((x) => String(x).trim()).filter(Boolean);
-    const rights: Record<string, { s: string; exp?: string; proof?: string }> = {};
-    for (const [k] of RIGHTS) {
-      const s = one(`r_${k}`);
-      const exp = one(`e_${k}`);
-      const proof = one(`p_${k}`);
-      rights[k] = { s: ['yes', 'no', 'tbd'].includes(s) ? s : 'tbd', ...(/^\d{4}-\d{2}-\d{2}$/.test(exp) ? { exp } : {}), ...(/^https?:\/\//.test(proof) ? { proof: proof.slice(0, 500) } : {}) };
-    }
     const after = {
-      origin: one('origin') === 'creator' ? 'creator' : 'brand',
+      origin: src==='kol' || f.origin==='creator' || one('origin')==='creator' ? 'creator' : 'brand',
       form: ['full', 'clip', 'unknown'].includes(one('form')) ? one('form') : 'unknown',
       person: one('person').replace(/^@/, '').slice(0, 80) || null,
       scents: JSON.stringify(many('scent').slice(0, 20)),
       generic: one('generic') === '1' ? 1 : 0,
-      rights_json: JSON.stringify(rights),
       full_url: /^https?:\/\//.test(one('full_url')) ? one('full_url').slice(0, 500) : null,
       full_pos: one('full_pos').slice(0, 100) || null,
       shot_date: /^\d{4}-\d{2}-\d{2}$/.test(one('shot_date')) ? one('shot_date') : f.shot_date,
     };
     const done = one('done') === '1';
     await c.env.DB.prepare(
-      `UPDATE footage_meta SET origin = ?, form = ?, person = ?, scents = ?, generic = ?, rights_json = ?, full_url = ?, full_pos = ?, shot_date = ?,
+      `UPDATE footage_meta SET origin = CASE WHEN origin='creator' THEN 'creator' ELSE ? END, form = ?, person = ?, scents = ?, generic = ?, full_url = ?, full_pos = ?, shot_date = ?,
          tagged_at = CASE WHEN ? THEN COALESCE(tagged_at, ?) ELSE NULL END, tagged_by = CASE WHEN ? THEN COALESCE(tagged_by, ?) ELSE NULL END, updated_at = ?
        WHERE source = ? AND asset_id = ?`,
     )
-      .bind(after.origin, after.form, after.person, after.scents, after.generic, after.rights_json, after.full_url, after.full_pos, after.shot_date, done ? 1 : 0, now(), done ? 1 : 0, u.id, now(), src, id)
+      .bind(after.origin, after.form, after.person, after.scents, after.generic, after.full_url, after.full_pos, after.shot_date, done ? 1 : 0, now(), done ? 1 : 0, u.id, now(), src, id)
       .run();
-    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'media.footage.meta', target: `${src}:${id}`, shop_id: f.shop_id ?? undefined, before: f, after: { ...after, done } });
+    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'media.footage.meta', target: `${src}:${id}`, shop_id: f.shop_id ?? undefined, before: { ...f, rights_json: undefined }, after: { ...after, done } });
     return back(c, path, ft(L, 'saved'));
   });
 
@@ -638,7 +698,7 @@ v.addEventListener('seeked',once);v.currentTime=t});${clips.some((x) => x.id ===
   async function loadClip(c: any) {
     const u = c.get('user') as SessionUser;
     const cl = await c.env.DB.prepare(`${CLIP_SQL} AND c.id = ?`).bind(Number(c.req.param('id'))).first();
-    if (!cl || (cl.shop_id && !inShopScope(u.shop_scope, cl.shop_id))) return null;
+    if (!cl || (cl.shop_id && !inShopScope(u.shop_scope, cl.shop_id)) || (cl.source==='kol' && !mayReadCreatorFile(u,cl.bd_user_id))) return null;
     return cl as ClipRow;
   }
 
@@ -685,7 +745,7 @@ v.addEventListener('seeked',once);v.currentTime=t});${clips.some((x) => x.id ===
                 (SELECT SUM(gmv_minor) FROM own_video_days d WHERE d.shop_id = x.shop_id AND d.video_id = x.video_id) AS gmv
            FROM cut_clips cc JOIN cuts x ON x.id = cc.cut_id JOIN users us ON us.id = x.editor_id WHERE cc.clip_id = ? ORDER BY x.id DESC`,
       ).bind(cl.id).all<any>()
-    ).results;
+    ).results.filter(x=>inShopScope(c.get('user')!.shop_scope,x.shop_id));
     const r = parseRights(cl.rights_json);
     const rows = cuts
       .map(
@@ -718,6 +778,11 @@ ${cl.quote ? `<p class="muted">“${esc(cl.quote)}”</p>` : ''}<p>${esc(ft(L, '
     const { groups: tagG, i18n: ti } = await tagDict(c.env);
     const where: string[] = [];
     const args: unknown[] = [];
+    if (!ids.length) where.push('COALESCE(ma.shop_id,kc.shop_id) IS NULL');
+    if (!mediaTeam(u)) {
+      if (u.role==='bd') {where.push("(c.source!='kol' OR kc.bd_user_id=?)");args.push(u.id);}
+      else where.push("c.source!='kol'");
+    }
     if (ids.length) {
       where.push(`(COALESCE(ma.shop_id, kc.shop_id) IS NULL OR COALESCE(ma.shop_id, kc.shop_id) IN (${ids.map(() => '?').join(',')}))`);
       args.push(...ids);
@@ -745,7 +810,7 @@ ${cl.quote ? `<p class="muted">“${esc(cl.quote)}”</p>` : ''}<p>${esc(ft(L, '
     if (q.only === 'cut') where.push('c.is_full = 0');
     if (/^\d{4}-\d{2}-\d{2}$/.test(q.from ?? '')) (where.push('m.shot_date >= ?'), args.push(q.from));
     if (/^\d{4}-\d{2}-\d{2}$/.test(q.to ?? '')) (where.push('m.shot_date <= ?'), args.push(q.to));
-    if (['edit', 'post', 'ads'].includes(q.rights ?? '')) where.push(`json_extract(IFNULL(m.rights_json, '{}'), '$.${q.rights}.s') = 'yes'`);
+    if (['edit', 'post', 'ads'].includes(q.rights ?? '')) where.push(`EXISTS(SELECT 1 FROM kol_usage_rights v WHERE v.source=m.source AND v.asset_id=m.asset_id AND v.purpose='${q.rights}' AND v.active=1)`);
     if (q.q) {
       // 关键词也能搜英文 / 印尼文标签名：命中的翻译换回中文原值一起查
       const kw = q.q.toLowerCase();

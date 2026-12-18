@@ -822,7 +822,7 @@ kol.get('/c/:id', async (c) => {
   // 我能处理的待审批
   const mine = approvals.filter((a) => a.status === 'pending' && canActAs(u, a.role));
   // 合同审批时给审批人看项目预算：已占用 + 本单 → 通过后剩余
-  const pb = mine.some((a) => a.step === 'contract') && col.project_id ? await projectBudget(c.env, col.project_id) : null;
+  const pb = mine.some((a) => a.step === 'contract') && col.project_id ? await projectBudget(c.env, col.project_id, u.shop_scope) : null;
   const budgetLine = pb
     ? (() => {
         const thisOne = Number(col.gross_minor ?? col.quote_minor ?? 0);

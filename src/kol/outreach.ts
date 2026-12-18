@@ -316,10 +316,11 @@ export async function confirmBatch(env: Env, u: SessionUser, batchId: number, sl
   const day = Math.floor((t + 25200) / 86400) * 86400 - 25200;
   const cap = Number(await getSetting(env, 'outreach_auto_daily_cap')) || AUTO_CAP_DEFAULT;
   const recent = Number(await getSetting(env, 'outreach_recent_days')) || 14;
-  const auto = slot == null ? '' : `AND EXISTS (SELECT 1 FROM outreach_templates a JOIN users u ON u.id=a.auto_by
+  const auto = slot == null ? 'AND auto_tpl IS NULL' : `AND EXISTS (SELECT 1 FROM outreach_templates a JOIN users u ON u.id=a.auto_by
          WHERE a.id=outreach_batches.auto_tpl AND a.auto_on=1 AND a.last_auto_at=?10 AND a.auto_by=?1 AND a.shop_id=?5
          AND a.params_json=?11 AND a.filters_json=?12 AND COALESCE(trim(a.dm_text),'')=COALESCE(outreach_batches.followup_dm,'')
-         AND u.active=1 AND COALESCE(u.role_ext,u.role) IN ('admin','supervisor'))
+         AND u.active=1 AND COALESCE(u.role_ext,u.role) IN ('admin','supervisor')
+         AND (u.shop_scope='*' OR instr(','||replace(u.shop_scope,' ','')||',',','||a.shop_id||',')>0))
        AND NOT EXISTS (SELECT 1 FROM settings WHERE key='outreach_auto_paused' AND value='1')
        AND (SELECT COUNT(*) FROM outreach_batches x JOIN outreach_items i ON i.batch_id=x.id
          WHERE x.shop_id=?5 AND x.kind='invite' AND x.auto_tpl IS NOT NULL AND x.id!=?3 AND x.status!='draft'
@@ -332,7 +333,7 @@ export async function confirmBatch(env: Env, u: SessionUser, batchId: number, sl
         JOIN outreach_batches x ON x.id=j.batch_id
         WHERE i.batch_id=?3 AND i.status='pending' AND x.id!=?3 AND x.shop_id=?5 AND x.kind=?6 AND (
           (x.status='running' AND j.status='pending') OR j.status IN ('sending','unknown','partial')
-          OR (j.status='sent' AND (j.sent_at>=?8 OR (?9 AND EXISTS (
+          OR ((j.status='sent' OR (j.status='skipped' AND j.sent_parts>0)) AND (j.sent_at>=?8 OR (?9 AND EXISTS (
             SELECT 1 FROM json_each(x.params_json,'$.products') old JOIN json_each(?4,'$.products') cur
             ON json_extract(old.value,'$.id')=json_extract(cur.value,'$.id')))))))
       ${auto}`)
@@ -407,7 +408,8 @@ async function runInvite(env: Env, b: any, deadline: number) {
       sentOnce = true;
       const d = await ttsCall<any>(env, ctx, '/affiliate_seller/202508/target_collaborations', { method: 'POST', body, retries: 0 });
       locks = 0;
-      const id = d?.target_collaboration?.id ? String(d.target_collaboration.id) : null;
+      const raw = d?.target_collaboration?.id;
+      const id = (typeof raw==='string' || Number.isSafeInteger(raw)) && /^\d{6,30}$/.test(String(raw)) ? String(raw) : null;
       const invalid = new Set<string>((d?.invalid_open_id_list ?? []).map(String));
       const ok = group.filter(row => !invalid.has(row.open_id));
       await settle(env, b.id, ok, id ? 'sent' : 'unknown', null, id ?? undefined);

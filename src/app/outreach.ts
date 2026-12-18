@@ -146,7 +146,9 @@ const O = {
   step_card: ['邀约卡','Invitation card','Kartu undangan'],
   verified: ['已核实发出，继续余下步骤','Verified sent, continue remaining steps','Sudah terkirim, lanjutkan sisanya'],
   confirmed_not_sent: ['已核实未发，确认续发','Verified unsent, resume','Belum terkirim, lanjutkan'],
-  skip_rest: ['停止该达人的剩余步骤','Stop for this creator','Hentikan untuk kreator ini'],
+  skip_rest: ['核实此步未发，停止后续步骤','Verified unsent, stop remaining steps','Belum terkirim, hentikan langkah berikutnya'],
+  record_only: ['已核实发出，仅登记','Verified sent, record only','Sudah terkirim, catat saja'],
+  stopped_verify: ['批次已停止。请核对本步实际结果，登记后不会续发。','Stopped. Verify the outcome. Recording it will not restart delivery.','Dihentikan. Periksa hasilnya. Pencatatan tidak melanjutkan pengiriman.'],
   invite_ref: ['已核实的邀约 ID','Verified invite ID','ID undangan terverifikasi'],
   stale_step: ['状态已变化或凭据不完整，请刷新后核对','Refresh and check the status and reference.','Muat ulang dan periksa status dan referensi.'],
   it_failed: ['失败', 'Failed', 'Gagal'],
@@ -693,14 +695,14 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
       content += `<div class="card"><h3>${esc(ot(L, 'save_tpl'))}</h3><p class="muted f12">${esc(ot(L, 'tpl_note'))}</p><form method="post" action="/kol/outreach/${b.id}/template" class="inline"><label>${esc(ot(L, 'tpl_name'))}<input name="name" required maxlength="60" value="${esc(String(b.name).replace(/（模板）$/, ''))}"></label><label>${esc(ot(L, 'tpl_max'))}<select name="max">${TPL_COUNTS.map((m) => opt(String(m), '50', String(m))).join('')}</select></label><button class="ghost">${esc(ot(L, 'save_tpl'))}</button></form></div>`;
 
     const review = items.filter(i => ['unknown', 'partial'].includes(i.status));
-    if (review.length && b.status === 'running' && (mine || canAuto(u))) {
-      content += `<div class="card"><h3>${esc(ot(L,'it_unknown'))}</h3><p>${esc(ot(L,'verify_steps'))}</p>${review.map(i =>
+    if (review.length && ['running','cancelled'].includes(b.status) && (mine || canAuto(u))) {
+      content += `<div class="card"><h3>${esc(ot(L,'it_unknown'))}</h3><p>${esc(ot(L,b.status==='cancelled'?'stopped_verify':'verify_steps'))}</p>${review.map(i =>
         `<form method="post" action="/kol/outreach/${b.id}/verify" class="inline">
           <input type="hidden" name="oid" value="${esc(i.open_id)}"><input type="hidden" name="attempt" value="${esc(i.attempt)}">
           <b>@${esc(i.handle)} · ${esc(ot(L, `step_${i.part}` as keyof typeof O))}</b>
           ${i.part==='invite'?`<label>${esc(ot(L,'invite_ref'))}<input name="ref_id" inputmode="numeric" maxlength="30"></label>`:''}
-          ${i.status==='unknown' && i.part!=='open'?`<button name="decision" value="sent" class="ghost">${esc(ot(L,'verified'))}</button>`:''}
-          <button name="decision" value="retry" class="ghost">${esc(ot(L,'confirmed_not_sent'))}</button>
+          ${i.status==='unknown' && i.part!=='open'?`<button name="decision" value="sent" class="ghost">${esc(ot(L,b.status==='cancelled'?'record_only':'verified'))}</button>`:''}
+          ${b.status==='running'?`<button name="decision" value="retry" class="ghost">${esc(ot(L,'confirmed_not_sent'))}</button>`:''}
           <button name="decision" value="stop" class="ghost">${esc(ot(L,'skip_rest'))}</button></form>`).join('')}</div>`;
     }
     const list = `<div class="card"><form method="post" action="/kol/outreach/${b.id}/remove"><div style="overflow-x:auto"><table><thead><tr>${draft && mine ? `<th><input type="checkbox" onclick="this.closest('table').querySelectorAll('[name=rm]').forEach(x=>x.checked=this.checked)"></th>` : ''}<th>${esc(ot(L, 'handle'))}</th><th>${esc(ot(L, 'followers'))}</th><th>${esc(ot(L, 'gmv30'))}</th><th>${esc(ot(L, 'level'))}</th><th>${esc(ot(L, 'status'))}</th><th>${esc(ot(L, 'reason'))}</th><th>${esc(ot(L, 'sent_at'))}</th></tr></thead><tbody>${items
@@ -749,7 +751,7 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
     const path = `/kol/outreach/${b.id}`;
     try {
       await reconcile(c.env,c.get('user')!,b.id,String(f.oid),String(f.attempt),String(f.decision),String(f.ref_id ?? '').trim());
-      c.executionCtx.waitUntil(runBatches(c.env,25_000));
+      if(b.status==='running' && f.decision!=='stop') c.executionCtx.waitUntil(runBatches(c.env,25_000));
       return back(c,path,ot(L,'saved'));
     } catch { return back(c,path,ot(L,'stale_step'),true); }
   });

@@ -154,6 +154,8 @@ const d = {
   script_rounds: { zh: '脚本修改轮次', en: 'Script revision rounds', id: 'Putaran revisi skrip' },
   draft_rounds: { zh: '初稿修改轮次', en: 'Draft revision rounds', id: 'Putaran revisi draf' },
   need_ad_code: { zh: '需要广告授权码', en: 'Ad code required', id: 'Perlu kode iklan' },
+  it_title: { zh: "未结合作核对", en: "Open deal reconciliation", id: "Rekonsiliasi kerja sama berjalan" },
+  it_saved: { zh: "已记录核对结果", en: "Reconciliation updated", id: "Rekonsiliasi diperbarui" },
   delivery_date: { zh: '交付日期', en: 'Delivery date', id: 'Tanggal serah' },
   live_sessions: { zh: '直播场次', en: 'LIVE sessions', id: 'Jumlah sesi LIVE' },
   live_minutes: { zh: '每场时长（分钟）', en: 'Minutes per session', id: 'Durasi per sesi (menit)' },

@@ -1,6 +1,7 @@
 // 达人付款看板（2026-12-08，机主需求）：按项目看合作数、合同含税总额（其中税金）、已付（其中头款）、待付（其中已逾期），
 // 以及每笔款按合同约定的应付日期排出来的付款日程；项目管理（管理员 / 电商主管）。
 // 金额口径：含税总额 = BD 照合同填的 gross_minor（没填用税前报价并标出来）；头款 = 每个合作的第 1 笔，其余算尾款 / 中款。
+import { k as intakeText } from './kol_i18n';
 import type { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
@@ -392,7 +393,7 @@ ${a.noPlan ? `<p class="bad" style="font-size:13px">${esc(t(L, 'no_plan'))} ${mo
       : '';
     const create = `<div class="card"><details${projects.length ? '' : ' open'}><summary><b>${esc(t(L, 'p_add'))}</b></summary>${form(null)}</details></div>`;
     return c.html(
-      page(u, L, '/kol', t(L, 'board'), `${await nav2(c, 'projects')}${overview}${active.map(panel).join('')}${create}${assign}${closed.map(panel).join('')}`, flashOf(c)),
+      page(u, L, '/kol', t(L, 'board'), `${await nav2(c, 'projects')}<p><a href="/kol/intake">${intakeText(L,'it_title')} →</a></p>${overview}${active.map(panel).join('')}${create}${assign}${closed.map(panel).join('')}`, flashOf(c)),
     );
   });
 

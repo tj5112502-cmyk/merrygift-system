@@ -4,7 +4,7 @@ import { now, toMinor } from '../env';
 import { audit,inShopScope } from '../lib/db';
 import { loadShopCtx, ttsCall } from '../lib/tts';
 import { approverRoles,canOperate } from './rules';
-import { type Collab, event, KolError, normHandle, openApprovalsExported, upsertCreator } from './service';
+import { type Collab, event, KolError, normHandle, upsertCreator } from './service';
 
 export const ACTIVE_STATUSES = ['PENDING', 'AWAITING_SHIPMENT', 'SHIPPED', 'CONTENT_PENDING'];
 export const REJECT_REASONS = ['NOT_MATCH', 'OFFLINE', 'OUT_OF_STOCK', 'OTHER'] as const;
@@ -163,12 +163,21 @@ export async function createSamplePlan(env: Env, user: SessionUser, c: Collab, i
   if (shipBy) dayStamp(shipBy);
   if (!['negotiating', 'contract_review', 'contracted', 'invited', 'content'].includes(c.stage)) throw new KolError('当前阶段不能提寄样计划');
   if (!items.trim()) throw new KolError('请写寄什么（商品、规格、数量）');
-  const t = now();
-  const r = await env.DB.prepare('INSERT INTO kol_sample_plans (collab_id, items, note, created_by, created_at, updated_at,planned_lines,ship_by) VALUES (?, ?, ?, ?, ?, ?,?,?)')
-    .bind(c.id, items.trim().slice(0, 1000), note.trim() || null, user.id, t, t,planned.length?JSON.stringify(planned):null,shipBy||null)
-    .run();
-  const id = r.meta.last_row_id as number;
-  await openApprovalsExported(env, c, 'sample', id, (c as any).is_koc || !c.quote_minor ? ['supervisor'] : approverRoles('publish', c.quote_minor));
-  await event(env, c.id, user.id, 'sample', `寄样计划：${items.trim().slice(0, 200)}`);
-  return id;
+  if (['self','waived'].includes((c as Collab & {koc_mode?:string}).koc_mode??'')) throw new KolError('当前阶段不能提寄样计划');
+  const t=now(),title=items.trim().slice(0,1000);
+  const roles=c.is_koc || !c.quote_minor?['supervisor']:approverRoles('publish',c.quote_minor);
+  try {
+    const [plan]=await env.DB.batch([
+      env.DB.prepare(`INSERT INTO kol_sample_plans(collab_id,items,note,created_by,created_at,updated_at,planned_lines,ship_by)
+        VALUES((SELECT c.id FROM kol_collabs c WHERE c.id=? AND c.shop_id=? AND c.stage=? AND c.bd_user_id IS ?
+          AND c.quote_minor IS ? AND NOT EXISTS(SELECT 1 FROM kol_sample_plans p WHERE p.collab_id=c.id AND p.items=? AND p.status='pending')),
+          ?,?,?,?,?,?,?)`).bind(c.id,c.shop_id,c.stage,c.bd_user_id,c.quote_minor,title,title,note.trim()||null,user.id,t,t,
+            planned.length?JSON.stringify(planned):null,shipBy||null),
+      ...roles.map(role=>env.DB.prepare(`INSERT INTO kol_approvals(collab_id,step,ref_id,role,created_at)
+        VALUES(?,'sample',(SELECT MAX(id) FROM kol_sample_plans WHERE collab_id=?),?,?)`).bind(c.id,c.id,role,t)),
+      env.DB.prepare("INSERT INTO kol_events(collab_id,at,user_id,kind,text) VALUES(?,?,?,'sample',?)")
+        .bind(c.id,t,user.id,`寄样计划：${title.slice(0,200)}`),
+    ]);
+    return plan.meta.last_row_id;
+  } catch { throw new KolError('包裹或计划已变化，请核对店铺、达人、运单和审批状态'); }
 }

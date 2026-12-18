@@ -2729,7 +2729,7 @@ kol.post('/c/:id/parcels/:sample/:act',async c=>{
 });
 
 async function samplePlansCard(env: Env, L: Lang, col: any, plans: any[], op: boolean) {
-  const can = ['negotiating', 'contract_review', 'contracted', 'invited', 'content'].includes(col.stage);
+  const can = ['negotiating', 'contract_review', 'contracted', 'invited', 'content'].includes(col.stage) && !['self','waived'].includes(col.koc_mode);
   if (!can && !plans.length) return '';
   const rows = plans
     .map((p) => {

@@ -104,3 +104,13 @@ test('平台真实出库时才锁成本，后续同步、取消和调价不覆�
   assert.equal(sample('t2').shipment_lines,null);
   assert.equal(sample('t2').collab_id,null);
 });
+
+test('同一计划重复提交只留一轮，审批写入失败时不残留无审批的计划',async()=>{
+  const {env,c,db,row}=await start();
+  await createSamplePlan(env,bd,c,'同一包裹','');
+  await assert.rejects(createSamplePlan(env,bd,c,'同一包裹',''),/计划/);
+  db.exec("CREATE TRIGGER inject_abort BEFORE INSERT ON kol_approvals BEGIN SELECT RAISE(ABORT,'mock failure'); END");
+  await assert.rejects(createSamplePlan(env,bd,c,'另一包裹',''),/计划/);
+  assert.equal(row("SELECT COUNT(*) n FROM kol_sample_plans").n,1);
+  assert.equal(row("SELECT COUNT(*) n FROM kol_approvals WHERE step='sample'").n,1);
+});

@@ -74,7 +74,7 @@ export async function portfolio(env:Env,u:SessionUser,L:Lang,shops:{id:number;na
         <div>${l('profit')} ${cash(actual && actual.review===r.review?actual.profit:null)} · ${l('ceiling')} ${cash(f && f.owner===r.bd_user_id && f.review===r.review && r.reason!=='stale'?f.ceiling:null)}
         ${f?` · ${l('product')} ${esc(f.product)} · ${esc(f.scent)}`:''}</div></div>`;
     }).join('')||`<p>${k(L,'none')}</p>`}
-    <div class="bar">${pg>1?`<a href="${href(pg-1)}">← ${l('prev')}</a>`:''}
+    <div class="inline">${pg>1?`<a href="${href(pg-1)}">← ${l('prev')}</a>`:''}
       ${pg*30<visible.length?`<a href="${href(pg+1)}">${l('next')} →</a>`:''}</div></div>`;
 }
 

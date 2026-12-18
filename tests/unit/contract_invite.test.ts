@@ -107,6 +107,12 @@ test('同店同商品在途批次与合约邀约双向互斥，配套私信不�
     VALUES(1,1,'invite','T','running',1,1,'{"products":[{"id":"123456"}]}');
     INSERT INTO outreach_items(batch_id,open_id,handle,status) VALUES(1,'id-a','alpha','unknown')`);
   await assert.rejects(claimInvite(env,bd,deal(),'id-a',hash));
+  db.exec("UPDATE outreach_items SET status='pending'");
+  for(const status of ['running','paused','queued']) {
+    db.prepare('UPDATE outreach_batches SET status=?').run(status);
+    await assert.rejects(claimInvite(env,bd,deal(),'id-a',hash));
+    assert.equal(deal().invite_state,null);
+  }
   db.exec("UPDATE outreach_items SET status='failed'");
   await claimInvite(env,bd,deal(),'id-a',hash);
   db.exec("UPDATE outreach_items SET status='pending'; UPDATE outreach_items SET status='sending'");

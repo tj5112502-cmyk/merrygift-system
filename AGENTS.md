@@ -55,7 +55,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 达人业务规则（审批层级、权限） | src/kol/rules.ts、service.ts |
 | 达人 TikTok 接口 / 寄样 / 私信 / 合同审核 / 打分 / 每日提醒 | src/kol/tiktok.ts、samples.ts、messages.ts、review.ts、scoring.ts、reminders.ts |
 | 脚本 AI 初审（KOL-13）：提交脚本后台自动跑，对照 brief 卖点、挂车商品、违规说法（规则 setting `kol_script_rules`）；只给审批人看、不拦流程；任务 `script_precheck`（DeepSeek，Gemini 备用）；初稿视频初审未做（等 Gemini 密钥） | src/kol/precheck.ts；显示在 kol.ts `precheckHtml`（合作页脚本版本下、待我审批列表）；本地测试可 `--var AI_API_BASE:` 指到假模型 |
-| 单笔合约邀约：核对预览后在同一店铺按账号、商品与批量队列双向排重。未确认结果先核对平台，不自动重发，超时不会自动解锁。 | src/kol/contract_invite.ts、src/kol/tiktok.ts、migrations/0080_kol_contract_invite.sql |
+| 单笔合约邀约：核对预览后在同一店铺按账号、商品与新旧批量队列（含 queued、running、paused）双向排重。未确认结果先核对平台，不自动重发，超时不会自动解锁。 | src/kol/contract_invite.ts、src/kol/tiktok.ts、migrations/0080_kol_contract_invite.sql |
 | TikTok 签名调用、令牌；管理员只读探查 `/admin/probe?shop=&path=/analytics/...` | src/lib/tts.ts |
 | 设置读写（加密）、审计 | src/lib/db.ts、crypto.ts |
 | 订单 / 物流同步 | src/hub/sync.ts；Webhook：hub/webhooks.ts |

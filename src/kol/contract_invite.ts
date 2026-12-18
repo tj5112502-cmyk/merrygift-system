@@ -42,7 +42,7 @@ export async function claimInvite(env:Env,u:SessionUser,c:InviteDeal,open:string
     AND NOT EXISTS(SELECT 1 FROM kol_changes WHERE collab_id=kol_collabs.id AND status='pending')
     AND NOT EXISTS(SELECT 1 FROM outreach_items i JOIN outreach_batches b ON b.id=i.batch_id
       WHERE b.shop_id=kol_collabs.shop_id AND i.open_id=? AND b.kind='invite'
-      AND (i.status IN ('sending','unknown','partial') OR (i.status='pending' AND b.status IN ('running','paused'))
+      AND (i.status IN ('sending','unknown','partial') OR (i.status='pending' AND b.status IN ('queued','running','paused'))
         OR (i.status='sent' AND i.sent_at>=?))
       AND EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(b.params_json) THEN b.params_json ELSE '{}' END,'$.products') p
         JOIN json_each(kol_collabs.products) q ON q.value->>'product_id'=p.value->>'id'))

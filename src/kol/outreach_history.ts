@@ -7,6 +7,8 @@ type Draft={id:number;created_by:number;shop_id:number;name:string;kind:string;o
 
 // 版本由这次实际确认的规则和内容决定。不同批次使用同一版本可合并分析，活动名和发送时间仍各自保存。
 export async function sealBatch(env:Env,b:Draft) {
+  // 先随发送端发布。SELECT * 能看到 0081 的列时才写版本，保留原有草稿并发检查。
+  if (!('version_key' in b)) return;
   const origin=b.auto_tpl!=null?'auto':b.origin_kind??'picked';
   const version=await sha256Hex(JSON.stringify([b.kind,b.filters_json,b.params_json,b.followup_dm]));
   const saved=await env.DB.prepare(`UPDATE outreach_batches SET version_key=?,planned_dm=followup_dm,

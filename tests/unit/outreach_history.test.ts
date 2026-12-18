@@ -70,3 +70,24 @@ test('确认期间改变筛选、配套文案或实际佣金必须重取版本�
   await confirmBatch(env,bd,1);
   assert.notEqual(draft().version_key,h3);
 });
+
+test('0081 切换前后可复用同一套确认规则，旧行不回填，自动模板版号只写入本次草稿',async()=>{
+  const {env,db,row,draft}=batches();
+  const older=draft();
+  for(const col of ['origin_kind','origin_tpl','planned_dm','version_key']) delete older[col];
+  // 旧结构没有这些字段，不能发出读写新列的 SQL。
+  assert.equal(await sealBatch({DB:{prepare(){throw Error('旧库不能访问 0081 列')}}} as any,older),undefined);
+  db.exec(`UPDATE outreach_batches SET auto_tpl=7,origin_kind=NULL,origin_tpl=NULL;
+    INSERT INTO outreach_batches(id,shop_id,kind,name,status,params_json,created_by,created_at,confirmed_at)
+    VALUES(2,1,'dm','old','done','{}',2,1,1)`);
+  const before=row('SELECT * FROM outreach_batches WHERE id=2');
+  const version=await sealBatch(env,draft());
+  assert.match(version!,/^[0-9a-f]{64}$/);
+  assert.equal(draft().origin_kind,'auto');
+  assert.equal(draft().origin_tpl,7);
+  assert.equal(draft().planned_dm,'Hi');
+  assert.equal(await sealBatch(env,draft()),version);
+  db.exec("UPDATE outreach_batches SET status='running',confirmed_by=2,confirmed_at=2 WHERE id=1");
+  await assert.rejects(sealBatch(env,draft()),/重新确认/);
+  assert.deepEqual(row('SELECT * FROM outreach_batches WHERE id=2'),before);
+});

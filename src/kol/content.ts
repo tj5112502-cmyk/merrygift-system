@@ -107,5 +107,19 @@ export async function reviewContent(env:Env,u:SessionUser,id:number,ok:boolean,r
   sql.push(db.prepare(`UPDATE kol_versions SET status=?,revision_due=? WHERE id=?
     AND (?=0 OR NOT EXISTS(SELECT 1 FROM kol_approvals WHERE step=? AND ref_id=? AND status<>'approved'))`)
     .bind(ok?'approved':'rejected',due,a.ref_id,Number(ok),a.step,a.ref_id));
+  // 沿用原合同约定，首次批准脚本或初稿可触发相应节点，不能复活被退回的付款申请。
+  if (ok) sql.push(
+    db.prepare(`UPDATE kol_payments SET status='pending_approval',updated_at=?,content_version=?
+      WHERE collab_id=? AND trigger=? AND status='waiting' AND content_version IS NULL
+      AND EXISTS(SELECT 1 FROM kol_versions v JOIN kol_collabs c ON c.id=v.collab_id
+        WHERE v.id=? AND v.status='approved' AND c.is_koc=0 AND c.stage IN ('content','published'))
+      AND NOT EXISTS(SELECT 1 FROM kol_approvals x WHERE x.step='payment' AND x.ref_id=kol_payments.id)`)
+      .bind(t,a.ref_id,a.collab_id,a.step==='script'?'script_approved':'draft_approved',a.ref_id),
+    db.prepare(`INSERT INTO kol_approvals(collab_id,step,ref_id,role,created_at)
+      SELECT collab_id,'payment',id,'supervisor',? FROM kol_payments WHERE content_version=? AND status='pending_approval'`)
+      .bind(t,a.ref_id),
+    db.prepare(`INSERT INTO kol_events(collab_id,at,kind,text) SELECT collab_id,?,'payment',label
+      FROM kol_payments WHERE content_version=? AND status='pending_approval'`).bind(t,a.ref_id)
+  );
   await batch(env,sql);
 }

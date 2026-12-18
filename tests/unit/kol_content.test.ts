@@ -100,3 +100,18 @@ test('脚本换版后旧初稿不能继续发布，重审初稿才可交付',asy
   await send('draft',1);await vote(4);
   db.exec("UPDATE kol_deliverables SET status='published' WHERE seq=1");
 });
+
+test('审稿按合同唤起阶段付款审批，不因后续新稿重开已退回的付款',async()=>{
+  const {db,send,vote,row}=await setup();
+  db.exec(`INSERT INTO kol_payments(collab_id,seq,label,amount_minor,trigger,created_at,updated_at) VALUES
+    (1,1,'脚本',500000,'script_approved',1,1),(1,2,'初稿',300000,'draft_approved',1,1)`);
+  await send('script',1);await vote(1);
+  assert.equal(row('SELECT content_version FROM kol_payments WHERE seq=1').content_version,1);
+  assert.equal(row("SELECT status FROM kol_payments WHERE seq=2").status,'waiting');
+  db.exec("UPDATE kol_approvals SET status='rejected' WHERE id=2; UPDATE kol_payments SET status='waiting' WHERE seq=1");
+  await send('script',2);await vote(3);
+  assert.equal(row("SELECT status FROM kol_payments WHERE seq=1").status,'waiting');
+  await send('draft',2);await vote(4);
+  assert.equal(row('SELECT status FROM kol_payments WHERE seq=2').status,'pending_approval');
+  assert.equal(row("SELECT COUNT(*) n FROM kol_approvals WHERE step='payment'").n,2);
+});

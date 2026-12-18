@@ -18,3 +18,5 @@ WHEN OLD.status='pending' AND NEW.status='published' AND EXISTS (
 BEGIN
   SELECT RAISE(ABORT,'content review pending');
 END;
+-- 触发头款/中期款审批的稿件。已有付款保持原样。
+ALTER TABLE kol_payments ADD COLUMN content_version INTEGER REFERENCES kol_versions(id);

@@ -165,3 +165,16 @@ test('合作页在审只读，旧文件需同单授权，旧签署表单无法�
   actor=bd;
   assert.equal((await app.request('/kol/c/1/file/contract?version=999',{},env)).status,404);
 });
+
+test('送审锁定原片数量和授权依据，不能用约定变更前打开的页面提交',async()=>{
+  const {env,get,db,row,pending}=await setup();
+  const old=await get();
+  const terms={key:'revision1',raw:2,rights:['edit','ads'],note:'附件 2'};
+  db.prepare("INSERT INTO kol_events(collab_id,user_id,at,kind,text) VALUES(1,2,1,'archive_terms',?)").run(JSON.stringify(terms));
+  await assert.rejects(submitContract(env,bd,old),/刷新/);
+  await submitContract(env,bd,{...await get(),...{archive_key:terms.key}});
+  const r=row("SELECT terms_json FROM kol_reviews WHERE id=?",pending().ref_id);
+  assert.deepEqual(JSON.parse(r.terms_json).archive,terms);
+  db.prepare("INSERT INTO kol_events(collab_id,user_id,at,kind,text) VALUES(1,2,1,'archive_terms',?)").run(JSON.stringify({...terms,raw:0}));
+  await assert.rejects(decide(env,sup,pending().id,true,''),/刷新/);
+});

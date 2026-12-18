@@ -11,7 +11,7 @@ const validDay = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && Number.isFinite
 
 // 接口不接受表单中的合同数据当作已审内容。摘要也覆盖旁路导入可能修改的报价和备注。
 export const contractStamp = (c:Collab) => sha256Hex(JSON.stringify([c.id,c.contract_nonce??null,c.stage,c.quote_minor,
-  c.quote_note,c.gross_minor,c.project_id,c.contract_key,c.invoice_key,c.bd_user_id]));
+  c.quote_note,c.gross_minor,c.project_id,c.contract_key,c.invoice_key,c.bd_user_id,(c as Collab & {archive_key?:string}).archive_key??null]));
 
 function owner(user:SessionUser,c:Collab) {
   if (!inShopScope(user.shop_scope,c.shop_id) || !canOperate(user,c.bd_user_id) || c.is_koc) throw new KolError('没有权限');
@@ -30,6 +30,7 @@ const terms = `json_object(
   'payments',json((SELECT json_group_array(json_object('id',p.id,'seq',p.seq,'label',p.label,'percent',p.percent_bp,
     'amount',p.amount_minor,'trigger',p.trigger,'mode',p.due_mode,'days',p.due_days,'date',p.due_date))
     FROM (SELECT * FROM kol_payments WHERE collab_id=c.id ORDER BY seq,id) p)),
+  'archive',json((SELECT text FROM kol_events e WHERE e.collab_id=c.id AND e.kind='archive_terms' ORDER BY e.id DESC LIMIT 1)),
   'items',json((SELECT json_group_array(json_object('id',d.id,'seq',d.seq,'kind',d.kind))
     FROM (SELECT * FROM kol_deliverables WHERE collab_id=c.id ORDER BY seq,id) d)))`;
 
@@ -130,7 +131,9 @@ export async function submitContract(env:Env,user:SessionUser,c:Collab) {
   await commit(env,[
     guard(env,c,user,'stage','negotiating → contract_review',`${allWaiting} AND ${noChange} AND ${activeProject}
       AND (SELECT SUM(amount_minor) FROM kol_payments WHERE collab_id=c.id)=c.gross_minor
-      AND EXISTS(SELECT 1 FROM kol_deliverables WHERE collab_id=c.id)`,[c.project_id]),
+      AND EXISTS(SELECT 1 FROM kol_deliverables WHERE collab_id=c.id)
+      AND (SELECT json_extract(e.text,'$.key') FROM kol_events e WHERE e.collab_id=c.id AND e.kind='archive_terms' ORDER BY e.id DESC LIMIT 1) IS ?`,
+      [c.project_id,(c as Collab & {archive_key?:string}).archive_key??null]),
     env.DB.prepare(`INSERT INTO kol_reviews(collab_id,contract_key,invoice_key,status,created_by,created_at,finished_at,terms_json,creator_snapshot,contract_nonce)
       SELECT c.id,c.contract_key,c.invoice_key,'done',?,?,?,${terms},
         json_object('handle',r.handle,'followers',r.follower_count,'gmv',r.gmv_minor,'currency',r.gmv_currency,

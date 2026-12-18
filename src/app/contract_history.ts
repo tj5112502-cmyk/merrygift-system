@@ -27,6 +27,7 @@ export function contractHistory(L:Lang,c:Collab,versions:Version[],approvals:any
       <p>${ts(v.created_at)} · ${esc(names.get(v.created_by)??'')} · @${esc(cr.handle)} · ${k(L,'contract_followers')} ${esc(cr.followers??'—')} · GMV ${cr.gmv==null?'—':esc(money(cr.gmv,cr.currency||c.currency))}</p>
       <p>${link('contract')} ${link('invoice')} · ${k(L,'quote')} ${esc(money(data.quote,c.currency))} · ${esc(data.note??'')}</p>
       <p>${k(L,'project')} #${esc(data.project)} · ${esc(data.date??'—')} · ${k(L,'contract_items')} ${data.items.length}</p>
+      ${data.archive?`<p>${k(L,'contractArchive')} · ${esc(data.archive.raw)} · ${esc(data.archive.rights.join(' / '))} · ${esc(data.archive.note)}</p>`:''}
       ${data.payments.map((p:any)=>`<p>${esc(p.label)} · ${esc(money(p.amount,c.currency))} · ${k(L,('trig_'+p.trigger) as any)} · ${p.mode==='date'?esc(p.date):esc(k(L,('due_'+p.mode) as any))+' + '+esc(p.days)}</p>`).join('')}
       ${a.map(x=>`<p>${esc(names.get(x.decided_by)??'—')} · ${k(L,x.status)} · ${ts(x.decided_at)} · ${esc(x.comment??'')}</p>`).join('')}</details>`;
   }).join('');

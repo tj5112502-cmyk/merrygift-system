@@ -154,6 +154,7 @@ const d = {
   contract_estimate: { zh: '旧单无单独签署日期，付款日沿用审批日推算。', en: 'Legacy dates use approval as the signing estimate.', id: 'Jadwal lama memakai persetujuan sebagai estimasi tanggal tanda tangan.' },
   contract_version: { zh: '送审版本', en: 'Submitted version', id: 'Versi diajukan' },
   contract_followers: { zh: '送审时粉丝', en: 'Followers at submission', id: 'Pengikut saat diajukan' },
+  contractArchive: { zh:'原片数与授权约定',en:'Raw files and rights',id:'Berkas asli dan hak pakai' },
   contract_items: { zh: '交付数', en: 'Deliverables', id: 'Jumlah konten' },
   contract_withdraw: { zh: '撤回审批', en: 'Withdraw review', id: 'Tarik pengajuan' },
   contract_proxy: { zh: '代审请填写原因，双审须由两人完成', en: 'State the reason for a proxy decision. Dual reviews need two people.', id: 'Isi alasan jika mewakili. Persetujuan ganda perlu dua orang.' },

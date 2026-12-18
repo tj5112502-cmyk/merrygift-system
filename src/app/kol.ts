@@ -77,6 +77,9 @@ const back = (c: any, path: string, msg: string, err = false) => {
 };
 const flashOf = (c: any) => (c.req.query('m') ? { msg: c.req.query('m') as string, err: c.req.query('err') === '1' } : undefined);
 
+import { settlementCard,registerSettlements } from './kol_settlements';
+registerSettlements(kol,{loadForOp,back,parseIdr});
+
 async function visibleShops(env: Env, u: SessionUser) {
   const r = await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>();
   return r.results.filter((s) => inShopScope(u.shop_scope, s.id));
@@ -943,7 +946,7 @@ ${col.kind === 'live' ? `<tr><th>${k(L, 'live_sessions')}</th><td>${col.live_ses
     col.gross_minor != null && col.quote_minor != null
       ? `<p class="muted" style="font-size:13px">${k(L, 'gross')}：${money(col.gross_minor, col.currency)} · ${k(L, 'tax')} ${money(col.gross_minor - col.quote_minor, col.currency)}${col.tax_unverified ? ` · <span class="bad">${k(L, 'tax_unverified')}</span>` : ''}</p>`
       : '';
-  const payCard = payments.length
+  const paymentTable = payments.length
     ? `<div class="card"><h2>${k(L, 'payments')}</h2>${taxLine}<table><tr><th>#</th><th>${k(L, 'payments')}</th><th>%</th><th>${k(L, 'amount')}</th><th>${k(L, 'due_at')}</th><th>${k(L, 'status')}</th><th></th></tr>
 ${payments
   .map(
@@ -970,6 +973,7 @@ ${payments
   .join('')}</table></div>`
     : '';
 
+  const payCard = paymentTable + await settlementCard(c.env,u,L,col,payments,changes,names);
   let reviewCard = '';
   if (['negotiating', 'contract_review', 'contracted'].includes(col.stage) && col.contract_key) {
     const sevName = (x: string) => k(L, (`sev_${x}` as any));
@@ -1071,6 +1075,7 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
 
   const evHtml = (e: any) => {
     let text = e.text ?? '';
+    if (String(e.kind).startsWith('settle_')) text = k(L,'adj_title')+' #'+e.id;
     if (e.kind === 'stage') text = text.replace(/^(\w+) → (\w+)/, (_m: string, a: string, b: string) => `${stageName(L, a)} → ${stageName(L, b)}`);
     return `<div class="li"><div>${esc(text)}</div><div class="muted" style="font-size:12px">${esc(names.get(e.user_id) ?? k(L, 'system'))} · ${ts(e.at)}</div></div>`;
   };

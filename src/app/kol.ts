@@ -35,6 +35,7 @@ import {
 import { dueOf, listProjects, projectBudget, signedAtMap } from '../kol/payplan';
 import { registerPayBoard } from './kol_pay';
 import { DIMENSIONS, latestScores, scoreCreator, type ScoreDetail } from '../kol/scoring';
+import { inboxJoin, unreadSync, visibleUnread } from '../kol/inbox_sync';
 import { fetchMessages, listConversations, markRead, openConversation, sendMessage, type MsgType } from '../kol/messages';
 import { recordManualSample, REJECT_REASONS, reviewSample, setManualStatus, syncSamples, ACTIVE_STATUSES, type RejectReason, createSamplePlan, shipSamplePlan, receiveSamplePlan } from '../kol/samples';
 import { latestReview, runContractReview, type ReviewResult } from '../kol/review';
@@ -214,7 +215,7 @@ kol.get('/videos/monitor', (c) => c.redirect('/videos?kind=kol'));
 
 // 导航上的待办数：待我审批 + 待我登记付款（主管 / 管理员）+ 我负责、轮到我做的合作
 async function myPending(env: Env, u: SessionUser) {
-  const unread = (await env.DB.prepare('SELECT COUNT(*) AS n FROM kol_conversations WHERE unread_count > 0').first<{ n: number }>())?.n ?? 0;
+  const unread = await visibleUnread(env, u);
   const roles = u.role === 'admin' ? ['supervisor', 'brand_manager'] : [u.role];
   const r = await env.DB.prepare(
     `SELECT COUNT(*) AS n FROM kol_approvals a JOIN kol_collabs c ON c.id = a.collab_id WHERE a.status = 'pending' AND a.role IN (${roles.map(() => '?').join(',')})`,
@@ -1501,15 +1502,17 @@ function renderMsg(type: string, raw: string | null) {
   }
 }
 
+async function inboxOwners(env: Env, u: SessionUser, shop: number, ids: string[]) {
+  const r = await env.DB.prepare(`SELECT cv.id AS cid,cr.id,cr.owner_user_id ${inboxJoin}
+    JOIN shops s ON s.id=cv.shop_id AND s.status='active' WHERE cv.shop_id=? AND cv.id IN (SELECT value FROM json_each(?))
+    AND (? OR cr.owner_user_id IS NULL OR cr.owner_user_id=?)`)
+    .bind(shop, JSON.stringify(ids), Number(seesAllCollabs(u)), u.id).all<{cid:string; id:number|null; owner_user_id:number|null}>();
+  return new Map(r.results.map(x => [x.cid,x.id ? x : null]));
+}
+
 async function canSeeConversation(env: Env, u: SessionUser, shopId: number, convId: string) {
-  if (!inShopScope(u.shop_scope, shopId)) return false;
-  if (seesAllCollabs(u)) return true;
-  const r = await env.DB.prepare(
-    `SELECT cr.owner_user_id FROM kol_conversations cv LEFT JOIN creators cr ON cr.id = cv.creator_id WHERE cv.shop_id = ? AND cv.id = ?`,
-  )
-    .bind(shopId, convId)
-    .first<{ owner_user_id: number | null }>();
-  return !r || r.owner_user_id == null || r.owner_user_id === u.id;
+  return inShopScope(u.shop_scope, shopId) && /^[\w-]{1,128}$/.test(convId)
+    && (await inboxOwners(env, u, shopId, [convId])).has(convId);
 }
 
 kol.get('/inbox', async (c) => {
@@ -1519,43 +1522,38 @@ kol.get('/inbox', async (c) => {
   const shopId = Number(c.req.query('shop') ?? shops[0]?.id ?? 0);
   const status = (['UNREAD', 'UNREPLIED', 'ALL'].includes(c.req.query('status') ?? '') ? c.req.query('status') : 'UNREPLIED') as 'UNREAD' | 'UNREPLIED' | 'ALL';
   let listHtml = '';
+  let syncHtml = '';
   if (shops.some((s) => s.id === shopId)) {
+    const sync = await unreadSync(c.env, shopId);
+    syncHtml = `<p class="muted" role="status">${k(L,'inbox_sync')} · ${ts(sync?.at)}
+      ${sync?.state === 'error' ? `<span class="bad">${k(L,'inbox_failed')}</span>` : sync?.state === 'running' ? k(L,'inbox_running') : ''}</p>`;
     try {
       const r = await listConversations(c.env, shopId, status, c.req.query('page') || undefined);
-      const handles = r.list.map((x) => normHandleSafe(x.username)).filter(Boolean) as string[];
-      const lib = new Map(
-        handles.length
-          ? (await allIn<any>(c.env.DB, handles, (ph) => `SELECT handle, id, owner_user_id, open_id FROM creators WHERE handle IN (${ph})`)).map((x) => [x.handle, x])
-          : [],
-      );
+      const lib = await inboxOwners(c.env, u, shopId, r.list.map(x => x.id));
       const names = await userNames(c.env);
-      const rows = r.list.filter((x) => {
-        if (seesAllCollabs(u)) return true;
-        const cr = lib.get(normHandleSafe(x.username) ?? '');
-        return !cr || cr.owner_user_id == null || cr.owner_user_id === u.id;
-      });
+      const rows = r.list.filter(x => lib.has(x.id));
       const nextQs = new URLSearchParams({ shop: String(shopId), status, page: r.next ?? '' });
       listHtml = rows.length
         ? `<table>${rows
             .map((x) => {
-              const h = normHandleSafe(x.username);
-              const cr = h ? lib.get(h) : null;
+              const cr = lib.get(x.id);
               return `<tr><td style="width:44px">${x.avatar ? `<img src="${esc(x.avatar)}" alt="" style="width:36px;height:36px;border-radius:50%" referrerpolicy="no-referrer">` : ''}</td>
 <td><a href="/kol/inbox/${shopId}/${encodeURIComponent(x.id)}"><b>@${esc(x.username ?? '')}</b></a> <a href="https://www.tiktok.com/@${encodeURIComponent(x.username ?? '')}" target="_blank" rel="noopener" aria-label="TikTok">↗</a>
 ${cr ? `<div class="muted">${k(L, 'in_library')}${cr.owner_user_id ? ` · ${esc(names.get(cr.owner_user_id) ?? '')}` : ''}</div>` : ''}</td>
 <td>${x.unread_count ? `<span class="pill" style="background:var(--bad-bg)">${k(L, 'unread')} ${x.unread_count}</span>` : ''}</td></tr>`;
             })
-            .join('')}</table>${r.next ? `<p><a href="/kol/inbox?${nextQs}">${k(L, 'more')} →</a></p>` : ''}`
+            .join('')}</table>`
         : `<p class="muted">${k(L, 'none')}</p>`;
-    } catch (e) {
-      listHtml = `<div class="flash err">${esc((e as Error).message)}</div>`;
+      if (r.next) listHtml += `<p><a href="/kol/inbox?${esc(nextQs.toString())}">${k(L, 'more')} →</a></p>`;
+    } catch {
+      listHtml = `<div class="flash err">${k(L,'inbox_live_err')}</div>`;
     }
   }
   const tabs = (['UNREPLIED', 'UNREAD', 'ALL'] as const)
     .map((st) => `<a class="pill${st === status ? ' on' : ''}" href="/kol/inbox?shop=${shopId}&status=${st}">${k(L, st === 'UNREAD' ? 'unread' : st === 'UNREPLIED' ? 'unreplied' : 'all_conv')}</a>`)
     .join(' ');
   const shopSel = shops.length > 1 ? shops.map((s) => `<a class="pill${s.id === shopId ? ' on' : ''}" href="/kol/inbox?shop=${s.id}&status=${status}">${esc(s.name)}</a>`).join(' ') + ' · ' : '';
-  return c.html(page(u, L, '/kol', k(L, 'inbox'), `${subnav(L, 'inbox', await myPending(c.env, u))}<div class="card"><div style="line-height:2;margin-bottom:8px">${shopSel}${tabs} <a class="pill" href="/kol/inbox/triage?shop=${shopId}">${k(L, 'triage')}</a></div>${listHtml}</div>`, flashOf(c)));
+  return c.html(page(u, L, '/kol', k(L, 'inbox'), `${subnav(L, 'inbox', await myPending(c.env, u))}<div class="card"><div style="line-height:2;margin-bottom:8px">${shopSel}${tabs} <a class="pill" href="/kol/inbox/triage?shop=${shopId}">${k(L, 'triage')}</a></div>${syncHtml}${listHtml}</div>`, flashOf(c)));
 });
 
 function normHandleSafe(h: unknown) {
@@ -1603,35 +1601,31 @@ kol.get('/inbox/triage', async (c) => {
   let err = '';
   let nextPage: string | undefined;
   const convs: any[] = [];
+  let lib = new Map<string, {owner_user_id:number|null}|null>();
   try {
     // 一次处理一页（最多 50 个会话），避免请求超时；并发 8 个拉消息（GET，不标已读）
     const r = await listConversations(c.env, shopId, 'UNREPLIED', c.req.query('page') || undefined);
-    convs.push(...r.list);
+    lib = await inboxOwners(c.env, u, shopId, r.list.map(x => x.id));
+    convs.push(...r.list.filter(x => lib.has(x.id)));
     nextPage = r.next;
     const ids = convs.map((x) => String(x.id ?? x.conversation_id));
     for (let i = 0; i < ids.length; i += 8) {
       await Promise.all(ids.slice(i, i + 8).map((id) => fetchMessages(c.env, shopId, id).catch(() => null)));
     }
-  } catch (e) {
-    err = (e as Error).message;
+  } catch {
+    err = k(L,'inbox_live_err');
   }
-  const handles = convs.map((x) => normHandleSafe(x.username)).filter(Boolean) as string[];
-  const lib = new Map(
-    handles.length
-      ? (await allIn<any>(c.env.DB, handles, (ph) => `SELECT handle, owner_user_id FROM creators WHERE handle IN (${ph})`)).map((x) => [x.handle, x])
-      : [],
-  );
+  const recent = convs.length ? await c.env.DB.batch(convs.map(x => c.env.DB.prepare(
+    'SELECT type, content, from_creator, create_time FROM kol_messages WHERE shop_id=? AND conversation_id=? ORDER BY create_time DESC LIMIT 20'
+  ).bind(shopId, x.id))) : [];
   const names = await userNames(c.env);
   const nowS = now();
   const rows: Array<{ id: string; h: string; cr: any; unread: number; text: string; tags: string[]; rank: number; wait: number; n: number }> = [];
-  for (const cv of convs) {
-    const id = String(cv.id ?? cv.conversation_id);
+  for (const [index, cv] of convs.entries()) {
+    const id = cv.id;
     const h = normHandleSafe(cv.username) ?? '';
-    const cr = lib.get(h);
-    if (!seesAllCollabs(u) && cr && cr.owner_user_id != null && cr.owner_user_id !== u.id) continue;
-    const msgs = (
-      await c.env.DB.prepare('SELECT type, content, from_creator, create_time FROM kol_messages WHERE shop_id = ? AND conversation_id = ? ORDER BY IFNULL(create_time, 0) DESC LIMIT 20').bind(shopId, id).all<any>()
-    ).results.filter((m) => !isSystemMsg(m.type, m.content));
+    const cr = lib.get(id);
+    const msgs = (recent[index].results as any[]).filter(m => !isSystemMsg(m.type, m.content));
     // 我方最后一条之后、达人发来的消息
     const waiting = [];
     for (const m of msgs) {
@@ -1643,7 +1637,7 @@ kol.get('/inbox/triage', async (c) => {
     const tags = TRIAGE_TAGS.filter(([, re]) => re.test(text)).map(([t]) => t);
     if (pool.some((m) => m.type === 'FREE_SAMPLE_CARD') && !tags.includes('sample')) tags.push('sample');
     if (!tags.length) tags.push('other');
-    const firstWait = Math.min(...pool.map((m) => Number(m.create_time) || nowS));
+    const firstWait = Math.min(nowS, ...pool.map((m) => Number(m.create_time) || nowS));
     rows.push({ id, h, cr, unread: cv.unread_count ?? 0, text, tags, rank: Math.min(...tags.map((t) => TAG_ORDER.indexOf(t))), wait: nowS - firstWait, n: waiting.length });
   }
   rows.sort((a, b) => a.rank - b.rank || b.wait - a.wait);
@@ -1741,7 +1735,11 @@ kol.post('/inbox/open', async (c) => {
   const shopId = Number(f.shop_id);
   if (u.role === 'brand_manager' || !inShopScope(u.shop_scope, shopId)) return back(c, '/kol/inbox', '没有权限', true);
   try {
-    const id = await openConversation(c.env, shopId, String(f.open_id ?? ''));
+    const oid = String(f.open_id ?? '').trim();
+    if (!oid || (!seesAllCollabs(u) && await c.env.DB.prepare('SELECT 1 FROM creators WHERE open_id=? AND owner_user_id IS NOT NULL AND owner_user_id<>?').bind(oid,u.id).first())) {
+      return back(c, '/kol/inbox', '没有权限', true);
+    }
+    const id = await openConversation(c.env, shopId, oid);
     return c.redirect(`/kol/inbox/${shopId}/${encodeURIComponent(id)}`);
   } catch (e) {
     return back(c, '/kol/inbox', (e as Error).message, true);

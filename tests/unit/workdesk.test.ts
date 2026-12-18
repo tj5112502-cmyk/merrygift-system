@@ -121,3 +121,14 @@ test('未绑定档案时用账号与平台 ID 双重限定寄样待办，在途�
   assert.equal(taskUrl(mine.find(x=>x.task==='verifySample')!),'/kol/samples?tab=pending&shop=1&sample=sample-A');
   assert.equal((await desk(env,sup,{filter:'samples'})).items.some(x=>x.ref==='hidden'),true);
 });
+
+test('已停批次仍保留未知结果，已核实和明确失败不重复挂账',async()=>{
+  const {env,db}=queue();
+  db.exec(`INSERT INTO outreach_batches(id,shop_id,kind,name,status,created_by,created_at)
+    VALUES(1,1,'invite','paused','cancelled',2,1);
+    INSERT INTO outreach_items(batch_id,open_id,handle,status) VALUES(1,'x','alpha','unknown'),(1,'y','beta','failed')`);
+  const pending=async ()=>(await desk(env,bd,{filter:'risk'})).items.filter(x=>x.task==='batch');
+  assert.equal((await pending()).length,1);
+  db.exec("UPDATE outreach_items SET status='skipped' WHERE open_id='x'");
+  assert.equal((await pending()).length,0);
+});

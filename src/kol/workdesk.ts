@@ -136,7 +136,7 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser) {
   const interrupted=has('outreach_items','claimed_at')?"OR (i.status='sending' AND i.claimed_at<unixepoch()-960)":'';
   add('risk','batch',`outreach_batches b JOIN allowed a ON a.id=b.shop_id CROSS JOIN who w
     WHERE (w.manager OR b.created_by=w.uid) AND EXISTS(SELECT 1 FROM outreach_items i WHERE i.batch_id=b.id
-      AND (i.status IN ('unknown','partial','failed') ${interrupted})) AND b.status<>'cancelled'`,
+      AND (i.status IN ('unknown','partial') OR (i.status='failed' AND b.status<>'cancelled') ${interrupted}))`,
     'b.id','NULL','b.name','NULL','b.shop_id,b.created_by,NULL,NULL');
   return arms;
 }

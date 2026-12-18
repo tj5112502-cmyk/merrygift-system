@@ -1,4 +1,4 @@
-import { reconcile } from '../kol/outreach_delivery';
+import { reconcile, reviewDelay } from '../kol/outreach_delivery';
 // 批量触达页面：达人广场全条件筛选 → 勾选或整批加入 → 批次里填邀约 / 私信内容 → 发送前检查 → 发起人确认一次 → 后台排队发送
 import { TtsError } from '../lib/tts';
 import { numLocale } from '../lib/fmt';
@@ -129,7 +129,9 @@ const O = {
   creator_by: ['发起人', 'By', 'Oleh'],
   created: ['创建', 'Created', 'Dibuat'],
   st_draft: ['草稿', 'Draft', 'Draf'],
-  st_running: ['发送中', 'Sending', 'Mengirim'],
+  st_running: ['旧批次待核实', 'Previous batch to verify', 'Periksa batch lama'],
+  st_queued: ['发送中', 'Sending', 'Mengirim'],
+  st_paused: ['已暂停', 'Paused', 'Dijeda'],
   st_done: ['已完成', 'Done', 'Selesai'],
   st_cancelled: ['已停止', 'Stopped', 'Dihentikan'],
   it_pending: ['待发', 'Pending', 'Antre'],
@@ -140,6 +142,12 @@ const O = {
   it_unknown: ['待核实', 'Verify first', 'Perlu verifikasi'],
   verify_steps: ['先到 TikTok 核实当前步骤，再选择处理方式。已发的步骤不会重发。', 'Verify this step in TikTok first. Completed steps will not be repeated.', 'Periksa langkah ini di TikTok dahulu. Langkah yang selesai tidak akan diulang.'],
   step_open: ['打开会话','Open conversation','Buka percakapan'],
+  step_legacy: ['切换前的整条发送记录','Entire delivery before the switch','Seluruh pengiriman sebelum peralihan'],
+  old_check: ['请等旧任务退出，在 TikTok 核对邀约、文字和卡片。已发只登记。仅当全部未发且已排除重复批次时才恢复此人。部分已发或不确定的请保留待核实。',
+    'Wait for earlier tasks to finish. Check the invitation, text and cards in TikTok. Record completed deliveries only. Resume a recipient only if nothing was sent and duplicates have been ruled out. Leave partial or uncertain deliveries for review.',
+    'Tunggu tugas lama selesai. Periksa undangan, teks, dan kartu di TikTok. Catat yang sudah terkirim. Lanjutkan penerima hanya jika belum ada yang terkirim dan tidak ada duplikat. Biarkan pengiriman sebagian atau yang belum pasti untuk diperiksa.'],
+  old_wait: ['隔离满 16 分钟后刷新核实','Refresh after 16 minutes of isolation to verify','Muat ulang setelah 16 menit untuk memeriksa'],
+  old_blocked: ['请刷新核对原记录、同店重复批次和发送权限','Refresh and check the original record, duplicate batches and permissions','Muat ulang dan periksa catatan asli, batch duplikat, dan izin'],
   step_text: ['私信文字','Text','Teks'],
   step_invite: ['邀约','Invitation','Undangan'],
   step_product: ['商品卡','Product card','Kartu produk'],
@@ -636,7 +644,7 @@ ${
 <p>${esc(ot(L, 'it_sent'))} <b>${cnt('sent')}</b> · ${esc(ot(L, 'it_skipped'))} <b>${cnt('skipped')}</b> · ${esc(ot(L, 'it_failed'))} <b class="${cnt('failed') ? 'bad' : ''}">${cnt('failed')}</b> · ${esc(ot(L, 'it_pending'))} <b>${cnt('pending') + cnt('sending')}</b> · ${esc(ot(L,'it_unknown'))} <b>${cnt('unknown') + cnt('partial')}</b></p>
 ${b.kind === 'dm' ? `<p class="muted" style="font-size:12px">${esc(ot(L, 'dm_cap', { n: (Number((await getSetting(c.env, 'outreach_dm_daily_cap')) ?? DM_CAP_DEFAULT) || DM_CAP_DEFAULT).toLocaleString(numLocale()) }))}</p>` : ''}
 ${b.filters_json && b.filters_json !== '{}' ? `<details><summary class="muted">${esc(ot(L, 'filters_used'))}</summary><code style="font-size:12px">${esc(b.filters_json)}</code></details>` : ''}
-${b.status === 'running' && (mine || ['admin', 'supervisor'].includes(u.role)) ? `<form method="post" action="/kol/outreach/${b.id}/stop" class="inline"><button class="ghost">${esc(ot(L, 'stop'))}</button></form>` : ''}
+${['queued','running','paused'].includes(b.status) && (mine || ['admin', 'supervisor'].includes(u.role)) ? `<form method="post" action="/kol/outreach/${b.id}/stop" class="inline"><button class="ghost">${esc(ot(L, 'stop'))}</button></form>` : ''}
 ${!draft && cnt('failed') && mine ? `<form method="post" action="/kol/outreach/${b.id}/retry" class="inline"><button class="ghost">${esc(ot(L, 'retry_failed'))}</button></form>` : ''}</div>`;
 
     let content = '';
@@ -678,7 +686,7 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
       )}</button></form></div>`;
     } else if (draft) content = `<div class="card muted">${esc(ot(L, 'only_creator'))}</div>`;
     // 配套私信：邀约发完后自动给「已发」的达人发一条私信 + 他的邀约卡片；已发完的批次保存后马上开始
-    if (b.kind === 'invite' && (mine || canAuto(u))) {
+    if (b.kind === 'invite' && !['running','paused'].includes(b.status) && (mine || canAuto(u))) {
       const fb = b.followup_batch as number | null;
       const st = fb
         ? `<p class="f12">${esc(ot(L, 'fu_started'))} <a href="/kol/outreach/${fb}">#${fb}</a></p>`
@@ -695,14 +703,17 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
       content += `<div class="card"><h3>${esc(ot(L, 'save_tpl'))}</h3><p class="muted f12">${esc(ot(L, 'tpl_note'))}</p><form method="post" action="/kol/outreach/${b.id}/template" class="inline"><label>${esc(ot(L, 'tpl_name'))}<input name="name" required maxlength="60" value="${esc(String(b.name).replace(/（模板）$/, ''))}"></label><label>${esc(ot(L, 'tpl_max'))}<select name="max">${TPL_COUNTS.map((m) => opt(String(m), '50', String(m))).join('')}</select></label><button class="ghost">${esc(ot(L, 'save_tpl'))}</button></form></div>`;
 
     const review = items.filter(i => ['unknown', 'partial'].includes(i.status));
-    if (review.length && ['running','cancelled'].includes(b.status) && (mine || canAuto(u))) {
-      content += `<div class="card"><h3>${esc(ot(L,'it_unknown'))}</h3><p>${esc(ot(L,b.status==='cancelled'?'stopped_verify':'verify_steps'))}</p>${review.map(i =>
+    if (review.length && (mine || canAuto(u))) {
+      const stopped = ['cancelled','done'].includes(b.status);
+      content += `<div class="card"><h3>${esc(ot(L,'it_unknown'))}</h3><p>${esc(ot(L,stopped?'stopped_verify':'verify_steps'))}</p>
+        ${review.some(i=>i.part==='legacy')?`<p>${esc(ot(L,'old_check'))}</p>`:''}${review.map(i =>
+        i.part==='legacy' && (!i.claimed_at || i.claimed_at > now()-reviewDelay) ? `<p><b>@${esc(i.handle)}</b> · ${esc(ot(L,'old_wait'))}</p>` :
         `<form method="post" action="/kol/outreach/${b.id}/verify" class="inline">
           <input type="hidden" name="oid" value="${esc(i.open_id)}"><input type="hidden" name="attempt" value="${esc(i.attempt)}">
           <b>@${esc(i.handle)} · ${esc(ot(L, `step_${i.part}` as keyof typeof O))}</b>
-          ${i.part==='invite'?`<label>${esc(ot(L,'invite_ref'))}<input name="ref_id" inputmode="numeric" maxlength="30"></label>`:''}
-          ${i.status==='unknown' && i.part!=='open'?`<button name="decision" value="sent" class="ghost">${esc(ot(L,b.status==='cancelled'?'record_only':'verified'))}</button>`:''}
-          ${b.status==='running'?`<button name="decision" value="retry" class="ghost">${esc(ot(L,'confirmed_not_sent'))}</button>`:''}
+          ${b.kind==='invite'?`<label>${esc(ot(L,'invite_ref'))}<input name="ref_id" inputmode="numeric" maxlength="30" autocomplete="off"></label>`:''}
+          ${i.status==='unknown' && i.part!=='open'?`<button name="decision" value="sent" class="ghost">${esc(ot(L,stopped||i.part==='legacy'?'record_only':'verified'))}</button>`:''}
+          ${!stopped?`<button name="decision" value="retry" class="ghost">${esc(ot(L,'confirmed_not_sent'))}</button>`:''}
           <button name="decision" value="stop" class="ghost">${esc(ot(L,'skip_rest'))}</button></form>`).join('')}</div>`;
     }
     const list = `<div class="card"><form method="post" action="/kol/outreach/${b.id}/remove"><div style="overflow-x:auto"><table><thead><tr>${draft && mine ? `<th><input type="checkbox" onclick="this.closest('table').querySelectorAll('[name=rm]').forEach(x=>x.checked=this.checked)"></th>` : ''}<th>${esc(ot(L, 'handle'))}</th><th>${esc(ot(L, 'followers'))}</th><th>${esc(ot(L, 'gmv30'))}</th><th>${esc(ot(L, 'level'))}</th><th>${esc(ot(L, 'status'))}</th><th>${esc(ot(L, 'reason'))}</th><th>${esc(ot(L, 'sent_at'))}</th></tr></thead><tbody>${items
@@ -751,9 +762,9 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
     const path = `/kol/outreach/${b.id}`;
     try {
       await reconcile(c.env,c.get('user')!,b.id,String(f.oid),String(f.attempt),String(f.decision),String(f.ref_id ?? '').trim());
-      if(b.status==='running' && f.decision!=='stop') c.executionCtx.waitUntil(runBatches(c.env,25_000));
+      if((b.status==='queued' && f.decision==='sent') || f.decision==='retry') c.executionCtx.waitUntil(runBatches(c.env,25_000));
       return back(c,path,ot(L,'saved'));
-    } catch { return back(c,path,ot(L,'stale_step'),true); }
+    } catch { return back(c,path,ot(L,['running','paused'].includes(b.status)?'old_blocked':'stale_step'),true); }
   });
 
   kol.post('/outreach/:id{[0-9]+}/followup', async (c) => {
@@ -765,7 +776,7 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
     if (b.followup_batch) return back(c, path, ot(L, 'fu_started'), true);
     const text = String((await c.req.parseBody()).dm_text ?? '').trim().slice(0, 1000) || null;
     const updated = await c.env.DB.prepare(`UPDATE outreach_batches SET followup_dm=? WHERE id=? AND followup_batch IS NULL
-      AND status IN ('draft','running','done') AND followup_dm IS ? RETURNING status`)
+      AND status IN ('draft','queued','done') AND followup_dm IS ? RETURNING status`)
       .bind(text,b.id,b.followup_dm).first<{status:string}>();
     if (!updated) return back(c,path,ot(L,'fu_started'),true);
     await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'kol.outreach.dm.followup_set', target: String(b.id), shop_id: b.shop_id, after: { text: !!text } });
@@ -832,7 +843,7 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
     const b = await loadBatch(c);
     const path = `/kol/outreach/${c.req.param('id')}`;
     if (!b || !(b.created_by === u.id || ['admin', 'supervisor'].includes(u.role))) return back(c, path, ot(L, 'no_perm'), true);
-    await c.env.DB.prepare(`UPDATE outreach_batches SET status = 'cancelled', finished_at = ? WHERE id = ? AND status = 'running'`).bind(now(), b.id).run();
+    await c.env.DB.prepare(`UPDATE outreach_batches SET status = 'cancelled', finished_at = ? WHERE id = ? AND status IN ('queued','running','paused')`).bind(now(), b.id).run();
     await audit(c.env, { actor_type: 'user', actor_id: u.id, action: `kol.outreach.${b.kind}.stop`, target: String(b.id), shop_id: b.shop_id });
     return back(c, path, ot(L, 'saved'));
   });

@@ -253,6 +253,8 @@ export interface InviteParams {
   free_sample: boolean;
   sample_exempt: boolean;
 }
+import { sealBatch } from './outreach_history';
+
 export interface DmParams {
   template: string;
   product_card?: string;
@@ -270,7 +272,7 @@ export async function precheck(env: Env, batchId: number) {
     `UPDATE outreach_items SET status = 'skipped', reason = ?2
       WHERE batch_id = ?1 AND status = 'pending' AND EXISTS (SELECT 1 FROM outreach_batches WHERE id=?1 AND status='draft') AND open_id IN (
         SELECT i.open_id FROM outreach_items i JOIN outreach_batches x ON x.id = i.batch_id
-         WHERE i.batch_id != ?1 AND x.kind = ?3 AND x.shop_id = ?4 AND ((i.status='sent' AND i.sent_at>=?5) OR i.status IN ('sending','unknown','partial') OR (i.status='pending' AND x.status='running')))`,
+         WHERE i.batch_id != ?1 AND x.kind = ?3 AND x.shop_id = ?4 AND ((i.status='sent' AND i.sent_at>=?5) OR i.status IN ('sending','unknown','partial') OR (i.status='pending' AND x.status IN ('queued','running','paused'))))`,
   )
     .bind(batchId, `${days} 天内已${b.kind === 'dm' ? '私信' : '邀约'}过`, b.kind, b.shop_id, now() - days * 86400)
     .run();
@@ -304,6 +306,7 @@ export async function confirmBatch(env: Env, u: SessionUser, batchId: number, sl
   if (!b || b.created_by !== u.id || !canOutreach(u) || !inShopScope(u.shop_scope, b.shop_id)) throw new KolError('只有发起人能确认');
   if (b.status !== 'draft') throw new KolError('这个批次已经确认过了');
   if (!b.params_json) throw new KolError('还没有填邀约内容 / 私信内容');
+  await sealBatch(env,b);
   if (b.kind === 'invite') {
     const p: InviteParams = JSON.parse(b.params_json);
     if (!p.products.length) throw new KolError('请至少选一个商品并填佣金');
@@ -325,21 +328,30 @@ export async function confirmBatch(env: Env, u: SessionUser, batchId: number, sl
        AND (SELECT COUNT(*) FROM outreach_batches x JOIN outreach_items i ON i.batch_id=x.id
          WHERE x.shop_id=?5 AND x.kind='invite' AND x.auto_tpl IS NOT NULL AND x.id!=?3 AND x.status!='draft'
          AND (x.created_at>=?13 OR i.sent_at>=?13 OR i.status IN ('sending','pending'))
-         AND (i.status IN ('sent','unknown','sending') OR (i.status='pending' AND x.status='running'))) + ?7 <= ?14`;
-  const r = await env.DB.prepare(`UPDATE outreach_batches SET status='running', confirmed_by=?1, confirmed_at=?2
+         AND (i.status IN ('sent','unknown','sending') OR (i.status='pending' AND x.status IN ('queued','running','paused')))) + ?7 <= ?14`;
+  // 在一笔事务内先经过版本触发器，再把本次确认的批次交给新队列。旧版只认 running。
+  const confirm = () => env.DB.batch([env.DB.prepare(`UPDATE outreach_batches SET status='running', confirmed_by=?1, confirmed_at=?2
     WHERE id=?3 AND status='draft' AND params_json=?4 AND shop_id=?5 AND kind=?6
       AND (SELECT COUNT(*) FROM outreach_items WHERE batch_id=?3 AND status='pending')=?7
       AND NOT EXISTS (SELECT 1 FROM outreach_items i JOIN outreach_items j ON j.open_id=i.open_id
         JOIN outreach_batches x ON x.id=j.batch_id
         WHERE i.batch_id=?3 AND i.status='pending' AND x.id!=?3 AND x.shop_id=?5 AND x.kind=?6 AND (
-          (x.status='running' AND j.status='pending') OR j.status IN ('sending','unknown','partial')
+          (x.status IN ('queued','running','paused') AND j.status='pending') OR j.status IN ('sending','unknown','partial')
           OR ((j.status='sent' OR (j.status='skipped' AND j.sent_parts>0)) AND (j.sent_at>=?8 OR (?9 AND EXISTS (
             SELECT 1 FROM json_each(x.params_json,'$.products') old JOIN json_each(?4,'$.products') cur
             ON json_extract(old.value,'$.id')=json_extract(cur.value,'$.id')))))))
-      ${auto}`)
+      ${auto} AND filters_json IS ? AND followup_dm IS ? AND name=? AND auto_tpl IS ?`)
     .bind(u.id,t,batchId,b.params_json,b.shop_id,b.kind,n.n,t-recent*86400,b.kind==='invite'?1:0,
-      ...(slot == null ? [] : [slot,b.params_json,b.filters_json,day,cap])).run();
-  if (!r.meta.changes) throw new KolError('批次已变化、存在重复触达或已到上限，请重新检查');
+      ...(slot == null ? [] : [slot,b.params_json,b.filters_json,day,cap]), b.filters_json,b.followup_dm,b.name,b.auto_tpl),
+    env.DB.prepare("UPDATE outreach_batches SET status='queued' WHERE id=? AND status='running' AND changes()=1").bind(batchId),
+  ]);
+  const [r, queued] = await confirm().catch(async error => {
+    // 极窄窗口内，读草稿以后、提交以前恰好应用了 0081。只重试被触发器回滚的本地确认。
+    if ('version_key' in b || !String(error).includes('outreach version changed')) throw error;
+    await sealBatch(env,{...b,version_key:null,origin_kind:null,origin_tpl:null});
+    return confirm();
+  });
+  if (!r.meta.changes || !queued.meta.changes) throw new KolError('批次已变化、存在重复触达或已到上限，请重新检查');
   await audit(env, { actor_type: 'user', actor_id: u.id, action: `kol.outreach.${b.kind}.confirm`, target: String(batchId), shop_id: b.shop_id, after: { count: n.n, params: JSON.parse(b.params_json) } });
   return n.n;
 }
@@ -350,7 +362,7 @@ const render = (tpl: string, it: { handle: string; nickname: string | null }) =>
 export async function runBatches(env: Env, budgetMs = 20_000) {
   const deadline = Date.now() + budgetMs;
   await recoverInterrupted(env);
-  const batches = (await env.DB.prepare(`SELECT * FROM outreach_batches b WHERE status='running'
+  const batches = (await env.DB.prepare(`SELECT * FROM outreach_batches b WHERE status='queued'
     AND (EXISTS (SELECT 1 FROM outreach_items WHERE batch_id=b.id AND status='pending')
       OR NOT EXISTS (SELECT 1 FROM outreach_items WHERE batch_id=b.id AND status IN ('unknown','partial','sending')))
     ORDER BY id`).all<any>()).results;
@@ -564,7 +576,7 @@ export async function knownCreators(env: Env, shopId: number, productIds: string
   const rows = (
     await env.DB.prepare(
       `SELECT DISTINCT i.open_id FROM outreach_items i JOIN outreach_batches x ON x.id = i.batch_id
-        WHERE x.shop_id = ? AND x.kind = 'invite' AND ((i.status='sent' AND (i.sent_at >= ? OR ${like})) OR (x.status='running' AND i.status='pending') OR i.status IN ('sending','unknown'))`,
+        WHERE x.shop_id = ? AND x.kind = 'invite' AND ((i.status='sent' AND (i.sent_at >= ? OR ${like})) OR (x.status IN ('queued','running','paused') AND i.status='pending') OR i.status IN ('sending','unknown'))`,
     )
       .bind(shopId, now() - days * 86400, ...productIds.slice(0, 20).map((p) => `%"id":"${p}"%`))
       .all<{ open_id: string }>()
@@ -603,7 +615,7 @@ export function autoDue(t: { auto_on: number; auto_hours: string | null; auto_da
 /** 今天（雅加达）这个店自动邀约已占用的名额：自动批次里已发 + 待发 */
 export async function autoUsedToday(env: Env, shopId: number, dayStart: number) {
   const r = await env.DB.prepare(
-    `SELECT COUNT(*) AS n FROM outreach_batches b JOIN outreach_items i ON i.batch_id = b.id WHERE b.shop_id = ? AND b.kind = 'invite' AND b.auto_tpl IS NOT NULL AND b.status!='draft' AND (b.created_at>=?2 OR i.sent_at>=?2 OR i.status IN ('sending','pending')) AND (i.status IN ('sent','unknown','sending') OR (i.status='pending' AND b.status='running'))`,
+    `SELECT COUNT(*) AS n FROM outreach_batches b JOIN outreach_items i ON i.batch_id = b.id WHERE b.shop_id = ? AND b.kind = 'invite' AND b.auto_tpl IS NOT NULL AND b.status!='draft' AND (b.created_at>=?2 OR i.sent_at>=?2 OR i.status IN ('sending','pending')) AND (i.status IN ('sent','unknown','sending') OR (i.status='pending' AND b.status IN ('queued','running','paused')))`,
   )
     .bind(shopId, dayStart)
     .first<{ n: number }>();

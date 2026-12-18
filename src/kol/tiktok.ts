@@ -2,10 +2,11 @@
 // 会动店铺的操作（定向邀约）只在用户在页面上确认后调用，且不自动重试，避免重复发出
 import type { Env, SessionUser } from '../env';
 import { now, toMinor } from '../env';
-import { audit, getSetting } from '../lib/db';
+import { getSetting } from '../lib/db';
 import { loadShopCtx, TtsError, ttsCall } from '../lib/tts';
 import { toIdrMinor, usdIdr } from '../lib/fx';
-import { event, getCollab, KolError } from './service';
+import { getCollab, KolError } from './service';
+import { claimInvite,finishInvite,flagInvite,uncertainInvite } from './contract_invite';
 
 export interface MarketCreator {
   username: string;
@@ -151,7 +152,7 @@ export function inviteEndTime(deliveryDate: string | null) {
 }
 
 /** 发出定向邀约（KOL-09）：佣金和商品从合同带出；先查配额，配额不足直接报错，不重试 */
-export async function sendTargetInvite(env: Env, user: SessionUser, collabId: number, message: string) {
+export async function sendTargetInvite(env: Env, user: SessionUser, collabId: number, message: string, reviewed:string) {
   const c = await getCollab(env, collabId);
   if (c.stage !== 'contracted') throw new KolError('合同审批通过后才能发邀约');
   const cr = await env.DB.prepare('SELECT handle, open_id FROM creators WHERE id = ?').bind(c.creator_id).first<{ handle: string; open_id: string | null }>();
@@ -176,25 +177,18 @@ export async function sendTargetInvite(env: Env, user: SessionUser, collabId: nu
     // 已签约的达人：免审直接发样
     free_sample_rule: { has_free_sample: true, is_sample_approval_exempt: true },
   };
-  const data = await ttsCall<any>(env, ctx, '/affiliate_seller/202508/target_collaborations', { method: 'POST', body, retries: 0 });
-  const conflicts = data.target_collaboration_conflicts ?? [];
-  const id = data.target_collaboration?.id;
-  if (!id) {
-    const why = [
-      conflicts.length ? `商品冲突 ${conflicts.map((x: any) => x.product_id).join(',')}` : '',
-      data.invalid_product_id_list?.length ? `无效商品 ${data.invalid_product_id_list.join(',')}` : '',
-      data.invalid_open_id_list?.length ? '达人 ID 无效' : '',
-    ]
-      .filter(Boolean)
-      .join('；');
-    throw new KolError(`TikTok 没有创建邀约${why ? `：${why}` : ''}`);
+  const token=await claimInvite(env,user,c,cr.open_id,reviewed);
+  try {
+    const data = await ttsCall<any>(env, ctx, '/affiliate_seller/202508/target_collaborations', { method: 'POST', body, retries: 0 });
+    const id=String(data?.target_collaboration?.id??'');
+    const conflicts=data?.target_collaboration_conflicts?.length??0;
+    await finishInvite(env,user,c,token,id,conflicts);
+    return { id, conflicts };
+  } catch {
+    // 网络断开、缺 ID 或外部成功后本地落账失败，均不能自动重发。标记失败时保留 sending。
+    await flagInvite(env,user,c.id,token).catch(()=>{});
+    throw new KolError(uncertainInvite);
   }
-  await env.DB.prepare(`UPDATE kol_collabs SET target_collab_id = ?, invited_at = ?, stage = 'invited', updated_at = ? WHERE id = ?`)
-    .bind(String(id), now(), now(), c.id)
-    .run();
-  await event(env, c.id, user.id, 'stage', `contracted → invited：定向邀约 ${id}${conflicts.length ? `（${conflicts.length} 个商品冲突）` : ''}`);
-  await audit(env, { actor_type: 'user', actor_id: user.id, action: 'kol.invite.send', target: String(c.id), shop_id: c.shop_id, after: { target_collab_id: id, products } });
-  return { id: String(id), conflicts: conflicts.length };
 }
 
 // 达人广场达人详情（近 30 天表现、粉丝画像、品类分布）

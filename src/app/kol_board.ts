@@ -324,7 +324,7 @@ export function registerBoard(kol: Hono<{ Bindings: Env; Variables: any }>, deps
     const focusLink = (v: string) => qs({ focus: focus === v ? '' : v });
 
     const bds = [...new Set(D.rows.map((r) => r.bd_user_id).filter((x): x is number => x != null))];
-    const form = `<div class="card"><h2>${esc(bt(L, 'overview'))}</h2><p class="muted" style="margin-top:0">${esc(bt(L, 'scope_note'))} · WIB</p>
+    const form = `<div class="card"><h2>${esc(bt(L, 'overview'))}</h2>${u.role==='brand_manager'?'':`<p><a href="/kol/performance">${k(L,'df_title')} →</a></p>`}<p class="muted" style="margin-top:0">${esc(bt(L, 'scope_note'))} · WIB</p>
 <form class="inline" method="get" action="/kol/overview"><label>${esc(bt(L, 'search'))}<input name="q" value="${esc(q.q ?? '')}"></label>
 ${seesAllCollabs(u) ? `<label>BD<select name="bd"><option value="">${esc(bt(L, 'all_bd'))}</option>${bds.map((id) => opt(String(id), bdSel, names.get(id) ?? `#${id}`)).join('')}</select></label>` : ''}
 <label>&nbsp;<select name="only">${['active', 'all', 'changes', 'overdue'].map((o) => opt(o, only, bt(L, o as BKey))).join('')}</select></label><button>${esc(bt(L, 'apply'))}</button></form>

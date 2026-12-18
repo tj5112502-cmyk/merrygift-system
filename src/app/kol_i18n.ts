@@ -36,6 +36,8 @@ const d = {
   ns_accept: { zh: '核对发布并验收', en: 'check the post and accept', id: 'cek postingan dan terima' },
   ns_recover: { zh: '回收素材、广告码，记录问题，评价配合度，然后完成合作', en: 'collect footage and ad code, log issues and cooperation', id: 'kumpulkan footage dan kode iklan, catat masalah dan kerja sama' },
   collab_before: { zh: '合作过', en: 'Worked with us', id: 'Pernah kerja sama' },
+  df_title: { zh: "履约表现", en: "Delivery performance", id: "Kinerja pemenuhan" },
+  df_bad: { zh: "请核对筛选条件", en: "Check the filters", id: "Periksa filter" },
   no_market_data: { zh: '达人广场没有资料，请看主页', en: 'Not found in marketplace — check the profile', id: 'Tidak ada di marketplace — cek profil' },
   publish_check_hint: { zh: '提交后由当档审核人核对链接、挂车商品和广告码，核对通过才算验收，尾款这时才进入审批。', en: "After submitting, the reviewer for this tier checks the link, product and ad code; acceptance and the final payment follow.", id: 'Setelah dikirim, reviewer tier ini cek link, produk, dan kode iklan; baru setelah itu diterima dan pelunasan diproses.' },
   request_publish_check: { zh: '提交发布核对', en: "Submit for publish check", id: 'Ajukan cek posting' },

@@ -77,6 +77,8 @@ const EXACT: Record<string, Pair> = {
   话术模板已保存: ['Templates saved', 'Template disimpan'],
   请先上传达人返回的合同: ["Upload the creator's signed contract first", 'Unggah dulu kontrak dari kreator'],
   请先填写付款节点: ['Add the payment milestones first', 'Isi dulu termin pembayaran'],
+  '历史凭证读取失败，请稍后重新核账': ['Unable to read historical proof. Try again later.', 'Bukti lama tidak dapat dibaca. Coba lagi nanti.'],
+  '历史凭证不完整，请另核银行流水，勾选已核账并填写核账依据': ['Missing historical proof. Verify the bank statement, tick the box and document the evidence.', 'Bukti lama tidak lengkap. Periksa mutasi bank, centang kotak, dan catat bukti pemeriksaan.'],
   请先填写税前报价并保存: ['Enter and save the pre-tax quote first', 'Isi dan simpan dulu harga sebelum pajak'],
   请勾选确认: ['Tick the confirmation box', 'Centang kotak konfirmasi'],
   '请填写内容、链接或上传文件': ['Enter text, a link, or upload a file', 'Isi teks, tautan, atau unggah berkas'],

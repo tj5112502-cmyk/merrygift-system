@@ -57,7 +57,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 脚本 AI 初审（KOL-13）：提交脚本后台自动跑，对照 brief 卖点、挂车商品、违规说法（规则 setting `kol_script_rules`）；只给审批人看、不拦流程；任务 `script_precheck`（DeepSeek，Gemini 备用）；初稿视频初审未做（等 Gemini 密钥） | src/kol/precheck.ts；显示在 kol.ts `precheckHtml`（合作页脚本版本下、待我审批列表）；本地测试可 `--var AI_API_BASE:` 指到假模型 |
 | TikTok 签名调用、令牌；管理员只读探查 `/admin/probe?shop=&path=/analytics/...` | src/lib/tts.ts |
 | 设置读写（加密）、审计 | src/lib/db.ts、crypto.ts |
-| 合作结算调整：已收到退款、已付解约费/违约金与合同计划分列，扣款关联已通过的降价单，不重复抵扣。独立凭证、双人核验，无打款动作 | src/kol/settlement.ts、src/app/kol_settlements.ts；迁移 0070 |
+| 合作结算调整：已收到退款、已付解约费/违约金与合同计划分列，扣款关联已通过的降价单，不重复抵扣。独立凭证、双人核验，无打款动作。已验收且计划全部实付的旧差额，只登记与差额完全一致的真实补付或收回，多笔、方向不符和复用旧凭证均拦截。保留原始差额、实付与核账依据。 | src/kol/legacy_proofs.ts、src/kol/settlement.ts、src/app/kol_settlements.ts；迁移 0070 |
 | 订单 / 物流同步 | src/hub/sync.ts；Webhook：hub/webhooks.ts |
 | AI 调用与路由 | src/brain/brain.ts（表 ai_routes）；做 AI 功能时参考 .claude/skills 里的上下文工程合集（提示词、工具描述、上下文压缩、多模型协作、评估、防提示注入，见 SOURCES.md） |
 | Lark 表格只读 | src/lark/sheets.ts |

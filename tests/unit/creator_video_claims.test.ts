@@ -59,7 +59,8 @@ test('商品不符、时段外、自营和多合作均不抢绑，保留人工�
   assert.equal(get().collab_id,null);
   const w=await watchVideo(env,{...video,collabId:1});
   db.exec(`INSERT INTO kol_deliverables(id,collab_id,kind,seq,status,created_at,updated_at) VALUES(1,1,'video',1,'accepted',1,1);
-    UPDATE video_tracks SET deliverable_id=1 WHERE id=${w.id};UPDATE kol_collabs SET stage='closed' WHERE id=1`);
+    UPDATE video_tracks SET deliverable_id=1 WHERE id=${w.id};
+    UPDATE kol_collabs SET stage='accepted' WHERE id=1;UPDATE kol_collabs SET stage='closed' WHERE id=1`);
   await matchCreatorVideos(env);
   assert.equal(get().track_id,w.id);
   assert.equal(get().collab_id,1);

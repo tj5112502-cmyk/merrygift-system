@@ -102,7 +102,7 @@ export function registerKolImport(app:Hono<any>,render:(c:any,title:string,body:
       <label>${t('project')}<select name="project"><option value="">—</option>${options(projects.results.filter(p=>p.shop_id==null||inShopScope(u.shop_scope,p.shop_id)))}</select></label>
       <label>${t('batch')}<input name="batch" pattern="[a-zA-Z0-9_\\-]{3,40}" maxlength="40" required></label>
       <label>${t('file')}<input type="file" name="file" required accept=".json,application/json"></label><button>${t('preview')}</button></form>
-      <div id="impOut" role="status" aria-live="polite"></div><div class="bar"><button class="ghost" id="impPrev" hidden>${t('prev')}</button>
+      <div id="impOut" role="status" aria-live="polite"></div><div class="inline"><button class="ghost" id="impPrev" hidden>${t('prev')}</button>
       <button id="impGo" hidden>${t('submit')}</button><button class="ghost" id="impNext" hidden>${t('next')}</button></div></div>
       ${reconciliation?`<div class="card"><h3>${t('totals')}</h3>${reconciliation}</div>`:''}${script(L)}`);
   });

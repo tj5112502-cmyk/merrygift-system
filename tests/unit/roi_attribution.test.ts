@@ -178,3 +178,16 @@ test('Hono 201 笔页面管理员能翻到最早一笔，BD 单笔不被截掉�
   assert.doesNotMatch(mine,/private-order-b|href="\/kol\/c\/3"/);
   assert.doesNotMatch(await get('analytics'),/private-order-b/);
 });
+
+test('播放量以最后有效采集时间为准，重算汇总不能冒充最新采集',async()=>{
+  const {db,roi}=deals();
+  db.exec(`INSERT INTO video_tracks(id,shop_id,collab_id,video_id,url,started_at,track_until,created_at)
+    VALUES(1,1,1,'ended','video',1,10,1);
+    INSERT INTO video_stats(video_id,shop_id,track_id,plays,last_at,updated_at) VALUES('ended',1,1,2000,10,900)`);
+  assert.equal((await roi()).lastViewAt,10);
+  db.exec("UPDATE video_stats SET last_at=NULL,updated_at=1000");
+  assert.equal((await roi()).lastViewAt,null);
+  db.exec("INSERT INTO video_samples(track_id,at,views) VALUES(1,3,1200),(1,4,NULL)");
+  assert.equal((await roi()).lastViewAt,3);
+  assert.equal((await roi()).views,1200);
+});

@@ -58,7 +58,7 @@ export async function roiReport(env:Env,u:SessionUser,L:Lang,q:Record<string,str
       if (v) p.set(key,String(v));
     return esc('/kol/roi?'+p.toString()+anchor);
   };
-  const pager=(key:string,p:number,n:number,anchor='')=>n<=size?'':`<div class="bar">
+  const pager=(key:string,p:number,n:number,anchor='')=>n<=size?'':`<div class="inline">
     ${p>1?`<a href="${url({[key]:p-1},anchor)}">← ${t('prev')}</a>`:''}
     <span class="muted">${p} / ${Math.ceil(n/size)}</span>
     ${p*size<n?`<a href="${url({[key]:p+1},anchor)}">${t('next')} →</a>`:''}</div>`;

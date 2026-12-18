@@ -77,12 +77,12 @@ const mediaSql=`WITH linked AS (
         ORDER BY t.last_sample_at DESC,t.id DESC LIMIT 1) track
       FROM kol_content_credit v WHERE v.collab_id IN ${slots}
   ), plays AS (
-    SELECT x.id,x.vid,x.kind,COALESCE(s.views,b.plays) views,COALESCE(s.at,b.updated_at) last_at
+    SELECT x.id,x.vid,x.kind,COALESCE(s.views,b.plays) views,CASE WHEN s.views IS NOT NULL THEN s.at WHEN b.plays IS NOT NULL THEN b.last_at END last_at
     FROM linked x LEFT JOIN video_stats b ON b.video_id=x.vid AND (b.shop_id=x.shop_id OR b.shop_id IS NULL)
     LEFT JOIN video_samples s ON s.track_id=x.track AND s.at=(
       SELECT MAX(at) FROM video_samples WHERE track_id=x.track AND views IS NOT NULL)
   )
-  SELECT id,COUNT(*) content,SUM(CASE WHEN kind='video' THEN views END) views,MAX(last_at) last_at FROM plays GROUP BY id`;
+  SELECT id,COUNT(*) content,SUM(CASE WHEN kind='video' THEN views END) views,MAX(CASE WHEN kind='video' THEN last_at END) last_at FROM plays GROUP BY id`;
 
 function indexed<T extends {id:number}>(rows:T[]) { return new Map(rows.map(r=>[r.id,r])); }
 export async function roiBatch(env:Env,cols:RoiInput[]) {

@@ -3,6 +3,7 @@ import { BIG_UPLOAD_JS, takeStaged } from './bigupload';
 import { numLocale } from '../lib/fmt';
 import { ensureFootage } from './footage';
 import { Hono } from 'hono';
+import { previewHeaders } from './bigupload';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { allIn, audit, inShopScope } from '../lib/db';
@@ -1898,7 +1899,7 @@ kol.get('/c/:id/vfile/:vid', async (c) => {
   const obj = await c.env.RAW.get(v.file_key);
   if (!obj) return c.notFound();
   return new Response(obj.body, {
-    headers: { 'content-type': obj.httpMetadata?.contentType ?? 'application/octet-stream', 'content-disposition': `inline; filename="${v.file_key.split('/').pop()}"`, 'cache-control': 'private, no-store' },
+    headers: { ...previewHeaders(obj.httpMetadata?.contentType, v.file_key.split('/').pop() ?? 'file'), 'cache-control': 'private, no-store' },
   });
 });
 
@@ -2591,15 +2592,20 @@ ${list.length ? `<table>${assetRows(L, u, list, names, false)}</table>` : `<p cl
 kol.put('/c/:id/assets', async (c) => {
   try {
     const { u, col } = await loadForOp(c);
-    const staged = await takeStaged(c.env, u, c.req.query('staged'));
+    const staged = await takeStaged(c.env, u, c.req.query('staged'), 'kol').catch(() => {
+      throw new KolError(k(c.get('lang'), 'asset_failed'));
+    });
     const len = staged?.size ?? Number(c.req.header('content-length') ?? 0);
     if (!len) throw new KolError('请选择文件');
     if (!staged && len > ASSET_MAX) throw new KolError('文件超过 100MB，请重新选择（大文件会自动分片上传）');
     const name = (c.req.query('name') ?? 'file').slice(0, 200);
-    const safe = name.replace(/[^\w.\-]+/g, '_').slice(-80);
-    const key = staged?.key ?? `assets/${col.creator_id}/${col.id}/${now()}-${safe}`;
+    // 同秒上传、同名或中文名清洗后相同，都不能覆盖另一份已登记的原片。
+    const key = staged?.key ?? `assets/${col.creator_id}/${col.id}/${crypto.randomUUID()}`;
     const mime = staged?.mime ?? c.req.header('content-type') ?? 'application/octet-stream';
-    if (!staged) await c.env.RAW.put(key, c.req.raw.body!, { httpMetadata: { contentType: mime } });
+    if (!staged) {
+      const saved = await c.env.RAW.put(key, c.req.raw.body!, { httpMetadata: { contentType: mime }, onlyIf: { etagDoesNotMatch: '*' } });
+      if (!saved || saved.size !== len) throw new KolError(k(c.get('lang'), 'asset_failed'));
+    }
     const ins = await c.env.DB.prepare('INSERT INTO kol_assets (collab_id, creator_id, kind, r2_key, name, size, mime, note, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .bind(col.id, col.creator_id, 'file', key, name, len, mime, (c.req.query('note') ?? '').slice(0, 300) || null, u.id, now())
       .run();

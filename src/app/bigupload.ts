@@ -32,11 +32,11 @@ bigUpload.post('/start', async (c) => {
   const purpose = String(b.purpose ?? '') as keyof typeof PURPOSE;
   const size = Number(b.size);
   const mime = String(b.mime ?? '');
-  if (!(purpose in PURPOSE)) return c.json({ ok: false, error: 'purpose' }, 400);
+  if (!Object.hasOwn(PURPOSE, purpose)) return c.json({ ok: false, error: 'purpose' }, 400);
   if (!(size > SINGLE_MAX && size <= BIG_MAX)) return c.json({ ok: false, error: 'size (max 5GB)' }, 400);
   if (!/^(video|image)\//.test(mime)) return c.json({ ok: false, error: 'video / image only' }, 400);
   const token = crypto.randomUUID();
-  const key = `${PURPOSE[purpose]}/big/${u.id}/${now()}-${token.slice(0, 8)}`;
+  const key = `${PURPOSE[purpose]}/big/${u.id}/${now()}-${token}`;
   const mpu = await c.env.RAW.createMultipartUpload(key, { httpMetadata: { contentType: mime } });
   await save(c.env, token, { uid: u.id, key, uploadId: mpu.uploadId, mime, size, name: String(b.name ?? '').slice(0, 200), done: false, used: false, at: now() });
   return c.json({ ok: true, token, partSize: PART_SIZE });
@@ -60,20 +60,37 @@ bigUpload.post('/done', async (c) => {
   if (!u || !s || s.uid !== u.id || s.done || !Array.isArray(b.parts) || !b.parts.length) return c.json({ ok: false, error: 'token' }, 400);
   const parts = b.parts.map((p) => ({ partNumber: Number(p.partNumber), etag: String(p.etag) })).sort((x, y) => x.partNumber - y.partNumber);
   const obj = await c.env.RAW.resumeMultipartUpload(s.key, s.uploadId).complete(parts);
-  s.done = true;
-  s.size = obj.size;
-  await save(c.env, String(b.token), s);
+  // 迟到的完成回执不能把已经登记的凭据重新变成可用。
+  const changed = await c.env.DB.prepare('UPDATE api_cache SET body=? WHERE key=? AND body=? AND at>=?')
+    .bind(JSON.stringify({ ...s, done: true, size: obj.size }), ck(String(b.token)), JSON.stringify(s), now()-86400).run();
+  if (!changed.meta.changes) return c.json({ ok: false, error: 'token' }, 400);
   return c.json({ ok: true });
 });
 
-/** 原上传接口里调用：带了 ?staged=token 就用分片上传好的文件（只能用一次、只能本人用） */
-export async function takeStaged(env: Env, u: SessionUser, token: string | undefined) {
-  if (!token) return null;
-  const s = await load(env, token);
-  if (!s || s.uid !== u.id || !s.done || s.used) throw new Error('upload expired, please retry');
-  s.used = true;
-  await save(env, token, s);
-  return { key: s.key, size: s.size, mime: s.mime };
+/** 登记时由 D1 一次核实本人、用途、有效期和完成状态。兼容旧的分片路径。 */
+export async function takeStaged(env: Env, u: SessionUser, token: string | undefined, purpose: keyof typeof PURPOSE) {
+  if (token == null) return null;
+  const prefix = `${PURPOSE[purpose]}/big/${u.id}/`;
+  const file = /^[a-f0-9-]{36}$/.test(token) && await env.DB.prepare(`UPDATE api_cache
+    SET body=json_set(body,'$.used',json('true'))
+    WHERE key=?1 AND at>=?2 AND json_extract(body,'$.uid')=?3
+      AND json_extract(body,'$.done')=1 AND json_extract(body,'$.used')=0
+      AND substr(json_extract(body,'$.key'),1,length(?4))=?4
+    RETURNING json_extract(body,'$.key') AS key, json_extract(body,'$.size') AS size, json_extract(body,'$.mime') AS mime`)
+    .bind(ck(token), now()-86400, u.id, prefix).first<Pick<Staged,'key'|'size'|'mime'>>();
+  if (!file) throw new Error('upload expired, please retry');
+  return file;
+}
+
+/** 上传者填写的类型不能决定浏览器能否在工作台域名下直接打开文件。 */
+export function previewHeaders(mime: string | null | undefined, name: string) {
+  const type = mime?.split(';')[0].trim().toLowerCase() ?? '';
+  const inline = /^(?:image\/(?:png|jpeg|gif|webp|avif|bmp|heic|heif)|video\/(?:mp4|webm|quicktime|mpeg|ogg|x-m4v)|audio\/(?:mpeg|mp4|ogg|wav|webm)|application\/pdf|text\/plain)$/.test(type);
+  return {
+    'content-type': inline ? type : 'application/octet-stream',
+    'content-disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(name)}`,
+    'x-content-type-options': 'nosniff',
+  };
 }
 
 /** 每小时：超过 24 小时没登记的分片上传中止或删除 */

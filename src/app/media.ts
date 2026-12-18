@@ -10,7 +10,7 @@ import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit, getSetting, inShopScope } from '../lib/db';
 import type { Lang } from './i18n';
-import { BIG_UPLOAD_JS, takeStaged } from './bigupload';
+import { BIG_UPLOAD_JS, previewHeaders, takeStaged } from './bigupload';
 import { readR2Usage, usageCard } from '../ops/r2usage';
 import { esc, money, page, ts, subnav } from './layout';
 import { assetsNav, videoHead } from './video_nav';
@@ -285,7 +285,7 @@ media.put('/assets/upload', async (c) => {
     if (!canUploadMedia(u)) throw new Error(mt(L, 'no_perm'));
     const shopId = Number(c.req.query('shop'));
     if (!inShopScope(u.shop_scope, shopId)) throw new Error(mt(L, 'no_perm'));
-    const staged = await takeStaged(c.env, u, c.req.query('staged'));
+    const staged = await takeStaged(c.env, u, c.req.query('staged'), 'media');
     const len = staged?.size ?? Number(c.req.header('content-length') ?? 0);
     if (!len) throw new Error(mt(L, 'file'));
     if (!staged && len > MAX_VIDEO) throw new Error(mt(L, 'too_big'));
@@ -354,11 +354,9 @@ async function serve(c: any, key: string, mime: string | null, name: string) {
   const obj = await c.env.RAW.get(key, range ? { range: c.req.raw.headers } : undefined);
   if (!obj) return c.notFound();
   const headers: Record<string, string> = {
-    'content-type': mime ?? 'application/octet-stream',
-    'content-disposition': `inline; filename*=UTF-8''${encodeURIComponent(name)}`,
+    ...previewHeaders(mime, name),
     'accept-ranges': 'bytes',
     'cache-control': 'private, max-age=300',
-    'x-content-type-options': 'nosniff',
   };
   const r = (obj as any).range;
   if (range && r && 'offset' in r) {
@@ -483,7 +481,7 @@ media.put('/cuts/upload', async (c) => {
   const L = c.get('lang');
   try {
     if (!canUploadMedia(u)) throw new Error(mt(L, 'no_perm'));
-    const staged = await takeStaged(c.env, u, c.req.query('staged'));
+    const staged = await takeStaged(c.env, u, c.req.query('staged'), 'cut');
     const len = staged?.size ?? Number(c.req.header('content-length') ?? 0);
     if (!len) throw new Error(mt(L, 'file'));
     if (!staged && len > MAX_VIDEO) throw new Error(mt(L, 'too_big'));

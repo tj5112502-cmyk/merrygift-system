@@ -107,6 +107,7 @@ const EXACT: Record<string, Pair> = {
   '链接要以 http 开头': ['Links must start with http', 'Tautan harus diawali http'],
   验收通过: ['Accepted', 'Diterima'],
   'AI 返回的打分格式不对，请重试': ['The AI returned an invalid score — please retry', 'Format skor AI tidak valid — coba lagi'],
+  '暂时无法审核合同，请联系管理员后重试': ['Contract review is unavailable. Contact the administrator and try again.', 'Tinjauan kontrak belum tersedia. Hubungi administrator lalu coba lagi.'],
   'AI 审核完成': ['AI review finished', 'Tinjauan AI selesai'],
   已开始同步: ['Sync started', 'Sinkron dimulai'],
   请上传文件: ['Upload a file', 'Unggah berkas'],

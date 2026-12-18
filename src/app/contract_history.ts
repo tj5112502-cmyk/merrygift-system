@@ -1,8 +1,14 @@
 import { jakartaDay } from '../env';
 import type { Collab } from '../kol/service';
-import { esc, money, ts } from './layout';
+import { esc, money, page, ts } from './layout';
 import type { Lang } from './i18n';
 import { k } from './kol_i18n';
+
+// 流式审核中转页使用同一套跨页过渡、减少动态效果设置和三语提示。收到审核结果时再写入页脚。
+export function reviewProgress(L:Lang) {
+  const body=`<section class="card"><h1>${esc(k(L,'ai_review'))}</h1><p role="status">${esc(k(L,'reviewing'))}</p></section>`;
+  return page(null,L,'',k(L,'ai_review'),body).replace(/<\/body><\/html>$/, '');
+}
 
 type Version = {id:number;created_at:number;created_by:number;terms_json:string;creator_snapshot:string};
 export function contractHistory(L:Lang,c:Collab,versions:Version[],approvals:any[],op:boolean,stamp:string,names:Map<number,string>) {

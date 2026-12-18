@@ -123,6 +123,18 @@ function parseJson(text: string): ReviewResult {
   return JSON.parse(start >= 0 ? s.slice(start, end + 1) : s);
 }
 
+// 只将固定的本地提示写入审核记录、页面和重定向地址。历史错误也不直接展示。
+const reviewUnavailable='暂时无法审核合同，请联系管理员后重试';
+const localNotices=new Set([
+  '请先上传达人返回的合同','上一次审核还在进行中，请稍后刷新',
+  '合同读不出文字（可能是扫描件或图片）。请上传 Word 或可复制文字的 PDF',
+  reviewUnavailable,
+]);
+export function reviewNotice(error:unknown) {
+  const msg=error instanceof KolError?error.message:error;
+  return typeof msg==='string' && localNotices.has(msg) ? msg : reviewUnavailable;
+}
+
 export async function runContractReview(env: Env, user: SessionUser, collabId: number, invoiceAmountMinor: number | null) {
   const c = await getCollab(env, collabId);
   if (!c.contract_key) throw new KolError('请先上传达人返回的合同');
@@ -181,7 +193,7 @@ ${contract}
 ${invoice ? invoice.slice(0, 8_000) : c.invoice_key ? '（发票为图片，见手填金额）' : '（未上传发票）'}`;
 
     const res = await runTask(env, { userId: user.id, task: 'contract_review', dataClass: 'sensitive', system: SYSTEM, prompt, json: true, maxTokens: 6000 });
-    if (!res.ok) throw new KolError(`AI 审核失败：${res.error}`);
+    if (!res.ok) throw new KolError(reviewUnavailable);
     const out = parseJson(res.text ?? '');
     out.notes = [...(out.notes ?? []), ...notes];
     if (!template) out.notes.push('还没有上传标准模板，这次只按审核规则检查');
@@ -193,8 +205,8 @@ ${invoice ? invoice.slice(0, 8_000) : c.invoice_key ? '（发票为图片，见�
     await audit(env, { actor_type: 'brain', actor_id: user.id, action: 'kol.contract.review', target: String(c.id), shop_id: c.shop_id, after: { review_id: reviewId, provider: res.provider } });
     return reviewId;
   } catch (e) {
-    await env.DB.prepare(`UPDATE kol_reviews SET status = 'error', error = ?, finished_at = ? WHERE id = ?`).bind(String((e as Error).message ?? e), now(), reviewId).run();
-    throw e;
+    await env.DB.prepare(`UPDATE kol_reviews SET status = 'error', error = ?, finished_at = ? WHERE id = ?`).bind(reviewNotice(e), now(), reviewId).run();
+    throw new KolError(reviewNotice(e));
   }
 }
 
@@ -211,6 +223,7 @@ export async function trialReview(env: Env, user: SessionUser, contract: string)
   const rules = (await getSetting(env, 'kol_review_rules')) || DEFAULT_RULES;
   const prompt = `【审核规则】\n${rules}\n\n【标准模板】\n${template ? template.slice(0, 30_000) : '（暂未上传标准模板，只按审核规则检查）'}\n\n【达人返回的合同】\n${contract.slice(0, MAX_CHARS)}\n\n【发票】\n（未上传发票）`;
   const res = await runTask(env, { userId: user.id, task: 'contract_review', dataClass: 'sensitive', system: SYSTEM, prompt, json: true, maxTokens: 6000 });
-  if (!res.ok) throw new KolError(`AI 审核失败：${res.error}`);
-  return { provider: res.provider, model: res.model, result: parseJson(res.text ?? '') };
+  if (!res.ok) throw new KolError(reviewUnavailable);
+  try { return { provider: res.provider, model: res.model, result: parseJson(res.text ?? '') }; }
+  catch { throw new KolError(reviewUnavailable); }
 }

@@ -38,7 +38,9 @@ import { DIMENSIONS, latestScores, scoreCreator, type ScoreDetail } from '../kol
 import { fetchMessages, listConversations, markRead, openConversation, sendMessage, type MsgType } from '../kol/messages';
 import { recordManualSample, REJECT_REASONS, reviewSample, setManualStatus, syncSamples, ACTIVE_STATUSES, type RejectReason, createSamplePlan, shipSamplePlan, receiveSamplePlan } from '../kol/samples';
 import { attachContract, contractStamp, recordSigning, staleContract, withdrawContract } from '../kol/contract_rounds';
-import { contractHistory } from './contract_history';
+import { contractHistory, reviewProgress } from './contract_history';
+import { trMsg } from './msg_i18n';
+import { reviewNotice } from '../kol/review';
 import { latestReview, runContractReview, type ReviewResult } from '../kol/review';
 import { enrichCreator, enrichOrQueue, getMarketCreator, getQuota, inviteEndTime, searchMarketplace, sendTargetInvite } from '../kol/tiktok';
 import { getSetting } from '../lib/db';
@@ -1003,7 +1005,7 @@ ${
 }
 <p class="muted">${esc(review.provider ?? '')}/${esc(review.model ?? '')} · ${ts(review.finished_at)} · <a href="/kol/c/${col.id}/review/${review.id}/print" target="_blank">${k(L, 'print_report')}</a></p>`;
     } else if (review?.status === 'error') {
-      result = `<p class="bad">${k(L, 'review_failed')}：${esc(review.error ?? '')}</p>`;
+      result = `<p class="bad">${k(L, 'review_failed')}：${esc(trMsg(L,reviewNotice(review.error)))}</p>`;
     } else if (review?.status === 'running') {
       result = `<p class="muted">${k(L, 'reviewing')}</p>`;
     }
@@ -1971,15 +1973,18 @@ function streamReview(c: any, ctx: { u: SessionUser; col: Collab }, inv: number 
   const w = writable.getWriter();
   const enc = new TextEncoder();
   const go = (msg: string, err: boolean) =>
-    `<script>location.replace(${JSON.stringify(`${path}?m=${encodeURIComponent(msg)}${err ? '&err=1' : ''}#ai`)})</script></body></html>`;
+    `<script>addEventListener("pageshow",function(){
+       function done(){location.replace(${JSON.stringify(`${path}?m=${encodeURIComponent(msg)}${err ? '&err=1' : ''}#ai`)})}
+       var v=document.activeViewTransition;if(v)v.finished.then(done,done);else done();
+    },{once:true})</script></body></html>`;
   const work = (async () => {
-    await w.write(enc.encode(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head><body style="font:15px sans-serif;padding:40px;color:#333"><p>${esc(k(L, 'reviewing'))}</p>`));
+    await w.write(enc.encode(reviewProgress(L)));
     const tick = setInterval(() => w.write(enc.encode(' ')).catch(() => {}), 15000);
     try {
       await runContractReview(c.env, ctx.u, ctx.col.id, inv);
-      await w.write(enc.encode(go('已上传，AI 审核完成', false)));
+      await w.write(enc.encode(go('AI 审核完成', false)));
     } catch (e) {
-      await w.write(enc.encode(go((e as Error).message, true)));
+      await w.write(enc.encode(go(reviewNotice(e), true)));
     } finally {
       clearInterval(tick);
       await w.close().catch(() => {});

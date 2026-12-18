@@ -197,3 +197,32 @@ test('合同应付日可指定全部验收后，跨雅加达午夜按实际事�
   assert.equal(dueOf(p,null,first,dates.accepted.get(1)),'2026-01-09');
   assert.equal(dueOf({...p,due_mode:'published'},null,first,last),'2026-01-06');
 });
+
+import { reviewNotice, runContractReview, trialReview } from '../../src/kol/review';
+import { reviewProgress } from '../../src/app/contract_history';
+import { trMsg } from '../../src/app/msg_i18n';
+
+test('审核中转页支持跨页与减少动态效果。服务商、文件异常不进入网址、审核记录或调用日志',async t=>{
+  const {env,db,row}=await setup();
+  const trace='demo-contract-failure-do-not-show';
+  const safe=reviewNotice(trace);
+  assert.doesNotMatch(safe,/demo-contract/);
+  for(const L of ['zh','en','id'] as const){
+    const html=reviewProgress(L);
+    assert.match(html,/@view-transition\s*\{\s*navigation:\s*auto/);
+    assert.match(html,/prefers-reduced-motion/);
+    assert.match(html,/role="status"/);
+    assert.doesNotMatch(html,/<\/body>/);
+    if(L!=='zh') assert.notEqual(trMsg(L,safe),safe);
+  }
+  env.RAW={get:async()=>{throw new Error(trace);}};
+  await assert.rejects(runContractReview(env,bd,1,null),{message:safe});
+  assert.equal(row('SELECT error FROM kol_reviews WHERE collab_id=1').error,safe);
+  db.prepare("UPDATE ai_routes SET fallback_provider=NULL, fallback_model=NULL WHERE task='contract_review'").run();
+  db.prepare("INSERT OR REPLACE INTO settings (key,value,encrypted,updated_at) VALUES ('ai_key.deepseek','mock',0,0)").run();
+  env.AI_API_BASE='https://example.invalid';
+  const mock=t.mock.method(globalThis,'fetch',async()=>Response.json({error:{message:trace}},{status:502}));
+  await assert.rejects(trialReview(env,bd,'demo'),{message:safe});
+  assert.equal(mock.mock.callCount(),1);
+  assert.equal(row("SELECT error FROM ai_calls WHERE task='contract_review'").error,'合同审核服务调用失败');
+});

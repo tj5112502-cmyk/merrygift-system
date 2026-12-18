@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { BACKUP_TABLES, checkBackup, dailyBackup } from '../../src/ops/backup';
+import { BACKUP_TABLES, backupTables, checkBackup, dailyBackup } from '../../src/ops/backup';
 import { alert } from '../../src/ops/alerts';
 import { schemaDb } from './schema';
 import { d1 } from './d1shim';
@@ -167,11 +167,19 @@ function seedOtherModules({ db, files }: ReturnType<typeof setup>) {
     INSERT INTO kb_files(item_id,r2_key,name,mime,size,uploaded_by,uploaded_at) VALUES (1,'kb/1/demo','文档','text/plain',4,1,0);
     INSERT INTO kb_drafts(user_id,key,body,at) VALUES (1,'script:1','未发布',0);
   `);
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='kol_creator_accounts'").get()) {
+    db.exec("INSERT INTO kol_creator_accounts(shop_id,creator_id,open_id,handle,verified_at,source) VALUES(1,1,'acct','demo',1,'market')");
+  }
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='kol_followups'").get()) {
+    db.exec(`INSERT INTO kol_followups(id,shop_id,creator_id,handle,created_at,updated_at) VALUES(1,1,1,'demo',1,1);
+      INSERT INTO kol_touchpoints(followup_id,user_id,at,kind,summary) VALUES(1,1,2,'note','跟进摘要')`);
+  }
   for (const key of otherFiles) files.set(key, Buffer.from('demo'));
 }
 
-test('每张迁移表都有明确备份或排除策略，恢复顺序满足外键依赖', () => {
+test('每张迁移表都有明确备份或排除策略，恢复顺序满足外键依赖', async () => {
   const db = schemaDb();
+  const names = await backupTables(d1(db));
   const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").all();
   const excluded = [
     'sessions', 'oauth_states', 'lark_bot_ctx', 'lark_bot_events', // 临时会话、授权和去重
@@ -179,9 +187,9 @@ test('每张迁移表都有明确备份或排除策略，恢复顺序满足外�
     'sync_cursors', 'sync_runs', 'webhook_events', 'video_monitor_runs', 'video_monitor_conflicts', // 运行状态及日志
     'raw_objects', // 原始响应的索引随原件走独立的 180 天保留策略
   ];
-  assert.deepEqual(BACKUP_TABLES.slice(0, original.length), original);
-  assert.deepEqual([...BACKUP_TABLES, ...excluded].sort(), tables.map((t: any) => t.name).sort());
-  for (const [i, table] of BACKUP_TABLES.entries()) {
+  assert.deepEqual(names.slice(0, original.length), original);
+  assert.deepEqual([...names, ...excluded].sort(), tables.map((t: any) => t.name).sort());
+  for (const [i, table] of names.entries()) {
     for (const fk of db.prepare(`PRAGMA foreign_key_list(${table})`).all()) {
       // 同表引用也必须按备份的 rowid 升序可恢复。只允许有向前约束的指定父记录。
       if (fk.table===table && ['kol_versions.parent_script','kol_deliverables.makeup_for'].includes(table+'.'+fk.from)) {
@@ -191,7 +199,7 @@ test('每张迁移表都有明确备份或排除策略，恢复顺序满足外�
         assert.ok(ddl.includes('check('+fk.from+'isnullor'+fk.from+'<id)'));
         continue;
       }
-      assert.ok(BACKUP_TABLES.slice(0, i).includes(fk.table), table + ' 依赖 ' + fk.table);
+      assert.ok(names.slice(0, i).includes(fk.table), table + ' 依赖 ' + fk.table);
     }
   }
 });
@@ -214,7 +222,7 @@ test('原 11 张表及所有业务板块可按清单恢复到全新隔离库，�
   assert.ok(files.has(root + 'orders.001.ndjson'));
   const m = JSON.parse(files.get(manifest)!.toString());
   assert.equal(m.attachments, 5 + otherFiles.length);
-  assert.deepEqual(m.tables.map((t: any) => t.table), BACKUP_TABLES);
+  assert.deepEqual(m.tables.map((t: any) => t.table), await backupTables(env.DB));
   const restored = schemaDb();
   // 只清除这个新建的内存库中由迁移预置的两组默认记录。
   restored.exec('PRAGMA foreign_keys=ON; DELETE FROM ai_routes; DELETE FROM settings');
@@ -481,4 +489,16 @@ test('凭证已替换，事件里留存的原件仍参与备份校验', async t 
   assert.equal(m.attachments,7);
   const part = m.tables.find((t:any) => t.table==='kol_events').parts[0];
   assert.equal(JSON.parse(files.get(part.key)!.toString().split('\n').at(-1)!).proof_key,key);
+});
+
+test('分阶段增加达人身份和跟进表，启用后缺其中一张也不能发布缩减过的清单', async t => {
+  t.mock.method(console,'error',()=>{});
+  for (const [table, parent, column] of [['kol_creator_accounts','creators','identity_revision'],['kol_touchpoints','kol_conversations','follow_revision']]) {
+    const {db,env,files} = setup();
+    if (db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?').get(table))
+      db.exec(`ALTER TABLE ${table} RENAME TO hidden_table`);
+    else db.exec(`ALTER TABLE ${parent} ADD COLUMN ${column} INTEGER`);
+    await assert.rejects(dailyBackup(env,at),/读取各表记录数失败/);
+    assert.equal(files.has(manifest),false);
+  }
 });

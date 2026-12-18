@@ -20,11 +20,31 @@ export const BACKUP_TABLES = [
   'kb_items', 'kb_versions', 'kb_files', 'kb_drafts',
 ];
 
+// 独立 PR 可以按不同次序审核。启用标记与新表必须成组出现；不能因缺表就悄悄缩小备份。
+// 不使用数据库返回的名字拼 SQL，防止把临时表或任意新表带进备份。
+export async function backupTables(db: D1Database) {
+  const schema = (await db.prepare(`SELECT name, sql FROM sqlite_schema WHERE type='table' AND name IN
+    ('creators','kol_conversations','kol_creator_accounts','kol_followups','kol_touchpoints')`)
+    .all<{ name:string; sql:string }>()).results;
+  const ddl = new Map(schema.map(r => [r.name, r.sql.toLowerCase()]));
+  const names = [...BACKUP_TABLES];
+  for (const [parent, marker, ...tables] of [
+    ['creators', 'identity_revision', 'kol_creator_accounts'],
+    ['kol_conversations', 'follow_revision', 'kol_followups', 'kol_touchpoints'],
+  ]) {
+    const installed = ddl.get(parent)?.includes(marker);
+    if (!installed && !tables.some(t => ddl.has(t))) continue;
+    if (!installed || tables.some(t => !ddl.has(t))) throw new Error('达人归档表不完整');
+    names.push(...tables);
+  }
+  return names;
+}
+
 // 长正文和 JSON 降低单页内存占用。采集点字段小、行数多，适当放大页面减少往返。
 const pageSizes: Record<string, number> = {
   kb_items: 50, kb_versions: 50, kb_drafts: 50, product_changes: 250, fin_transactions: 2000,
   kol_collabs: 250, kol_versions: 250, kol_reviews: 250, kol_ai_checks: 250, kol_messages: 250, audit_log: 250,
-  video_samples: 10000,
+  kol_creator_accounts: 250, kol_followups: 500, kol_touchpoints: 250, video_samples: 10000,
 };
 
 const fileFields: Record<string, string[]> = {
@@ -89,8 +109,8 @@ function collectFiles(files: Files, table: string, row: Record<string, unknown>)
 
 // 用同一批只读查询确定所有表的范围，避免备份中途新增的合作早于关联达人进入备份。
 // 只限定插入上界，分页期间已有记录的修改仍可能被读到，不是跨表事务快照。
-async function readBounds(db: D1Database) {
-  return db.batch<Bounds>(BACKUP_TABLES.map(table =>
+async function readBounds(db: D1Database, names: string[]) {
+  return db.batch<Bounds>(names.map(table =>
     db.prepare(`SELECT (SELECT COUNT(*) FROM ${table}) AS n, (SELECT MAX(rowid) FROM ${table}) AS last`),
   ));
 }
@@ -145,13 +165,13 @@ async function verifyFiles(bucket: R2Bucket, prefixes: string[], files: Files) {
 
 type BackupTable = Awaited<ReturnType<typeof exportTable>>;
 
-async function verifyTables(bucket: R2Bucket, day: string, tables: BackupTable[]) {
-  if (!Array.isArray(tables) || tables.length !== BACKUP_TABLES.length) throw new Error('表数不符');
+async function verifyTables(bucket: R2Bucket, day: string, tables: BackupTable[], names: string[]) {
+  if (!Array.isArray(tables) || tables.length !== names.length) throw new Error('表数不符');
   const root = `backup/${day}/`;
   let prefix: string | undefined;
   const files: Files = new Map();
   for (const [i, t] of tables.entries()) {
-    if (t.table !== BACKUP_TABLES[i] || !Array.isArray(t.parts)) throw new Error('表清单不符');
+    if (t.table !== names[i] || !Array.isArray(t.parts)) throw new Error('表清单不符');
     let rows = 0;
     for (const [n, p] of t.parts.entries()) {
       // 同一清单必须在当日同一轮目录下，不能把两份分别校验通过的备份拼起来。
@@ -185,8 +205,9 @@ export async function dailyBackup(env: Env, started = now()) {
     const tables = [];
     const files: Files = new Map();
     stage = '读取各表记录数失败';
-    const bounds = await readBounds(env.DB);
-    for (const [i, table] of BACKUP_TABLES.entries()) {
+    const names = await backupTables(env.DB);
+    const bounds = await readBounds(env.DB, names);
+    for (const [i, table] of names.entries()) {
       stage = `导出或校验失败（${table}）`;
       tables.push(await exportTable(env, prefix, table, bounds[i].results[0], files));
     }
@@ -198,7 +219,7 @@ export async function dailyBackup(env: Env, started = now()) {
       throw new Error(stage);
     }
     stage = '备份分片不完整或校验失败';
-    await verifyTables(env.RAW, day, tables);
+    await verifyTables(env.RAW, day, tables, names);
     stage = '发布清单失败';
     const manifest = { version: 1, day, started, finished: now(), attachments, tables };
     await putVerified(env.RAW, `${root}/manifest.json`, JSON.stringify(manifest), true);
@@ -221,7 +242,7 @@ export async function checkBackup(env: Env, scheduled: number) {
       const data = new TextEncoder().encode(text);
       const m = JSON.parse(text);
       if (obj.size === data.byteLength && toHex(obj.checksums.sha256) === (await sha(data)) && m.version === 1 && m.day === day) {
-        await verifyTables(env.RAW, day, m.tables);
+        await verifyTables(env.RAW, day, m.tables, await backupTables(env.DB));
         return;
       }
     }

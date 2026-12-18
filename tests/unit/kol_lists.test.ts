@@ -112,3 +112,15 @@ test('寄样按每页最多 50 笔选择，批量通过不包裹单条拒绝表�
   assert.equal(end.match(/form="sampleApproval"/g)?.length,1);
   assert.match(end,/value="1:1"/);
 });
+
+test('寄样处理中和已审不显示可通过项，解锁后的新表单带核实版本',async()=>{
+  const {html,db}=setup();
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('kol_samples') WHERE name='review_token'").get())
+    db.exec('ALTER TABLE kol_samples ADD COLUMN review_token TEXT; ALTER TABLE kol_samples ADD COLUMN review_started INTEGER');
+  db.exec(`INSERT INTO kol_samples(shop_id,id,status,creator_id,first_seen_at,status_changed_at,updated_at,review_started,reviewed_at,review_token)
+    VALUES (1,'lock','PENDING',1,1,1,1,5,NULL,'inflight'),(1,'old','PENDING',1,1,2,2,NULL,5,NULL),
+      (1,'ready','PENDING',1,1,3,3,NULL,NULL,'new')`);
+  const page=await html('/samples?tab=pending');
+  assert.equal(page.match(/form="sampleApproval"/g)?.length,1);
+  assert.match(page,/value="1:ready:new"/);
+});

@@ -1344,7 +1344,7 @@ kol.get('/samples', async (c) => {
             : r.reject_reason
               ? esc(k(L, ('rr_' + r.reject_reason) as any))
               : '';
-      const pick = tab === 'pending' && canWrite ? `<td>${r.status === 'PENDING' && r.is_approvable !== 0 ? `<input class="sp" type="checkbox" form="sampleApproval" aria-label="${esc(r.shop_name)} #${esc(r.id)}" name="ids" value="${r.shop_id}:${esc(r.id)}">` : ''}</td>` : '';
+      const pick = tab === 'pending' && canWrite ? `<td>${r.status === 'PENDING' && r.review_started==null && r.reviewed_at==null && r.is_approvable !== 0 ? `<input class="sp" type="checkbox" form="sampleApproval" aria-label="${esc(r.shop_name)} #${esc(r.id)}" name="ids" value="${r.shop_id}:${esc(r.id)}${r.review_token?`:${esc(r.review_token)}`:''}">` : ''}</td>` : '';
       return `<tr>${pick}<td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ` · ${k(L, 'manual_tag')}` : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div></td>
 <td>${esc(r.product_title ?? '')}${r.sku_name ? `<div class="muted">${esc(r.sku_name)}</div>` : ''}${r.tracking_number ? `<div class="muted">${esc(r.courier ?? '')} ${esc(r.tracking_number)}</div>` : ''}</td>
 <td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>

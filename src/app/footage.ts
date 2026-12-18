@@ -537,7 +537,7 @@ export function registerFootage(app: Hono<{ Bindings: Env; Variables: { user: Se
     const dis = edit ? '' : 'disabled';
     const player = isVideo
       ? `<video id="fv" src="${fileUrl(src, id)}" controls preload="metadata" playsinline style="max-width:100%;width:360px;max-height:560px;background:#000;border-radius:var(--r-thumb)"></video>`
-      : `<img src="${fileUrl(src, id)}" alt="" style="max-width:360px;border-radius:var(--r-thumb)">`;
+      : `<img src="${fileUrl(src, id)}" alt="" style="max-width:min(100%,360px);border-radius:var(--r-thumb)">`;
     const creatorSource=src==='kol'||f.origin==='creator';
     const grantEdit=mayGrant(u),read=grantEdit?'':'disabled';
     const past=creatorSource && grantEdit?(await c.env.DB.prepare(`SELECT at,actor_id,after_json FROM audit_log
@@ -563,7 +563,7 @@ export function registerFootage(app: Hono<{ Bindings: Env; Variables: { user: Se
         return `<details><summary>${ts(row.at)} · #${esc(row.actor_id)} · ${esc(record.reason)}</summary>${RIGHTS.map(([k,lab])=>
           `<p>${esc(ft(L,lab))} · ${esc(ft(L,`s_${g[k].s}` as FK))} · ${esc(g[k].start||'—')} → ${esc(g[k].exp||'—')} · ${esc((g[k].accounts||[]).join(', '))} · ${esc(g[k].proof||'')}</p>`).join('')}</details>`;
       }).join('')}</div>`:'';
-    const meta = `<form method="post" action="${detailUrl(src, id)}/meta" style="flex:1;min-width:300px">
+    const meta = `<form method="post" action="${detailUrl(src, id)}/meta" style="flex:1;min-width:min(100%,300px)">
 <div class="inline" style="display:flex;flex-wrap:wrap;gap:10px">
 <label>${esc(ft(L, 'origin'))}<select name="origin" ${creatorSource?'disabled':dis}>${opt('brand', f.origin, ft(L, 'o_brand'))}${opt('creator', f.origin, ft(L, 'o_creator'))}</select></label>
 <label>${esc(ft(L, 'form'))}<select name="form" ${dis}>${opt('unknown', f.form, ft(L, 'f_unknown'))}${opt('clip', f.form, ft(L, 'f_clip'))}${opt('full', f.form, ft(L, 'f_full'))}</select></label>

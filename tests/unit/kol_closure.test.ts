@@ -128,3 +128,70 @@ test('已核验文件的店铺与权限范围需匹配，已到期的历史凭�
   db.prepare("UPDATE footage_meta SET rights_json=?").run(grant(1));
   await closeCollab(env,bd,c);
 });
+
+test('普通合作缺金额、缺计划、少付、多付和尾差均不能结案，普通退款不抵消计划差额',async()=>{
+  const {env,db,row,accepted,get}=await setup();
+  db.exec("UPDATE kol_collabs SET is_koc=0,quote_minor=60000000,gross_minor=80000000");
+  await accepted();
+  const check=async()=>{
+    const c=await get();
+    assert.match((await closeBlockers(env,c)).join(' '),/付款计划/);
+    await assert.rejects(closeCollab(env,bd,c),/付款计划/);
+    assert.equal((await get()).stage,'accepted');
+    assert.equal(row("SELECT COUNT(*) n FROM audit_log WHERE action='kol.close'").n,0);
+  };
+  await check();
+  db.exec(`INSERT INTO kol_payments(collab_id,seq,label,amount_minor,trigger,status,created_at,updated_at)
+      VALUES(1,1,'DP',40000000,'signing','paid',1,1),(1,2,'tail',40000000,'published','paid',1,1);
+      INSERT INTO kol_events(collab_id,kind,at,text) VALUES(1,'settle_ok',1,'{"type":"refund","amount":10000000}')`);
+  for(const gross of [null,0,80000001,70000000,100000000]) {
+    db.prepare('UPDATE kol_collabs SET gross_minor=?').run(gross);await check();
+  }
+  db.exec("UPDATE kol_collabs SET gross_minor=80000000");
+  assert.deepEqual(await closeBlockers(env,await get()),[]);
+  const batch=env.DB.batch;
+  env.DB.batch=async(sql:any[])=>{
+    if (sql.some(s=>s.__sql.includes("SET stage='closed'"))) {
+      env.DB.batch=batch;
+      db.exec('UPDATE kol_payments SET amount_minor=amount_minor-1 WHERE seq=2');
+    }
+    return batch(sql);
+  };
+  await assert.rejects(closeCollab(env,bd,await get()));
+  await check();
+  assert.equal(row("SELECT COUNT(*) n FROM kol_events WHERE text='accepted → closed'").n,0);
+  db.exec("UPDATE kol_payments SET amount_minor=40000000 WHERE seq=2");
+  await closeCollab(env,bd,await get());
+  assert.equal((await get()).stage,'closed');
+});
+
+test('只有真实的异人已核差额及可复查原件允许结案，伪造、单方、重复和被替换的回单均拦截',async()=>{
+  for(const [type,amount,gross] of [['shortfall',20000000,100000000],['excess',20000000,60000000]] as const) {
+    const {env,db,accepted,get}=await setup();
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('kol_events') WHERE name='settlement_status'").get())
+      db.exec('ALTER TABLE kol_events ADD COLUMN settlement_status TEXT;ALTER TABLE kol_events ADD COLUMN settlement_key TEXT;');
+    db.prepare('UPDATE kol_collabs SET is_koc=0,quote_minor=60000000,gross_minor=?').run(gross);
+    db.exec("INSERT INTO kol_payments(collab_id,seq,label,amount_minor,trigger,status,created_at,updated_at) VALUES(1,1,'paid',80000000,'signing','paid',1,1)");
+    const c=await accepted();
+    const data=new TextEncoder().encode('receipt');
+    const digest=Buffer.from(await crypto.subtle.digest('SHA-256',data)).toString('hex');
+    const request=db.prepare(`INSERT INTO kol_events(collab_id,kind,at,user_id,text,settlement_status,settlement_key)
+      VALUES(1,'settle_request',1,2,?,'approved','kol/1/adjustment-test')`).run(JSON.stringify({type,amount,gross,digest,ref:'BANK-01'})).lastInsertRowid;
+    const ok=JSON.stringify({type,amount,request,note:'经核账无误'});
+    db.prepare("INSERT INTO kol_events(collab_id,kind,at,user_id,text) VALUES(1,'settle_ok',1,2,?)").run(ok);
+    await assert.rejects(closeCollab(env,bd,c),/付款计划/);
+    db.exec("UPDATE kol_events SET user_id=3 WHERE kind='settle_ok'");
+    env.RAW.get=async()=>null;
+    await assert.rejects(closeCollab(env,bd,c));
+    env.RAW.get=async()=>({size:7,arrayBuffer:async()=>new ArrayBuffer(7)});
+    await assert.rejects(closeCollab(env,bd,c));
+    env.RAW.get=async()=>({size:data.length,arrayBuffer:async()=>data.buffer});
+    const duplicate=db.prepare("INSERT INTO kol_events(collab_id,kind,at,user_id,text) VALUES(1,'settle_ok',1,3,?)")
+      .run(JSON.stringify({type,amount,request:999,note:'缺原申请'})).lastInsertRowid;
+    await assert.rejects(closeCollab(env,bd,c),/付款计划/);
+    assert.equal((await get()).stage,'accepted');
+    db.prepare("DELETE FROM kol_events WHERE id=?").run(duplicate);
+    await closeCollab(env,bd,c);
+    assert.equal((await get()).stage,'closed');
+  }
+});

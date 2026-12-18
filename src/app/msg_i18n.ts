@@ -76,6 +76,7 @@ const EXACT: Record<string, Pair> = {
   请先填写税前报价并保存: ['Enter and save the pre-tax quote first', 'Isi dan simpan dulu harga sebelum pajak'],
   请勾选确认: ['Tick the confirmation box', 'Centang kotak konfirmasi'],
   '请填写内容、链接或上传文件': ['Enter text, a link, or upload a file', 'Isi teks, tautan, atau unggah berkas'],
+  '差额回单缺失或已变化，请重新核账': ['The reconciliation receipt is missing or has changed. Verify it again.', 'Bukti rekonsiliasi hilang atau berubah. Periksa kembali.'],
   "归档条件或合作进度已变化，请刷新核对": ["Closeout conditions or stage changed. Refresh.","Ketentuan atau tahap berubah. Muat ulang."],
   "请核对原片数量、授权约定和处理依据": ["Verify original files, rights and reasons.","Periksa berkas asli, izin dan alasan."],
   "原片缺失或大小不符": ["Original missing or size mismatch.","Berkas asli hilang atau ukuran berbeda."],

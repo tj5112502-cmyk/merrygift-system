@@ -371,6 +371,15 @@ async function serve(c: any, key: string, mime: string | null, name: string) {
   return new Response(obj.body, { headers });
 }
 
+media.use('/assets/kol/:id{[0-9]+}/file',async (c,next)=>{
+  await next();
+  if(c.req.method==='GET' && [200,206].includes(c.res.status)){
+    await audit(c.env,{actor_type:'user',actor_id:c.get('user')!.id,action:'kol.file.read',target:'assets/'+Number(c.req.param('id'))});
+    c.header('Cache-Control','private, no-store');
+    c.header('X-Content-Type-Options','nosniff');
+  }
+});
+
 media.get('/assets/:src{own|kol}/:id{[0-9]+}/file', async (c) => {
   const u = c.get('user')!;
   const id = Number(c.req.param('id'));

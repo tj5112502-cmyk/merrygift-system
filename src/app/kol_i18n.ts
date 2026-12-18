@@ -4,6 +4,8 @@ import type { Lang } from './i18n';
 const d = {
   creators: { zh: '达人库', en: 'Creators', id: 'Kreator' },
   ct_title: { zh: '达人联系方式', en: 'Creator contact', id: 'Kontak kreator' },
+  contactView: { zh: "查看或编辑联系方式", en: "View or edit contact details", id: "Lihat atau edit kontak" },
+  contactAudit: { zh: "联系资料仅限当前工作使用。查看和修改均会记录经办人，审计不复制号码和邮箱。", en: "For this assignment only. Views and edits are logged without copying phone numbers or email addresses.", id: "Hanya untuk pekerjaan ini. Akses dan perubahan dicatat tanpa menyalin nomor telepon atau alamat email." },
   ct_email: { zh: '邮箱', en: 'Email', id: 'Email' },
   ct_other: { zh: '其他', en: 'Other', id: 'Lainnya' },
   ct_agent: { zh: '经纪人', en: 'agent', id: 'agensi' },

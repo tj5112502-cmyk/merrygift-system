@@ -527,6 +527,7 @@ test('审批、付款或事件在导出中变化时不发布混合清单，保�
   seed(f, false);
   const { env, db, files } = f;
   db.exec(`INSERT INTO settings VALUES ('lark_webhook','https://example.invalid/test',0,0);
+    UPDATE kol_changes SET status='rejected' WHERE collab_id=1 AND kind='quote';
     UPDATE kol_collabs SET accepted_at=1 WHERE id=1;
     UPDATE kol_payments SET status='pending_approval' WHERE seq=2;
     INSERT INTO kol_approvals(collab_id,step,ref_id,role,status,created_at) VALUES(1,'payment',2,'supervisor','pending',0);`);

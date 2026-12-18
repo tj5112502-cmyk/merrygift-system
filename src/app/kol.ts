@@ -1,6 +1,8 @@
 // 工作台 · 达人联盟（第 1 期）：达人库、名单、审批、报价与合同、付款节点
 import { BIG_UPLOAD_JS, takeStaged } from './bigupload';
 import { numLocale } from '../lib/fmt';
+import { dealPage,assetPage,listLink } from './kol_lists';
+import { pageOf as listPage,pager as listPager } from './layout';
 import { ensureFootage } from './footage';
 import { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
@@ -266,48 +268,23 @@ function scoreCard(L: Lang, sc: { total: number | null; detail: ScoreDetail; cre
 kol.get('/', async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
-  const stage = c.req.query('stage') ?? 'active';
-  const where: string[] = [];
-  const binds: unknown[] = [];
-  if (!seesAllCollabs(u)) {
-    where.push('k.bd_user_id = ?');
-    binds.push(u.id);
-  }
-  if (stage === 'active') where.push(`k.stage NOT IN ('accepted','closed','rejected','cancelled')`);
-  else if (STAGES.includes(stage as any)) {
-    where.push('k.stage = ?');
-    binds.push(stage);
-  }
-  const rows = (
-    await c.env.DB.prepare(
-      `SELECT k.*, cr.handle, cr.nickname, cr.follower_count, s.name AS shop_name FROM kol_collabs k
-         JOIN creators cr ON cr.id = k.creator_id JOIN shops s ON s.id = k.shop_id
-        ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY k.updated_at DESC LIMIT 500`,
-    )
-      .bind(...binds)
-      .all<any>()
-  ).results.filter((r) => inShopScope(u.shop_scope, r.shop_id));
-  const names = await userNames(c.env);
-  const counts = (
-    await c.env.DB.prepare(`SELECT stage, COUNT(*) AS n FROM kol_collabs ${seesAllCollabs(u) ? '' : 'WHERE bd_user_id = ?'} GROUP BY stage`)
-      .bind(...(seesAllCollabs(u) ? [] : [u.id]))
-      .all<{ stage: string; n: number }>()
-  ).results;
-  const cnt = new Map(counts.map((x) => [x.stage, x.n]));
+  const [{stage,rows,cnt,link,form,nav},names]=await Promise.all([
+    dealPage(c.env,u,L,c.req.query()),userNames(c.env),
+  ]);
   const filters = [['active', k(L, 'filter_active')], ['all', k(L, 'filter_all')], ...STAGES.map((s) => [s, stageName(L, s)])]
-    .map(([v, label]) => `<a href="/kol?stage=${v}" class="pill${v === stage ? ' on' : ''}">${esc(label)}${cnt.get(v) ? ` ${cnt.get(v)}` : ''}</a>`)
+    .map(([v, label]) => `<a href="${esc(link(1,v))}" class="pill${v === stage ? ' on' : ''}">${esc(label)}${cnt.get(v) ? ` ${cnt.get(v)}` : ''}</a>`)
     .join(' ');
   const drafts = rows.filter((r) => r.stage === 'draft' && canOperate(u, r.bd_user_id));
   const table = rows.length
-    ? `<form method="post" action="/kol/submit-list"><table><tr><th></th><th>${k(L, 'handle')}</th><th>${k(L, 'shop')}</th><th>${k(L, 'kind')}</th><th>${k(L, 'stage')}</th><th>${k(L, 'quote')}</th><th>${k(L, 'owner')}</th><th></th></tr>
+    ? `<form method="post" action="/kol/submit-list"><div class="tbl-scroll"><table style="min-width:740px"><tr><th></th><th>${k(L, 'handle')}</th><th>${k(L, 'shop')}</th><th>${k(L, 'kind')}</th><th>${k(L, 'stage')}</th><th>${k(L, 'quote')}</th><th>${k(L, 'owner')}</th><th></th></tr>
 ${rows
   .map(
-    (r) => `<tr><td>${r.stage === 'draft' && canOperate(u, r.bd_user_id) ? `<input type="checkbox" name="ids" value="${r.id}">` : ''}</td>
-<td><b>@${esc(r.handle)}</b>${r.nickname ? `<div class="muted">${esc(r.nickname)}</div>` : ''}</td><td>${esc(r.shop_name)}</td>
+    (r) => `<tr><td>${r.stage === 'draft' && canOperate(u, r.bd_user_id) ? `<input type="checkbox" name="ids" aria-label="#${r.id}" value="${r.id}">` : ''}</td>
+<td><b>@${esc(r.handle)}</b>${r.nickname ? `<div class="muted">${esc(r.nickname)}</div>` : ''}</td><td>${esc(r.shop_name)}${r.project_name?`<div class="muted">${esc(r.project_name)}</div>`:''}</td>
 <td>${k(L, r.kind === 'live' ? 'kind_live' : 'kind_video')}</td><td><span class="pill">${esc(stageName(L, r.stage))}</span></td>
 <td>${money(r.quote_minor, r.currency)}</td><td>${esc(names.get(r.bd_user_id) ?? '—')}</td><td><a href="/kol/c/${r.id}">${k(L, 'open')}</a></td></tr>`,
   )
-  .join('')}</table>${drafts.length ? `<p><button>${k(L, 'submit_list')}</button></p>` : ''}</form>`
+  .join('')}</table></div>${drafts.length ? `<p><button>${k(L, 'submit_list')}</button></p>` : ''}</form>`
     : `<p class="muted">${k(L, 'no_collabs')}</p>`;
   return c.html(
     page(
@@ -315,7 +292,7 @@ ${rows
       L,
       '/kol',
       k(L, 'collabs'),
-      `${subnav(L, 'collabs', await myPending(c.env, u))}${await proposeCard(c.env, L, u)}<div class="card"><div style="margin-bottom:10px;line-height:2">${filters}</div>${table}</div>`,
+      `${subnav(L, 'collabs', await myPending(c.env, u))}${await proposeCard(c.env, L, u)}<div class="card"><div style="margin-bottom:10px;line-height:2">${filters}</div>${form}${table}${nav}</div>`,
       flashOf(c),
     ),
   );
@@ -547,7 +524,7 @@ ${r.whatsapp || r.email ? `<div class="meta">${r.whatsapp ? `<a href="${waLink(r
 <label class="wide">${k(L, 'handle')}<textarea name="handles" required placeholder="@username" style="min-height:76px"></textarea><span class="meta">${k(L, 'handle_hint')}</span></label>
 <label>${k(L, 'source')}<select name="source">${['bd', 'inbound', 'existing', 'marketplace'].map((s) => `<option value="${s}">${esc(srcName(s))}</option>`).join('')}</select></label>
 <label>${k(L, 'notes')}<input name="notes"></label><label>&nbsp;<button>${k(L, 'add_creator')}</button></label></form></details></div>
-<div class="card"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><form method="get" style="display:flex;gap:6px"><input name="q" value="${esc(q)}" placeholder="@username" aria-label="@username" style="width:220px"><button class="ghost sm">${k(L, 'search')}</button></form>
+<div class="card"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><form method="get" style="display:flex;gap:6px;max-width:100%;flex-wrap:wrap"><input name="q" value="${esc(q)}" placeholder="@username" aria-label="@username" style="width:220px"><button class="ghost sm">${k(L, 'search')}</button></form>
 <span class="meta">${esc(k(L, 'shown_n').replace('{n}', String(rows.length)))}</span><span style="flex:1"></span>
 ${unscored.length ? `<form method="post" action="/kol/score-batch">${unscored.slice(0, 20).map((r) => `<input type="hidden" name="ids" value="${r.id}">`).join('')}<button class="ghost sm">${k(L, 'score_batch')}</button></form>` : ''}</div>${list}</div>`;
   return c.html(page(u, L, '/kol', k(L, 'creators'), body, flashOf(c)));
@@ -652,11 +629,11 @@ kol.get('/approvals', async (c) => {
   const lscores = await latestScores(c.env, [...new Set(crIds.map((x) => x.creator_id))]);
   const otherRows = rows.filter((r) => r.step !== 'list');
   const listTable = listRows.length
-    ? `<div class="card"><h2>${stepLabel(L, 'list')}（${listRows.length}）</h2><form method="post" action="/kol/approvals/batch"><table>
-<tr><th><input type="checkbox" onclick="document.querySelectorAll('.lb').forEach(x=>x.checked=this.checked)"></th><th>${k(L, 'handle')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'avg_views')}</th><th>${k(L, 'units_sold')}</th><th>${k(L, 'level')}</th><th>${k(L, 'ai_score')}</th><th>${k(L, 'owner')}</th><th></th></tr>
+    ? `<div class="card"><h2>${stepLabel(L, 'list')}（${listRows.length}）</h2><form method="post" action="/kol/approvals/batch"><div class="tbl-scroll"><table style="min-width:760px">
+<tr><th><input type="checkbox" aria-label="${k(L,'klSelect')}" onclick="document.querySelectorAll('.lb').forEach(x=>x.checked=this.checked)"></th><th>${k(L, 'handle')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'avg_views')}</th><th>${k(L, 'units_sold')}</th><th>${k(L, 'level')}</th><th>${k(L, 'ai_score')}</th><th>${k(L, 'owner')}</th><th></th></tr>
 ${listRows
   .map(
-    (r) => `<tr><td><input class="lb" type="checkbox" name="ids" value="${r.id}"></td>
+    (r) => `<tr><td><input class="lb" type="checkbox" name="ids" aria-label="#${r.id}" value="${r.id}"></td>
 <td><a href="/kol/c/${r.collab_id}">@${esc(r.handle)}</a> <a href="https://www.tiktok.com/@${encodeURIComponent(r.handle)}" target="_blank" rel="noopener" aria-label="TikTok">↗</a>${r.nickname ? ` <span class="muted">${esc(r.nickname)}</span>` : ''}
 <div class="muted" style="font-size:12px">${esc(r.shop_name)} · ${k(L, r.kind === 'live' ? 'kind_live' : 'kind_video')}${r.has_collaborated ? ` · ${k(L, 'collab_before')}` : ''}${r.mcn_name ? ` · MCN ${esc(r.mcn_name)}` : ''}</div>
 ${r.profile_synced_at ? '' : `<div class="bad" style="font-size:12px">${k(L, 'no_market_data')}</div>`}${r.cr_notes ? `<div class="muted" style="font-size:12px">${esc(String(r.cr_notes).slice(0, 80))}</div>` : ''}</td>
@@ -666,7 +643,7 @@ ${r.profile_synced_at ? '' : `<div class="bad" style="font-size:12px">${k(L, 'no
 <td>${scorePill(L, lscores.get(crOf.get(r.collab_id) ?? 0))}</td><td>${esc(names.get(r.bd_user_id) ?? '—')}</td>
 <td><a href="/kol/c/${r.collab_id}#approve">${k(L, 'reject')}…</a></td></tr>`,
   )
-  .join('')}</table><p><button>${k(L, 'approve_selected')}</button></p></form></div>`
+  .join('')}</table></div><p><button>${k(L, 'approve_selected')}</button></p></form></div>`
     : '';
   // 脚本审批旁边显示 AI 初审结论
   const aiPill = new Map<number, string>();
@@ -1306,7 +1283,7 @@ const STUCK_DAYS = 14; // 收样后超过 14 天还没出内容，或 TikTok 判
 kol.get('/samples', async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
-  const tab = SAMPLE_TABS[c.req.query('tab') ?? ''] ? c.req.query('tab')! : 'pending';
+  const tab = Object.hasOwn(SAMPLE_TABS,c.req.query('tab') ?? '') ? c.req.query('tab')! : 'pending';
   const shops = await visibleShops(c.env, u);
   const shopIds = shops.map((s) => s.id);
   if (!shopIds.length) return c.html(page(u, L, '/kol', k(L, 'samples'), `${subnav(L, 'samples', 0)}<div class="card">${k(L, 'none')}</div>`));
@@ -1325,14 +1302,15 @@ kol.get('/samples', async (c) => {
     where.push(`(cr.owner_user_id = ? OR cr.owner_user_id IS NULL)`);
     binds.push(u.id);
   }
-  const rows = (
-    await c.env.DB.prepare(
-      `SELECT s.*, sh.name AS shop_name, cr.owner_user_id FROM kol_samples s JOIN shops sh ON sh.id = s.shop_id LEFT JOIN creators cr ON cr.id = s.creator_id
-        WHERE ${where.join(' AND ')} ORDER BY s.status_changed_at DESC LIMIT 300`,
-    )
-      .bind(...binds)
-      .all<any>()
-  ).results;
+  const base=`FROM kol_samples s JOIN shops sh ON sh.id=s.shop_id
+    LEFT JOIN creators cr ON cr.id=COALESCE(s.creator_id,(SELECT id FROM creators WHERE handle=s.creator_username))
+    WHERE ${where.join(' AND ')}`;
+  const total=await c.env.DB.prepare(`SELECT COUNT(*) n ${base}`).bind(...binds).first<number>('n')??0;
+  const paging=listPage(c.req.query(),total,50);
+  const nav=listPager(L,total,paging,n=>listLink('/kol/samples',{...c.req.query(),tab},n,['tab','sample','shop']));
+  const rows=total?(await c.env.DB.prepare(`SELECT s.*,sh.name shop_name,cr.owner_user_id ${base}
+    ORDER BY s.status_changed_at DESC,s.shop_id,s.id DESC LIMIT ? OFFSET ?`)
+    .bind(...binds,paging.per,paging.offset).all<any>()).results:[];
   const counts = new Map(
     (
       await c.env.DB.prepare(`SELECT status, COUNT(*) AS n FROM kol_samples WHERE shop_id IN (${shopIds.map(() => '?').join(',')}) GROUP BY status`)
@@ -1350,7 +1328,7 @@ kol.get('/samples', async (c) => {
   const names = await userNames(c.env);
   const days = (sec: number) => Math.floor((now() - sec) / 86400);
   const canWrite = u.role !== 'brand_manager';
-  const head = `<tr>${tab === 'pending' && canWrite ? '<th><input type="checkbox" onclick="document.querySelectorAll(\'.sp\').forEach(x=>x.checked=this.checked)"></th>' : ''}<th>${k(L, 'handle')}</th><th>${k(L, 'product')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'fulfil_rate')}</th><th>${k(L, 'status')}</th><th>${tab === 'pending' ? k(L, 'deadline') : k(L, 'days_waiting')}</th><th></th></tr>`;
+  const head = `<tr>${tab === 'pending' && canWrite ? `<th><input type="checkbox" aria-label="${k(L,'klSelect')}" onclick="document.querySelectorAll('.sp').forEach(x=>x.checked=this.checked)"></th>` : ''}<th>${k(L, 'handle')}</th><th>${k(L, 'product')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'fulfil_rate')}</th><th>${k(L, 'status')}</th><th>${tab === 'pending' ? k(L, 'deadline') : k(L, 'days_waiting')}</th><th></th></tr>`;
   const body = rows
     .map((r) => {
       const handleCell = r.creator_username
@@ -1366,7 +1344,7 @@ kol.get('/samples', async (c) => {
             : r.reject_reason
               ? esc(k(L, ('rr_' + r.reject_reason) as any))
               : '';
-      const pick = tab === 'pending' && canWrite ? `<td>${r.status === 'PENDING' && r.is_approvable !== 0 ? `<input class="sp" type="checkbox" name="ids" value="${r.shop_id}:${esc(r.id)}">` : ''}</td>` : '';
+      const pick = tab === 'pending' && canWrite ? `<td>${r.status === 'PENDING' && r.is_approvable !== 0 ? `<input class="sp" type="checkbox" form="sampleApproval" aria-label="${esc(r.shop_name)} #${esc(r.id)}" name="ids" value="${r.shop_id}:${esc(r.id)}">` : ''}</td>` : '';
       return `<tr>${pick}<td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ` · ${k(L, 'manual_tag')}` : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div></td>
 <td>${esc(r.product_title ?? '')}${r.sku_name ? `<div class="muted">${esc(r.sku_name)}</div>` : ''}${r.tracking_number ? `<div class="muted">${esc(r.courier ?? '')} ${esc(r.tracking_number)}</div>` : ''}</td>
 <td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>
@@ -1376,8 +1354,8 @@ kol.get('/samples', async (c) => {
     .join('');
   const table = rows.length
     ? tab === 'pending' && canWrite
-      ? `<form method="post" action="/kol/samples/approve"><table>${head}${body}</table><p><label><input type="checkbox" name="confirm" value="1" required> ${k(L, 'confirm_tiktok')}</label> <button>${k(L, 'approve_samples')}</button></p></form>`
-      : `<table>${head}${body}</table>`
+      ? `<div class="tbl-scroll"><table style="min-width:840px">${head}${body}</table></div><form id="sampleApproval" method="post" action="/kol/samples/approve"><p><label><input type="checkbox" name="confirm" value="1" required> ${k(L, 'confirm_tiktok')}</label> <button>${k(L, 'approve_samples')}</button></p></form>`
+      : `<div class="tbl-scroll"><table style="min-width:840px">${head}${body}</table></div>`
     : `<p class="muted">${k(L, 'none')}</p>`;
   const shopOpts = shops.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
   const manual = canWrite
@@ -1389,7 +1367,7 @@ kol.get('/samples', async (c) => {
     : '';
   const syncBtn = u.role === 'admin' || u.role === 'supervisor' ? `<form method="post" action="/kol/samples/sync" style="display:inline"><button class="ghost">${k(L, 'sync_samples')}</button></form>` : '';
   return c.html(
-    page(u, L, '/kol', k(L, 'samples'), `${subnav(L, 'samples', await myPending(c.env, u))}<div class="card"><div style="line-height:2;margin-bottom:10px">${tabs} ${syncBtn}</div>${table}</div>${manual}`, flashOf(c)),
+    page(u, L, '/kol', k(L, 'samples'), `${subnav(L, 'samples', await myPending(c.env, u))}<div class="card"><div style="line-height:2;margin-bottom:10px">${tabs} ${syncBtn}</div>${table}${nav}</div>${manual}`, flashOf(c)),
   );
 });
 
@@ -2672,17 +2650,7 @@ kol.post('/assets/:aid{[0-9]+}/delete', async (c) => {
 kol.get('/assets', async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
-  const q = (c.req.query('q') ?? '').trim().replace(/^@/, '').toLowerCase();
-  const list = (
-    await c.env.DB.prepare(
-      `SELECT a.*, cr.handle, c.shop_id, c.bd_user_id FROM kol_assets a JOIN kol_collabs c ON c.id = a.collab_id JOIN creators cr ON cr.id = a.creator_id
-       ${q ? 'WHERE cr.handle LIKE ?' : ''} ORDER BY a.id DESC LIMIT 300`,
-    )
-      .bind(...(q ? [`%${q}%`] : []))
-      .all<any>()
-  ).results.filter((a) => canView(u, a));
-  const names = await userNames(c.env);
-  const total = list.reduce((s, a) => s + (a.size ?? 0), 0);
+  const [{list,text:q,n,bytes,nav},names]=await Promise.all([assetPage(c.env,u,L,c.req.query()),userNames(c.env)]);
   return c.html(
     page(
       u,
@@ -2690,8 +2658,8 @@ kol.get('/assets', async (c) => {
       '/kol',
       k(L, 'assets'),
       `${subnav(L, 'assets', await myPending(c.env, u))}<div class="card"><h2>${k(L, 'assets')}</h2><p class="muted">${k(L, 'assets_hint')}</p>
-<form class="inline" style="margin-bottom:10px"><label>${k(L, 'handle')}<input name="q" value="${esc(q)}"></label><button class="ghost">🔍</button></form>
-${list.length ? `<table>${assetRows(L, u, list, names, true)}</table><p class="muted">${list.length} · ${fmtSize(total)}</p>` : `<p class="muted">${k(L, 'none')}</p>`}</div>`,
+<form class="inline" style="margin-bottom:10px"><label>${k(L, 'handle')}<input name="q" value="${esc(q)}"></label><button class="ghost">${k(L,'search')}</button></form>
+${list.length ? `<div class="tbl-scroll"><table>${assetRows(L, u, list, names, true)}</table></div><p class="muted">${n} · ${fmtSize(bytes)}</p>` : `<p class="muted">${k(L, 'none')}</p>`}${nav}</div>`,
       flashOf(c),
     ),
   );

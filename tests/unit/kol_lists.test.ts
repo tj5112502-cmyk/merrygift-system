@@ -1,0 +1,114 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { schemaDb } from './schema';
+import { d1 } from './d1shim';
+
+const boss = {id:1,role:'admin',shop_scope:'*',username:'boss',display_name:'Boss',lang:'zh'} as const;
+const bd = {...boss,id:2,role:'bd',username:'bd1',shop_scope:'1'} as const;
+const sup = {...boss,id:3,role:'supervisor',username:'sup'} as const;
+const bm = {...boss,id:4,role:'brand_manager',username:'bm'} as const;
+function fixture() {
+  const db = schemaDb();
+  db.exec(`PRAGMA foreign_keys=ON;
+    INSERT INTO apps VALUES(1,'a','a','unused','a',1,1),(2,'b','b','unused','b',1,1);
+    INSERT INTO shops(id,app_id,name,status,created_at,updated_at) VALUES(1,1,'A','active',1,1),(2,2,'B','active',1,1);
+    INSERT INTO users(id,username,display_name,role,shop_scope,pw_hash,active,created_at,updated_at) VALUES
+      (1,'boss','Boss','admin','*','x',1,0,0),(2,'bd1','A','bd','1','x',1,0,0),(3,'sup','Sup','supervisor','*','x',1,0,0),
+      (4,'bm','Brand','brand_manager','*','x',1,0,0),(5,'bd2','B','bd','*','x',1,0,0);
+    INSERT INTO creators(id,handle,open_id,owner_user_id,created_at,updated_at) VALUES(1,'alpha','id-a',2,0,0),(2,'beta','id-b',5,0,0);
+    INSERT INTO kol_projects(id,name,shop_id,created_at,updated_at) VALUES (1,'P1',1,0,0),(2,'P2',2,0,0);`);
+  const env = { DB:d1(db) } as any;
+  const row = (sql:string,...args:unknown[]) => db.prepare(sql).get(...args);
+  return { db,env,row };
+}
+import {Hono} from 'hono';
+import {kol} from '../../src/app/kol';
+import {dealPage,assetPage,listLink} from '../../src/app/kol_lists';
+const here={...sup,shop_scope:'1'};
+function setup() {
+  const f=fixture();
+  f.db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<652)
+    INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,project_id,stage,created_at,updated_at)
+      SELECT i,1+(i>102),1+(i>102),CASE WHEN i=102 THEN 5 ELSE 2 END,1+(i>102),
+        CASE WHEN i=101 THEN 'closed' ELSE 'content' END,1767200400,i FROM n;
+    INSERT INTO kol_assets(id,collab_id,creator_id,kind,name,r2_key,size,created_at)
+      SELECT id,id,creator_id,'file','a','obj/'||id,11,id FROM kol_collabs;
+    INSERT INTO products(shop_id,product_id,title,status,synced_at) VALUES
+      (1,'3333','茉莉香','ACTIVATE',1),(2,'3333','红玫瑰','ACTIVATE',1);
+    UPDATE kol_collabs SET products='[{"product_id":"3333"}]' WHERE id=1;
+    UPDATE kol_collabs SET products='bad' WHERE id=2;
+    UPDATE kol_collabs SET created_at=1767200399 WHERE id=3`);
+  const app=new Hono<any>();
+  app.use('*',async(c,next)=>{c.set('lang','zh');c.set('user',c.env.actor??bd);await next();});
+  app.route('/kol',kol);
+  const html=async(path:string)=>{
+    const res=await app.request('/kol'+path,{},f.env);
+    assert.equal(res.status,200);
+    return res.text();
+  };
+  return {...f,html};
+}
+test('最新 550 笔均无门店权限，仍能翻到早期合作和原片，角标与汇总不含无权记录',async()=>{
+  const {env}=setup();
+  const taken:number[]=[];
+  for(const pg of ['1','2','3']) {
+    const {rows,cnt}=await dealPage(env,bd,'zh',{pg,stage:'all'});
+    assert.equal(cnt.get('all'),101);assert.equal(cnt.get('active'),100);
+    assert.equal(cnt.get('content'),100);assert.equal(cnt.get('closed'),1);
+    taken.push(...rows.map(x=>x.id));
+  }
+  assert.deepEqual(taken,Array.from({length:101},(_,i)=>101-i));
+  assert.equal((await dealPage(env,here,'en',{stage:'all'})).cnt.get('all'),102);
+  assert.equal((await dealPage(env,boss,'en',{stage:'all'})).cnt.get('all'),652);
+  assert.equal((await dealPage(env,{...bd,role:'warehouse'},'zh',{})).rows.length,0);
+  const assets=await assetPage(env,bd,'id',{pg:'999',q:'@ALPHA'});
+  assert.equal(assets.n,101);assert.equal(assets.bytes,1111);
+  assert.deepEqual(assets.list.map(x=>x.id),[1]);assert.match(assets.nav,/pg=2/);
+  assert.equal((await assetPage(env,here,'id',{q:'beta'})).n,0);
+});
+
+test('搜索按雅加达创建日、指定店内商品、BD、达人和项目，链接保留条件并转义',async()=>{
+  const {env}=setup();
+  const find=(q:string)=>dealPage(env,bd,'zh',{q,stage:'all'});
+  assert.equal((await find('P1')).cnt.get('all'),101);
+  assert.equal((await find('@ALPHA')).cnt.get('all'),101);
+  assert.equal((await find('红玫瑰')).cnt.get('all'),0);
+  assert.equal((await find('茉莉香')).cnt.get('all'),1);
+  assert.equal((await find('#4')).rows[0].id,4);
+  assert.equal((await find('3333')).rows[0].id,1);
+  assert.equal((await find('%')).cnt.get('all'),0);
+  const one=await dealPage(env,bd,'zh',{q:'alpha',stage:'all',start:'2026-01-01',end:'2026-01-01'});
+  assert.equal(one.cnt.get('all'),100);assert.ok(!one.rows.some(x=>x.id===3));
+  assert.equal(one.link(2,'content'),'/kol?stage=content&q=alpha&start=2026-01-01&end=2026-01-01&pg=2');
+  assert.doesNotMatch((await find('"><script>')).form,/<script>/);
+  assert.equal(listLink('/kol/samples',{shop:'2',sample:'a&b',m:'secret'},2,['sample','shop']),'/kol/samples?sample=a%26b&shop=2&pg=2');
+});
+
+test('合作列表、总览与原片库可达末页，移动窄屏保留表内滚动',async()=>{
+  const {html}=setup();
+  const page=await html('?stage=all&pg=3');
+  assert.match(page,/class="tbl-scroll"/);
+  assert.match(page,/href="\/kol\/c\/1"/);
+  assert.doesNotMatch(page,/href="\/kol\/c\/102"/);
+  const overview=await html('/overview?only=all&q=alpha&pg=3');
+  assert.match(overview,/href="\/kol\/c\/1"/);
+  assert.match(overview,/q=alpha&amp;only=all&amp;pg=2/);
+  const assets=await html('/assets?q=alpha&pg=3');
+  assert.match(assets,/href="\/kol\/c\/1"/);
+  assert.match(assets,/q=alpha&amp;pg=2/);
+});
+
+test('寄样按每页最多 50 笔选择，批量通过不包裹单条拒绝表单',async()=>{
+  const {html,db}=setup();
+  db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<301)
+    INSERT INTO kol_samples(shop_id,id,status,creator_id,creator_username,first_seen_at,status_changed_at,updated_at)
+      SELECT 1,CAST(i AS TEXT),'PENDING',1,'alpha',1,i,i FROM n`);
+  const page=await html('/samples?tab=pending');
+  assert.equal(page.match(/form="sampleApproval"/g)?.length,50);
+  const approval=page.match(/<form id="sampleApproval"[^>]*>([\s\S]*?)<\/form>/)?.[1]??'';
+  assert.match(approval,/name="confirm" value="1" required/);
+  assert.doesNotMatch(approval,/<form|\/reject/);
+  const end=await html('/samples?tab=pending&pg=7');
+  assert.equal(end.match(/form="sampleApproval"/g)?.length,1);
+  assert.match(end,/value="1:1"/);
+});

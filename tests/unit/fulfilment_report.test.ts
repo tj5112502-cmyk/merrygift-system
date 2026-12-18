@@ -72,3 +72,31 @@ test('短视频先限创建日期、店铺、BD、项目和商品，准时率计
     assert.match(html,/33.3%/);assert.doesNotMatch(html,/undefined|NaN|beta/);
   }
 });
+
+import { ratingSummary } from '../../src/app/kol_rating_summary';
+test('合作评价按角色分开，退回、待审和双人批准按版本计数，审结时间缺失不算零小时',async()=>{
+  const {env,db}=fixture();
+  db.exec(`INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,stage,created_at,updated_at)
+    VALUES(1,1,1,2,'accepted',1,1),(2,2,2,2,'closed',1,1),(3,2,1,5,'closed',1,1),(4,1,1,2,'cancelled',1,1);
+    INSERT INTO kol_ratings(collab_id,user_id,role,cooperation,quality,punctuality,rehire,comment,created_at)
+      VALUES(1,2,'bd',4,5,3,'yes','private-note',1),(1,3,'supervisor',5,4,4,'maybe',NULL,1),
+        (2,2,'bd',1,1,1,'no','other-shop',1),(3,5,'bd',1,1,1,'no',NULL,1),(4,2,'bd',1,1,1,'no',NULL,1);
+    INSERT INTO kol_versions(id,collab_id,kind,version,status,created_at)
+      VALUES(1,1,'script',1,'rejected',100),(2,1,'script',2,'approved',100),
+        (3,1,'script',3,'submitted',100),(4,1,'draft',1,'approved',100),(5,2,'script',1,'approved',100);
+    INSERT INTO kol_approvals(collab_id,step,role,status,created_at,decided_at,ref_id)
+      VALUES(1,'script','supervisor','rejected',100,3700,1),
+        (1,'script','supervisor','approved',100,7300,2),(1,'script','brand_manager','approved',100,10900,2),
+        (1,'script','supervisor','pending',100,NULL,3),(1,'draft','supervisor','approved',100,9999,NULL)`);
+  for(const lang of ['zh','en','id'] as const) {
+    const html=await ratingSummary(env,bd,lang,[1,2,3,4]);
+    assert.match(html,/1<\/td><td>4\.0<\/td><td>5\.0<\/td><td>3\.0<\/td><td>1 \/ 0 \/ 0/);
+    assert.match(html,/1<\/td><td>5\.0<\/td><td>4\.0<\/td><td>4\.0<\/td><td>0 \/ 1 \/ 0/);
+    assert.ok(html.includes('<td>1</td><td>1</td><td>1</td><td>2</td><td>2.0</td>'));
+    assert.ok(html.includes('<td>1</td><td>0</td><td>0</td><td>0</td><td>—</td>'));
+    assert.doesNotMatch(html,/private-note|other-shop|NaN|undefined|Coming soon|待开发/);
+  }
+  const unrelated=await ratingSummary(env,bd,'zh',[2,3,4]);
+  assert.doesNotMatch(unrelated,/<tbody>/);
+  assert.doesNotMatch(await ratingSummary(env,boss,'zh',[]),/<table>/);
+});

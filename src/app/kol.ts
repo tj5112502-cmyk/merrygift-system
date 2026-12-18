@@ -1061,15 +1061,17 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
   }
 
   // 右栏：审批记录、进度记录做成紧凑列表（原来是整宽表格）
-  const approvalHistory = approvals.length
+  const reviewLink=reviewer(u)&&col.published_at?`<p><a href="/kol/reviews/${col.id}">${k(L,'rv_title')} →</a></p>`:'';
+  const approvalHistory = reviewLink+(approvals.length
     ? `<div class="card"><h3>${k(L, 'approvers')}</h3>${approvals
         .map(
           (a) => `<div class="li"><div><b>${esc(stepLabel(L, a.step))}</b> <span class="muted">${esc(roleNames[a.role]?.[L] ?? a.role)}</span> <span class="pill${a.status === 'approved' ? ' ok' : a.status === 'rejected' ? ' bad' : ''}">${esc(k(L, a.status))}</span></div>${a.comment ? `<div>${esc(a.comment)}</div>` : ''}<div class="muted" style="font-size:12px">${esc(names.get(a.decided_by) ?? '')} ${a.decided_at ? ts(a.decided_at) : ts(a.created_at)}</div></div>`,
         )
         .join('')}</div>`
-    : '';
+    : '');
 
   const evHtml = (e: any) => {
+    if (e.review_origin) return `<div class="li">${k(L,'rv_title')} · ${ts(e.at)}</div>`;
     let text = e.text ?? '';
     if (e.kind === 'stage') text = text.replace(/^(\w+) → (\w+)/, (_m: string, a: string, b: string) => `${stageName(L, a)} → ${stageName(L, b)}`);
     return `<div class="li"><div>${esc(text)}</div><div class="muted" style="font-size:12px">${esc(names.get(e.user_id) ?? k(L, 'system'))} · ${ts(e.at)}</div></div>`;
@@ -1285,6 +1287,30 @@ ${group(G('带货成交', 'Sales', 'Penjualan'), sales)}${group(G('内容与粉�
 <div><h2>${k(L, 'category_mix')}</h2>${bars((x.category_gmv_distribution ?? []).map((d: any) => ({ k: d.category_id === '-1' ? G('其他', 'Other', 'Lainnya') : String(d.category_id), v: pctOf(Number(d.value ?? 0)) })))}</div></div></div>
 <p><a href="javascript:history.back()">← ${k(L, 'market_search')}</a></p>`;
   return c.html(page(u, L, '/kol', `@${x.username}`, body, flashOf(c)));
+});
+
+import { reviewer,reviewResult } from '../kol/result_windows';
+import { resultsPanel } from './kol_results';
+kol.get('/reviews/:id',async c=>{
+  const u=c.get('user')!,L=c.get('lang');
+  try {
+    const panel=await resultsPanel(c.env,u,L,Number(c.req.param('id')),Number(c.req.query('day'))===7?7:30);
+    return c.html(page(u,L,'/kol',k(L,'rv_title'),subnav(L,'roi',await myPending(c.env,u))+panel,flashOf(c)));
+  } catch(e) {
+    if(e instanceof KolError) return c.notFound();
+    throw e;
+  }
+});
+kol.post('/reviews/:id',async c=>{
+  const id=Number(c.req.param('id')),path='/kol/reviews/'+id;
+  const form=await c.req.parseBody();
+  try {
+    await reviewResult(c.env,c.get('user')!,id,Number(form.snapshot),String(form.choice??''),String(form.note??''));
+    return back(c,path,k(c.get('lang'),'rv_saved'));
+  } catch(e) {
+    if(e instanceof KolError) return back(c,path,e.message,true);
+    throw e;
+  }
 });
 
 // ---------- 寄样（KOL-11） ----------

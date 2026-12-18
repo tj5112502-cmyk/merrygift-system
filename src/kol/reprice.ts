@@ -7,11 +7,13 @@ export interface ChangeForm {
   kind:'quote'|'cancel'|'delivery';
   quote_minor?:number|null;
   gross_minor?:number|null;
+  repair_total?:number; // 仅限已验收的原合同，传入操作者看到的节点合计
   delivery_date?:string|null;
   reason:string;
 }
 type Node = [id:number,status:string,amount:number,bp:number|null,proof:string|null,paidAt:number|null];
 interface Plan {
+  repair?:boolean;
   before:string; paid:number; gross:number|null; balance:number|null;
   changes:{id:number;old:number;amount:number}[];
 }
@@ -35,6 +37,14 @@ async function snapshot(env:Env,c:Collab) {
 function propose(c:Collab,f:ChangeForm,before:string,nodes:Node[]):Plan {
   const paid=nodes.reduce((s,[,status,amt])=>s+(status==='paid'?amt:0),0);
   const plan:Plan={before,paid,gross:null,balance:null,changes:[]};
+  if (c.stage==='accepted' || f.repair_total!=null) {
+    const total=nodes.reduce((s,[,,amount])=>s+amount,0);
+    if (c.stage!=='accepted' || f.kind!=='quote' || !Number.isSafeInteger(total) || total!==f.repair_total ||
+        total===c.gross_minor || f.quote_minor!==c.quote_minor || f.gross_minor!==c.gross_minor ||
+        !f.reason.trim() || nodes.some(([,s,amount])=>s==='paid' && (!Number.isSafeInteger(amount) || amount<=0)))
+      throw new KolError(clash);
+    plan.repair=true;
+  }
   if (f.kind==='delivery') {
     const day=f.delivery_date??'';
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day)) ||
@@ -81,7 +91,7 @@ async function commit(env:Env,stmts:D1PreparedStatement[]) {
 
 export async function openChange(env:Env,u:SessionUser,c:Collab,f:ChangeForm) {
   if (!inShopScope(u.shop_scope,c.shop_id) || !canOperate(u,c.bd_user_id)) throw new KolError('没有权限');
-  if (!['contracted','invited','content','published','negotiating'].includes(c.stage) ||
+  if (!['contracted','invited','content','published','negotiating','accepted'].includes(c.stage) ||
     !['quote','delivery','cancel'].includes(f.kind) || (c.stage==='negotiating' && f.kind!=='cancel')) throw new KolError(clash);
   if (await env.DB.prepare("SELECT 1 FROM kol_changes WHERE collab_id=? AND status='pending'").bind(c.id).first())
     throw new KolError('已有一个变更在审批中，处理完再提');
@@ -103,8 +113,8 @@ export async function openChange(env:Env,u:SessionUser,c:Collab,f:ChangeForm) {
     ...[...roles].map(role=>env.DB.prepare(`INSERT INTO kol_approvals(collab_id,step,ref_id,role,created_at)
       SELECT collab_id,'change',id,?,? FROM kol_changes WHERE request_key=?`).bind(role,t,key)),
     env.DB.prepare(`INSERT INTO kol_events(collab_id,at,user_id,kind,text) VALUES(?,?,?,'change',?)`)
-      .bind(c.id,t,u.id,`申请${quote?'改报价':day?'改交付日':'取消合作'}：${f.reason.trim()}`),
-    audit(env,u,c,'kol.change.submit',{key,quote,gross:plan.gross,paid:plan.paid,balance:plan.balance,day,kind:f.kind}),
+      .bind(c.id,t,u.id,`申请${plan.repair?'核正待付计划':quote?'改报价':day?'改交付日':'取消合作'} · ${f.reason.trim()}`),
+    audit(env,u,c,'kol.change.submit',{key,quote,gross:plan.gross,paid:plan.paid,balance:plan.balance,day,kind:f.kind,repair:plan.repair}),
   ]);
   return created.meta.last_row_id;
 }
@@ -115,9 +125,16 @@ export async function decideChange(env:Env,u:SessionUser,a:{id:number;status:str
   if (a.status!=='pending') throw new KolError('这条审批已处理或不存在');
   if ((!ok || u.role==='admin') && !note.trim()) throw new KolError('退回或代审请填写原因');
   const ch=await env.DB.prepare("SELECT * FROM kol_changes WHERE id=? AND collab_id=? AND status='pending'")
-    .bind(a.ref_id,c.id).first<{id:number;plan_json:string|null;kind:string;new_quote_minor:number|null;new_delivery_date:string|null;new_gross_minor:number|null}>();
+    .bind(a.ref_id,c.id).first<{id:number;plan_json:string|null;kind:string;created_by:number;reason:string;new_quote_minor:number|null;new_delivery_date:string|null;new_gross_minor:number|null}>();
   if (!ch || (ok && !ch.plan_json)) throw new KolError(clash);
   const plan:Plan|null=ch.plan_json?JSON.parse(ch.plan_json):null;
+  if (ok && (c.stage==='accepted' || plan?.repair)) {
+    if (!plan?.repair || ch.created_by===u.id || ch.kind!=='quote') throw new KolError(clash);
+    const {before,nodes}=await snapshot(env,c);
+    const fresh=propose(c,{kind:'quote',quote_minor:ch.new_quote_minor,gross_minor:ch.new_gross_minor,
+      repair_total:nodes.reduce((sum,[,,amount])=>sum+amount,0),reason:ch.reason},before,nodes);
+    if (JSON.stringify(fresh)!==ch.plan_json) throw new KolError(clash);
+  }
   const t=now(), passed="EXISTS (SELECT 1 FROM kol_changes WHERE id=? AND status='approved')";
   const stmts=[
     // 一次批处理内校验票、写意见、收齐各角色后才生效。过期或无版本的申请仍能退回。
@@ -125,10 +142,12 @@ export async function decideChange(env:Env,u:SessionUser,a:{id:number;status:str
       VALUES((SELECT c.id FROM kol_collabs c JOIN kol_changes ch ON ch.collab_id=c.id JOIN kol_approvals a
         ON a.ref_id=ch.id AND a.step='change' AND a.collab_id=c.id WHERE c.id=? AND c.shop_id=? AND ch.id=?
         AND ch.status='pending' AND a.id=? AND a.status='pending' AND a.role=?
-        AND (?=0 OR (${fingerprint}=? AND ch.plan_json=? AND NOT EXISTS (SELECT 1 FROM kol_approvals b
+        AND (?=0 OR (${fingerprint}=? AND ch.plan_json=?
+          AND (c.stage<>'accepted' OR (ch.created_by<>? AND ch.new_quote_minor=c.quote_minor AND ch.new_gross_minor=c.gross_minor))
+          AND NOT EXISTS (SELECT 1 FROM kol_approvals b
           WHERE b.step='change' AND b.ref_id=ch.id AND b.status='approved' AND b.decided_by=?)))),
         ?,?,'approval',?)`)
-      .bind(c.id,c.shop_id,ch.id,a.id,a.role,+ok,plan?.before??null,ch.plan_json,u.id,t,u.id,
+      .bind(c.id,c.shop_id,ch.id,a.id,a.role,+ok,plan?.before??null,ch.plan_json,u.id,u.id,t,u.id,
         `变更 #${ch.id} ${ok?'通过':'退回'} ${note.trim()}`),
     env.DB.prepare("UPDATE kol_approvals SET status=?,decided_by=?,decided_at=?,comment=? WHERE id=?")
       .bind(ok?'approved':'rejected',u.id,t,note.trim()||null,a.id),
@@ -139,11 +158,21 @@ export async function decideChange(env:Env,u:SessionUser,a:{id:number;status:str
   ];
   if (!ok) stmts.push(env.DB.prepare("UPDATE kol_approvals SET status='void' WHERE step='change' AND ref_id=? AND status='pending'").bind(ch.id));
   else if (ch.kind==='quote') {
-    stmts.push(env.DB.prepare(`UPDATE kol_collabs SET quote_minor=?,gross_minor=?,updated_at=? WHERE id=? AND ${passed}`)
+    if (!plan?.repair) stmts.push(env.DB.prepare(`UPDATE kol_collabs SET quote_minor=?,gross_minor=?,updated_at=? WHERE id=? AND ${passed}`)
       .bind(ch.new_quote_minor,ch.new_gross_minor,t,c.id,ch.id));
     stmts.push(env.DB.prepare(`UPDATE kol_payments AS p SET amount_minor=json_extract(x.value,'$.amount'),updated_at=?
       FROM json_each(?) x WHERE p.id=json_extract(x.value,'$.id') AND p.collab_id=? AND p.status='waiting' AND ${passed}`)
       .bind(t,JSON.stringify(plan!.changes),c.id,ch.id));
+    if (plan?.repair) {
+      // 已验收且从未触发的尾款重新进入正常审批。退回过的节点仍需补件重提。
+      const due=`p.collab_id=? AND p.status=? AND p.trigger='published' AND ${passed}
+        AND EXISTS(SELECT 1 FROM kol_collabs c WHERE c.id=p.collab_id AND c.accepted_at IS NOT NULL)
+        AND NOT EXISTS(SELECT 1 FROM kol_approvals a WHERE a.step='payment' AND a.ref_id=p.id AND a.collab_id=p.collab_id)`;
+      stmts.push(env.DB.prepare(`UPDATE kol_payments AS p SET status='pending_approval' WHERE ${due}`).bind(c.id,'waiting',ch.id),
+        env.DB.prepare(`INSERT INTO kol_approvals(collab_id,step,ref_id,role,created_at)
+          SELECT p.collab_id,'payment',p.id,'supervisor',? FROM kol_payments p
+          WHERE ${due}`).bind(t,c.id,'pending_approval',ch.id));
+    }
   } else if (ch.kind==='delivery') {
     stmts.push(env.DB.prepare(`UPDATE kol_collabs SET delivery_date=?,updated_at=? WHERE id=? AND ${passed}`)
       .bind(ch.new_delivery_date,t,c.id,ch.id));

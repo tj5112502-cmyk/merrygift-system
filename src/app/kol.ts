@@ -1096,11 +1096,25 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
   const changeList = changes.length
     ? `<table style="margin-bottom:10px">${changes
         .map(
-          (x) => `<tr><td>${esc(k(L, ('chg_' + x.kind) as any))}</td><td>${x.kind === 'quote' ? `${money(Number(x.old_value) || null, col.currency)} → ${money(x.new_quote_minor, col.currency)}${changePlan(x)}` : x.kind === 'delivery' ? `${esc(x.old_value ?? '—')} → ${esc(x.new_delivery_date)}` : ''}</td><td>${esc(x.reason)}</td><td>${esc(k(L, x.status))}</td><td class="muted">${esc(names.get(x.created_by) ?? '')} · ${ts(x.created_at)}</td></tr>`,
+          (x) => `<tr><td>${esc(k(L, x.kind==='quote' && x.plan_json && JSON.parse(x.plan_json).repair ? 'repair_plan' : ('chg_' + x.kind) as any))}</td><td>${x.kind === 'quote' ? `${money(Number(x.old_value) || null, col.currency)} → ${money(x.new_quote_minor, col.currency)}${changePlan(x)}` : x.kind === 'delivery' ? `${esc(x.old_value ?? '—')} → ${esc(x.new_delivery_date)}` : ''}</td><td>${esc(x.reason)}</td><td>${esc(k(L, x.status))}</td><td class="muted">${esc(names.get(x.created_by) ?? '')} · ${ts(x.created_at)}</td></tr>`,
         )
         .join('')}</table>`
     : '';
-  const cancelBox = reopen + (
+  // 验收后不能改合同价。只有无凭证的待付项可按原合同送审纠错，金额按最小单位原样复核。
+  const planSum = payments.reduce((sum,p)=>sum+p.amount_minor,0);
+  const repair = op && col.stage==='accepted' && !col.is_koc && col.quote_minor && col.gross_minor &&
+    planSum!==col.gross_minor && !changes.some(x=>x.status==='pending') &&
+    payments.some(p=>p.status==='waiting') && payments.every(p=>p.status==='paid'||(p.status==='waiting'&&!p.proof_key&&!p.paid_at)) &&
+    payments.reduce((sum,p)=>sum+(p.status==='paid'?p.amount_minor:0),0)<col.gross_minor
+    ? `<details class="card" open><summary>${k(L,'repair_plan')}</summary>
+      <p>${k(L,'gross')} ${money(col.gross_minor,col.currency)} · ${k(L,'plan_sum')} ${money(planSum,col.currency)}</p>
+      <p class="muted">${k(L,'repair_help')}</p>
+      <form method="post" action="/kol/c/${col.id}/change" class="inline">
+      <input type="hidden" name="kind" value="repair"><input type="hidden" name="total" value="${planSum}">
+      <input type="hidden" name="quote" value="${col.quote_minor}"><input type="hidden" name="gross" value="${col.gross_minor}">
+      <label>${k(L,'reason')}<input name="reason" maxlength="500" required autocomplete="off"></label>
+      <button class="ghost">${k(L,'submit_change')}</button></form></details>` : '';
+  const cancelBox = reopen + repair + (
     op && !ended && col.stage!=='contract_review'
       ? DIRECT_CANCEL_STAGES.includes(col.stage)
         ? `<details class="card"><summary>${k(L, 'cancel')}</summary><form method="post" action="/kol/c/${col.id}/cancel" class="inline" style="margin-top:8px"><input name="reason" required placeholder="${esc(k(L, 'reason'))}"><button class="ghost">${k(L, 'cancel')}</button></form></details>`
@@ -2192,7 +2206,10 @@ kol.post('/c/:id/change', async (c) => {
     const { u, col } = await loadForOp(c);
     const f = await c.req.parseBody();
     const kind = f.kind === 'delivery' ? 'delivery' : f.kind === 'cancel' ? 'cancel' : 'quote';
-    await requestChange(c.env, u, col, { kind, gross_minor: kind==='quote'?parseIdr(f.gross):null, quote_minor: kind === 'quote' ? parseIdr(f.quote) : null, delivery_date: kind === 'delivery' ? String(f.delivery_date ?? '') : null, reason: String(f.reason ?? '') });
+    if (f.kind==='repair') {
+      await requestChange(c.env,u,col,{kind:'quote',quote_minor:Number(f.quote),gross_minor:Number(f.gross),
+        repair_total:Number(f.total),reason:String(f.reason??'').slice(0,500)});
+    } else await requestChange(c.env, u, col, { kind, gross_minor: kind==='quote'?parseIdr(f.gross):null, quote_minor: kind === 'quote' ? parseIdr(f.quote) : null, delivery_date: kind === 'delivery' ? String(f.delivery_date ?? '') : null, reason: String(f.reason ?? '') });
     return back(c, path, '变更申请已提交，等审核人审批');
   } catch (e) {
     return back(c, path, (e as Error).message, true);

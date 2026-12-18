@@ -115,3 +115,56 @@ test('旧申请只退回，交期按真实日历校验，保持原金额',async(
   assert.equal(row('SELECT delivery_date FROM kol_collabs').delivery_date,'2027-01-01');
   assert.equal(row('SELECT SUM(amount_minor) n FROM kol_payments').n,80000000);
 });
+
+test('已验收只允许按原合同纠正待付差额，涨跌与一分尾差均需异人审批，不动合同或实付',async()=>{
+  for (const [gross,old,expected] of [[100000000,50000000,60000000],[60000000,30000000,20000000],[80000001,40000000,40000001]]) {
+    const {env,row,db,id}=deal();
+    db.prepare("UPDATE kol_collabs SET stage='accepted',accepted_at=1,quote_minor=?,gross_minor=?").run(gross,gross);
+    db.prepare("UPDATE kol_payments SET amount_minor=? WHERE id=2").run(old);
+    db.exec("UPDATE kol_payments SET proof_key='first',paid_at=1 WHERE id=1");
+    const c=await getCollab(env,1), contract=row('SELECT * FROM kol_collabs'), paid=row('SELECT * FROM kol_payments WHERE id=1');
+    const form={kind:'quote',quote_minor:gross,gross_minor:gross,reason:'按签署合同核对',repair_total:40000000+old} as const;
+    await assert.rejects(requestChange(env,bd,c,{...form,repair_total:0}));
+    await assert.rejects(requestChange(env,bd,c,{...form,gross_minor:gross+1}));
+    await assert.rejects(requestChange(env,bd,c,{...form,quote_minor:gross-1}));
+    await assert.rejects(requestChange(env,bd,c,{...form,kind:'cancel'}));
+    await assert.rejects(requestChange(env,{...bd,shop_scope:'2'},c,form));
+    await requestChange(env,bd,c,form);
+    const approval=id();
+    assert.equal(row("SELECT amount_minor FROM kol_payments WHERE id=2").amount_minor,old);
+    await assert.rejects(decide(env,{...sup,id:bd.id},approval,true,''));
+    await decide(env,sup,approval,true,'');
+    await assert.rejects(decide(env,sup,approval,true,''));
+    assert.deepEqual(row('SELECT * FROM kol_collabs'),contract);
+    assert.deepEqual(row('SELECT * FROM kol_payments WHERE id=1'),paid);
+    assert.equal(row("SELECT amount_minor FROM kol_payments WHERE id=2").amount_minor,expected);
+    assert.equal(row("SELECT status FROM kol_payments WHERE id=2").status,'pending_approval');
+    assert.equal(row("SELECT COUNT(*) n FROM kol_approvals WHERE step='payment' AND status='pending'").n,1);
+    const plan=JSON.parse(row('SELECT plan_json FROM kol_changes').plan_json);
+    assert.equal(plan.repair,true);assert.deepEqual(plan.changes,[{id:2,old,amount:expected}]);
+    await assert.rejects(requestChange(env,bd,c,{...form,repair_total:gross}));
+  }
+});
+
+test('纠错保留退回重提路径，不得改动已付、带凭证或结案的节点，审批时再次核对原计划',async()=>{
+  const {env,row,db,id}=deal();
+  db.exec(`UPDATE kol_collabs SET stage='accepted',accepted_at=1,quote_minor=100000000,gross_minor=100000000;
+    INSERT INTO kol_approvals(collab_id,step,ref_id,role,status,created_at) VALUES(1,'payment',2,'supervisor','rejected',1)`);
+  const submit=async()=>requestChange(env,bd,await getCollab(env,1),{kind:'quote',quote_minor:100000000,gross_minor:100000000,reason:'核账',repair_total:80000000});
+  db.exec("UPDATE kol_payments SET proof_key='submitted' WHERE id=2");
+  await assert.rejects(submit());
+  db.exec("UPDATE kol_payments SET status='paid' WHERE id=2");
+  await assert.rejects(submit());
+  db.exec("UPDATE kol_payments SET status='waiting',proof_key=NULL WHERE id=2");
+  await submit();
+  db.exec("UPDATE kol_payments SET amount_minor=42000000 WHERE id=1");
+  await assert.rejects(decide(env,sup,id(),true,''));
+  await decide(env,sup,id(),false,'依据已变化');
+  db.exec("UPDATE kol_payments SET amount_minor=40000000 WHERE id=1");
+  await submit();await decide(env,sup,id(),true,'');
+  assert.equal(row("SELECT status FROM kol_payments WHERE id=2").status,'waiting');
+  assert.equal(row("SELECT COUNT(*) n FROM kol_approvals WHERE step='payment'").n,1);
+  assert.equal(row("SELECT status FROM kol_approvals WHERE step='payment'").status,'rejected');
+  db.exec("UPDATE kol_payments SET status='paid' WHERE id=2; UPDATE kol_collabs SET stage='closed'");
+  await assert.rejects(submit());
+});

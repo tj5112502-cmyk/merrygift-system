@@ -561,7 +561,8 @@ import { openChange, decideChange, type ChangeForm } from './reprice';
 export const DIRECT_CANCEL_STAGES = ['draft', 'list_review'];
 
 export async function requestChange(env: Env, user: SessionUser, c: Collab, f: ChangeForm) {
-  if (['accepted', 'closed', 'cancelled', 'rejected'].includes(c.stage)) throw new KolError('这个合作已经结束');
+  if (['closed', 'cancelled', 'rejected'].includes(c.stage) || (c.stage==='accepted' && f.repair_total==null))
+    throw new KolError('这个合作已经结束');
   const reason = f.reason.trim();
   if (!reason) throw new KolError('请填写原因');
   return openChange(env,user,c,f);

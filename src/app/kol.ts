@@ -699,7 +699,7 @@ ${r.profile_synced_at ? '' : `<div class="bad" style="font-size:12px">${k(L, 'no
     const n = issueCount(JSON.parse(chk.result_json));
     aiPill.set(r.ref_id, ` <span class="pill ${n ? 'bad' : 'ok'}">AI ${n ? `${n} ⚠` : '✓'}</span>`);
   }
-  const otherTable = otherRows.length
+  const otherTable = (await kocWork(c.env,u,L))+(otherRows.length
     ? `<div class="card"><h2>${esc(k(L, 'pending'))}（${otherRows.length}）</h2><table><tr><th>${k(L, 'step')}</th><th>${k(L, 'handle')}</th><th>${k(L, 'shop')}</th><th>${k(L, 'amount')}</th><th></th></tr>
 ${otherRows
   .map(
@@ -707,7 +707,7 @@ ${otherRows
 <td>${r.step === 'payment' ? money(r.pay_amount, r.currency) : money(r.quote_minor, r.currency)}</td><td><a href="/kol/c/${r.collab_id}#approve">${k(L, 'open')}</a></td></tr>`,
   )
   .join('')}</table></div>`
-    : '';
+    : '');
   // 待确认付款（主管 / 管理员）：BD 已上传凭证
   const toPay =
     u.role === 'admin' || u.role === 'supervisor'
@@ -727,7 +727,7 @@ ${otherRows
         .join('')}</table></div>`
     : '';
   // 我负责、轮到我做的合作（含最近被退回、超过交付日）
-  let mineTable = await kocWork(c.env,u,L);
+  let mineTable = '';
   if (['admin', 'supervisor', 'bd'].includes(u.role)) {
     const cols = (
       await c.env.DB.prepare(
@@ -758,7 +758,7 @@ ${otherRows
       .filter(Boolean) as Array<{ col: any; nx: NonNullable<Next>; returned: any; overdue: boolean; rank: number }>;
     items.sort((x, y) => x.rank - y.rank);
     if (items.length)
-      mineTable += `<div class="card"><h2>${k(L, 'todo_mine')}（${items.length}）</h2><table>${items
+      mineTable = `<div class="card"><h2>${k(L, 'todo_mine')}（${items.length}）</h2><table>${items
         .map(
           (it) => `<tr><td><a href="/kol/c/${it.col.id}">@${esc(it.col.handle)}</a><div class="muted" style="font-size:12px">${esc(stageName(L, it.col.stage))}</div></td>
 <td>${esc(it.nx.text)}${it.returned ? `<div class="bad" style="font-size:12px">${k(L, 'todo_returned')} · ${esc(stepLabel(L, it.returned.step))}：${esc(it.returned.comment ?? '')}</div>` : ''}${it.overdue ? `<div class="bad" style="font-size:12px">${k(L, 'todo_overdue')} ${esc(it.col.delivery_date)}</div>` : ''}</td>

@@ -1,4 +1,5 @@
 // 工作台 · 达人联盟（第 1 期）：达人库、名单、审批、报价与合同、付款节点
+import { pageOf as creatorPage,pager as creatorPager } from './layout';
 import { BIG_UPLOAD_JS, takeStaged } from './bigupload';
 import { checkRecipient } from '../kol/identity';
 import { registerIdentity } from './kol_identity';
@@ -496,15 +497,19 @@ function contactBox(L: Lang, collabId: number, cr: any, names: Map<number, strin
 kol.get('/creators', async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
-  const q = (c.req.query('q') ?? '').trim().toLowerCase().replace(/^@/, '');
-  const rows = (
-    await c.env.DB.prepare(
-      `SELECT cr.*, (SELECT COUNT(*) FROM kol_collabs k WHERE k.creator_id = cr.id) AS collabs FROM creators cr
-        ${q ? 'WHERE cr.handle LIKE ? OR cr.id IN (SELECT creator_id FROM kol_creator_names WHERE handle LIKE ?) OR LOWER(IFNULL(cr.nickname, \'\')) LIKE ?' : ''} ORDER BY cr.updated_at DESC LIMIT 300`,
-    )
-      .bind(...(q ? [`%${q}%`, `%${q}%`, `%${q}%`] : []))
-      .all<any>()
-  ).results;
+  const q=(c.req.query('q')??'').trim().toLowerCase().replace(/^@/,'').slice(0,100);
+  const query=q?`WHERE instr(cr.handle,?)>0 OR cr.id IN (SELECT creator_id FROM kol_creator_names WHERE instr(handle,?)>0)
+        OR instr(lower(cr.nickname),?)>0`:'';
+  const terms=q?[q,q,q]:[];
+  const n=await c.env.DB.prepare(`SELECT COUNT(*) n FROM creators cr ${query}`).bind(...terms).first<number>('n')??0;
+  const paging=creatorPage(c.req.query(),n,50);
+  const nav=creatorPager(L,n,paging,pg=>'/kol/creators?q='+encodeURIComponent(q)+'&pg='+pg);
+  const scope=JSON.stringify(u.shop_scope.split(',').map(Number).filter(Number.isSafeInteger));
+  const rows=(await c.env.DB.prepare(
+    `SELECT cr.*, (SELECT COUNT(*) FROM kol_collabs k WHERE k.creator_id=cr.id
+       AND (? OR k.shop_id IN (SELECT value FROM json_each(?))) AND (? OR k.bd_user_id=?)) collabs
+     FROM creators cr ${query} ORDER BY cr.updated_at DESC,cr.id DESC LIMIT ? OFFSET ?`)
+    .bind(Number(u.shop_scope==='*'),scope,Number(seesAllCollabs(u)),u.id,...terms,paging.per,paging.offset).all<any>()).results;
   const shops = await visibleShops(c.env, u);
   const names = await userNames(c.env);
   const scores = await latestScores(c.env, rows.map((r) => r.id));
@@ -553,7 +558,7 @@ ${r.whatsapp || r.email ? `<div class="meta">${r.whatsapp ? `<a href="${waLink(r
 <label>${k(L, 'notes')}<input name="notes"></label><label>&nbsp;<button>${k(L, 'add_creator')}</button></label></form></details></div>
 <div class="card"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><form method="get" style="display:flex;gap:6px"><input name="q" value="${esc(q)}" placeholder="@username" aria-label="@username" style="width:220px"><button class="ghost sm">${k(L, 'search')}</button></form>
 <span class="meta">${esc(k(L, 'shown_n').replace('{n}', String(rows.length)))}</span><span style="flex:1"></span>
-${unscored.length ? `<form method="post" action="/kol/score-batch">${unscored.slice(0, 20).map((r) => `<input type="hidden" name="ids" value="${r.id}">`).join('')}<button class="ghost sm">${k(L, 'score_batch')}</button></form>` : ''}</div>${list}</div>`;
+${unscored.length ? `<form method="post" action="/kol/score-batch">${unscored.slice(0, 20).map((r) => `<input type="hidden" name="ids" value="${r.id}">`).join('')}<button class="ghost sm">${k(L, 'score_batch')}</button></form>` : ''}</div>${list}${nav}</div>`;
   return c.html(page(u, L, '/kol', k(L, 'creators'), body, flashOf(c)));
 });
 

@@ -35,7 +35,7 @@ import {
 import { dueOf, listProjects, projectBudget, signedAtMap } from '../kol/payplan';
 import { registerPayBoard } from './kol_pay';
 import { DIMENSIONS, latestScores, scoreCreator, type ScoreDetail } from '../kol/scoring';
-import { inboxJoin, unreadSync, visibleUnread } from '../kol/inbox_sync';
+import { canReadInbox, readVersion, inboxJoin, unreadSync, visibleUnread } from '../kol/inbox_sync';
 import { fetchMessages, listConversations, markRead, openConversation, sendMessage, type MsgType } from '../kol/messages';
 import { recordManualSample, REJECT_REASONS, reviewSample, setManualStatus, syncSamples, ACTIVE_STATUSES, type RejectReason, createSamplePlan, shipSamplePlan, receiveSamplePlan } from '../kol/samples';
 import { latestReview, runContractReview, type ReviewResult } from '../kol/review';
@@ -171,10 +171,10 @@ async function userNames(env: Env) {
 
 // 达人联盟导航：待办 · 合作 · 达人 · 寄样 · 私信 · 回收（素材 / 数据 / 投入产出合在一起）
 const RECOVER_TABS = ['roi', 'videos', 'assets'];
-type NavCounts = { pending: number; unread: number } | number;
+type NavCounts = { pending: number; unread: number|null } | number;
 const subnav = (L: Lang, on: string, counts: NavCounts) => {
   const pendingCount = typeof counts === 'number' ? counts : counts.pending;
-  const unread = typeof counts === 'number' ? 0 : counts.unread;
+  const unread = typeof counts === 'number' ? null : counts.unread;
   const isOn = (key: string) => on === key || (key === 'recover' && RECOVER_TABS.includes(on)) || (key === 'collabs' && on === 'quotes') || (key === 'payments' && on === 'projects');
   const tab = (href: string, key: string, label: string, badge = 0): NavItem => ({ href, label, on: isOn(key), badge });
   const main = segNav([
@@ -186,7 +186,7 @@ const subnav = (L: Lang, on: string, counts: NavCounts) => {
     tab('/kol/creators', 'creators', k(L, 'creators')),
     tab('/kol/radar', 'radar', k(L, 'radar')),
     tab('/kol/samples', 'samples', k(L, 'samples')),
-    tab('/kol/inbox', 'inbox', k(L, 'inbox'), unread),
+    ...(unread==null?[]:[tab('/kol/inbox', 'inbox', k(L, 'inbox'), unread)]),
     tab('/kol/lives', 'lives', k(L, 'creator_lives')),
     tab('/kol/outreach', 'outreach', k(L, 'outreach')),
     tab('/kol/roi', 'recover', k(L, 'recover')),
@@ -215,7 +215,7 @@ kol.get('/videos/monitor', (c) => c.redirect('/videos?kind=kol'));
 
 // 导航上的待办数：待我审批 + 待我登记付款（主管 / 管理员）+ 我负责、轮到我做的合作
 async function myPending(env: Env, u: SessionUser) {
-  const unread = await visibleUnread(env, u);
+  const unread = canReadInbox(u)?await visibleUnread(env,u):null;
   const roles = u.role === 'admin' ? ['supervisor', 'brand_manager'] : [u.role];
   const r = await env.DB.prepare(
     `SELECT COUNT(*) AS n FROM kol_approvals a JOIN kol_collabs c ON c.id = a.collab_id WHERE a.status = 'pending' AND a.role IN (${roles.map(() => '?').join(',')})`,
@@ -1503,7 +1503,7 @@ function renderMsg(type: string, raw: string | null) {
 }
 
 async function inboxOwners(env: Env, u: SessionUser, shop: number, ids: string[]) {
-  const r = await env.DB.prepare(`SELECT cv.id AS cid,cr.id,cr.owner_user_id ${inboxJoin}
+  const r = await env.DB.prepare(`SELECT cv.id AS cid,cr.id,cr.owner_user_id ${await inboxJoin(env)}
     JOIN shops s ON s.id=cv.shop_id AND s.status='active' WHERE cv.shop_id=? AND cv.id IN (SELECT value FROM json_each(?))
     AND (? OR cr.owner_user_id IS NULL OR cr.owner_user_id=?)`)
     .bind(shop, JSON.stringify(ids), Number(seesAllCollabs(u)), u.id).all<{cid:string; id:number|null; owner_user_id:number|null}>();
@@ -1511,12 +1511,15 @@ async function inboxOwners(env: Env, u: SessionUser, shop: number, ids: string[]
 }
 
 async function canSeeConversation(env: Env, u: SessionUser, shopId: number, convId: string) {
-  return inShopScope(u.shop_scope, shopId) && /^[\w-]{1,128}$/.test(convId)
+  return canReadInbox(u) && inShopScope(u.shop_scope, shopId) && /^[\w-]{1,128}$/.test(convId)
     && (await inboxOwners(env, u, shopId, [convId])).has(convId);
 }
 
 kol.get('/inbox', async (c) => {
   const u = c.get('user')!;
+  if (!canReadInbox(u)) return c.text('forbidden',403);
+  c.header('Cache-Control','private, no-store');
+  c.header('Referrer-Policy','no-referrer');
   const L = c.get('lang');
   const shops = await visibleShops(c.env, u);
   const shopId = Number(c.req.query('shop') ?? shops[0]?.id ?? 0);
@@ -1593,6 +1596,9 @@ function msgPlain(type: string, raw: string | null): string {
 
 kol.get('/inbox/triage', async (c) => {
   const u = c.get('user')!;
+  if (!canReadInbox(u)) return c.text('forbidden',403);
+  c.header('Cache-Control','private, no-store');
+  c.header('Referrer-Policy','no-referrer');
   const L = c.get('lang');
   const shops = await visibleShops(c.env, u);
   const shopId = Number(c.req.query('shop') ?? shops[0]?.id ?? 0);
@@ -1675,13 +1681,14 @@ kol.get('/inbox/:shop/:id', async (c) => {
   let next: string | undefined;
   let err = '';
   try {
-    // 会话还没在本地时先登记（从列表点进来一定有，直接打开链接时可能没有）
+    // 查看和翻页只同步消息，不能通过 GET 请求修改平台已读状态。
     const r = await fetchMessages(c.env, shopId, convId, c.req.query('page') || undefined);
     next = r.next;
-    if (!c.req.query('page')) await markRead(c.env, shopId, convId).catch(() => {});
-  } catch (e) {
-    err = (e as Error).message;
+  } catch {
+    err = k(L,'inbox_live_err');
   }
+  c.header('Cache-Control','private, no-store');
+  c.header('Referrer-Policy','no-referrer');
   const conv = await c.env.DB.prepare('SELECT * FROM kol_conversations WHERE shop_id = ? AND id = ?').bind(shopId, convId).first<any>();
   const msgs = (
     await c.env.DB.prepare(`SELECT * FROM kol_messages WHERE shop_id = ? AND conversation_id = ? ORDER BY IFNULL(create_time, 0) DESC LIMIT 200`).bind(shopId, convId).all<any>()
@@ -1705,12 +1712,32 @@ ${tpl.length ? `<label class="muted">${k(L, 'templates')} <select onchange="if(t
 <div style="display:flex;gap:8px;align-items:flex-start;margin-top:6px"><select name="type"><option value="TEXT">${k(L, 'msg_text')}</option><option value="PRODUCT_CARD">${k(L, 'msg_product')}</option><option value="TARGET_COLLABORATION_CARD">${k(L, 'msg_invite')}</option><option value="FREE_SAMPLE_CARD">${k(L, 'msg_sample')}</option></select>
 <textarea name="value" required maxlength="2000" style="min-height:70px;flex:1"></textarea><button>${k(L, 'send')}</button></div></form>`
     : '';
+  const read=conv?.unread_count>0 && !err && !c.req.query('page') ? `<form method="post" class="inline"
+    action="/kol/inbox/${shopId}/${encodeURIComponent(convId)}/read">
+    <input type="hidden" name="version" value="${esc(readVersion(conv))}">
+    <button name="confirm" value="1" class="ghost">${k(L,'inbox_mark')} (${esc(conv.unread_count)})</button>
+    <span class="muted">${k(L,'inbox_mark_note')}</span></form>`:'';
   const handle = conv?.username ?? '';
-  const body = `${subnav(L, 'inbox', await myPending(c.env, u))}<div class="card"><h2>@${esc(handle)} <a href="https://www.tiktok.com/@${encodeURIComponent(handle)}" target="_blank" rel="noopener" style="font-weight:400;font-size:14px">${k(L, 'open_tiktok')} ↗</a></h2>
+  const body = `${subnav(L, 'inbox', await myPending(c.env, u))}<div class="card">${read}<h2>@${esc(handle)} <a href="https://www.tiktok.com/@${encodeURIComponent(handle)}" target="_blank" rel="noopener" style="font-weight:400;font-size:14px">${k(L, 'open_tiktok')} ↗</a></h2>
 ${err ? `<div class="flash err">${esc(err)}</div>` : ''}${next ? `<p><a href="/kol/inbox/${shopId}/${encodeURIComponent(convId)}?page=${encodeURIComponent(next)}">↑ ${k(L, 'earlier')}</a></p>` : ''}
 <div style="max-height:60vh;overflow:auto" id="msgs">${bubbles || `<p class="muted">${k(L, 'none')}</p>`}</div>${form}</div>
 <script>var m=document.getElementById('msgs');m.scrollTop=m.scrollHeight</script>`;
   return c.html(page(u, L, '/kol', `@${handle}`, body, flashOf(c)));
+});
+
+kol.post('/inbox/:shop/:id/read', async (c) => {
+  const u=c.get('user')!, shopId=Number(c.req.param('shop')), id=c.req.param('id');
+  const path=`/kol/inbox/${shopId}/${encodeURIComponent(id)}`;
+  const f=await c.req.parseBody();
+  if(f.confirm!=='1') return back(c,path,'请勾选确认',true);
+  if(!await canSeeConversation(c.env,u,shopId,id)) return c.text('forbidden',403);
+  try {
+    await markRead(c.env,shopId,id,String(f.version??''));
+    await audit(c.env,{actor_type:'user',actor_id:u.id,action:'kol.inbox.read',target:id,shop_id:shopId});
+    return back(c,path,'已标记为已读');
+  } catch(e) {
+    return back(c,path,e instanceof KolError?e.message:'未能确认已读结果，请同步后核对',true);
+  }
 });
 
 kol.post('/inbox/:shop/:id/send', async (c) => {

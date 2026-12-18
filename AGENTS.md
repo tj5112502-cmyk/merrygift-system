@@ -53,7 +53,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 三语文案 | src/app/i18n.ts（通用）、kol_i18n.ts（达人）、msg_i18n.ts（提示语翻译） |
 | 达人联系方式（2026-12-16）：creators.whatsapp（国家码开头纯数字，`normWa()` 08xx→62…）/ email / contact_other，迁移 0063；合作页右栏「达人联系方式」卡片（`contactBox()`，POST /kol/c/:id/contact，`loadForOp` 权限，记合作事件）、达人库列表显示 WA 链接；Lark 报价 / KOC 表导入自动认 WhatsApp / 邮箱列（`guessMapping` waCol / emailCol），只补空着的不覆盖（`fillContact()`）。属于达人资料：不进 Lark 机器人回复、不发给非 sensitive_providers 模型 | src/kol/contact.ts；页面 src/app/kol.ts；导入 src/kol/quotes.ts |
 | 达人业务规则（审批层级、权限） | src/kol/rules.ts、service.ts |
-| 达人收件箱：每店完整拉完未读游标后原子更新，失败保留旧数；`kol_unread:{shop}` 记最近成功时间和同步状态。未读数、整理页及会话按店铺与负责人过滤 | src/kol/inbox_sync.ts、src/kol/messages.ts、src/app/kol.ts |
+| 达人收件箱：每店完整拉完未读游标后原子更新，失败保留旧数；`kol_unread:{shop}` 记最近成功时间和同步状态。未读数、整理页及会话仅 BD、主管和管理员按店铺与负责人查看，含曾用名；打开不自动修改平台，仅本人确认后标已读，跟进待办独立 | src/kol/inbox_sync.ts、src/kol/messages.ts、src/app/kol.ts |
 | 达人 TikTok 接口 / 寄样 / 私信 / 合同审核 / 打分 / 每日提醒 | src/kol/tiktok.ts、samples.ts、messages.ts、review.ts、scoring.ts、reminders.ts |
 | 脚本 AI 初审（KOL-13）：提交脚本后台自动跑，对照 brief 卖点、挂车商品、违规说法（规则 setting `kol_script_rules`）；只给审批人看、不拦流程；任务 `script_precheck`（DeepSeek，Gemini 备用）；初稿视频初审未做（等 Gemini 密钥） | src/kol/precheck.ts；显示在 kol.ts `precheckHtml`（合作页脚本版本下、待我审批列表）；本地测试可 `--var AI_API_BASE:` 指到假模型 |
 | TikTok 签名调用、令牌；管理员只读探查 `/admin/probe?shop=&path=/analytics/...` | src/lib/tts.ts |

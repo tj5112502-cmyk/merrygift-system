@@ -5,6 +5,9 @@ import { loadShopCtx, ttsCall, type ShopCtx } from '../lib/tts';
 import { normHandle } from './service';
 import { seesAllCollabs } from './rules';
 
+export type Seen={unread_count:number;last_msg_at:number|null;synced_at:number};
+export const readVersion=(c:Seen)=>[c.unread_count,c.last_msg_at??'',c.synced_at].join(':');
+
 type Status = 'UNREAD' | 'UNREPLIED' | 'ALL';
 type Summary = { id: string; username: string | null; creator_im_id: string | null; avatar: string | null; unread_count: number | null };
 type Sync = { at: number | null; state: 'running' | 'ok' | 'error'; token?: string };
@@ -19,12 +22,18 @@ export async function unreadSync(env: Env, shopId: number): Promise<Sync | null>
 }
 
 // 身份以本店会话已绑定的达人为准，未入库或之后才入库的账号再按用户名匹配。
-export const inboxJoin = `FROM kol_conversations cv LEFT JOIN creators cr ON cr.id=COALESCE(cv.creator_id,
-  (SELECT id FROM creators WHERE handle=cv.username))`;
+export async function inboxJoin(env:Env) {
+  const aliases=await env.DB.prepare("SELECT 1 FROM sqlite_schema WHERE type='view' AND name='kol_creator_names'").first();
+  const names=aliases?'SELECT creator_id FROM kol_creator_names WHERE handle=cv.username':
+    'SELECT id FROM creators WHERE handle=cv.username';
+  return `FROM kol_conversations cv LEFT JOIN creators cr ON cr.id=COALESCE(cv.creator_id,(${names}))`;
+}
+export const canReadInbox=(u:SessionUser)=>['bd','supervisor','admin'].includes(u.role);
 
 export async function visibleUnread(env: Env, u: SessionUser) {
+  if (!canReadInbox(u)) return 0;
   const shops = JSON.stringify(u.shop_scope.split(',').map(Number).filter(Number.isSafeInteger));
-  const r = await env.DB.prepare(`SELECT COUNT(*) n ${inboxJoin}
+  const r = await env.DB.prepare(`SELECT COUNT(*) n ${await inboxJoin(env)}
     JOIN shops s ON s.id=cv.shop_id AND s.status='active'
     WHERE cv.unread_count>0 AND (? OR cv.shop_id IN (SELECT value FROM json_each(?)))
       AND (? OR cr.owner_user_id IS NULL OR cr.owner_user_id=?)`)

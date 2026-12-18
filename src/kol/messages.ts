@@ -3,7 +3,7 @@ import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit } from '../lib/db';
 import { loadShopCtx, ttsCall } from '../lib/tts';
-import { rememberConversation as upsertConversation } from './inbox_sync';
+import { readVersion, type Seen, rememberConversation as upsertConversation } from './inbox_sync';
 export { listConversations, refreshUnread } from './inbox_sync';
 import { KolError } from './service';
 
@@ -39,11 +39,17 @@ export async function fetchMessages(env: Env, shopId: number, convId: string, pa
   return { next: d.has_more ? d.next_page_token : undefined };
 }
 
-export async function markRead(env: Env, shopId: number, convId: string) {
+// 只有确认按钮才调用此函数。页面展示之后出现新未读，旧确认不能清掉新消息。
+export async function markRead(env: Env, shopId: number, convId: string, version: string) {
   const ctx = await loadShopCtx(env, shopId);
-  const started = now();
+  const seen=await env.DB.prepare(`SELECT unread_count,last_msg_at,synced_at FROM kol_conversations
+    WHERE shop_id=? AND id=? AND unread_count>0`).bind(shopId,convId).first<Seen>();
+  if(!seen || !version || readVersion(seen)!==version) throw new KolError('消息已变化，请刷新核对');
   await ttsCall(env, ctx, '/affiliate_seller/202412/conversatons/read', { method: 'POST', retries: 0, body: { conversation_ids: [convId] } });
-  await env.DB.prepare('UPDATE kol_conversations SET unread_count=0,synced_at=? WHERE shop_id=? AND id=? AND synced_at<=?').bind(now(), shopId, convId, started).run();
+  const result=await env.DB.prepare(`UPDATE kol_conversations SET unread_count=0,synced_at=?
+    WHERE shop_id=? AND id=? AND synced_at=? AND unread_count=? AND last_msg_at IS ? RETURNING id`)
+    .bind(now(),shopId,convId,seen.synced_at,seen.unread_count,seen.last_msg_at).first();
+  if(!result) throw new KolError('消息已变化，请刷新核对');
 }
 
 /** 用 Open ID 找到或新建和达人的会话（从达人详情、合作页发起） */

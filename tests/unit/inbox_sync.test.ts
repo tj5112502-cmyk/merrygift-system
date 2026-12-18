@@ -12,6 +12,7 @@ async function fixture() {
   db.exec('PRAGMA foreign_keys=ON');
   db.prepare("INSERT INTO apps VALUES(1,'a','a',?,'test',1,1)").run(enc);
   db.exec(`INSERT INTO shops(id,app_id,name,status,created_at,updated_at) VALUES(1,1,'demo','active',1,1);
+    INSERT INTO settings(key,value,updated_at) VALUES('usd_idr_rate','16500',1);
     INSERT INTO kol_conversations(shop_id,id,unread_count,synced_at) VALUES (1,'before',2,1);`);
   db.prepare("INSERT INTO shop_credentials(shop_id,access_token_enc,refresh_token_enc,access_expires_at,refresh_expires_at,refreshed_at) VALUES(1,?,?,1,1,1)").run(enc,enc);
   const env = { DB:d1(db), MASTER_KEY:key, TTS_API_BASE:'https://example.invalid' } as any;
@@ -93,3 +94,89 @@ test('店铺和负责人均限制导航提醒，另一店刷新失败不影响�
   assert.equal(await visibleUnread(env,{...user,id:3}),1);
   assert.equal(await visibleUnread(env,{...user,role:'admin',shop_scope:'*'}),2);
 })
+
+import { Hono } from 'hono';
+import { kol } from '../../src/app/kol';
+import { markRead } from '../../src/kol/messages';
+
+function inbox(env:any,role='bd',id=2) {
+  const app=new Hono<any>();
+  app.use('*',async(c,next)=>{
+    c.set('user',{id,role,shop_scope:'1',username:'user',display_name:'Demo',lang:'zh'});
+    c.set('lang','zh');await next();
+  });
+  app.route('/kol',kol);
+  const path='/kol/inbox/1/before';
+  return {
+    get:(url=path)=>app.request(url,{},env),
+    post:(version:string,confirm='1')=>app.request(path+'/read',{method:'POST',body:new URLSearchParams({confirm,version})},env),
+  };
+}
+
+test('打开与翻页不写平台，按本人实际看到的版本手动标已读，过期和无确认请求不提交',async t=>{
+  const {env,previous,db}=await fixture();
+  db.exec("INSERT INTO users(id,username,display_name,role,shop_scope,pw_hash,active,created_at,updated_at) VALUES(2,'user','Demo','bd','1','x',1,0,0)");
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async (url:string,init:any)=>{
+    if(init.method==='GET') return ok({messages:[],has_more:false});
+    calls++; assert.match(url,/\/read\?/);
+    return ok({});
+  });
+  const mine=inbox(env);
+  const res=await mine.get();
+  assert.equal(res.status,200);
+  assert.match(res.headers.get('Cache-Control')!,/no-store/);
+  assert.match(await res.text(),/action="\/kol\/inbox\/1\/before\/read"/);
+  assert.equal((await mine.get('/kol/inbox/1/before?page=next')).status,200);
+  await mine.post('2::1','');
+  await mine.post('1::1');
+  assert.equal(previous(),2);
+  assert.equal(calls,0);
+  await mine.post('2::1');
+  assert.equal(calls,1);assert.equal(previous(),0);
+  await mine.post('2::1');
+  assert.equal(calls,1);
+  assert.equal(db.prepare("SELECT count(*) n FROM audit_log WHERE action='kol.inbox.read'").get().n,1);
+});
+
+test('标记时有新未读则保留，平台超时不自动重试',async t=>{
+  const {env,db,previous}=await fixture();
+  let writes=0;
+  t.mock.method(globalThis,'fetch',async()=>{
+    writes++;
+    if(writes===1) {
+      db.exec("UPDATE kol_conversations SET unread_count=5 WHERE id='before'");
+      return ok({});
+    }
+    throw new Error('timeout');
+  });
+  await assert.rejects(markRead(env,1,'before','2::1'),/刷新/);
+  assert.equal(previous(),5);
+  await assert.rejects(markRead(env,1,'before','5::1'),/timeout/);
+  assert.equal(writes,2);assert.equal(previous(),5);
+});
+
+test('私信列表、整理、详情与写入不对品牌经理开放，改名前的未绑会话也隔离其他 BD',async t=>{
+  const {env,db}=await fixture();
+  db.exec(`INSERT INTO users(id,username,display_name,role,shop_scope,pw_hash,active,created_at,updated_at)
+    VALUES(3,'A','A','bd','1','x',1,0,0);
+    INSERT INTO creators(id,handle,owner_user_id,created_at,updated_at) VALUES(1,'current',3,1,1);
+    UPDATE kol_conversations SET username='before'`);
+  if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='kol_creator_names'").get())
+    db.exec("CREATE VIEW kol_creator_names AS SELECT 'before' handle,1 creator_id");
+  else db.exec(`UPDATE creators SET prior_handles='["before"]' WHERE id=1`);
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async()=>{calls++;return ok({});});
+  const brand=inbox(env,'brand_manager');
+  for(const path of ['/kol/inbox','/kol/inbox/triage','/kol/inbox/1/before'])
+    assert.equal((await brand.get(path)).status,403);
+  assert.equal((await brand.post('2::1')).status,403);
+  const other=inbox(env);
+  assert.equal((await other.get()).status,403);
+  assert.equal((await other.post('2::1')).status,403);
+  const u={id:2,role:'bd',shop_scope:'1'} as any;
+  assert.equal(await visibleUnread(env,u),0);
+  assert.equal(await visibleUnread(env,{...u,id:3}),1);
+  assert.equal(await visibleUnread(env,{...u,role:'brand_manager'}),0);
+  assert.equal(calls,0);
+});

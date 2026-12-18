@@ -23,14 +23,15 @@ export const BACKUP_TABLES = [
 // 独立 PR 可以按不同次序审核。启用标记与新表必须成组出现；不能因缺表就悄悄缩小备份。
 // 不使用数据库返回的名字拼 SQL，防止把临时表或任意新表带进备份。
 export async function backupTables(db: D1Database) {
-  const schema = (await db.prepare(`SELECT name, sql FROM sqlite_schema WHERE type='table' AND name IN
-    ('creators','kol_conversations','kol_creator_accounts','kol_followups','kol_touchpoints')`)
+  const schema = (await db.prepare(`SELECT name, sql FROM sqlite_schema WHERE type IN ('table','view') AND name IN
+    ('creators','kol_conversations','kol_creator_accounts','kol_followups','kol_touchpoints','kol_intake','kol_intake_totals')`)
     .all<{ name:string; sql:string }>()).results;
   const ddl = new Map(schema.map(r => [r.name, r.sql.toLowerCase()]));
   const names = [...BACKUP_TABLES];
   for (const [parent, marker, ...tables] of [
     ['creators', 'identity_revision', 'kol_creator_accounts'],
     ['kol_conversations', 'follow_revision', 'kol_followups', 'kol_touchpoints'],
+    ['kol_intake_totals', 'kol_intake', 'kol_intake'],
   ]) {
     const installed = ddl.get(parent)?.includes(marker);
     if (!installed && !tables.some(t => ddl.has(t))) continue;
@@ -44,7 +45,7 @@ export async function backupTables(db: D1Database) {
 const pageSizes: Record<string, number> = {
   kb_items: 50, kb_versions: 50, kb_drafts: 50, product_changes: 250, fin_transactions: 2000,
   kol_collabs: 250, kol_versions: 250, kol_reviews: 250, kol_ai_checks: 250, kol_messages: 250, audit_log: 250,
-  kol_creator_accounts: 250, kol_followups: 500, kol_touchpoints: 250, video_samples: 10000,
+  kol_creator_accounts: 250, kol_followups: 500, kol_touchpoints: 250, kol_intake: 250, video_samples: 10000,
 };
 
 const fileFields: Record<string, string[]> = {

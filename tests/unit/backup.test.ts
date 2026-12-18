@@ -174,6 +174,11 @@ function seedOtherModules({ db, files }: ReturnType<typeof setup>) {
     db.exec(`INSERT INTO kol_followups(id,shop_id,creator_id,handle,created_at,updated_at) VALUES(1,1,1,'demo',1,1);
       INSERT INTO kol_touchpoints(followup_id,user_id,at,kind,summary) VALUES(1,1,2,'note','跟进摘要')`);
   }
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='kol_intake'").get()) {
+    db.exec(`INSERT INTO kol_intake(shop_id,project_id,document,as_of,handle,format,gross,paid,unpaid,remaining,created_by,created_at,
+      collab_id,verified_by,verified_at,comparison)
+      VALUES(1,1,'REF-1','2025-01-01','demo','video',100,0,100,1,1,1,1,1,2,'{"deal":1}')`);
+  }
   for (const key of otherFiles) files.set(key, Buffer.from('demo'));
 }
 
@@ -500,5 +505,19 @@ test('分阶段增加达人身份和跟进表，启用后缺其中一张也不�
     else db.exec(`ALTER TABLE ${parent} ADD COLUMN ${column} INTEGER`);
     await assert.rejects(dailyBackup(env,at),/读取各表记录数失败/);
     assert.equal(files.has(manifest),false);
+  }
+});
+
+test('历史未结清单与核对汇总必须同时存在，否则告警并保留上次成功清单', async t => {
+  t.mock.method(console,'error',()=>{});
+  for (const loseView of [true,false]) {
+    const {db,env,files}=setup();
+    await dailyBackup(env,at);
+    const last=files.get(manifest);
+    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='kol_intake'").get())
+      db.exec(loseView?'DROP VIEW kol_intake_totals':'ALTER TABLE kol_intake RENAME TO hidden');
+    else db.exec(loseView?'CREATE TABLE kol_intake(id INTEGER)':'CREATE VIEW kol_intake_totals AS SELECT * FROM kol_intake');
+    await assert.rejects(dailyBackup(env,at),/读取各表记录数失败/);
+    assert.deepEqual(files.get(manifest),last);
   }
 });

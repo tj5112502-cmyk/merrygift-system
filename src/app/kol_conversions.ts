@@ -38,7 +38,7 @@ export async function conversionPanel(env:Env,u:SessionUser,L:Lang,shops:{id:num
           <div class="muted">${esc(r.shop)} · ${ts(r.first_at)}</div>
           ${(r.deal_ids?.split(',')??[]).map(id=>`<a href="/kol/c/${Number(id)}">#${Number(id)}</a>`).join(' ')}`}</td>${cells(r)}</tr>`).join('')}
     </tbody></table></div>
-    <div class="bar">${page>1?`<a href="${href(page-1,q.key)}">← ${t('prev')}</a>`:''}
+    <div class="inline">${page>1?`<a href="${href(page-1,q.key)}">← ${t('prev')}</a>`:''}
       ${page*40<size?`<a href="${href(page+1,q.key)}">${t('next')} →</a>`:''}</div>
     </div>`;
 }

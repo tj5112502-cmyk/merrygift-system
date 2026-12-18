@@ -45,6 +45,12 @@ import { amountIdr, rpShort, usdIdr } from '../lib/fx';
 const O = {
   title: ['批量触达', 'Bulk outreach', 'Jangkauan massal'],
   search: ['筛选达人', 'Find creators', 'Cari kreator'],
+  touch_version: ['确认版本','Confirmed version','Versi konfirmasi'],
+  touch_picked: ['筛选入批','Selected creators','Kreator terpilih'],
+  touch_direct: ['直接邀约','Direct invite','Undangan langsung'],
+  touch_template: ['手动跑模板','Manual template run','Templat manual'],
+  touch_auto: ['自动邀约','Scheduled invite','Undangan otomatis'],
+  touch_revised: ['配套私信另行确认过','Follow-up revised separately','Pesan lanjutan dikonfirmasi terpisah'],
   batches: ['批次', 'Batches', 'Batch'],
   shop: ['店铺', 'Shop', 'Toko'],
   keyword: ['关键词', 'Keyword', 'Kata kunci'],
@@ -608,6 +614,8 @@ ${
     const L = c.get('lang') as Lang;
     const b = await loadBatch(c);
     if (!b) return render(c, ot(L, 'title'), `<div class="card">${esc(ot(L, 'no_perm'))}</div>`);
+    const stamp=await c.env.DB.prepare(`SELECT origin_kind,origin_tpl,version_key,parent_batch,amended
+      FROM kol_outreach_history WHERE batch_id=? LIMIT 1`).bind(b.id).first<any>();
     const mine = b.created_by === u.id;
     const draft = b.status === 'draft';
     const items = (await c.env.DB.prepare(`SELECT * FROM outreach_items WHERE batch_id = ? ORDER BY status = 'pending' DESC, followers DESC`).bind(b.id).all<any>()).results;
@@ -617,6 +625,10 @@ ${
 <p class="muted">${esc(b.who)} · ${ts(b.created_at)}${b.confirmed_at ? ` · ✓ ${ts(b.confirmed_at)}` : ''}</p>
 <p>${esc(ot(L, 'it_sent'))} <b>${cnt('sent')}</b> · ${esc(ot(L, 'it_skipped'))} <b>${cnt('skipped')}</b> · ${esc(ot(L, 'it_failed'))} <b class="${cnt('failed') ? 'bad' : ''}">${cnt('failed')}</b> · ${esc(ot(L, 'it_pending'))} <b>${cnt('pending')}</b></p>
 ${b.kind === 'dm' ? `<p class="muted" style="font-size:12px">${esc(ot(L, 'dm_cap', { n: (Number((await getSetting(c.env, 'outreach_dm_daily_cap')) ?? DM_CAP_DEFAULT) || DM_CAP_DEFAULT).toLocaleString(numLocale()) }))}</p>` : ''}
+${stamp?.version_key?`<p class="muted">${esc(ot(L,('touch_'+stamp.origin_kind) as any))} ${stamp.origin_tpl?'#'+esc(stamp.origin_tpl):''}
+ · ${esc(ot(L,'touch_version'))} <code title="${esc(stamp.version_key)}">${esc(stamp.version_key.slice(0,12))}</code>
+ ${stamp.parent_batch?` · <a href="/kol/outreach/${stamp.parent_batch}">#${stamp.parent_batch}</a>`:''}
+ ${stamp.amended?esc(ot(L,'touch_revised')):''}</p>`:''}
 ${b.filters_json && b.filters_json !== '{}' ? `<details><summary class="muted">${esc(ot(L, 'filters_used'))}</summary><code style="font-size:12px">${esc(b.filters_json)}</code></details>` : ''}
 ${b.status === 'running' && (mine || ['admin', 'supervisor'].includes(u.role)) ? `<form method="post" action="/kol/outreach/${b.id}/stop" class="inline"><button class="ghost">${esc(ot(L, 'stop'))}</button></form>` : ''}
 ${!draft && cnt('failed') && mine ? `<form method="post" action="/kol/outreach/${b.id}/retry" class="inline"><button class="ghost">${esc(ot(L, 'retry_failed'))}</button></form>` : ''}</div>`;
@@ -879,7 +891,7 @@ ${canDel ? `<form method="post" action="/kol/outreach/templates/${t.id}/delete" 
   };
 
   // 直接批量邀约（搜索页面板和模板都走这里）：找达人 → 检查 → 只留能发的前 N 个 → 确认 → 后台发送
-  const runDirect = async (c: any, o: { shopId: number; filters: Filters; params: InviteParams; want: number; name?: string; errPath: string; followupDm?: string | null }) => {
+  const runDirect = async (c: any, o: { shopId: number; filters: Filters; params: InviteParams; want: number; name?: string; templateId?:number; errPath: string; followupDm?: string | null }) => {
     const u = c.get('user') as SessionUser;
     const L = c.get('lang') as Lang;
     try {
@@ -898,7 +910,7 @@ ${canDel ? `<form method="post" action="/kol/outreach/templates/${t.id}/delete" 
     const t = await loadTpl(c);
     if (!t || t.kind !== 'invite') return back(c, '/kol/outreach/templates', ot(L, 'no_perm'), true);
     await c.env.DB.prepare('UPDATE outreach_templates SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?').bind(now(), t.id).run();
-    return runDirect(c, { shopId: t.shop_id, filters: JSON.parse(t.filters_json || '{}'), params: JSON.parse(t.params_json), want: t.max_creators, name: t.name, errPath: '/kol/outreach/templates', followupDm: (t as any).dm_text });
+    return runDirect(c, { templateId:t.id,shopId: t.shop_id, filters: JSON.parse(t.filters_json || '{}'), params: JSON.parse(t.params_json), want: t.max_creators, name: t.name, errPath: '/kol/outreach/templates', followupDm: (t as any).dm_text });
   });
 
   kol.post('/outreach/auto/settings', async (c) => {

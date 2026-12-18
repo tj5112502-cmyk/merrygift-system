@@ -7,6 +7,7 @@ const EXACT: Record<string, Pair> = {
   'TikTok 没有返回会话': ['TikTok did not return a conversation', 'TikTok tidak mengembalikan percakapan'],
   '上一次审核还在进行中，请稍后刷新': ['The previous review is still running — refresh in a moment', 'Tinjauan sebelumnya masih berjalan — muat ulang sebentar lagi'],
   上一版还在审批中: ['The previous version is still in review', 'Versi sebelumnya masih ditinjau'],
+  "批次已变化，请重新确认": ["Batch changed. Confirm again.","Batch berubah. Konfirmasi ulang."],
   不支持的消息类型: ['Unsupported message type', 'Jenis pesan tidak didukung'],
   付款节点不存在: ['Payment milestone not found', 'Termin pembayaran tidak ditemukan'],
   付款节点审批通过后才能登记已付: ['A milestone can be marked paid only after it is approved', 'Termin hanya bisa ditandai dibayar setelah disetujui'],

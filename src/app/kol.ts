@@ -1270,14 +1270,16 @@ kol.get('/samples', async (c) => {
   const L = c.get('lang');
   const tab = SAMPLE_TABS[c.req.query('tab') ?? ''] ? c.req.query('tab')! : 'pending';
   const shops = await visibleShops(c.env, u);
-  const shopIds = shops.map((s) => s.id);
+  const shop=Number(c.req.query('shop'));
+  const scopedShop=Number.isSafeInteger(shop) && shop>0 ? shop : null;
+  const shopIds = shops.map(s=>s.id).filter(id=>scopedShop===null || id===scopedShop);
   if (!shopIds.length) return c.html(page(u, L, '/kol', k(L, 'samples'), `${subnav(L, 'samples', 0)}<div class="card">${k(L, 'none')}</div>`));
   const where = [`s.shop_id IN (${shopIds.map(() => '?').join(',')})`];
   const binds: unknown[] = [...shopIds];
-  const sample=c.req.query('sample'),shop=Number(c.req.query('shop'));
-  if(sample && Number.isSafeInteger(shop) && shop>0) {
-    where.push('s.id=? AND s.shop_id=?');
-    binds.push(sample,shop);
+  const sample=c.req.query('sample');
+  if(sample && scopedShop) {
+    where.push('s.id=?');
+    binds.push(sample);
   }
   const t = SAMPLE_TABS[tab];
   if (tab === 'stuck') {
@@ -1311,7 +1313,7 @@ kol.get('/samples', async (c) => {
   const tabs = Object.keys(SAMPLE_TABS)
     .map((key) => {
       const n = tabCount(key);
-      return `<a href="/kol/samples?tab=${key}" class="pill${key === tab ? ' on' : ''}">${k(L, SAMPLE_TABS[key].label as any)}${n ? ` ${n}` : ''}</a>`;
+      return `<a href="/kol/samples?tab=${key}${scopedShop?`&amp;shop=${scopedShop}`:''}" class="pill${key === tab ? ' on' : ''}">${k(L, SAMPLE_TABS[key].label as any)}${n ? ` ${n}` : ''}</a>`;
     })
     .join(' ');
   const names = await userNames(c.env);

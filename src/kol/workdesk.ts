@@ -104,11 +104,17 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser) {
       (p.status='rejected' AND p.id=(SELECT MAX(x.id) FROM kol_sample_plans x WHERE x.collab_id=k.id))`,
     'p.id',has('kol_sample_plans','ship_by')?`CASE WHEN p.status='approved' THEN ${end('p.ship_by')} END`:'NULL','NULL',
     `(SELECT a.comment FROM kol_approvals a WHERE a.collab_id=k.id AND a.step='sample' AND a.ref_id=p.id AND a.status='rejected' ORDER BY a.id DESC LIMIT 1)`);
-  add('samples',"CASE WHEN s.status='PENDING' THEN 'application' ELSE 'dispatch' END",`kol_samples s
+  const held=has('kol_samples','review_started')?'(s.review_started IS NOT NULL OR s.reviewed_at IS NOT NULL)':'0';
+  const known=has('kol_contact_rules')?`SELECT creator_id FROM kol_creator_names WHERE handle=s.creator_username
+    UNION ALL SELECT creator_id FROM kol_creator_accounts WHERE shop_id=s.shop_id AND open_id=s.creator_open_id`:
+    'SELECT id FROM creators WHERE handle=s.creator_username';
+  add('samples',`CASE WHEN s.status<>'PENDING' THEN 'dispatch' WHEN ${held} THEN 'verifySample' ELSE 'application' END`,`kol_samples s
     JOIN allowed b ON b.id=s.shop_id LEFT JOIN deals k ON k.id=s.collab_id AND k.shop_id=s.shop_id
     LEFT JOIN creators c ON c.id=COALESCE(s.creator_id,(SELECT id FROM creators WHERE handle=s.creator_username)) CROSS JOIN who w
     WHERE s.source='tiktok' AND s.status IN ('PENDING','AWAITING_SHIPMENT')
-    AND (w.manager OR k.bd_user_id=w.uid OR (s.collab_id IS NULL AND (c.owner_user_id=w.uid OR c.owner_user_id IS NULL)))`,'s.id',
+    AND (w.manager OR (k.bd_user_id=w.uid AND (s.creator_id IS NULL OR s.creator_id=k.creator_id))
+      OR (s.collab_id IS NULL AND NOT EXISTS(SELECT 1 FROM creators r WHERE r.owner_user_id<>w.uid AND r.id IN (
+         SELECT s.creator_id UNION ALL ${known} UNION ALL SELECT id FROM creators WHERE open_id=s.creator_open_id))))`,'s.id',
     "CASE WHEN s.status='PENDING' THEN s.approve_deadline ELSE s.ship_deadline END",'s.product_title','NULL',
     's.shop_id,COALESCE(k.bd_user_id,c.owner_user_id),k.id,COALESCE(c.handle,s.creator_username)');
   if(has('kol_follow_queue')) add('follow',`CASE WHEN f.state='revisit' THEN 'revisit' WHEN f.state='creator' THEN 'creator'
@@ -138,7 +144,7 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser) {
 const filters:Record<string,string>={
   escalate:`(q.area IN ('follow','samples','review') OR q.task IN ('fixDelivery','fixContent','verify','adjustment','issue'))
       AND q.due<unixepoch() OR q.owner_id IS NULL AND q.area IN ('follow','samples','delivery')
-      OR q.task IN ('resubmit','fixProof','fixSample')`,
+      OR q.task IN ('resubmit','fixProof','fixSample','verifySample')`,
   all:'1',free:'q.owner_id IS NULL',overdue:'q.due<unixepoch()',
   soon:'q.due BETWEEN unixepoch() AND unixepoch()+172800',
   returned:"q.task IN ('fixProof','resubmit','fixSample','fixContent','fixDelivery') OR (q.task IN ('list','terms') AND q.note IS NOT NULL)",
@@ -185,7 +191,7 @@ export function taskUrl(t:Work){
   if(t.task==='batch') return `/kol/outreach/${Number(t.ref)}`;
   if(t.task==='conflict') return `/kol/identities/${Number(t.ref)}?shop=${t.shop_id}`;
   if(t.area==='review') return `/kol/reviews/${t.deal}?day=${Number(t.ref)}`;
-  if(['application','dispatch'].includes(t.task)) return `/kol/samples?tab=${t.task==='dispatch'?'to_ship':'pending'}&shop=${t.shop_id}&sample=${encodeURIComponent(String(t.ref))}`;
+  if(['application','verifySample','dispatch'].includes(t.task)) return `/kol/samples?tab=${t.task==='dispatch'?'to_ship':'pending'}&shop=${t.shop_id}&sample=${encodeURIComponent(String(t.ref))}`;
   if(t.task==='renew') return `/own/assets/kol/${Number(t.ref)}#rights`;
   const anchor=t.task==='vote'?'#approve':t.task==='adjustment'?'#settlement':t.task==='live'?'#lives':t.task==='fixContent'?'#content':
     t.task.startsWith('koc')?'#koc':t.area==='payment'?'#debt':t.area==='delivery'&&t.ref&&t.detail?'#delivery-'+Number(t.ref):'';

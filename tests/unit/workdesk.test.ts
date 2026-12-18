@@ -108,3 +108,16 @@ test('结案后仍提醒授权到期，核对旧账只给本店主管和管理�
   db.exec("UPDATE kol_intake SET void_at=10,void_by=1,void_reason='错单'");
   assert.deepEqual(await paths(boss),['/own/assets/kol/3#rights']);
 });
+
+test('未绑定档案时用账号与平台 ID 双重限定寄样待办，在途状态跳转到同店同申请',async()=>{
+  const {env,db,row}=queue();
+  if(!row("SELECT 1 FROM pragma_table_info('kol_samples') WHERE name='review_started'"))
+    db.exec('ALTER TABLE kol_samples ADD COLUMN review_started INTEGER');
+  db.exec(`INSERT INTO kol_samples(shop_id,id,status,creator_username,creator_open_id,first_seen_at,status_changed_at,updated_at)
+    VALUES (1,'hidden','PENDING','alpha','id-b',1,1,1);
+    UPDATE kol_samples SET review_started=100 WHERE id='sample-A' AND shop_id=1`);
+  const mine=(await desk(env,bd,{filter:'samples'})).items;
+  assert.equal(mine.some(x=>x.ref==='hidden'),false);
+  assert.equal(taskUrl(mine.find(x=>x.task==='verifySample')!),'/kol/samples?tab=pending&shop=1&sample=sample-A');
+  assert.equal((await desk(env,sup,{filter:'samples'})).items.some(x=>x.ref==='hidden'),true);
+});

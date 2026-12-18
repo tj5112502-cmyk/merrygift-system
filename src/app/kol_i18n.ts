@@ -91,6 +91,7 @@ const d = {
   wd_fixSample: { zh: "补提寄样计划", en: "Resubmit sample plan", id: "Ajukan ulang sampel" },
   wd_ship: { zh: "登记发货", en: "Record shipment", id: "Catat pengiriman" },
   wd_receipt: { zh: "核实签收", en: "Verify receipt", id: "Cek penerimaan" },
+  wd_verifySample: { zh: "核实样品审批结果", en: "Verify sample decision", id: "Periksa hasil persetujuan sampel" },
   wd_application: { zh: "审核样品申请", en: "Review sample application", id: "Tinjau permintaan sampel" },
   wd_dispatch: { zh: "跟进平台发货", en: "Follow up shipment", id: "Cek pengiriman platform" },
   wd_revisit: { zh: "复投回访", en: "Revisit collaboration", id: "Hubungi lagi" },

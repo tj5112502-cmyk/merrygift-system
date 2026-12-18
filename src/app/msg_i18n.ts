@@ -49,6 +49,9 @@ const EXACT: Record<string, Pair> = {
   '已登记发布，尾款节点进入审批': ['Publication recorded; the final payment is now awaiting approval', 'Publikasi tercatat; pelunasan menunggu persetujuan'],
   当前阶段不能提交合同审批: ['The contract cannot be submitted at this stage', 'Kontrak tidak bisa diajukan pada tahap ini'],
   当前阶段不能登记发布: ['Publication cannot be recorded at this stage', 'Publikasi tidak bisa dicatat pada tahap ini'],
+  "包裹或计划已变化，请核对店铺、达人、运单和审批状态": ["Parcel or plan has changed. Check shop, creator, tracking and approval","Paket atau rencana berubah. Periksa toko, kreator, resi dan persetujuan"],
+  "请核对 SKU、规格、正整数数量和单件成本": ["Check SKU, variant, whole positive quantity and unit cost","Cek SKU, varian, jumlah bulat positif dan harga satuan"],
+  "请核对实际寄出和签收日期": ["Check actual shipping and receipt dates","Periksa tanggal kirim dan terima"],
   拒绝必须选择原因: ['Choose a reason to reject', 'Pilih alasan untuk menolak'],
   '按审过的初稿发布、挂车商品正确，两项都确认后才能验收通过': [
     'Confirm both: published as the approved draft, and the linked product is correct',

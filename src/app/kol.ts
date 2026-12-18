@@ -1009,7 +1009,7 @@ ${
   let recoverCard = '';
   const isKoc = !!(col as any).is_koc;
   (col as any)._plans = plans.length;
-  const samplePlanCard = await samplePlansCard(c.env, L, col, plans, op);
+  const samplePlanCard = (await samplePlansCard(c.env, L, col, plans, op)) + await parcelHistory(c.env,L,col,op,canActAs(u,'supervisor'));
   if (['invited', 'content', 'published', 'accepted', 'closed'].includes(col.stage)) {
     const headUnpaid = payments.some((p) => p.trigger === 'signing' && p.status !== 'paid');
     const canSubmit = op && ['invited', 'content'].includes(col.stage);
@@ -1322,8 +1322,9 @@ kol.get('/samples', async (c) => {
   }
   // BD 只看自己负责达人的样品，以及还没分配给任何人的新申请
   if (!seesAllCollabs(u)) {
-    where.push(`(cr.owner_user_id = ? OR cr.owner_user_id IS NULL)`);
-    binds.push(u.id);
+    where.push(`((s.collab_id IS NULL AND (cr.owner_user_id=? OR cr.owner_user_id IS NULL)) OR EXISTS(
+      SELECT 1 FROM kol_collabs c WHERE c.id=s.collab_id AND c.shop_id=s.shop_id AND c.bd_user_id=?))`);
+    binds.push(u.id,u.id);
   }
   const rows = (
     await c.env.DB.prepare(
@@ -1335,8 +1336,11 @@ kol.get('/samples', async (c) => {
   ).results;
   const counts = new Map(
     (
-      await c.env.DB.prepare(`SELECT status, COUNT(*) AS n FROM kol_samples WHERE shop_id IN (${shopIds.map(() => '?').join(',')}) GROUP BY status`)
-        .bind(...shopIds)
+      await c.env.DB.prepare(`SELECT s.status,COUNT(*) n FROM kol_samples s LEFT JOIN creators cr ON cr.id=s.creator_id
+         WHERE s.shop_id IN (${shopIds.map(() => '?').join(',')})
+         ${seesAllCollabs(u)?'':`AND ((s.collab_id IS NULL AND (cr.owner_user_id=? OR cr.owner_user_id IS NULL))
+           OR EXISTS(SELECT 1 FROM kol_collabs c WHERE c.id=s.collab_id AND c.shop_id=s.shop_id AND c.bd_user_id=?))`} GROUP BY s.status`)
+        .bind(...shopIds,...(seesAllCollabs(u)?[]:[u.id,u.id]))
         .all<{ status: string; n: number }>()
     ).results.map((r) => [r.status, r.n]),
   );
@@ -1362,7 +1366,7 @@ kol.get('/samples', async (c) => {
             ? `<span class="bad">${k(L, 'not_approvable')}</span><div class="muted">${esc(r.disapprovable ?? '')}</div>`
             : `<form method="post" action="/kol/samples/${r.shop_id}/${encodeURIComponent(r.id)}/reject" class="inline"><select name="reason" required><option value="">${k(L, 'reject_reason')}</option>${REJECT_REASONS.map((x) => `<option value="${x}">${esc(k(L, ('rr_' + x) as any))}</option>`).join('')}</select><button class="ghost">${k(L, 'reject')}</button></form>`
           : r.source === 'manual' && ['SHIPPED', 'CONTENT_PENDING'].includes(r.status) && canWrite
-            ? `<form method="post" action="/kol/samples/${r.shop_id}/${encodeURIComponent(r.id)}/manual" class="inline"><button class="ghost" name="status" value="${r.status === 'SHIPPED' ? 'CONTENT_PENDING' : 'COMPLETED'}">${k(L, r.status === 'SHIPPED' ? 'mark_received' : 'mark_completed')}</button></form>`
+            ? `<form method="post" action="/kol/samples/${r.shop_id}/${encodeURIComponent(r.id)}/manual" class="inline">${r.status==='SHIPPED'?receiveFields(L):''}<button class="ghost" name="status" value="${r.status === 'SHIPPED' ? 'CONTENT_PENDING' : 'COMPLETED'}">${k(L, r.status === 'SHIPPED' ? 'mark_received' : 'mark_completed')}</button></form>`
             : r.reject_reason
               ? esc(k(L, ('rr_' + r.reject_reason) as any))
               : '';
@@ -1385,7 +1389,7 @@ kol.get('/samples', async (c) => {
 <label>${k(L, 'shop')}<select name="shop_id">${shopOpts}</select></label><label>${k(L, 'handle')}<input name="handle" required placeholder="@username"></label>
 <label>${k(L, 'product')}<input name="product" required></label><label>${k(L, 'courier')}<input name="courier" placeholder="J&T / JNE / SiCepat"></label>
 <label>${k(L, 'tracking')}<input name="tracking" required></label><label>${k(L, 'collab_no')}<input name="collab_id" type="number" min="1" style="width:90px"></label>
-<label>${k(L, 'notes')}<input name="note"></label><button>${k(L, 'manual_sample')}</button></form></details>`
+${parcelFields(L,'ship')}<label>${k(L, 'notes')}<input name="note"></label><button>${k(L, 'manual_sample')}</button></form></details>`
     : '';
   const syncBtn = u.role === 'admin' || u.role === 'supervisor' ? `<form method="post" action="/kol/samples/sync" style="display:inline"><button class="ghost">${k(L, 'sync_samples')}</button></form>` : '';
   return c.html(
@@ -1439,7 +1443,7 @@ kol.post('/samples/manual', async (c) => {
       const col = await getCollab(c.env, collabId);
       if (!canView(u, col)) throw new KolError('没有这个合作的权限');
     }
-    await recordManualSample(c.env, u, { shop_id: shopId, handle: String(f.handle ?? ''), product: String(f.product ?? ''), courier: String(f.courier ?? ''), tracking: String(f.tracking ?? ''), collab_id: collabId, note: String(f.note ?? '') });
+    await recordManualSample(c.env, u, { ...parcelInput(f),shop_id: shopId, handle: String(f.handle ?? ''), product: String(f.product ?? ''), courier: String(f.courier ?? ''), tracking: String(f.tracking ?? ''), collab_id: collabId, note: String(f.note ?? '') });
     return back(c, '/kol/samples?tab=shipped', '已登记');
   } catch (e) {
     return back(c, '/kol/samples', (e as Error).message, true);
@@ -1452,7 +1456,7 @@ kol.post('/samples/:shop/:id/manual', async (c) => {
   if (u.role === 'brand_manager' || !inShopScope(u.shop_scope, shopId)) return back(c, '/kol/samples', '没有权限', true);
   const f = await c.req.parseBody();
   try {
-    await setManualStatus(c.env, u, shopId, c.req.param('id'), f.status === 'COMPLETED' ? 'COMPLETED' : 'CONTENT_PENDING');
+    await setManualStatus(c.env, u, shopId, c.req.param('id'), f.status === 'COMPLETED' ? 'COMPLETED' : 'CONTENT_PENDING',receiptInput(f));
     return back(c, '/kol/samples?tab=shipped', '已更新');
   } catch (e) {
     return back(c, '/kol/samples', (e as Error).message, true);
@@ -2698,25 +2702,49 @@ ${list.length ? `<table>${assetRows(L, u, list, names, true)}</table><p class="m
 });
 
 // ---------- 寄样计划卡 ----------
+import { parcelFields,parcelHistory,receiveFields,showItems } from './kol_shipments';
+import { adjustShipment } from '../kol/shipments';
+function parcelInput(f:Record<string,unknown>) {
+  return {lines:String(f.lines??''),sent:String(f.sent??''),freight:String(f.freight??'')};
+}
+function receiptInput(f:Record<string,unknown>) {
+  return {day:String(f.received??''),note:String(f.receipt??'')};
+}
+
+kol.post('/c/:id/parcels/:sample/:act',async c=>{
+  const path=`/kol/c/${Number(c.req.param('id'))}#parcels`;
+  try {
+    const {u,col}=await loadForOp(c);
+    const f=await c.req.parseBody(), id=c.req.param('sample');
+    if (c.req.param('act')==='adjust') {
+      await adjustShipment(c.env,u,col,id,{...parcelInput(f),action:String(f.action??''),reason:String(f.reason??''),revision:String(f.revision??'')});
+    } else if (c.req.param('act')==='reship') {
+      const handle=await c.env.DB.prepare('SELECT handle FROM creators WHERE id=?').bind(col.creator_id).first<string>('handle');
+      if (!String(f.note??'').trim()) throw new KolError('请填写原因');
+      await recordManualSample(c.env,u,{...parcelInput(f),shop_id:col.shop_id,collab_id:col.id,parent:id,handle:handle??'',
+        product:String(f.product??''),tracking:String(f.tracking??''),courier:String(f.courier??''),note:String(f.note)});
+    } else return c.notFound();
+    return back(c,path,'已保存');
+  } catch(e) { return back(c,path,(e as Error).message,true); }
+});
+
 async function samplePlansCard(env: Env, L: Lang, col: any, plans: any[], op: boolean) {
   const can = ['negotiating', 'contract_review', 'contracted', 'invited', 'content'].includes(col.stage);
-  const tt = (await env.DB.prepare(`SELECT id, status, product_title, tracking_number FROM kol_samples WHERE collab_id = ? AND source = 'tiktok' ORDER BY first_seen_at DESC`).bind(col.id).all<any>()).results;
-  if (!can && !plans.length && !tt.length) return '';
+  if (!can && !plans.length) return '';
   const rows = plans
     .map((p) => {
       let act = '';
       if (op && p.status === 'approved')
-        act = `<form method="post" action="/kol/c/${col.id}/sample-plan/${p.id}/ship" class="inline"><input name="courier" placeholder="${esc(k(L, 'courier'))}" size="10" required><input name="tracking" placeholder="${esc(k(L, 'tracking_no'))}" required><button class="ghost">${k(L, 'record_ship')}</button></form>`;
-      else if (op && p.status === 'shipped') act = `<form method="post" action="/kol/c/${col.id}/sample-plan/${p.id}/receive"><button class="ghost">${k(L, 'mark_received')}</button></form>`;
-      return `<tr><td style="white-space:pre-wrap">${esc(p.items)}${p.note ? `<div class="muted">${esc(p.note)}</div>` : ''}</td><td>${esc(k(L, ('sp_' + p.status) as any))}</td><td class="muted">${ts(p.created_at)}</td><td>${act}</td></tr>`;
+        act = `<form method="post" action="/kol/c/${col.id}/sample-plan/${p.id}/ship" class="inline"><input name="courier" placeholder="${esc(k(L, 'courier'))}" size="10" required><input name="tracking" placeholder="${esc(k(L, 'tracking_no'))}" required>${parcelFields(L,'ship',p.planned_lines)}<button class="ghost">${k(L, 'record_ship')}</button></form>`;
+      else if (op && p.status === 'shipped') act = `<form method="post" action="/kol/c/${col.id}/sample-plan/${p.id}/receive">${receiveFields(L)}<button class="ghost">${k(L, 'mark_received')}</button></form>`;
+      return `<tr><td style="white-space:pre-wrap">${esc(p.items)}${showItems(L,p.planned_lines,true)}${p.ship_by?`<div>${k(L,'parcel_by')} ${esc(p.ship_by)}</div>`:''}${p.note ? `<div class="muted">${esc(p.note)}</div>` : ''}</td><td>${esc(k(L, ('sp_' + p.status) as any))}</td><td class="muted">${ts(p.created_at)}</td><td>${act}</td></tr>`;
     })
     .join('');
-  const ttRows = tt.length ? `<p class="muted" style="margin-top:10px">${k(L, 'tiktok_sample_apps')}</p><table>${tt.map((x) => `<tr><td>${esc(x.product_title ?? '')}</td><td>${esc(x.status)}</td><td class="muted">${esc(x.tracking_number ?? '')}</td></tr>`).join('')}</table>` : '';
   const form =
     op && can
-      ? `<form method="post" action="/kol/c/${col.id}/sample-plan" class="inline" style="margin-top:10px"><label>${k(L, 'sample_items')}<textarea name="items" required style="min-height:50px;width:320px" placeholder="21 Neon Sweetheart 10mL × 2"></textarea></label><label>${k(L, 'notes')}<input name="note"></label><button class="ghost">${k(L, 'submit_sample_plan')}</button></form>`
+      ? `<form method="post" action="/kol/c/${col.id}/sample-plan" class="inline" style="margin-top:10px"><label>${k(L, 'sample_items')}<textarea name="items" required style="min-height:50px;width:320px" placeholder="21 Neon Sweetheart 10mL × 2"></textarea></label>${parcelFields(L,'plan')}<label>${k(L, 'notes')}<input name="note"></label><button class="ghost">${k(L, 'submit_sample_plan')}</button></form>`
       : '';
-  return `<div class="card"><h2>${k(L, 'sample_plan')}</h2>${plans.length ? `<table>${rows}</table>` : `<p class="muted">${k(L, 'none')}</p>`}${ttRows}${form}</div>`;
+  return `<div class="card"><h2>${k(L, 'sample_plan')}</h2>${plans.length ? `<table>${rows}</table>` : `<p class="muted">${k(L, 'none')}</p>`}${form}</div>`;
 }
 
 // ---------- 交付卡：每条视频 / 直播单独贴链接、单独核对 ----------
@@ -2816,7 +2844,7 @@ kol.post('/c/:id/sample-plan', async (c) => {
   try {
     const { u, col } = await loadForOp(c);
     const f = await c.req.parseBody();
-    await createSamplePlan(c.env, u, col, String(f.items ?? ''), String(f.note ?? ''));
+    await createSamplePlan(c.env, u, col, String(f.items ?? ''), String(f.note ?? ''),String(f.lines??''),String(f.ship_by??''));
     return back(c, path, '寄样计划已提交审批');
   } catch (e) {
     return back(c, path, (e as Error).message, true);
@@ -2828,8 +2856,8 @@ for (const act of ['ship', 'receive'] as const) {
     try {
       const { u, col } = await loadForOp(c);
       const f = await c.req.parseBody();
-      if (act === 'ship') await shipSamplePlan(c.env, u, col, Number(c.req.param('pid')), String(f.courier ?? ''), String(f.tracking ?? ''));
-      else await receiveSamplePlan(c.env, u, col, Number(c.req.param('pid')));
+      if (act === 'ship') await shipSamplePlan(c.env, u, col, Number(c.req.param('pid')), String(f.courier ?? ''), String(f.tracking ?? ''),parcelInput(f));
+      else await receiveSamplePlan(c.env, u, col, Number(c.req.param('pid')),receiptInput(f));
       return back(c, path, act === 'ship' ? '已登记快递' : '已确认签收');
     } catch (e) {
       return back(c, path, (e as Error).message, true);

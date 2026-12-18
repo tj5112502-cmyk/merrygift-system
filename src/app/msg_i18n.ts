@@ -48,6 +48,11 @@ const EXACT: Record<string, Pair> = {
   已登记付款: ['Payment recorded', 'Pembayaran tercatat'],
   '已登记发布，尾款节点进入审批': ['Publication recorded; the final payment is now awaiting approval', 'Publikasi tercatat; pelunasan menunggu persetujuan'],
   当前阶段不能提交合同审批: ['The contract cannot be submitted at this stage', 'Kontrak tidak bisa diajukan pada tahap ini'],
+  "寄样状态已变化，请刷新后再操作": ["Sample status has changed. Refresh first","Status sampel berubah. Muat ulang dahulu"],
+  "请核对寄样约定、签收日期、出片期限和跟进原因": ["Check sample terms, receipt, deadline and reason","Periksa syarat sampel, penerimaan, tenggat dan alasan"],
+  "豁免或停止复投需主管确认": ["Waivers and stops require supervisor confirmation","Pembebasan atau penghentian perlu persetujuan atasan"],
+  "寄样计划已退回，请补提或由主管豁免": ["Resubmit the returned sample plan or request a supervisor waiver","Ajukan ulang rencana atau minta pembebasan dari atasan"],
+  "请先确认是否自备样品，约定寄样的要先签收": ["Confirm the sample source and receipt if required","Konfirmasi sumber sampel dan penerimaan jika perlu"],
   当前阶段不能登记发布: ['Publication cannot be recorded at this stage', 'Publikasi tidak bisa dicatat pada tahap ini'],
   拒绝必须选择原因: ['Choose a reason to reject', 'Pilih alasan untuk menolak'],
   '按审过的初稿发布、挂车商品正确，两项都确认后才能验收通过': [

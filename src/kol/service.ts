@@ -36,6 +36,7 @@ export interface Collab {
   accepted_at: number | null;
   ad_spend_minor?: number | null;
   is_koc?: number;
+  koc_mode?: 'choose'|'self'|'sample'|'waived'|null;
   closed_at?: number | null;
   views_manual?: number | null;
   project_id?: number | null;
@@ -93,6 +94,7 @@ export async function upsertCreator(
   return { id, created: true };
 }
 
+import { checkKocSample } from './koc';
 // ---------- 合作 ----------
 export async function createCollab(env: Env, user: SessionUser, creatorId: number, shopId: number, kind: 'video' | 'live', koc = false) {
   const open = await env.DB.prepare(
@@ -104,9 +106,9 @@ export async function createCollab(env: Env, user: SessionUser, creatorId: numbe
   const t = now();
   const bd = user.role === 'bd' ? user.id : (await env.DB.prepare('SELECT owner_user_id FROM creators WHERE id = ?').bind(creatorId).first<{ owner_user_id: number | null }>())?.owner_user_id ?? null;
   const r = await env.DB.prepare(
-    `INSERT INTO kol_collabs (shop_id, creator_id, kind, stage, bd_user_id, is_koc, script_rounds, draft_rounds, created_at, updated_at) VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO kol_collabs (shop_id, creator_id, kind, stage, bd_user_id, is_koc, script_rounds, draft_rounds, created_at, updated_at,koc_mode) VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?,?)`,
   )
-    .bind(shopId, creatorId, kind, bd, koc ? 1 : 0, koc ? 0 : null, koc ? 0 : null, t, t)
+    .bind(shopId, creatorId, kind, bd, koc ? 1 : 0, koc ? 0 : null, koc ? 0 : null, t, t,koc?'choose':null)
     .run();
   const id = r.meta.last_row_id as number;
   await event(env, id, user.id, 'create', koc ? '加入名单（KOC：只换样品，不签合同不付款）' : '加入名单');
@@ -261,6 +263,7 @@ export async function decide(env: Env, user: SessionUser, approvalId: number, ap
   const a = await env.DB.prepare('SELECT * FROM kol_approvals WHERE id = ?').bind(approvalId).first<any>();
   if (!a || a.status !== 'pending') throw new KolError('这条审批已处理或不存在');
   if (!(user.role === 'admin' || user.role === a.role)) throw new KolError('没有这一步的审批权限');
+  if (approve && a.step==='publish') await checkKocSample(env,a.collab_id);
   if (!approve && !comment.trim()) throw new KolError('退回必须填写意见');
   await env.DB.prepare(`UPDATE kol_approvals SET status = ?, decided_by = ?, comment = ?, decided_at = ? WHERE id = ?`)
     .bind(approve ? 'approved' : 'rejected', user.id, comment.trim() || null, now(), a.id)
@@ -466,6 +469,7 @@ export async function deliverablesOf(env: Env, c: Collab): Promise<Deliverable[]
 /** 贴一条交付的链接 → 这一条进发布核对；全部贴完合作进「已发布」 */
 export async function publish(env: Env, user: SessionUser, c: Collab, f: { deliverable_id?: number | null; url: string; ad_code?: string | null; matches_draft: boolean; product_ok: boolean }) {
   if (c.stage !== 'content') throw new KolError('当前阶段不能登记发布');
+  if (c.is_koc) await checkKocSample(env,c.id);
   const ds = await deliverablesOf(env, c);
   const d = f.deliverable_id ? ds.find((x) => x.id === f.deliverable_id) : ds.find((x) => x.status === 'pending');
   if (!d || d.status !== 'pending') throw new KolError('这条交付已经登记过');
@@ -535,6 +539,7 @@ async function decidePublish(env: Env, user: SessionUser, c: Collab, deliverable
 /** 已发布但没有核对单的（旧数据或核对被作废）重新提交发布核对 */
 export async function requestPublishCheck(env: Env, user: SessionUser, c: Collab) {
   if (!['content', 'published'].includes(c.stage)) throw new KolError('当前阶段不能提交核对');
+  if (c.is_koc) await checkKocSample(env,c.id);
   const ds = (await deliverablesOf(env, c)).filter((x) => x.status === 'published');
   let n = 0;
   for (const d of ds) {

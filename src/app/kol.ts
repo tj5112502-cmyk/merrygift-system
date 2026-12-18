@@ -262,6 +262,19 @@ function scoreCard(L: Lang, sc: { total: number | null; detail: ScoreDetail; cre
   }<form method="post" action="${action}"><button class="ghost">${k(L, sc ? 'rescore' : 'ai_score')}</button></form></div>`;
 }
 
+import { kocCard,kocWork } from './kol_koc';
+import { setKocTerms } from '../kol/koc';
+kol.post('/c/:id/koc',async c=>{
+  const path=`/kol/c/${Number(c.req.param('id'))}#koc`;
+  try {
+    const {u,col}=await loadForOp(c);
+    const f=await c.req.parseBody();
+    await setKocTerms(c.env,u,col,{action:String(f.action??''),date:String(f.date??''),days:Number(f.days),
+      stamp:String(f.stamp??''),reason:String(f.reason??'')});
+    return back(c,path,'已保存');
+  } catch(e) { return back(c,path,(e as Error).message,true); }
+});
+
 // ---------- 合作列表 ----------
 kol.get('/', async (c) => {
   const u = c.get('user')!;
@@ -356,7 +369,13 @@ function nextStep(L: Lang, col: Collab, approvals: any[], payments: any[], versi
       return bd('ns_invite');
     case 'invited':
     case 'content':
-      if ((col as any).is_koc) return bd((col as any)._plans ? 'ns_publish' : 'ns_sample_plan');
+      if (col.is_koc) {
+        const gate=(col as any)._kocGate;
+        if (gate) return bd(('kc_'+gate) as any);
+        const last=approvals.find(a=>a.step==='sample' && a.status!=='void');
+        if (last?.status==='rejected' && col.koc_mode!=='waived') return bd('kc_return');
+        return bd(col.koc_mode==='choose'?'kc_choose':'ns_publish');
+      }
       if (!latest('brief')) return bd('ns_brief');
       if (col.kind === 'video' && !paidHead) return { text: k(L, 'head_unpaid'), who: 'approver' };
       if (col.kind === 'video' && col.script_rounds !== 0 && latest('script')?.status !== 'approved') return bd('ns_script');
@@ -708,7 +727,7 @@ ${otherRows
         .join('')}</table></div>`
     : '';
   // 我负责、轮到我做的合作（含最近被退回、超过交付日）
-  let mineTable = '';
+  let mineTable = await kocWork(c.env,u,L);
   if (['admin', 'supervisor', 'bd'].includes(u.role)) {
     const cols = (
       await c.env.DB.prepare(
@@ -739,7 +758,7 @@ ${otherRows
       .filter(Boolean) as Array<{ col: any; nx: NonNullable<Next>; returned: any; overdue: boolean; rank: number }>;
     items.sort((x, y) => x.rank - y.rank);
     if (items.length)
-      mineTable = `<div class="card"><h2>${k(L, 'todo_mine')}（${items.length}）</h2><table>${items
+      mineTable += `<div class="card"><h2>${k(L, 'todo_mine')}（${items.length}）</h2><table>${items
         .map(
           (it) => `<tr><td><a href="/kol/c/${it.col.id}">@${esc(it.col.handle)}</a><div class="muted" style="font-size:12px">${esc(stageName(L, it.col.stage))}</div></td>
 <td>${esc(it.nx.text)}${it.returned ? `<div class="bad" style="font-size:12px">${k(L, 'todo_returned')} · ${esc(stepLabel(L, it.returned.step))}：${esc(it.returned.comment ?? '')}</div>` : ''}${it.overdue ? `<div class="bad" style="font-size:12px">${k(L, 'todo_overdue')} ${esc(it.col.delivery_date)}</div>` : ''}</td>
@@ -1059,6 +1078,8 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
   } else if (col.target_collab_id) {
     inviteCard = `<div class="card"><b>${k(L, 'target_collab')}</b>：${esc(col.target_collab_id)} · ${ts(col.invited_at)}</div>`;
   }
+
+  if (isKoc) inviteCard += await kocCard(c.env,u,L,col,op);
 
   // 右栏：审批记录、进度记录做成紧凑列表（原来是整宽表格）
   const approvalHistory = approvals.length

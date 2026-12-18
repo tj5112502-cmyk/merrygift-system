@@ -3,10 +3,16 @@ import { dueOf, signedAtMap } from './payplan';
 import type { Env } from '../env';
 import { now } from '../env';
 import { alert } from '../ops/alerts';
+import { kocDue } from './koc';
 import { overdueCollabs, stepName } from './service';
 
 export async function kolDailyReminders(env: Env) {
   const lines: string[] = [];
+  const koc=await kocDue(env);
+  if (koc.length) {
+    lines.push(`KOC 寄样与出片待办（${koc.length}）`);
+    for (const r of koc.slice(0,20)) lines.push(`· #${r.id} ${r.blocker==='return'?'寄样退回补提':r.due?'出片 '+r.due:'核实寄样'} https://${env.APP_HOST}/kol/c/${r.id}#koc`);
+  }
   const overdue = await overdueCollabs(env);
   if (overdue.length) {
     lines.push(`超过交付日还没贴发布链接（${overdue.length}）：`);

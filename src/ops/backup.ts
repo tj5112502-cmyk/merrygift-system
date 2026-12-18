@@ -7,25 +7,26 @@ import { sendLark } from './alerts';
 
 export const BACKUP_TABLES = [
   'users', 'apps', 'shops', 'api_clients', 'orders', 'order_items', 'affiliate_orders', 'ai_routes', 'ai_calls', 'audit_log', 'settings',
+  'shop_credentials', 'sku_costs', 'products', 'product_skus', 'product_changes', 'product_perf_days',
+  'after_sales', 'after_sale_items', 'tickets', 'fin_statements', 'fin_transactions',
+  'ad_spend_manual', 'ads_upload_days', 'ads_stores', 'ads_campaigns', 'ads_days',
   'creators', 'creator_radar', 'kol_projects', 'kol_collabs', 'kol_versions', 'kol_reviews', 'kol_ai_checks',
   'kol_changes', 'kol_approvals', 'kol_payments', 'kol_deliverables', 'kol_assets', 'kol_events', 'kol_issues',
   'kol_ratings', 'kol_scores', 'kol_sample_plans', 'kol_samples', 'kol_conversations', 'kol_messages',
-  'outreach_templates', 'outreach_batches', 'outreach_items', 'sku_costs', 'after_sales',
-  'footage_meta', 'clips', 'video_tracks', 'creator_videos', 'video_samples', 'video_stats', 'video_stat_days',
+  'outreach_templates', 'outreach_batches', 'outreach_items',
+  'live_slots', 'own_lives', 'own_videos', 'own_video_days', 'media_assets', 'footage_meta', 'clips',
+  'cuts', 'cut_versions', 'cut_assets', 'cut_clips', 'cut_posts', 'post_metrics',
+  'video_tracks', 'video_project_products', 'creator_videos', 'video_hot', 'video_samples', 'video_stats', 'video_stat_days',
+  'kb_items', 'kb_versions', 'kb_files', 'kb_drafts',
 ];
 
-// 视频和素材库与自营共用，只取达人部分。直播排期在 kol_deliverables。
-const tracks = "(kind = 'kol' OR source = 'kol' OR collab_id IS NOT NULL)";
-const byTrack = `track_id IN (SELECT id FROM video_tracks WHERE ${tracks})`;
-const scope: Record<string, string> = {
-  footage_meta: "source = 'kol'",
-  clips: "source = 'kol'",
-  video_tracks: tracks,
-  creator_videos: "kind = 'kol' OR collab_id IS NOT NULL",
-  video_samples: byTrack,
-  video_stats: byTrack,
-  video_stat_days: `video_id IN (SELECT video_id FROM video_tracks WHERE ${tracks})`,
+// 长正文和 JSON 降低单页内存占用。采集点字段小、行数多，适当放大页面减少往返。
+const pageSizes: Record<string, number> = {
+  kb_items: 50, kb_versions: 50, kb_drafts: 50, product_changes: 250, fin_transactions: 2000,
+  kol_collabs: 250, kol_versions: 250, kol_reviews: 250, kol_ai_checks: 250, kol_messages: 250, audit_log: 250,
+  video_samples: 10000,
 };
+
 const fileFields: Record<string, string[]> = {
   kol_collabs: ['contract_key', 'invoice_key'],
   kol_reviews: ['contract_key', 'invoice_key'],
@@ -33,6 +34,10 @@ const fileFields: Record<string, string[]> = {
   kol_versions: ['file_key'],
   kol_assets: ['r2_key'],
   footage_meta: ['thumb_key'],
+  media_assets: ['r2_key'],
+  cuts: ['r2_key'],
+  cut_versions: ['r2_key'],
+  kb_files: ['r2_key'],
 };
 
 const utcDay = (ts: number) => new Date(ts * 1000).toISOString().slice(0, 10);
@@ -48,38 +53,63 @@ async function putVerified(bucket: R2Bucket, key: string, text: string, publish 
   return { key, bytes: data.byteLength, sha256 };
 }
 
-type Files = Map<string, { bytes: number | null; sha256?: string }>;
+type Files = Map<string, { bytes: number | null; sha256?: string; table?: string }>;
 type Bounds = { n: number; last: number | null };
+
+function recordFile(files: Files, table: string, key: unknown, size?: unknown) {
+  if (typeof key !== 'string' || !key) throw new Error('附件引用为空');
+  const known = files.get(key)?.bytes;
+  // cuts 与 cut_versions 引用同一份当前成片，只有前者记录文件大小。
+  const bytes = typeof size === 'number' ? size : known ?? null;
+  if (known != null && known !== bytes) throw new Error('同一附件的大小冲突');
+  if (known === bytes) return;
+  files.set(key, { table, bytes });
+}
+
+function collectFiles(files: Files, table: string, row: Record<string, unknown>) {
+  // 删除自营素材时会移除原件并保留历史行。仍导出整行，不要求已删除的原件存在。
+  if (table === 'media_assets' && row.deleted_at != null) return;
+  for (const field of fileFields[table] ?? []) {
+    const required = field === 'r2_key' && !(table === 'kol_assets' && row.kind === 'link');
+    if (required || row[field]) recordFile(files, table, row[field], row.size);
+  }
+  // 商品与 SKU 只存原图标识。同步端不保证生成 _t 缩略图。
+  if (table === 'products' && row.images_json != null) {
+    const images: unknown = JSON.parse(String(row.images_json));
+    if (!Array.isArray(images)) throw new Error('商品图格式异常');
+    for (const image of images) {
+      if (typeof image?.k !== 'string' || !image.k) throw new Error('商品图引用为空');
+      recordFile(files, table, `img/${image.k}.jpg`);
+    }
+  } else if (table === 'product_skus' && row.image_k) {
+    recordFile(files, table, `img/${row.image_k}.jpg`);
+  }
+}
 
 // 用同一批只读查询确定所有表的范围，避免备份中途新增的合作早于关联达人进入备份。
 // 只限定插入上界，分页期间已有记录的修改仍可能被读到，不是跨表事务快照。
 async function readBounds(db: D1Database) {
-  return db.batch<Bounds>(BACKUP_TABLES.map(table => {
-    const from = `FROM ${table}${scope[table] ? ` WHERE (${scope[table]})` : ''}`;
-    return db.prepare(`SELECT (SELECT COUNT(*) ${from}) AS n, (SELECT MAX(rowid) ${from}) AS last`);
-  }));
+  return db.batch<Bounds>(BACKUP_TABLES.map(table =>
+    db.prepare(`SELECT (SELECT COUNT(*) FROM ${table}) AS n, (SELECT MAX(rowid) FROM ${table}) AS last`),
+  ));
 }
 
 async function exportTable(env: Env, prefix: string, table: string, bounds: Bounds, files: Files) {
   if (!bounds) throw new Error('缺少表行数');
-  const filter = scope[table] ? `AND (${scope[table]})` : '';
-  const fields = fileFields[table] ?? [];
   const parts = [];
-  const limit = ['kol_collabs', 'kol_versions', 'kol_reviews', 'kol_ai_checks', 'kol_messages', 'audit_log'].includes(table) ? 250 : 5000;
+  const limit = pageSizes[table] ?? 5000;
+  const hasFiles = fileFields[table] || table === 'products' || table === 'product_skus';
   let rows = 0;
   let cursor: number | null = null;
   while (rows < bounds.n) {
     const page: D1Result<{ __cursor: number } & Record<string, unknown>> = await env.DB.prepare(
       `SELECT rowid AS __cursor, * FROM ${table} NOT INDEXED WHERE rowid <= ? ${cursor === null ? '' : 'AND rowid > ?'}
-       ${filter} ORDER BY rowid LIMIT ${limit}`,
+       ORDER BY rowid LIMIT ${limit}`,
     ).bind(bounds.last, ...(cursor === null ? [] : [cursor])).all();
     if (!page.results.length) break;
     cursor = page.results[page.results.length - 1].__cursor;
     const body = page.results.map(({ __cursor, ...row }) => {
-      for (const field of fields) {
-        const key = row[field];
-        if (typeof key === 'string' && key) files.set(key, { bytes: typeof row.size === 'number' ? row.size : null });
-      }
+      if (hasFiles) collectFiles(files, table, row);
       return JSON.stringify(row);
     }).join('\n');
     const key: string = `${prefix}/${table}.${String(parts.length).padStart(3, '0')}.ndjson`;
@@ -90,9 +120,8 @@ async function exportTable(env: Env, prefix: string, table: string, bounds: Boun
   return { table, rows, parts };
 }
 
-// 按前缀翻页对照私有 R2 元数据，不下载原片或抓取外链。分片另核对写入时的 SHA-256。
+// 按前缀翻页对照私有 R2 元数据，不下载原片或抓取外链。核对后只留下异常项。
 async function verifyFiles(bucket: R2Bucket, prefixes: string[], files: Files) {
-  const count = files.size;
   for (const prefix of prefixes) {
     let cursor: string | undefined;
     if (!files.size) break;
@@ -110,27 +139,31 @@ async function verifyFiles(bucket: R2Bucket, prefixes: string[], files: Files) {
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor && files.size);
   }
-  if (files.size) throw new Error('对象缺失或校验失败');
-  return count;
+  return files.size === 0;
 }
 
 type BackupTable = Awaited<ReturnType<typeof exportTable>>;
 
 async function verifyTables(bucket: R2Bucket, day: string, tables: BackupTable[]) {
-  if (tables.length !== BACKUP_TABLES.length) throw new Error('表数不符');
+  if (!Array.isArray(tables) || tables.length !== BACKUP_TABLES.length) throw new Error('表数不符');
+  const root = `backup/${day}/`;
+  let prefix: string | undefined;
   const files: Files = new Map();
   for (const [i, t] of tables.entries()) {
-    if (t.table !== BACKUP_TABLES[i]) throw new Error('表名不符');
+    if (t.table !== BACKUP_TABLES[i] || !Array.isArray(t.parts)) throw new Error('表清单不符');
     let rows = 0;
     for (const [n, p] of t.parts.entries()) {
-      if (!p.key.endsWith(`/${t.table}.${String(n).padStart(3, '0')}.ndjson`) || !p.sha256 || !(p.bytes > 0) || !(p.rows > 0))
+      // 同一清单必须在当日同一轮目录下，不能把两份分别校验通过的备份拼起来。
+      prefix ??= p.key.slice(0, p.key.lastIndexOf('/') + 1);
+      if (!prefix.startsWith(root) || p.key !== `${prefix}${t.table}.${String(n).padStart(3, '0')}.ndjson` ||
+          !/^[0-9a-f]{64}$/.test(p.sha256) || !(p.bytes > 0) || !Number.isSafeInteger(p.rows) || p.rows <= 0)
         throw new Error('分片信息异常');
       rows += p.rows;
       files.set(p.key, p);
     }
     if (rows !== t.rows) throw new Error('分片行数不符');
   }
-  await verifyFiles(bucket, [`backup/${day}/`], files);
+  if (!(await verifyFiles(bucket, [prefix ?? root], files))) throw new Error('分片缺失或校验失败');
 }
 
 async function report(env: Env, day: string, stage: string) {
@@ -157,7 +190,12 @@ export async function dailyBackup(env: Env, started = now()) {
       tables.push(await exportTable(env, prefix, table, bounds[i].results[0], files));
     }
     stage = '附件缺失、大小不符或无法读取';
-    const attachments = await verifyFiles(env.RAW, ['kol/', 'assets/', 'thumbs/kol-'], files);
+    const attachments = files.size;
+    if (!(await verifyFiles(env.RAW, ['kol/', 'assets/', 'thumbs/', 'media/', 'cuts/', 'kb/', 'img/'], files))) {
+      // 只报告静态表名及数量，文件名可能包含人员或合同信息。
+      stage = `附件校验失败（${files.values().next().value?.table} 等共 ${files.size} 个文件）`;
+      throw new Error(stage);
+    }
     stage = '备份分片不完整或校验失败';
     await verifyTables(env.RAW, day, tables);
     stage = '发布清单失败';

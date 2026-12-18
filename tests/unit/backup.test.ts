@@ -106,26 +106,104 @@ function seed({ db, files }: ReturnType<typeof setup>, orders = true) {
   for (const k of ['kol/1/contract','kol/1/invoice','kol/1/proof','kol/1/draft','assets/big/demo']) files.set(k, Buffer.from('demo'));
 }
 
-test('原 11 张表和达人数据可按清单恢复到全新隔离库，保留外键、金额和附件引用', async () => {
+const otherFiles = [
+  'media/big/1/demo', 'thumbs/own-1.jpg', 'cuts/1/first', 'cuts/big/1/current', 'kb/1/demo',
+  'img/aaaaaaaaaaaaaaaaaaaaaaaa.jpg', 'img/bbbbbbbbbbbbbbbbbbbbbbbb.jpg',
+];
+
+function seedOtherModules({ db, files }: ReturnType<typeof setup>) {
+  db.exec(`
+    INSERT INTO shop_credentials(shop_id,access_token_enc,access_expires_at,refresh_token_enc,refresh_expires_at,refreshed_at)
+      VALUES (1,'opaque-a',1,'opaque-r',2,0);
+    INSERT INTO products(shop_id,product_id,synced_at,images_json)
+      VALUES (1,'P',0,'[{"k":"aaaaaaaaaaaaaaaaaaaaaaaa","w":640,"h":480}]'),(1,'P2',0,'[]');
+    INSERT INTO product_skus(shop_id,product_id,sku_id,stock,synced_at,image_k)
+      VALUES (1,'P','S',17,0,'bbbbbbbbbbbbbbbbbbbbbbbb'),(1,'P','S2',1,0,'aaaaaaaaaaaaaaaaaaaaaaaa');
+    INSERT INTO product_changes(shop_id,product_id,kind,before_json,after_json,created_by,created_at)
+      VALUES (1,'P','stock','{"stock":7}','{"stock":17}',1,0);
+    INSERT INTO product_perf_days(shop_id,product_id,day,visitors,updated_at) VALUES (1,'P','2026-12-16',32,0);
+    INSERT INTO after_sale_items(shop_id,kind,id,line_id,refund_minor) VALUES (1,'return','demo','a',12345);
+    INSERT INTO tickets(shop_id,kind,order_id,assignee,note,created_at,updated_at) VALUES (1,'after_sale','1',1,'待核实',0,0);
+    INSERT INTO fin_statements(shop_id,statement_id,statement_time,day,settlement_minor,synced_at)
+      VALUES (1,'s',0,'2026-12-16',-12345,0);
+    INSERT INTO fin_transactions(shop_id,tx_id,statement_id,order_id,settlement_minor,amounts_json,synced_at)
+      VALUES (1,'tx','s','1',-12345,'{"refund_amount":-12345}',0);
+    INSERT INTO ad_spend_manual(shop_id,kind,from_day,to_day,currency,amount_minor,created_at)
+      VALUES (1,'day','2026-12-16','2026-12-16','IDR',98765,0);
+    INSERT INTO ads_upload_days(shop_id,day,cost_minor,currency,updated_at) VALUES (1,'2026-12-16',544,'IDR',0);
+    INSERT INTO ads_stores(store_id,advertiser_id,shop_id,updated_at) VALUES ('store','adv',1,0);
+    INSERT INTO ads_campaigns(campaign_id,advertiser_id,store_id,updated_at) VALUES ('cmp','adv','store',0);
+    INSERT INTO ads_days(advertiser_id,source,store_id,campaign_id,day,cost_minor,updated_at)
+      VALUES ('adv','api','store','cmp','2026-12-16',765,0);
+    INSERT INTO live_slots(shop_id,start_time,end_time,host_user,created_by,created_at) VALUES (1,1,2,1,1,0);
+    INSERT INTO own_lives(shop_id,live_id,start_time,updated_at) VALUES (1,'live',1,0);
+    INSERT INTO own_videos(shop_id,video_id,account_type,claimed_by,first_seen,updated_at) VALUES (1,'own','OFFICIAL',1,0,0);
+    INSERT INTO own_video_days(shop_id,video_id,day,views) VALUES (1,'own','2026-12-16',990);
+    INSERT INTO media_assets(id,shop_id,name,r2_key,size,uploaded_by,created_at,deleted_at)
+      VALUES (1,1,'原片','media/big/1/demo',4,1,0,NULL),(2,1,'已移除','media/1/gone',7,1,0,1);
+    INSERT INTO footage_meta(source,asset_id,thumb_key,updated_at) VALUES ('own',1,'thumbs/own-1.jpg',0);
+    INSERT INTO clips(id,source,asset_id,created_at,updated_at) VALUES (2,'own',1,0,0);
+    INSERT INTO cuts(id,shop_id,title,editor_id,version,r2_key,size,duration,created_at,updated_at)
+      VALUES (1,1,'混剪',1,2,'cuts/big/1/current',4,12.5,0,0);
+    INSERT INTO cut_versions(cut_id,version,r2_key,duration,created_at)
+      VALUES (1,1,'cuts/1/first',15,0),(1,2,'cuts/big/1/current',12.5,1);
+    INSERT INTO cut_assets(cut_id,source,asset_id) VALUES (1,'kol',1),(1,'own',1);
+    INSERT INTO cut_clips(cut_id,clip_id,added_at) VALUES (1,1,0),(1,2,0);
+    INSERT INTO cut_posts(id,cut_id,shop_id,video_id,created_at,updated_at) VALUES (1,1,1,'own',0,0);
+    INSERT INTO post_metrics(post_id,win,views,source,updated_at) VALUES (1,'d7',990,'auto',0);
+    INSERT INTO video_tracks(id,source,kind,url,video_id,started_at,track_until,created_at)
+      VALUES (2,'monitor','own','own','own',0,1,0);
+    INSERT INTO video_project_products(project,shop_id,product_id,added_at) VALUES ('主推',1,'P',0);
+    INSERT INTO creator_videos(shop_id,video_id,kind,source,track_id,first_seen,updated_at)
+      VALUES (1,'own','own','analytics',2,0,0);
+    INSERT INTO video_samples(track_id,at,views) VALUES (2,0,990);
+    INSERT INTO video_stats(video_id,track_id,cut_id,updated_at) VALUES ('own',2,1,0);
+    INSERT INTO video_stat_days(video_id,day,updated_at) VALUES ('own','2026-12-16',0);
+    INSERT INTO video_hot(video_id,track_id,level,updated_at) VALUES ('own',2,'rising',0);
+    INSERT INTO kb_items(id,kind,title,body,created_by,updated_by,created_at,updated_at)
+      VALUES (1,'script','话术','第一行
+第二行',1,1,0,0);
+    INSERT INTO kb_versions(item_id,version,title,body,edited_by,edited_at) VALUES (1,1,'话术','初版',1,0);
+    INSERT INTO kb_files(item_id,r2_key,name,mime,size,uploaded_by,uploaded_at) VALUES (1,'kb/1/demo','文档','text/plain',4,1,0);
+    INSERT INTO kb_drafts(user_id,key,body,at) VALUES (1,'script:1','未发布',0);
+  `);
+  for (const key of otherFiles) files.set(key, Buffer.from('demo'));
+}
+
+test('每张迁移表都有明确备份或排除策略，恢复顺序满足外键依赖', () => {
+  const db = schemaDb();
+  const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").all();
+  const excluded = [
+    'sessions', 'oauth_states', 'lark_bot_ctx', 'lark_bot_events', // 临时会话、授权和去重
+    'translations', 'api_cache', 'tts_usage', // 缓存与短期用量
+    'sync_cursors', 'sync_runs', 'webhook_events', 'video_monitor_runs', 'video_monitor_conflicts', // 运行状态及日志
+    'raw_objects', // 原始响应的索引随原件走独立的 180 天保留策略
+  ];
+  assert.deepEqual(BACKUP_TABLES.slice(0, original.length), original);
+  assert.deepEqual([...BACKUP_TABLES, ...excluded].sort(), tables.map((t: any) => t.name).sort());
+  for (const [i, table] of BACKUP_TABLES.entries()) {
+    for (const fk of db.prepare(`PRAGMA foreign_key_list(${table})`).all()) {
+      assert.ok(BACKUP_TABLES.slice(0, i).includes(fk.table), table + ' 依赖 ' + fk.table);
+    }
+  }
+});
+
+test('原 11 张表及所有业务板块可按清单恢复到全新隔离库，保留外键、金额和附件引用', async () => {
   const fixture = setup();
   seed(fixture);
+  seedOtherModules(fixture);
   const { db, env, files } = fixture;
-  const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map((r: any) => r.name);
-  const required = [...original, 'creators', 'sku_costs', 'video_samples', 'video_tracks', 'footage_meta',
-    ...tables.filter((n: string) => /^(kol_|creator_|outreach_)/.test(n))];
   const changes = db.prepare('SELECT total_changes() AS n').get().n;
   await dailyBackup(env, at);
   assert.equal(db.prepare('SELECT total_changes() AS n').get().n, changes);
   assert.ok(files.has(root + 'orders.001.ndjson'));
   const m = JSON.parse(files.get(manifest)!.toString());
-  assert.equal(m.attachments, 5);
+  assert.equal(m.attachments, 5 + otherFiles.length);
   assert.deepEqual(m.tables.map((t: any) => t.table), BACKUP_TABLES);
-  for (const table of required) assert.ok(BACKUP_TABLES.includes(table), table);
   const restored = schemaDb();
   // 只清除这个新建的内存库中由迁移预置的两组默认记录。
   restored.exec('PRAGMA foreign_keys=ON; DELETE FROM ai_routes; DELETE FROM settings');
   for (const { table, rows, parts } of m.tables) {
-    assert.ok(tables.includes(table));
     assert.ok(rows > 0, table);
     let n = 0;
     for (const p of parts) {
@@ -146,24 +224,60 @@ test('原 11 张表和达人数据可按清单恢复到全新隔离库，保留�
   assert.deepEqual(restored.prepare('PRAGMA foreign_key_check').all(), []);
   assert.equal(restored.prepare("SELECT SUM(amount_minor) AS paid FROM kol_payments WHERE status='paid'").get().paid, 40000000);
   assert.equal(files.get(restored.prepare('SELECT proof_key FROM kol_payments WHERE seq=1').get().proof_key)?.toString(), 'demo');
+  assert.equal(restored.prepare('SELECT SUM(settlement_minor) AS n FROM fin_transactions').get().n, -12345);
+  assert.equal(restored.prepare('SELECT COUNT(*) AS n FROM cut_clips JOIN clips ON clips.id=clip_id').get().n, 2);
+  assert.equal(restored.prepare('SELECT deleted_at FROM media_assets WHERE id=2').get().deleted_at, 1);
+  assert.equal(files.get(restored.prepare('SELECT r2_key FROM kb_files').get().r2_key)?.toString(), 'demo');
 });
 
-test('共享视频、素材和镜头仅备份达人数据，不把自营文件当成缺失的达人附件', async () => {
-  const { db, env, files } = setup();
-  db.exec(`
-    INSERT INTO video_tracks(id,source,kind,url,video_id,started_at,track_until,created_at)
-      VALUES (1,'monitor','kol','a','a',0,1,0),(2,'monitor','own','b','b',0,1,0);
-    INSERT INTO video_samples(track_id,at) VALUES (1,0),(2,0);
-    INSERT INTO video_stats(video_id,track_id,updated_at) VALUES ('a',1,0),('b',2,0);
-    INSERT INTO video_stat_days(video_id,day,updated_at) VALUES ('a','2026-12-17',0),('b','2026-12-17',0);
-    INSERT INTO footage_meta(source,asset_id,thumb_key,updated_at) VALUES ('kol',1,NULL,0),('own',2,'thumbs/own-2.jpg',0);
-    INSERT INTO clips(source,asset_id,created_at,updated_at) VALUES ('kol',1,0,0),('own',2,0,0);
-  `);
+test('自营素材、成片各版本、知识库、商品和 SKU 原图缺失时告警，保留上次备份且不外发文件名', async t => {
+  const fixture = setup();
+  seed(fixture, false);
+  seedOtherModules(fixture);
+  const { db, env, files } = fixture;
+  db.exec("INSERT INTO settings VALUES ('lark_webhook','https://example.invalid/private',0,0)");
+  const log = t.mock.method(console, 'error', () => {});
+  const send = t.mock.method(globalThis, 'fetch', async () => Response.json({code: 0}));
   await dailyBackup(env, at);
-  for (const table of ['video_tracks','video_samples','video_stats','video_stat_days','footage_meta','clips']) {
-    const row = JSON.parse(files.get(root + table + '.000.ndjson')!.toString());
-    assert.equal(row.track_id ?? row.asset_id ?? row.id ?? row.video_id, table === 'video_stat_days' ? 'a' : 1);
+  const prior = files.get(manifest);
+  files.set(old, Buffer.from('expired'));
+  for (const key of otherFiles) {
+    files.delete(key);
+    await assert.rejects(dailyBackup(env, at), /附件/);
+    files.set(key, Buffer.from('demo'));
   }
+  // cut_versions 引用同一个文件但没有大小，不能抹掉 cuts 中已知的大小。
+  for (const key of ['media/big/1/demo', 'cuts/big/1/current', 'kb/1/demo']) {
+    files.set(key, Buffer.from('wrong'));
+    await assert.rejects(dailyBackup(env, at), /附件/);
+    files.set(key, Buffer.from('demo'));
+  }
+  assert.equal(send.mock.callCount(), otherFiles.length + 3);
+  const messages = JSON.stringify([...send.mock.calls.map(c => c.arguments[1]!.body), ...log.mock.calls.map(c => c.arguments)]);
+  for (const table of ['media_assets', 'footage_meta', 'cuts', 'cut_versions', 'kb_files', 'products', 'product_skus'])
+    assert.ok(messages.includes(table), table);
+  for (const key of [...otherFiles,'opaque-a','opaque-r','example.invalid']) assert.ok(!messages.includes(key));
+  assert.equal(files.get(manifest), prior);
+  assert.ok(files.has(old));
+});
+
+test('同日多轮分片各自完整，混用两轮分片时独立巡检仍须告警', async t => {
+  const { db, env, files } = setup();
+  db.exec("INSERT INTO settings VALUES ('lark_webhook','https://example.invalid/test',0,0)");
+  const send = t.mock.method(globalThis, 'fetch', async () => Response.json({code: 0}));
+  t.mock.method(console, 'error', () => {});
+  await dailyBackup(env, at);
+  const first = JSON.parse(files.get(manifest)!.toString());
+  db.exec("UPDATE settings SET updated_at = 1");
+  await dailyBackup(env, at + 1);
+  await checkBackup(env, at + 32 * 60);
+  assert.equal(send.mock.callCount(), 0);
+  const mixed = JSON.parse(files.get(manifest)!.toString());
+  const i = BACKUP_TABLES.indexOf('settings');
+  mixed.tables[i] = first.tables[i];
+  files.set(manifest, Buffer.from(JSON.stringify(mixed)));
+  await checkBackup(env, at + 32 * 60);
+  assert.equal(send.mock.callCount(), 1);
 });
 
 test('同日重跑失败不覆盖已有清单和分片，不清理过期副本，不泄露原始异常', async t => {

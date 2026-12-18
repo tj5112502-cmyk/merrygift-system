@@ -19,7 +19,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 要改的 | 文件 |
 |---|---|
 | 入口、域名分流、cron 接线 | src/index.ts |
-| 每日备份（雅加达 03:35 独立运行，04:07 复查，异常走现有 Lark）。原 11 张表 + 达人业务及关联数据共 43 张表。私有 R2 按 UTC 日保存，先校验行数、分片大小、SHA-256 和附件引用，再发布 `backup/YYYY-MM-DD/manifest.json`，成功后才清理超过 35 天的备份。增表或新增附件字段时同步核对清单。恢复按清单顺序导入隔离空库，勿混用同日多轮分片。逐表逻辑备份，R2 原件只查存在性及已知大小，不复制。 | src/ops/backup.ts、src/ops/alerts.ts、src/index.ts、wrangler.toml、tests/unit/backup.test.ts |
+| 每日备份（雅加达 03:35 独立运行，04:07 复查，异常走现有 Lark）。保留原 11 张表，覆盖达人、店铺授权密文、商品、售后、结算、广告、自营直播、视频、素材成片、知识库共 74 张表。13 张会话、缓存、运行状态及原始响应索引等排除项见测试，增表或新增附件字段时同步核对。私有 R2 按 UTC 日保存，校验行数、分片大小、SHA-256 和附件引用后发布 `backup/YYYY-MM-DD/manifest.json`，成功后才清理超过 35 天的备份。按清单顺序导入隔离空库，勿混用同日多轮分片。逐表逻辑备份，R2 原件只查存在性及已知大小，不复制。保留自营素材软删除记录，跳过已移除原件。 | src/ops/backup.ts、src/ops/alerts.ts、src/index.ts、wrangler.toml、tests/unit/backup.test.ts |
 | 页面外壳、CSS、菜单、`esc`、子菜单 `subnav()`、已选条件 `chips()`、表单网格 `.fgrid` / 筛选面板 `details.more` + `.fbar` | src/app/layout.ts（规范见 .interface-design/system.md「页面整理规范」） |
 | 曲线图（2026-12-08 统一）：所有折线图用 `lineChart()` / `chartBlock()`（刻度网格、紧凑数字 `compact` / `compactIdr`、面积、末点、图例最新值、悬停读数；SVG 只画线、文字用 HTML 叠加不随宽度缩放）；报表表格 `table.rpt`（首列固定、数字右对齐、分组行 `tr.sec`）；`sortScript` 自动把整列数字右对齐 | src/app/charts.ts；样式在 layout.ts |
 | 首页「今日」、订单、系统设置、店铺管理 | src/app/web.ts |

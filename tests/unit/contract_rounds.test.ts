@@ -1,0 +1,167 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { schemaDb } from './schema';
+import { d1 } from './d1shim';
+
+const boss = {id:1,role:'admin',shop_scope:'*',username:'boss',display_name:'Boss',lang:'zh'} as const;
+const bd = {...boss,id:2,role:'bd',username:'bd1',shop_scope:'1'} as const;
+const sup = {...boss,id:3,role:'supervisor',username:'sup'} as const;
+const bm = {...boss,id:4,role:'brand_manager',username:'bm'} as const;
+function fixture() {
+  const db = schemaDb();
+  db.exec(`PRAGMA foreign_keys=ON;
+    INSERT INTO apps VALUES(1,'a','a','unused','a',1,1),(2,'b','b','unused','b',1,1);
+    INSERT INTO shops(id,app_id,name,status,created_at,updated_at) VALUES(1,1,'A','active',1,1),(2,2,'B','active',1,1);
+    INSERT INTO users(id,username,display_name,role,shop_scope,pw_hash,active,created_at,updated_at) VALUES
+      (1,'boss','Boss','admin','*','x',1,0,0),(2,'bd1','A','bd','1','x',1,0,0),(3,'sup','Sup','supervisor','*','x',1,0,0),
+      (4,'bm','Brand','brand_manager','*','x',1,0,0),(5,'bd2','B','bd','*','x',1,0,0);
+    INSERT INTO creators(id,handle,open_id,owner_user_id,created_at,updated_at) VALUES(1,'alpha','id-a',2,0,0),(2,'beta','id-b',5,0,0);
+    INSERT INTO kol_projects(id,name,shop_id,created_at,updated_at) VALUES (1,'P1',1,0,0),(2,'P2',2,0,0);`);
+  const env = { DB:d1(db) } as any;
+  const row = (sql:string,...args:unknown[]) => db.prepare(sql).get(...args);
+  return { db,env,row };
+}
+import { saveContractFields, submitContract, getCollab, decide, requestChange } from '../../src/kol/service';
+import { attachContract, recordSigning, withdrawContract, contractStamp } from '../../src/kol/contract_rounds';
+import { signedAtMap, dueOf } from '../../src/kol/payplan';
+import { latestReview } from '../../src/kol/review';
+
+const fields = (amount:number) => ({
+  quote_minor:amount,gross_minor:amount,need_ad_code:true,project_id:1,video_count:2,quote_note:'2 videos',
+  payments:[
+    {label:'DP',percent_bp:5000,trigger:'signing' as const,due_mode:'signing' as const,due_days:3,due_date:null},
+    {label:'Final',percent_bp:5000,trigger:'published' as const,due_mode:'published' as const,due_days:5,due_date:null},
+  ],
+});
+async function setup(amount=80_000_000) {
+  const {env,db,row}=fixture();
+  db.exec(`UPDATE creators SET follower_count=1234 WHERE id=1;
+    INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,stage,contract_key,invoice_key,created_at,updated_at)
+    VALUES (1,1,1,2,'negotiating','first.pdf','tax.pdf',0,0)`);
+  const get=()=>getCollab(env,1);
+  const pending=(role='supervisor')=>row("SELECT * FROM kol_approvals WHERE status='pending' AND role=? AND step='contract'",role);
+  await saveContractFields(env,bd,await get(),fields(amount));
+  return {env,db,row,get,pending};
+}
+
+test('80 万送审锁报价、附件和付款，撤回改为 600 万改走双审，旧页面不可重放',async()=>{
+  const {env,get,pending,row,db}=await setup();
+  const old=await get();
+  await submitContract(env,bd,old);
+  const first=pending();
+  const current=await get();
+  assert.equal(current.stage,'contract_review');
+  await assert.rejects(saveContractFields(env,bd,current,fields(600_000_000)));
+  await assert.rejects(saveContractFields(env,bd,old,fields(600_000_000)));
+  await assert.rejects(attachContract(env,bd,old,{contract:'overwrite.pdf'}));
+  await assert.rejects(requestChange(env,bd,current,{kind:'quote',quote_minor:600_000_000,reason:'bypass'}));
+  await assert.rejects(submitContract(env,bd,old));
+  assert.equal(await latestReview(env,1),null);
+  await withdrawContract(env,bd,current,'补原件');
+  await attachContract(env,bd,await get(),{contract:'second.pdf'});
+  await saveContractFields(env,bd,await get(),fields(600_000_000));
+  db.exec('UPDATE creators SET follower_count=2000');
+  await submitContract(env,bd,await get());
+  assert.equal(row('SELECT status FROM kol_approvals WHERE id=?',first.id).status,'void');
+  assert.notEqual(pending().ref_id,first.ref_id);
+  assert.equal(pending().ref_id,pending('brand_manager').ref_id);
+  assert.notEqual(await contractStamp(old),await contractStamp(await get()));
+  await assert.rejects(decide(env,sup,first.id,true,''));
+  const r=row('SELECT * FROM kol_reviews WHERE id=?',first.ref_id);
+  assert.equal(r.contract_key,'first.pdf');
+  assert.ok(Array.isArray(JSON.parse(r.terms_json).payments),r.terms_json);
+  assert.equal(JSON.parse(r.terms_json).payments[0].amount,40_000_000);
+  assert.equal(JSON.parse(r.terms_json).items.length,2);
+  assert.equal(JSON.parse(r.creator_snapshot).followers,1234);
+  assert.equal(row('SELECT COUNT(*) n FROM kol_reviews').n,2);
+});
+
+test('同秒退回再提交互不影响。双审必须两个人，并要求管理员代审原因',async()=>{
+  const {env,get,pending}=await setup(500_000_000);
+  await submitContract(env,bd,await get());
+  assert.equal(await decide(env,bm,pending('brand_manager').id,true,''),'contract_review');
+  const id=pending().id;
+  assert.equal(await decide(env,sup,id,false,'补充文件'),'negotiating');
+  await submitContract(env,bd,await get());
+  await assert.rejects(decide(env,boss,pending('brand_manager').id,true,''));
+  await decide(env,boss,pending('brand_manager').id,true,'品牌经理请假');
+  await assert.rejects(decide(env,boss,pending().id,true,'再次代审'));
+  await assert.rejects(decide(env,{...sup,shop_scope:'2'},pending().id,true,''));
+  assert.equal(await decide(env,sup,pending().id,true,''),'contracted');
+  await assert.rejects(decide(env,sup,id,true,''));
+});
+
+test('分级、签约和应付日分开，登记真实签署只触发一次签约款',async()=>{
+  const {env,get,pending,row}=await setup(100_000_001);
+  await submitContract(env,bd,await get());
+  assert.equal(pending(),undefined);
+  assert.equal(row('SELECT sum(amount_minor) n FROM kol_payments').n,100_000_001);
+  await decide(env,bm,pending('brand_manager').id,true,'');
+  assert.equal((await signedAtMap(env,[1])).size,0);
+  assert.equal(row("SELECT COUNT(*) n FROM kol_approvals WHERE step='payment'").n,0);
+  const before=await get();
+  await assert.rejects(recordSigning(env,bd,before,'2024-02-30'));
+  await assert.rejects(recordSigning(env,bd,before,'2999-12-30'));
+  await recordSigning(env,bd,before,'2024-09-09');
+  await assert.rejects(recordSigning(env,bd,before,'2024-09-10'));
+  const signed=(await signedAtMap(env,[1])).get(1);
+  assert.equal(dueOf({due_mode:'signing',due_days:3,due_date:null},signed,null),'2024-09-12');
+  assert.equal(row("SELECT COUNT(*) n FROM kol_approvals WHERE step='payment' AND status='pending'").n,1);
+  assert.equal(row("SELECT status FROM kol_payments WHERE seq=2").status,'waiting');
+});
+
+test('旁路改计划、金额、文件或交付时，审批不能通过；旧轮没有快照需要撤回',async()=>{
+  for (const sql of [
+    "UPDATE kol_payments SET amount_minor=1",
+    "UPDATE kol_collabs SET quote_minor=100",
+    "UPDATE kol_collabs SET contract_key='other'",
+    "DELETE FROM kol_deliverables",
+    "UPDATE kol_approvals SET ref_id=NULL",
+  ]) {
+    const {env,get,pending,db}=await setup();
+    await submitContract(env,bd,await get());
+    const id=pending().id;
+    db.exec(sql);
+    await assert.rejects(decide(env,sup,id,true,''));
+    assert.equal((await get()).stage,'contract_review');
+    assert.equal(pending().status,'pending');
+  }
+});
+
+test('保留旧审批日推算；错店项目、无权经办、写中断都不可覆盖合同',async()=>{
+  const {env,get,db,row}=await setup();
+  await assert.rejects(saveContractFields(env,bd,await get(),{...fields(90_000_000),project_id:2}));
+  await assert.rejects(saveContractFields(env,{...bd,id:5},await get(),fields(90_000_000)));
+  db.exec("CREATE TRIGGER fail BEFORE INSERT ON kol_payments BEGIN SELECT RAISE(ABORT,'offline'); END");
+  await assert.rejects(saveContractFields(env,bd,await get(),fields(90_000_000)));
+  assert.equal((await get()).quote_minor,80_000_000);
+  assert.equal(row('SELECT SUM(amount_minor) n FROM kol_payments').n,80_000_000);
+  db.exec(`UPDATE kol_collabs SET stage='contracted',contract_nonce=NULL;
+    INSERT INTO kol_approvals(collab_id,role,step,status,created_at,decided_at) VALUES(1,'supervisor','contract','approved',1,12345)`);
+  assert.equal((await signedAtMap(env,[1])).get(1),12345);
+});
+
+test('合作页在审只读，旧文件需同单授权，旧签署表单无法重放',async()=>{
+  const {env,get}=await setup();
+  const { Hono }=await import('hono');
+  const { kol }=await import('../../src/app/kol');
+  const app=new Hono<any>();
+  let actor:any=bd;
+  app.use('*',async(c,next)=>{ c.set('user',actor);c.set('lang','zh');await next(); });
+  app.route('/kol',kol);
+  const before=await get();
+  await submitContract(env,bd,before);
+  const result=await app.request('/kol/c/1',{},env);
+  const html=await result.text();
+  assert.equal(result.status,200,html.slice(-500));
+  assert.match(html,/撤回审批/);
+  assert.doesNotMatch(html,/action="\/kol\/c\/1\/(upload|fields)"/);
+  assert.match(html,/\/file\/contract\?version=1/);
+  const action=await app.request('/kol/c/1/withdraw-contract',{method:'POST',body:new URLSearchParams({reason:'stale',revision:await contractStamp(before)})},env);
+  assert.equal(action.status,302);
+  assert.equal((await get()).stage,'contract_review');
+  actor={...bd,id:5};
+  assert.equal((await app.request('/kol/c/1/file/contract?version=1',{},env)).status,403);
+  actor=bd;
+  assert.equal((await app.request('/kol/c/1/file/contract?version=999',{},env)).status,404);
+});

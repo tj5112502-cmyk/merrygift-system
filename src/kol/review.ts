@@ -199,7 +199,8 @@ ${invoice ? invoice.slice(0, 8_000) : c.invoice_key ? '（发票为图片，见�
 }
 
 export async function latestReview(env: Env, collabId: number) {
-  const r = await env.DB.prepare('SELECT * FROM kol_reviews WHERE collab_id = ? ORDER BY id DESC LIMIT 1').bind(collabId).first<any>();
+  const r = await env.DB.prepare(`SELECT r.* FROM kol_reviews r JOIN kol_collabs c ON c.id=r.collab_id
+    WHERE r.collab_id=? AND r.terms_json IS NULL AND r.contract_key=c.contract_key AND r.invoice_key IS c.invoice_key ORDER BY r.id DESC LIMIT 1`).bind(collabId).first<any>();
   if (!r) return null;
   return { ...r, parsed: r.result ? (JSON.parse(r.result) as ReviewResult) : null };
 }

@@ -18,20 +18,17 @@ export function dueOf(p: DueInput, signedAt: number | null | undefined, publishe
   return addDays(jakDay(anchor), p.due_days);
 }
 
-/** 签约时间 = 合同审批最后一次通过的时间 */
+// 新合同从实际签署日起算。旧合同未登记实际日期，保留原审批日推算，避免改变既有付款计划。
 export async function signedAtMap(env: Env, collabIds: number[]) {
   const m = new Map<number, number>();
-  for (let i = 0; i < collabIds.length; i += 90) {
-    const part = collabIds.slice(i, i + 90);
-    const rows = (
-      await env.DB.prepare(
-        `SELECT collab_id, MAX(decided_at) AS t FROM kol_approvals WHERE step = 'contract' AND status = 'approved' AND collab_id IN (${part.map(() => '?').join(',')}) GROUP BY collab_id`,
-      )
-        .bind(...part)
-        .all<{ collab_id: number; t: number }>()
-    ).results;
-    for (const r of rows) m.set(r.collab_id, r.t);
-  }
+  if (!collabIds.length) return m;
+  const rows = await env.DB.prepare(`SELECT c.id,
+      CASE WHEN c.contract_nonce IS NOT NULL THEN c.contract_signed_at ELSE MAX(a.decided_at) END AS at
+      FROM kol_collabs c JOIN kol_approvals a ON a.collab_id=c.id AND a.step='contract' AND a.status='approved'
+      WHERE c.id IN (SELECT value FROM json_each(?)) AND c.stage IN ('contracted','invited','content','published','accepted','closed')
+        AND NOT EXISTS(SELECT 1 FROM kol_approvals n WHERE n.collab_id=c.id AND n.step='contract' AND n.status='pending')
+      GROUP BY c.id`).bind(JSON.stringify(collabIds)).all<{id:number; at:number|null}>();
+  for (const row of rows.results) if (row.at) m.set(row.id, row.at);
   return m;
 }
 

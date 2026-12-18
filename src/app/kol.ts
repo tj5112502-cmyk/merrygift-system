@@ -946,7 +946,7 @@ ${col.kind === 'live' ? `<tr><th>${k(L, 'live_sessions')}</th><td>${col.live_ses
     col.gross_minor != null && col.quote_minor != null
       ? `<p class="muted" style="font-size:13px">${k(L, 'gross')}：${money(col.gross_minor, col.currency)} · ${k(L, 'tax')} ${money(col.gross_minor - col.quote_minor, col.currency)}${col.tax_unverified ? ` · <span class="bad">${k(L, 'tax_unverified')}</span>` : ''}</p>`
       : '';
-  const paymentTable = payments.length
+  const payCard = payments.length
     ? `<div class="card"><h2>${k(L, 'payments')}</h2>${taxLine}<table><tr><th>#</th><th>${k(L, 'payments')}</th><th>%</th><th>${k(L, 'amount')}</th><th>${k(L, 'due_at')}</th><th>${k(L, 'status')}</th><th></th></tr>
 ${payments
   .map(
@@ -973,7 +973,6 @@ ${payments
   .join('')}</table></div>`
     : '';
 
-  const payCard = paymentTable + await settlementCard(c.env,u,L,col,payments,changes,names);
   let reviewCard = '';
   if (['negotiating', 'contract_review', 'contracted'].includes(col.stage) && col.contract_key) {
     const sevName = (x: string) => k(L, (`sev_${x}` as any));
@@ -1117,7 +1116,7 @@ ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" s
   const sc = (await latestScores(c.env, [col.creator_id])).get(col.creator_id);
   const scoreBox = ['draft', 'list_review', 'negotiating', 'contract_review'].includes(col.stage) || sc ? scoreCard(L, sc, `/kol/c/${col.id}/score`) : '';
   // 两栏：左边是要做的事（待审批、合同、付款、内容、回收），右边固定看概况、合同要点（只读时）、打分、审批和进度记录
-  const main = `${nextStepBanner(L, col, approvals, payments, versions)}${approveBox}${fieldsEditable ? contractCard : ''}${reviewCard}${payCard}${inviteCard}${samplePlanCard}${contentCard}${recoverCard}${cancelBox}`;
+  const main = `${nextStepBanner(L, col, approvals, payments, versions)}${approveBox}${fieldsEditable ? contractCard : ''}${reviewCard}${payCard}${await settlementCard(c.env,u,L,col,payments,changes,names)}${inviteCard}${samplePlanCard}${contentCard}${recoverCard}${cancelBox}`;
   const contactCard = contactBox(L, col.id, cr, names);
   const aside = `${summary}${contactCard}${fieldsEditable ? '' : contractCard}${scoreBox}${approvalHistory}${timeline}`;
   return c.html(page(u, L, '/kol', `@${cr.handle}`, `${subnav(L, '', await myPending(c.env, u))}${head}<div class="split"><div class="split-main">${main}</div><aside class="split-aside">${aside}</aside></div>`, flashOf(c)));

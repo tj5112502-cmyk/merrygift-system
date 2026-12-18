@@ -2749,13 +2749,13 @@ async function deliverablesCard(env:Env,L: Lang, col: Collab, ds: Slot[], approv
     return `<details id="delivery-${d.id}" ${i===0?'open':''}><summary>${k(L,'publish')} #${d.seq}</summary>
       <form method="post" action="/kol/c/${col.id}/publish">
         <input type="hidden" name="deliverable_id" value="${d.id}"><input type="hidden" name="delivery_revision" value="${esc(d.delivery_key||'')}">
-        <div class="bar">
+        <div class="inline">
           ${claims.length?`<label>${k(L,'deliveryClaim')}<select name="claim"><option value="">—</option>${claims.map(v=>
             `<option value="${esc(v.video_id)}" ${v.video_id===selected && i===0?'selected':''}>${ts(v.post_time)} · ${esc(v.video_id)} ${esc((v.title||'').slice(0,24))}</option>`).join('')}</select></label>`:''}
           <label>${k(L,'publish_url')}<input type="url" name="url" value="${esc(i===0&&selected?'':d.publish_url||'')}" placeholder="https://www.tiktok.com/@…/${d.kind==='live'?'live':'video/…'}" ${claims.length?'':'required'}></label>
           <label>${k(L,'deliveryAt')}<input type="datetime-local" name="published_at"></label>
         </div>
-        <div class="bar">${select('script',d.script_ref)}${select('draft',d.draft_ref)}
+        <div class="inline">${select('script',d.script_ref)}${select('draft',d.draft_ref)}
         <label>${k(L,'product')}${items.length?`<select name="product_id"><option value="">—</option>${items.map(p=>`<option ${p.product_id===d.product_id || items.length===1?'selected':''}>${esc(p.product_id)}</option>`).join('')}</select>`:'<input name="product_id" maxlength="80">'}</label>
         <label>${k(L,'deliveryRights')}<input name="authorization_ref" maxlength="300" value="${esc(d.authorization_ref||'')}"></label>
         ${d.kind==='video'?`<label>${k(L,'ad_code')}<input name="ad_code" maxlength="512" value="${esc(d.ad_code||'')}"></label>`:''}

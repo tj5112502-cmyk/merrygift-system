@@ -292,3 +292,37 @@ test('旧版抢先确认时新版不能接管，后到的旧配套记录也会�
   await reconcile(env,boss,3,'b',row(3).attempt,'retry','');
   assert.equal((await claim(env,3,'dm',10)).length,1);
 });
+
+test('领取后才出现同父旧私信，开会话、发文字后都要在下一步前停下，保留已发步骤',async t=>{
+  for (const afterText of [false,true]) {
+    const {db,env,batch,row}=await fixture();
+    batch(1);
+    db.exec("UPDATE outreach_batches SET followup_dm='demo';UPDATE outreach_items SET status='sent',ref_id='12345678'");
+    await startFollowupDm(env,{id:1});
+    const arrive=()=>{
+      batch(3,'dm','running');
+      db.exec(`UPDATE outreach_batches SET params_json='{"template":"demo","invite_from":1}' WHERE id=3;
+        UPDATE outreach_items SET status='sent',sent_at=unixepoch() WHERE batch_id=3`);
+    };
+    const sent:string[]=[];
+    const mock=t.mock.method(globalThis,'fetch',async(url:string,opts:any)=>{
+      if(url.includes('202508/conversations')) {
+        if(!afterText) arrive();
+        return Response.json({code:0,data:{conversation_id:'600002'}});
+      }
+      sent.push(JSON.parse(opts.body).msg_type);
+      if(afterText && sent.length===1) arrive();
+      return Response.json({code:0,data:{message_id:'m'+sent.length}});
+    });
+    await runBatches(env,900);
+    await runBatches(env,900);
+    assert.deepEqual(sent,afterText?['TEXT']:[]);
+    assert.equal(row(2).status,'unknown');
+    assert.equal(row(2).part,'legacy');
+    assert.equal(row(2).sent_parts,afterText?1:0);
+    db.exec('UPDATE outreach_items SET claimed_at=1 WHERE batch_id=2');
+    await assert.rejects(reconcile(env,boss,2,'a',row(2).attempt,'retry',''));
+    assert.equal(row(3).status,'sent');
+    mock.mock.restore();
+  }
+});

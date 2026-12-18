@@ -20,6 +20,7 @@ const duplicateDm = `${parentId('b')} IS NOT NULL AND EXISTS (
     AND ${parentId('x')}=${parentId('b')} AND (j.status<>'skipped' OR j.sent_parts>0))`;
 const oldChild = `EXISTS (SELECT 1 FROM outreach_batches x WHERE x.shop_id=b.shop_id AND x.kind='dm'
   AND x.source_invite IS NULL AND ${parentId('x')}=b.id)`;
+const holdLegacy = "status='unknown', part='legacy', attempt=lower(hex(randomblob(16))), claimed_at=?";
 export const reviewDelay = 16 * 60;
 
 export async function recoverInterrupted(env: Env) {
@@ -27,10 +28,10 @@ export async function recoverInterrupted(env: Env) {
   // 旧发送者拿到名单后，网络请求结束前仍显示 pending。不能按时间猜测是否发送过。
   // 不翻动已发、已停或草稿。未发确认只释放本次核实的人，不自动重启整个旧批次。
   await env.DB.batch([
-    env.DB.prepare(`UPDATE outreach_items SET status='unknown', part='legacy', attempt=lower(hex(randomblob(16))), claimed_at=?
+    env.DB.prepare(`UPDATE outreach_items SET ${holdLegacy}
       WHERE status='pending' AND batch_id IN (SELECT id FROM outreach_batches WHERE status IN ('running','paused'))`).bind(t),
-    env.DB.prepare(`UPDATE outreach_items SET status='unknown', part='legacy', attempt=lower(hex(randomblob(16))), claimed_at=?
-      WHERE status='pending' AND sent_parts=0 AND batch_id IN (SELECT id FROM outreach_batches WHERE status='queued' AND kind='dm')
+    env.DB.prepare(`UPDATE outreach_items SET ${holdLegacy}
+      WHERE status='pending' AND batch_id IN (SELECT id FROM outreach_batches WHERE status='queued' AND kind='dm')
        AND EXISTS (SELECT 1 FROM outreach_batches b WHERE b.id=outreach_items.batch_id AND ${duplicateDm})`).bind(t),
     env.DB.prepare(`UPDATE outreach_items SET status='unknown', reason=NULL
       WHERE status='sending' AND claimed_at < ?`).bind(t-reviewDelay),
@@ -78,11 +79,20 @@ export async function claim(env: Env, batchId: number, kind: 'invite' | 'dm', ca
 }
 
 export async function checkpoint(env: Env, batch: number, row: Delivery, part: Part, ref: string | null, mask: number) {
+  // 开会话或等待上一步回执时，旧程序可能才写入重复批次。发送前重查，已发成功的步骤仍要先记账。
+  const before = !(mask & parts[part]);
   const r = await env.DB.prepare(`UPDATE outreach_items SET part=?, ref_id=?, sent_parts=?, claimed_at=?
     WHERE batch_id=? AND open_id=? AND attempt=? AND status='sending'
-      AND EXISTS (SELECT 1 FROM outreach_batches b WHERE id=? AND status='queued' AND ${authorized})`)
+      AND EXISTS (SELECT 1 FROM outreach_batches b WHERE id=? AND status='queued' AND ${authorized}
+        ${before ? `AND NOT (${duplicateDm})` : ''})`)
     .bind(part, ref, mask, now(), batch, row.open_id, row.attempt, batch).run();
-  if (!r.meta.changes) return false;
+  if (!r.meta.changes) {
+    if (before) await env.DB.prepare(`UPDATE outreach_items SET ${holdLegacy},ref_id=?
+      WHERE batch_id=? AND open_id=? AND attempt=? AND status='sending'
+        AND EXISTS (SELECT 1 FROM outreach_batches b WHERE b.id=outreach_items.batch_id AND ${duplicateDm})`)
+      .bind(now(),ref,batch,row.open_id,row.attempt).run();
+    return false;
+  }
   Object.assign(row, { part, ref_id: ref, sent_parts: mask });
   return true;
 }

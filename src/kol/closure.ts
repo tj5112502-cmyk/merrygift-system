@@ -3,12 +3,9 @@ import { inShopScope } from '../lib/db';
 import { sha256Hex } from '../lib/crypto';
 import { canOperate,canSeeKol } from './rules';
 import { KolError, type Collab } from './service';
+import { archiveState, commitClosure, stale, type Agreement } from './closure_checks';
+export { archiveState, archiveBlockers, commitClosure, type Agreement, type ArchiveRow } from './closure_checks';
 
-export type Agreement={raw:number;rights:string[];note:string;key:string};
-export type ArchiveRow={id:number;archive_key:string|null;agreement:string|null;originals:number;covered:number;raw_waived:number;rights_waived:number;
-  disputed:number;unsettled:number;changing:number;proof:number};
-export const archiveState=(env:Env,id:number)=>env.DB.prepare('SELECT * FROM kol_close_state WHERE id=?').bind(id).first<ArchiveRow>();
-const stale='归档条件或合作进度已变化，请刷新核对';
 const verify='请核对原片数量、授权约定和处理依据';
 export const manager=(u:SessionUser)=>u.role==='supervisor'||u.role==='admin';
 export const maySpecify=(c:Collab)=>c.is_koc?['draft','content'].includes(c.stage)&&!c.published_at:c.stage==='negotiating';
@@ -28,14 +25,6 @@ async function save(env:Env,u:SessionUser,c:Collab,kind:string,text:string,sql:D
       VALUES(?,'user',?,?,?,?)`).bind(now(),String(u.id),'kol.'+kind,String(c.id),c.shop_id),
   ]);
 }
-export async function commitClosure(env:Env,sql:D1PreparedStatement[]) {
-  try { await env.DB.batch(sql); }
-  catch(e) {
-    if (/NOT NULL constraint failed: kol_events.collab_id|UNIQUE constraint failed: (kol_assets|index 'kol_archive_waiver')|closure unresolved|verified original/i.test(String(e))) throw new KolError(stale);
-    throw e;
-  }
-}
-
 export async function agree(env:Env,u:SessionUser,c:Collab,input:{raw:number;rights:string[];note:string;previous:string}) {
   check(c,u,'op');
   const key=crypto.randomUUID();
@@ -94,16 +83,4 @@ export async function resolveIssue(env:Env,u:SessionUser,c:Collab,id:number,reas
   await save(env,u,c,'issue_done',`#${id} · ${text}`,[
     env.DB.prepare('UPDATE kol_issues SET resolution=?,resolved_by=?,resolved_at=? WHERE id=?').bind(text,u.id,now(),id),
   ],'EXISTS(SELECT 1 FROM kol_issues WHERE collab_id=c.id AND id=? AND serious=1 AND resolved_at IS NULL)',[id]);
-}
-
-export function archiveBlockers(v:ArchiveRow|null,lang:'zh'|'en'|'id'='zh') {
-  if (!v) return [stale];
-  const out:string[]=[],at=lang==='zh'?0:lang==='en'?1:2;
-  const a:Agreement|null=v.agreement && JSON.parse(v.agreement);
-  if (v.disputed) out.push(['重大问题待处理','Major issue unresolved','Masalah penting belum selesai'][at]);
-  if (v.unsettled) out.push(['结算调整待复核','Adjustment awaiting review','Penyesuaian menunggu verifikasi'][at]);
-  if (v.changing) out.push(['变更待审批','Pending amendment','Perubahan menunggu persetujuan'][at]);
-  if (a && a.raw>v.originals && !v.raw_waived) out.push(['约定原片未齐','Missing agreed originals','Berkas asli belum lengkap'][at]);
-  if (a?.rights.length && v.covered<Math.max(a.raw,1) && !v.proof && !v.rights_waived) out.push(['授权证明待核实','Verify evidence of rights','Verifikasi bukti izin'][at]);
-  return out;
 }

@@ -1,9 +1,10 @@
 // 回收收尾：合作过程中的问题记录、配合度评价、完成合作
+import { noteIssue } from './closure';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { inShopScope } from '../lib/db';
 import { sha256Hex } from '../lib/crypto';
-import { archiveBlockers, archiveState, commitClosure, noteIssue, type Agreement } from './closure';
+import { archiveBlockers, archiveState, commitClosure, type Agreement } from './closure_checks';
 import { ordinary, correctionCount, correctionFor, closureGuard } from './closure_balance';
 import { approverRoles,canOperate } from './rules';
 import { type Collab, event, KolError } from './service';
@@ -53,41 +54,55 @@ export async function rate(env: Env, u: SessionUser, c: Collab, f: { cooperation
   await event(env, c.id, u.id, 'rating', `评价：配合度 ${f.cooperation}、内容 ${f.quality}、准时 ${f.punctuality}、再合作 ${f.rehire}${f.comment?.trim() ? `；${f.comment.trim()}` : ''}`);
 }
 
+// 0070 的调整申请与改价都要等复核结束，不能在 0078 上线前借旧入口提前结案。
+const changing = `EXISTS(SELECT 1 FROM kol_changes ch WHERE ch.collab_id=c.id AND ch.status='pending')`;
+const unsettled = `EXISTS(SELECT 1 FROM kol_events e WHERE e.collab_id=c.id AND e.kind='settle_request'
+  AND NOT EXISTS(SELECT 1 FROM kol_events d WHERE d.collab_id=c.id AND d.kind IN ('settle_ok','settle_return')
+    AND CASE WHEN json_valid(d.text) THEN json_extract(d.text,'$.request')=e.id END))`;
+const unpaid = `EXISTS(SELECT 1 FROM kol_payments p WHERE p.collab_id=c.id AND p.status<>'paid')`;
+
 /** 完成合作前还差什么（空数组 = 可以完成） */
 export async function closeBlockers(env: Env, c: Collab & { is_koc?: number },lang:'zh'|'en'|'id'='zh'): Promise<string[]> {
   return (await checkClose(env,c,lang)).out;
 }
 
 async function checkClose(env:Env,c:Collab,lang:'zh'|'en'|'id') {
-  const [v,rs,remaining]=await Promise.all([
-    archiveState(env,c.id),ratingsOf(env,c.id),
+  const [rs,remaining]=await Promise.all([
+    ratingsOf(env,c.id),
     env.DB.prepare(`SELECT
       (SELECT COUNT(*) FROM kol_payments WHERE collab_id=c.id AND status!='paid') unpaid,
       (SELECT COUNT(*) FROM kol_deliverables WHERE collab_id=c.id AND status<>'accepted') due,
       (SELECT COUNT(*) FROM kol_deliverables WHERE collab_id=c.id AND kind='video' AND COALESCE(trim(ad_code),'')='') missing,
+      EXISTS(SELECT 1 FROM pragma_table_info('kol_collabs') WHERE name='archive_key') archived,
+      ${changing} changing, ${unsettled} unsettled,
       ${ordinary} balanced, ${correctionCount} corrections FROM kol_collabs c WHERE c.id=?`)
-      .bind(c.id).first<{unpaid:number;due:number;missing:number;balanced:number|null;corrections:number}>(),
+      .bind(c.id).first<{unpaid:number;due:number;missing:number;archived:number;changing:number;unsettled:number;balanced:number|null;corrections:number}>(),
   ]);
-  const out=archiveBlockers(v,lang), i=lang==='zh'?0:lang==='en'?1:2;
+  // 根据数据库结构启用归档要求。已有归档列但视图不完整时必须报错，不能回退放行。
+  const v=remaining?.archived ? await archiveState(env,c.id) : undefined;
+  const out=v===undefined?[]:archiveBlockers(v,lang), i=lang==='zh'?0:lang==='en'?1:2;
+  if (v===undefined) {
+    if (remaining?.changing) out.push(['变更待审批','Pending amendment','Perubahan menunggu persetujuan'][i]);
+    if (remaining?.unsettled) out.push(['结算调整待复核','Adjustment awaiting review','Penyesuaian menunggu verifikasi'][i]);
+  }
   const correction=remaining?.corrections===1 ? await correctionFor(env,c.id) : null;
   if (!remaining?.balanced && !correction)
     out.push(['付款计划缺失或与合同含税额不符，请先核账','Missing plan or mismatch with the tax-inclusive contract. Reconcile first.','Rencana pembayaran tidak ada atau berbeda dari kontrak termasuk pajak. Rekonsiliasi dahulu.'][i]);
-  if (c.stage!=='accepted'||remaining?.due) out.push(['发布核对还没全部通过','Deliveries not all accepted','Verifikasi publikasi belum lengkap'][i]);
+  if (c.stage!=='accepted'||(v && remaining?.due)) out.push(['发布核对还没全部通过','Deliveries not all accepted','Verifikasi publikasi belum lengkap'][i]);
   if (remaining?.unpaid) out.push([`还有 ${remaining.unpaid} 个付款节点没确认`,`Unconfirmed payments · ${remaining.unpaid}`,`Pembayaran belum dikonfirmasi · ${remaining.unpaid}`][i]);
   if (remaining?.missing && c.need_ad_code) out.push([`${remaining.missing} 条视频还没有广告码`,`Missing ad codes · ${remaining.missing}`,`Kode iklan belum ada · ${remaining.missing}`][i]);
   const done=new Set(rs.map(r=>r.role));
   const missing=raterRoles(c).filter(r=>!done.has(r));
   const nm:Record<string,string[]>={bd:['负责 BD','BD','BD'],supervisor:['电商主管','Supervisor','Supervisor'],brand_manager:['品牌经理','Brand manager','Manajer merek']};
   if (missing.length) out.push(['还差评价','Pending ratings','Penilaian tertunda'][i]+' · '+missing.map(r=>nm[r]?.[i]||r).join(' / '));
-  return {out,correction};
+  return {out,correction,v};
 }
 
 export async function closeCollab(env:Env,u:SessionUser,c:Collab) {
   if (!inShopScope(u.shop_scope,c.shop_id) || !canOperate(u,c.bd_user_id)) throw new KolError('没有权限');
-  const {out:b,correction}=await checkClose(env,c,u.lang);
+  const {out:b,correction,v}=await checkClose(env,c,u.lang);
   if (b.length) throw new KolError(b.join(' · '));
   const guard=await closureGuard(env,c.id,correction);
-  const v=await archiveState(env,c.id);
   const a:Agreement|null=v?.agreement && JSON.parse(v.agreement);
   if (a?.raw && !v!.raw_waived) {
     const files=await env.DB.prepare('SELECT r2_key,size,archive_digest FROM kol_assets WHERE collab_id=? AND archive_by IS NOT NULL ORDER BY id LIMIT ?')
@@ -101,11 +116,19 @@ export async function closeCollab(env:Env,u:SessionUser,c:Collab) {
   await commitClosure(env,[
     env.DB.prepare(`INSERT INTO kol_events(collab_id,at,user_id,kind,text) VALUES((
       SELECT c.id FROM kol_collabs c WHERE c.id=? AND c.stage='accepted' AND c.shop_id=? AND c.bd_user_id IS ?
-       AND c.archive_key IS ? AND c.quote_minor IS ? AND c.is_koc=? AND c.gross_minor IS ? AND ${guard.sql} AND NOT EXISTS(
+       ${v ? 'AND c.archive_key IS ?' : ''}
+       AND c.quote_minor IS ? AND c.is_koc=? AND c.gross_minor IS ? AND ${guard.sql}
+       AND NOT ${unpaid} AND NOT ${changing} AND NOT ${unsettled}
+       AND NOT EXISTS(SELECT 1 FROM kol_deliverables d WHERE d.collab_id=c.id AND c.need_ad_code=1
+         AND d.kind='video' AND COALESCE(trim(d.ad_code),'')='')
+       AND NOT EXISTS(
          SELECT 1 FROM json_each(?) req WHERE NOT EXISTS(SELECT 1 FROM kol_ratings r WHERE r.collab_id=c.id AND r.role=req.value))
       ),?,?,'stage','accepted → closed')`)
-      .bind(c.id,c.shop_id,c.bd_user_id,v?.archive_key??null,c.quote_minor,c.is_koc??0,c.gross_minor??null,...guard.args,JSON.stringify(raterRoles(c)),t,u.id),
+      .bind(c.id,c.shop_id,c.bd_user_id,...(v ? [v.archive_key] : []),c.quote_minor,c.is_koc??0,c.gross_minor??null,...guard.args,JSON.stringify(raterRoles(c)),t,u.id),
     env.DB.prepare("UPDATE kol_collabs SET stage='closed',closed_at=?,updated_at=? WHERE id=?").bind(t,t,c.id),
+    env.DB.prepare(`INSERT INTO audit_log(at,actor_type,actor_id,action,target,shop_id,before_json,after_json)
+      VALUES(?,'user',?,'kol.stage',?,?,?,?)`)
+      .bind(t,String(u.id),String(c.id),c.shop_id,JSON.stringify({stage:'accepted'}),JSON.stringify({stage:'closed'})),
     env.DB.prepare(`INSERT INTO audit_log(at,actor_type,actor_id,action,target,shop_id,after_json) VALUES(?,'user',?,'kol.close',?,?,?)`)
       .bind(t,String(u.id),String(c.id),c.shop_id,JSON.stringify({correction:correction?.id,agreement:v?.archive_key,originals:v?.originals,covered:v?.covered,proof:v?.proof,rawWaiver:v?.raw_waived,rightsWaiver:v?.rights_waived})),
   ]);

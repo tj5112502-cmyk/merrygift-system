@@ -10,7 +10,7 @@ import { getSetting } from '../lib/db';
 import { loadShopCtx, ttsCall } from '../lib/tts';
 import { alert } from '../ops/alerts';
 import { activeShops } from './sync';
-import { deleteTrack, POST_FROM_ID, watchVideo, type WatchTrack } from './video_watch';
+import { deleteTrack, POST_FROM_ID, watchVideo, TrackConflict, type WatchTrack } from './video_watch';
 
 const PATH = '/analytics/202509/shop_videos/performance';
 const KEEP_DAYS = 30; // 只收发布 30 天内的视频（老视频不算「新发」）
@@ -97,18 +97,45 @@ export async function creatorVideosFromOrders(env: Env, sinceDays = 7) {
   return r.meta.changes ?? 0;
 }
 
-/** 对上达人库和合作（达人 handle = 视频账号；取该店最近一条没取消的合作） */
+// k = 合作，v = 平台视频。自动归属必须同店、同达人、短视频、有效时间且挂车商品有交集。
+// 弱候选只显示在待认领列表，不能把未知商品或直播草稿当作已归属的合作。
+export const possibleDeal=`v.kind='kol' AND IFNULL(v.account_type,'AFFILIATE_ACCOUNTS')='AFFILIATE_ACCOUNTS'
+  AND k.creator_id=v.creator_id AND k.shop_id=v.shop_id AND k.kind='video'
+  AND k.stage IN ('content','invited','published')
+  AND NOT EXISTS(SELECT 1 FROM video_tracks z WHERE z.video_id=v.video_id AND
+    (z.shop_id<>v.shop_id OR z.kind='own' OR z.source='own' OR z.collab_id<>k.id OR z.deliverable_id IS NOT NULL))`;
+const verifiedDeal=`${possibleDeal} AND v.username=(SELECT handle FROM creators WHERE id=k.creator_id)
+  AND LENGTH(v.video_id) BETWEEN 8 AND 25 AND v.video_id NOT GLOB '*[^0-9]*'
+  AND COALESCE(v.post_time,${POST_FROM_ID('v.video_id')}) BETWEEN COALESCE(k.invited_at,k.created_at) AND ?
+  AND (k.delivery_date IS NULL OR date(COALESCE(v.post_time,${POST_FROM_ID('v.video_id')}),'unixepoch','+7 hours')<=k.delivery_date)
+  AND EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(k.products) THEN k.products ELSE '[]' END) p
+    JOIN json_each(CASE WHEN json_valid(v.products_json) THEN v.products_json ELSE '[]' END) j
+    ON CAST(CASE WHEN p.type='object' THEN json_extract(p.value,'$.product_id') END AS TEXT)
+      =CAST(CASE WHEN j.type='object' THEN json_extract(j.value,'$.id') END AS TEXT))`;
+
 export async function matchCreatorVideos(env: Env) {
   await env.DB.batch([
-    env.DB.prepare(`UPDATE creator_videos SET creator_id = (SELECT id FROM creators c WHERE c.handle = creator_videos.username) WHERE creator_id IS NULL AND username IS NOT NULL`),
-    env.DB.prepare(
-      `UPDATE creator_videos SET collab_id = (SELECT k.id FROM kol_collabs k WHERE k.creator_id = creator_videos.creator_id AND k.shop_id = creator_videos.shop_id
-          AND k.stage NOT IN ('rejected','cancelled') ORDER BY k.id DESC LIMIT 1)
-        WHERE collab_id IS NULL AND creator_id IS NOT NULL`,
-    ),
-    env.DB.prepare(
-      `UPDATE creator_videos SET track_id = (SELECT t.id FROM video_tracks t WHERE t.video_id = creator_videos.video_id ORDER BY t.id DESC LIMIT 1) WHERE track_id IS NULL`,
-    ),
+    env.DB.prepare(`UPDATE creator_videos SET creator_id=(SELECT id FROM creators c WHERE c.handle=creator_videos.username)
+      WHERE kind='kol' AND creator_id IS NULL AND username IS NOT NULL`),
+    // 已经人工认领的交付优先。旧数据多个监测指向不同合作时不选最新一条。
+    env.DB.prepare(`UPDATE creator_videos AS v SET collab_id=(
+      SELECT MIN(k.id) FROM video_tracks t JOIN kol_collabs k ON k.id=t.collab_id
+      JOIN kol_deliverables d ON d.id=t.deliverable_id AND d.collab_id=k.id AND d.kind='video'
+      WHERE t.video_id=v.video_id AND k.kind='video' AND (t.shop_id IS NULL OR t.shop_id=v.shop_id)
+        AND k.shop_id=v.shop_id AND k.creator_id=v.creator_id AND k.stage NOT IN ('cancelled','rejected')
+        AND d.status IN ('published','accepted') AND t.source<>'own' AND IFNULL(t.kind,'kol')='kol'
+      HAVING COUNT(DISTINCT k.id)=1)
+      WHERE v.kind='kol' AND v.collab_id IS NULL AND v.creator_id IS NOT NULL
+        AND EXISTS(SELECT 1 FROM video_tracks t WHERE t.video_id=v.video_id AND t.deliverable_id IS NOT NULL)`),
+    env.DB.prepare(`UPDATE creator_videos AS v SET collab_id=(
+      SELECT MIN(k.id) FROM kol_collabs k WHERE ${verifiedDeal} HAVING COUNT(*)=1)
+      WHERE v.collab_id IS NULL AND v.creator_id IS NOT NULL AND v.kind='kol'`).bind(now()),
+    env.DB.prepare(`UPDATE creator_videos AS v SET track_id=(
+      SELECT MIN(t.id) FROM video_tracks t WHERE t.video_id=v.video_id AND t.shop_id=v.shop_id
+        AND COALESCE(t.kind,CASE WHEN t.source='own' THEN 'own' ELSE 'kol' END)=v.kind
+        AND (t.collab_id IS NULL OR t.collab_id=v.collab_id)
+        AND (COALESCE(t.account,t.creator_handle) IS NULL OR LOWER(COALESCE(t.account,t.creator_handle))=v.username)
+      HAVING COUNT(*)=1) WHERE v.track_id IS NULL`),
   ]);
 }
 
@@ -117,26 +144,36 @@ export async function fixPostTimes(env: Env) {
   const t = now();
   await env.DB.batch([
     env.DB.prepare(`UPDATE creator_videos SET post_time = ${POST_FROM_ID('video_id')} WHERE post_time IS NULL`),
-    env.DB.prepare(`DELETE FROM creator_videos WHERE post_time IS NOT NULL AND post_time < ? AND track_id IS NULL`).bind(t - KEEP_DAYS * 86400),
+    env.DB.prepare(`DELETE FROM creator_videos WHERE post_time IS NOT NULL AND post_time < ? AND track_id IS NULL AND collab_id IS NULL`).bind(t - KEEP_DAYS * 86400),
   ]);
   const wrong = (
     await env.DB.prepare(
       `SELECT tr.* FROM video_tracks tr JOIN creator_videos v ON v.track_id = tr.id
-        WHERE tr.origin = 'auto' AND tr.created_by IS NULL AND v.post_time IS NOT NULL AND tr.created_at > v.post_time + 8 * 86400`,
+        WHERE tr.origin = 'auto' AND tr.created_by IS NULL AND tr.collab_id IS NULL AND tr.deliverable_id IS NULL AND v.collab_id IS NULL AND v.post_time IS NOT NULL AND tr.created_at > v.post_time + 8 * 86400`,
     ).all<WatchTrack>()
   ).results;
+  let removed=0;
   for (const tr of wrong) {
-    await deleteTrack(env, tr);
+    try { await deleteTrack(env,tr); }
+    catch (e) { if (e instanceof TrackConflict) continue; throw e; }
+    removed++;
     await env.DB.prepare('UPDATE creator_videos SET track_id = NULL WHERE track_id = ?').bind(tr.id).run();
   }
   // 撤回后这些老视频也不再算「新发」
-  await env.DB.prepare(`DELETE FROM creator_videos WHERE post_time IS NOT NULL AND post_time < ? AND track_id IS NULL`).bind(t - KEEP_DAYS * 86400).run();
-  return wrong.length;
+  await env.DB.prepare(`DELETE FROM creator_videos WHERE post_time IS NOT NULL AND post_time < ? AND track_id IS NULL AND collab_id IS NULL`).bind(t - KEEP_DAYS * 86400).run();
+  return removed;
 }
 
 /** 把一条达人视频加入采集器（达人类型、自动来源，店铺 / 合作 / 商品带上） */
 export async function trackCreatorVideo(env: Env, row: { shop_id: number; video_id: string; kind: string; username: string | null; collab_id: number | null; products_json: string | null }, userId: number | null) {
-  if (!row.username) return null;
+  if (!row.username || !/^[\w.]{1,64}$/.test(row.username) || !/^\d{8,25}$/.test(row.video_id)) return null;
+  if (row.kind==='kol' && row.collab_id) {
+    const valid=await env.DB.prepare(`SELECT 1 FROM creator_videos v JOIN kol_collabs k ON k.id=v.collab_id
+      WHERE v.shop_id=? AND v.video_id=? AND v.collab_id=? AND k.shop_id=v.shop_id AND k.kind='video'
+        AND k.creator_id=v.creator_id AND k.stage NOT IN ('cancelled','draft','list_review','rejected')`)
+      .bind(row.shop_id,row.video_id,row.collab_id).first();
+    if (!valid) return null;
+  }
   const w = await watchVideo(env, {
     url: `https://www.tiktok.com/@${row.username}/video/${row.video_id}`,
     kind: row.kind === 'own' ? 'own' : 'kol',
@@ -187,7 +224,10 @@ export async function runCreatorVideos(env: Env, notify: boolean, appUrl = 'http
         .bind(t - 7 * 86400)
         .all<{ shop_id: number; video_id: string; kind: string; username: string | null; collab_id: number | null; products_json: string | null }>()
     ).results;
-    for (const r of todo) if (await trackCreatorVideo(env, r, null)) tracked++;
+    for (const r of todo) {
+      try { if (await trackCreatorVideo(env, r, null)) tracked++; }
+      catch (e) { if (!(e instanceof TrackConflict)) throw e; }
+    }
   }
   if (notify && (await notifyOn(env))) {
     const fresh = (

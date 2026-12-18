@@ -104,7 +104,7 @@ export const possibleDeal=`v.kind='kol' AND IFNULL(v.account_type,'AFFILIATE_ACC
   AND k.stage IN ('content','invited','published')
   AND NOT EXISTS(SELECT 1 FROM video_tracks z WHERE z.video_id=v.video_id AND
     (z.shop_id<>v.shop_id OR z.kind='own' OR z.source='own' OR z.collab_id<>k.id OR z.deliverable_id IS NOT NULL))`;
-const verifiedDeal=`${possibleDeal} AND v.username=(SELECT handle FROM creators WHERE id=k.creator_id)
+const verifiedDeal=()=>`${possibleDeal} AND v.username=(SELECT handle FROM creators WHERE id=k.creator_id)
   AND LENGTH(v.video_id) BETWEEN 8 AND 25 AND v.video_id NOT GLOB '*[^0-9]*'
   AND COALESCE(v.post_time,${POST_FROM_ID('v.video_id')}) BETWEEN COALESCE(k.invited_at,k.created_at) AND ?
   AND (k.delivery_date IS NULL OR date(COALESCE(v.post_time,${POST_FROM_ID('v.video_id')}),'unixepoch','+7 hours')<=k.delivery_date)
@@ -128,7 +128,7 @@ export async function matchCreatorVideos(env: Env) {
       WHERE v.kind='kol' AND v.collab_id IS NULL AND v.creator_id IS NOT NULL
         AND EXISTS(SELECT 1 FROM video_tracks t WHERE t.video_id=v.video_id AND t.deliverable_id IS NOT NULL)`),
     env.DB.prepare(`UPDATE creator_videos AS v SET collab_id=(
-      SELECT MIN(k.id) FROM kol_collabs k WHERE ${verifiedDeal} HAVING COUNT(*)=1)
+      SELECT MIN(k.id) FROM kol_collabs k WHERE ${verifiedDeal()} HAVING COUNT(*)=1)
       WHERE v.collab_id IS NULL AND v.creator_id IS NOT NULL AND v.kind='kol'`).bind(now()),
     env.DB.prepare(`UPDATE creator_videos AS v SET track_id=(
       SELECT MIN(t.id) FROM video_tracks t WHERE t.video_id=v.video_id AND t.shop_id=v.shop_id

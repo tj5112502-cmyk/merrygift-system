@@ -72,7 +72,8 @@ import type { WatchTrack } from '../hub/video_watch';
 import { amountIdr, toIdrMinor, usdIdr } from '../lib/fx';
 import { k, stageName, stepLabel } from './kol_i18n';
 import { esc, money, page, subnav as segNav, ts, type NavItem } from './layout';
-import { normEmail, normWa, saveContact, waLink, waShow } from '../kol/contact';
+import { normEmail, normWa, waLink, waShow } from '../kol/contact';
+import { contactLinkAllowed,revealContact,updateContact } from '../kol/contact_access';
 
 type Vars = { user: SessionUser | null; lang: Lang; fx: number };
 export const kol = new Hono<{ Bindings: Env; Variables: Vars }>();
@@ -83,7 +84,18 @@ kol.use('*', async (c, next) => {
   if (!u) return c.redirect('/login');
   c.set('fx', await usdIdr(c.env)); // 每个请求自己的汇率，不放模块变量（会在请求之间共享）
   if (!canSeeKol(u)) return c.html(page(u, c.get('lang'), '/kol', k(c.get('lang'), 'no_kol_access'), `<div class="card">${esc(k(c.get('lang'), 'no_kol_access'))}</div>`), 403);
+  const path=c.req.path.replace(/^\/kol(?=\/)/,'');
+  const file=/^\/(?:c\/\d+\/(?:vfile\/\d+|file\/(?:contract|invoice)|review\/\d+\/print|settlement\/\d+\/proof)|payments\/\d+\/proof|assets\/\d+)$/.test(path);
+  if(/^\/c\/\d+\/file\//.test(path)&&!file) return c.notFound();
+  if(u.role==='brand_manager' && file && path.endsWith('/proof')) return c.notFound();
   await next();
+  if(file && c.req.method==='GET' && [200,206].includes(c.res.status)) {
+    const ref=c.req.query('version')||c.req.query('event');
+    await audit(c.env,{actor_type:'user',actor_id:u.id,action:'kol.file.read',target:path,
+      after:{version:ref&&/^\d+$/.test(ref)?ref:null}});
+    c.header('Cache-Control','private, no-store');
+    c.header('X-Content-Type-Options','nosniff');
+  }
 });
 
 // 跳回页面并带提示；路径里的 #锚点 放到最后，否则提示参数会被当成锚点的一部分
@@ -518,16 +530,19 @@ kol.post('/submit-list', async (c) => {
 registerIdentity(kol,visibleShops,back,flashOf);
 
 // ---------- 达人库 ----------
-/** 合作页右栏：达人联系方式（存在达人身上，这个达人的所有合作共用） */
-function contactBox(L: Lang, collabId: number, cr: any, names: Map<number, string>) {
+/** 点击后单独校验和审计，不在列表或合作 HTML 中预置联系方式。 */
+function contactBox(L: Lang, collabId: number|null, cr: any, names: Map<number, string>, revealed=false) {
+  if(!revealed) return cr.showContactLink
+    ? `<div class="card"><a href="/kol/contacts/${cr.id}?deal=${collabId}">${k(L,'contactView')} →</a></div>`:'';
   const rows = [
-    cr.whatsapp ? `<div><span class="muted f12">WhatsApp</span> <a href="${waLink(cr.whatsapp)}" target="_blank" rel="noopener">${esc(waShow(cr.whatsapp))}</a></div>` : '',
+    cr.whatsapp ? `<div><span class="muted f12">WhatsApp</span> <a href="${esc(waLink(cr.whatsapp))}" target="_blank" rel="noopener">${esc(waShow(cr.whatsapp))}</a></div>` : '',
     cr.email ? `<div><span class="muted f12">${k(L, 'ct_email')}</span> <a href="mailto:${esc(cr.email)}">${esc(cr.email)}</a></div>` : '',
     cr.contact_other ? `<div><span class="muted f12">${k(L, 'ct_other')}</span> ${esc(cr.contact_other)}</div>` : '',
   ].join('');
   const who = cr.contact_updated_at ? `<div class="muted f12">${esc(names.get(cr.contact_updated_by) ?? '')} · ${ts(cr.contact_updated_at)}</div>` : '';
   return `<div class="card"><h3>${k(L, 'ct_title')}</h3>${rows || `<p class="muted f12">${k(L, 'ct_none')}</p>`}${who}
-<details class="more"><summary>${k(L, rows ? 'ct_edit' : 'ct_add')}</summary><form method="post" action="/kol/c/${collabId}/contact" style="margin-top:8px">
+<details class="more"><summary>${k(L, rows ? 'ct_edit' : 'ct_add')}</summary><form method="post" action="/kol/${collabId?'c/'+collabId+'/contact':'contacts/'+cr.id}" style="margin-top:8px">
+<input type="hidden" name="revision" value="${esc(cr.contact_revision??'')}">
 <label>WhatsApp<input name="whatsapp" inputmode="tel" value="${esc(cr.whatsapp ? `+${cr.whatsapp}` : '')}" placeholder="0812… / +62 812…"></label>
 <label>${k(L, 'ct_email')}<input name="email" type="email" value="${esc(cr.email ?? '')}"></label>
 <label>${k(L, 'ct_other')}<input name="other" maxlength="300" value="${esc(cr.contact_other ?? '')}" placeholder="IG / Line / ${k(L, 'ct_agent')}"></label>
@@ -571,6 +586,7 @@ ${rows
   .map((r) => {
     const sc = scores.get(r.id);
     const gmv = toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx'));
+    if (r.owner_user_id!==u.id && !(canActAs(u,'supervisor') && u.shop_scope==='*')) r.notes=null;
     const enrich = r.enrich_pending
       ? `<span class="meta">${k(L, 'enrich_pending')}</span>`
       : shops.length
@@ -578,8 +594,8 @@ ${rows
         : '';
     return `<tr><td style="min-width:220px"><a href="/kol/identities/${r.id}"><b>@${esc(r.handle)}</b> · ${k(L,'idTitle')}</a> <a href="https://www.tiktok.com/@${encodeURIComponent(r.handle)}" target="_blank" rel="noopener" title="${esc(k(L, 'open_tiktok'))}" aria-label="TikTok">↗</a>
 ${r.nickname && r.nickname.toLowerCase() !== String(r.handle).toLowerCase() ? `<div class="meta">${esc(r.nickname)}</div>` : ''}${noteHtml(r.notes)}</td>
-${r.whatsapp || r.email ? `<div class="meta">${r.whatsapp ? `<a href="${waLink(r.whatsapp)}" target="_blank" rel="noopener">WA ${esc(waShow(r.whatsapp))}</a>` : ''}${r.whatsapp && r.email ? ' · ' : ''}${r.email ? esc(r.email) : ''}</div>` : ''}</td>
-<td class="nowrap"><span class="pill">${esc(srcName(r.source))}</span></td>
+<td class="nowrap"><span class="pill">${esc(srcName(r.source))}</span>
+${contactLinkAllowed(u,r.owner_user_id)?`<div class="meta"><a href="/kol/contacts/${r.id}">${k(L,'contactView')}</a></div>`:''}</td>
 <td class="num">${r.follower_count != null ? Number(r.follower_count).toLocaleString(numLocale()) : '—'}<div class="meta">${r.creator_level ? `Lv${r.creator_level} · ` : ''}${enrich}</div></td>
 <td class="num">${gmv ? money(gmv, 'IDR') : '<span class="muted">—</span>'}</td>
 <td class="nowrap">${sc ? `${scorePill(L, sc)}<br>` : ''}<form method="post" action="/kol/creators/${r.id}/score" style="display:inline"><button class="${sc ? 'link' : 'ghost sm'}">${k(L, sc ? 'rescore' : 'ai_score')}</button></form></td>
@@ -891,6 +907,7 @@ kol.get('/c/:id', async (c) => {
   const cr = rows[0][0];
   cr.open_id=cr.scoped_id;
   const shop = rows[1][0] as { name: string } | undefined;
+  cr.showContactLink=contactLinkAllowed(u,cr.owner_user_id,col);
   const [approvals, payments, events, versions, delivs, plans, changes] = rows.slice(2);
 
   const vShow = (v: any) =>
@@ -2234,23 +2251,38 @@ ${issues
   .join('')}</table></body></html>`);
 });
 
-kol.post('/c/:id/contact', async (c) => {
-  const path = `/kol/c/${c.req.param('id')}`;
+kol.get('/contacts/:id',async c=>{
+  const L=c.get('lang'),u=c.get('user')!,creator=Number(c.req.param('id'));
+  const deal=c.req.query('deal')?Number(c.req.query('deal')):null;
   try {
-    const { u, col } = await loadForOp(c);
-    const f = await c.req.parseBody();
-    const rawWa = String(f.whatsapp ?? '').trim();
-    const rawEmail = String(f.email ?? '').trim();
-    const whatsapp = normWa(rawWa);
-    const email = normEmail(rawEmail);
-    if (rawWa && !whatsapp) throw new KolError('WhatsApp 号码认不出来：写成 08xx… 或 +62 8xx… 都行');
-    if (rawEmail && !email) throw new KolError('邮箱格式不对');
-    await saveContact(c.env, u.id, col.creator_id, { whatsapp, email, other: String(f.other ?? '').trim().slice(0, 300) || null });
-    await event(c.env, col.id, u.id, 'contact', '更新了达人联系方式');
-    return back(c, path, '联系方式已保存');
-  } catch (e) {
-    return back(c, path, (e as Error).message, true);
-  }
+    const cr=await revealContact(c.env,u,creator,deal);
+    const link=deal?'/kol/c/'+deal:'/kol/creators';
+    c.header('Cache-Control','private, no-store');
+    c.header('Referrer-Policy','no-referrer');
+    return c.html(page(u,L,'/kol',k(L,'ct_title'),`<p><a href="${link}">← @${esc(cr.handle)}</a></p>
+      <p class="muted">${k(L,'contactAudit')}</p>${contactBox(L,deal,cr,await userNames(c.env),true)}`,flashOf(c)));
+  } catch {return c.notFound();}
+});
+
+async function editContact(c:any,creator:number,deal:number|null) {
+  const path=`/kol/contacts/${creator}${deal?'?deal='+deal:''}`;
+  try {
+    const u=c.get('user') as SessionUser;
+    const f=await c.req.parseBody();
+    const rawWa=String(f.whatsapp??'').trim(),rawEmail=String(f.email??'').trim();
+    const whatsapp=normWa(rawWa),email=normEmail(rawEmail);
+    if(rawWa&&!whatsapp) throw new KolError('WhatsApp 号码认不出来：写成 08xx… 或 +62 8xx… 都行');
+    if(rawEmail&&!email) throw new KolError('邮箱格式不对');
+    if(typeof f.revision!=='string') throw new KolError('联系方式已变化或没有权限，请重新查看');
+    await updateContact(c.env,u,creator,deal,f.revision,{whatsapp,email,other:String(f.other??'').trim().slice(0,300)||null});
+    return back(c,path,'联系方式已保存');
+  } catch(e) {return back(c,path,e instanceof KolError?e.message:'联系方式已变化或没有权限，请重新查看',true);}
+}
+kol.post('/contacts/:id',c=>editContact(c,Number(c.req.param('id')),null));
+kol.post('/c/:id/contact',async c=>{
+  const op=await loadForOp(c).catch(()=>null);
+  if(!op) return c.notFound();
+  return editContact(c,op.col.creator_id,op.col.id);
 });
 
 kol.post('/c/:id/fields', async (c) => {

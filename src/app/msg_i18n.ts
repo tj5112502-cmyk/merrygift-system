@@ -83,6 +83,13 @@ const EXACT: Record<string, Pair> = {
   '请填写内容、链接或上传文件': ['Enter text, a link, or upload a file', 'Isi teks, tautan, atau unggah berkas'],
   请填写取消原因: ['Enter a reason for cancelling', 'Isi alasan pembatalan'],
   请填写快递单号: ['Enter the tracking number', 'Isi nomor resi'],
+  '导入内容或目标已变化，请重新预览': ['The source or destination changed. Preview again.', 'Sumber atau tujuan berubah. Pratinjau lagi.'],
+  '本页未写入，请重新预览后再试': ['This page was not saved. Preview again.', 'Halaman tidak tersimpan. Pratinjau lagi.'],
+  请选择有效的店铺和项目: ['Choose a valid shop and project', 'Pilih toko dan proyek yang valid'],
+  请选择需要导入的行: ['Select the rows to import', 'Pilih baris untuk diimpor'],
+  同一达人请只勾选一条报价: ['Choose only one quote per creator', 'Pilih satu tarif per kreator'],
+  请为多候选报价选择合作单: ['Select a deal when several match', 'Pilih satu kerja sama jika ada beberapa yang cocok'],
+  没有权限导入报价: ['Not allowed to import quotes', 'Tidak diizinkan mengimpor tarif'],
   请填写税前报价: ['Enter the pre-tax quote', 'Isi harga sebelum pajak'],
   '请管理员先在「系统设置」填写邀约联系方式（WhatsApp 或邮箱）': [
     'An admin must first set the invite contact (WhatsApp or email) in System settings',

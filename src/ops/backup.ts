@@ -8,7 +8,7 @@ import { sendLark } from './alerts';
 export const BACKUP_TABLES = [
   'users', 'apps', 'shops', 'api_clients', 'orders', 'order_items', 'affiliate_orders', 'ai_routes', 'ai_calls', 'audit_log', 'settings',
   'shop_credentials', 'sku_costs', 'products', 'product_skus', 'product_changes', 'product_perf_days',
-  'after_sales', 'after_sale_items', 'tickets', 'order_risk', 'fin_statements', 'fin_transactions',
+  'after_sales', 'after_sale_items', 'tickets', 'fin_statements', 'fin_transactions',
   'ad_spend_manual', 'ads_upload_days', 'ads_stores', 'ads_campaigns', 'ads_days',
   'creators', 'creator_radar', 'kol_projects', 'kol_collabs', 'kol_versions', 'kol_reviews', 'kol_ai_checks',
   'kol_changes', 'kol_approvals', 'kol_payments', 'kol_deliverables', 'kol_assets', 'kol_events', 'kol_issues',

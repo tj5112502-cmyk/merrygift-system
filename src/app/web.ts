@@ -3,7 +3,6 @@ import { Hono } from 'hono';
 import { alert } from '../ops/alerts';
 import { reportNewKolVideos } from '../hub/creator_videos';
 import { trendsPage, trendsTitle } from './product_trends';
-import { parseRules, riskPage, riskTitle } from './order_risk';
 import { numLocale } from '../lib/fmt';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { Env, Role, SessionUser } from '../env';
@@ -43,7 +42,7 @@ import { readR2Usage, usageCard } from '../ops/r2usage';
 import { saveWeekly, weeklyPage, weeklyTitle } from './weekly';
 import { fulfillmentSection, sortScript } from './fulfillment';
 import { registerCollabPurge, registerEnrichMissing, registerKolImport, registerSeptBackfill } from './kol_import';
-import { bizPage, bizSubnav, bt, canEditCosts, canSeeBiz, costsPage, insightsCard, profitSection, dailyReportPage, financeCheckPage, homeDigest, insightsPage, deleteAdSpend, saveAdSpend, saveCosts, saveUsdRate } from './biz';
+import { bizPage, bizSubnav, bt, canSeeBiz, costsPage, insightsCard, profitSection, dailyReportPage, financeCheckPage, homeDigest, insightsPage, deleteAdSpend, saveAdSpend, saveCosts, saveUsdRate } from './biz';
 import { funnelPage, it } from './biz_insights';
 import { productTrendPage } from './product_detail';
 import { esc, money, page, ts } from './layout';
@@ -404,21 +403,6 @@ web.get('/orders/funnel/p/:shop/:pid', requireUser, async (c) => {
   const shop = await c.env.DB.prepare(`SELECT id, name FROM shops WHERE id = ?`).bind(shopId).first<{ id: number; name: string }>();
   if (!shop) return c.text('not found', 404);
   return c.html(page(u, L, '/orders', it(L, 'fn_title'), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'funnel')}${await productTrendPage(c.env, L, shop, pid, c.req.query())}`));
-});
-web.get('/orders/risk', requireUser, async (c) => {
-  const u = c.get('user')!;
-  const L = c.get('lang');
-  if (!canSeeBiz(u)) return c.redirect('/orders/list');
-  const shops = (await c.env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
-  return c.html(page(u, L, '/orders', riskTitle(L), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'risk')}${await riskPage(c.env, L, shops, canEditCosts(u))}`));
-});
-web.post('/orders/risk/rules', requireUser, async (c) => {
-  const u = c.get('user')!;
-  if (!canEditCosts(u)) return c.redirect('/orders/risk');
-  const r = parseRules(await c.req.parseBody());
-  await setSetting(c.env, 'order_risk_rules', JSON.stringify(r));
-  await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'order_risk.rules', target: 'order_risk_rules', after: r });
-  return c.redirect('/orders/risk');
 });
 web.get('/orders/trends', requireUser, async (c) => {
   const u = c.get('user')!;

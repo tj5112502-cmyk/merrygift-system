@@ -86,7 +86,6 @@ async function candidates(env: Env, shopId: number): Promise<Candidate[]> {
 export async function scanTickets(env: Env) {
   const t = now();
   const created: string[] = [];
-  let createdAs = 0;
   for (const shop of await activeShops(env)) {
     const list = await candidates(env, shop.id);
     // 已有的（任何状态）不重复建
@@ -104,8 +103,7 @@ export async function scanTickets(env: Env) {
         .bind(shop.id, c.kind, c.order_id, c.ref_id, c.detail.slice(0, 300), c.due_at, who?.id ?? null, t, t)
         .run();
       keys.add(`${c.kind}|${c.order_id}|${c.ref_id}`);
-      if (c.kind !== 'after_sale') created.push(`${shop.name} ${c.kind} ${c.order_id}`); // 售后单另有「售后提醒」逐单发（order_risk.ts）
-      else createdAs++;
+      created.push(`${shop.name} ${c.kind} ${c.order_id}`);
     }
     // 自动关闭：售后已处理、已发货、物流动了 / 已签收 / 已取消
     const close = (where: string, ...args: unknown[]) =>
@@ -130,5 +128,5 @@ export async function scanTickets(env: Env) {
     }
     await alert(env, `tickets-${Math.floor(t / 3600)}`, `【MerryGift 售后工单】新增 ${created.length} 张：${[...by].map(([k, n]) => `${k} ${n}`).join('；')}\n请到工作台「售后工单」处理`);
   }
-  return created.length + createdAs;
+  return created.length;
 }

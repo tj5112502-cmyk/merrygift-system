@@ -817,11 +817,20 @@ kol.post('/approvals/batch', async (c) => {
   return back(c, '/kol/approvals', `已通过 ${n} 个`);
 });
 
+import { reviewContent } from '../kol/content';
 kol.post('/approvals/:id', async (c) => {
   const u = c.get('user')!;
   const f = await c.req.parseBody();
-  const a = await c.env.DB.prepare('SELECT collab_id FROM kol_approvals WHERE id = ?').bind(Number(c.req.param('id'))).first<{ collab_id: number }>();
+  const a = await c.env.DB.prepare('SELECT collab_id,step FROM kol_approvals WHERE id = ?').bind(Number(c.req.param('id'))).first<{ collab_id: number;step:string }>();
   if (!a) return back(c, '/kol/approvals', '审批不存在', true);
+  if (a.step==='script' || a.step==='draft') {
+    try {
+      await reviewContent(c.env,u,Number(c.req.param('id')),f.decision==='approve',String(f.comment??''),String(f.content_due??''));
+      return back(c, `/kol/c/${a.collab_id}#content`, '已处理');
+    } catch(e) {
+      return back(c, `/kol/c/${a.collab_id}#approve`, (e as Error).message, true);
+    }
+  }
   try {
     await decide(c.env, u, Number(c.req.param('id')), f.decision === 'approve', String(f.comment ?? ''), String(f.revision_due ?? ''));
     return back(c, `/kol/c/${a.collab_id}`, '已处理');
@@ -897,7 +906,7 @@ kol.get('/c/:id', async (c) => {
                 : a.step === 'contract'
                 ? `${budgetLine}<p>${k(L,'contract_version')} #${a.ref_id} · ${k(L,'contract_proxy')}</p>`
                 : '';
-          return `${ver ? `<div class="card" style="background:var(--hover)">${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" class="inline" style="margin-bottom:8px"><b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
+          return `${ver ? `<div class="card" style="background:var(--hover)">${ver.delivery_seq?'#'+ver.delivery_seq+' · ':''}${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" class="inline" style="margin-bottom:8px">${ver?`<label>${k(L,'contentDue')}<input type="date" name="content_due" value="${esc(col.delivery_date||'')}"></label>`:''}<b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
 <span class="muted">（${esc(roleNames[a.role]?.[L] ?? a.role)}）</span><input name="comment" placeholder="${esc(k(L, 'comment'))}" style="min-width:260px">
 ${a.delivery_key ? `<label>${k(L,'deliveryDue')}<input type="date" name="revision_due" value="${esc(col.delivery_date||'')}"></label>` : ''}
 <button name="decision" value="approve">${k(L, 'approve')}</button><button name="decision" value="reject" class="ghost">${k(L, 'reject')}</button></form>`;
@@ -1082,19 +1091,40 @@ ${
     const headUnpaid = payments.some((p) => p.trigger === 'signing' && p.status !== 'paid');
     const canSubmit = op && ['invited', 'content'].includes(col.stage);
     const checks = new Map<number, any>();
-    if (seesPrecheck(u)) for (const v of versions.filter((x) => x.kind === 'script')) checks.set(v.id, await latestCheck(c.env, v.id));
+    if (seesPrecheck(u) && versions.some(v=>v.kind==='script')) {
+      const latest=await DB.prepare(`SELECT * FROM kol_ai_checks WHERE id IN
+        (SELECT MAX(id) FROM kol_ai_checks WHERE collab_id=? GROUP BY version_id)`).bind(col.id).all<any>();
+      for (const ch of latest.results) checks.set(ch.version_id,ch);
+    }
+    const contentSlots = delivs.length ? delivs : await deliverablesOf(c.env,col);
     const section = (kind: 'brief' | 'script' | 'draft') => {
       const list = versions.filter((v) => v.kind === kind);
       const rounds = kind === 'script' ? col.script_rounds : kind === 'draft' ? col.draft_rounds : null;
       const locked = kind !== 'brief' && headUnpaid;
-      const form =
-        canSubmit && !locked
-          ? `<form method="post" action="/kol/c/${col.id}/version" enctype="multipart/form-data" style="margin-top:8px"><input type="hidden" name="kind" value="${kind}">
-<textarea name="body" placeholder="${esc(k(L, 'text_or_link'))}" style="min-height:70px"></textarea>
-<div class="inline" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px"><input name="link" placeholder="${esc(k(L, 'link'))}" style="min-width:280px"><input type="file" name="file"><button class="ghost">${k(L, 'submit_version')} ${k(L, kind)}</button></div></form>`
-          : '';
+      const choices:(number|null)[]=kind==='brief'?[null]:contentSlots.filter(d=>d.status==='pending').map(d=>d.seq);
+      const form=!canSubmit || locked?'':choices.map(seq=>{
+        const last=list.find(v=>v.delivery_seq===seq);
+        const label=seq?'#'+seq+' · ':'';
+        if (seq && versions.some(v=>v.status==='submitted' && (v.delivery_seq===seq || v.delivery_seq==null))) {
+          return `<p class="muted">${label}${k(L,'submitted')}</p>`;
+        }
+        return `<details><summary>${label}${k(L,'submit_version')} ${k(L,kind)}</summary>
+        <form method="post" action="/kol/c/${col.id}/version" enctype="multipart/form-data">
+          <input type="hidden" name="kind" value="${kind}"><input type="hidden" name="delivery_seq" value="${seq??''}">
+          <input type="hidden" name="previous_id" value="${last?.id??0}">
+          <label>${k(L,'text_or_link')}<textarea name="body" rows="3"></textarea></label>
+          <div class="inline"><label>${k(L,'link')}<input type="url" name="link"></label><label>${k(L,kind)}<input type="file" name="file"></label>
+          <button class="ghost">${label}${k(L,'submit_version')} ${k(L,kind)}</button></div></form></details>`;
+      }).join('');
+      const history=(v:any)=>{
+        const decisions=approvals.filter(a=>a.step===kind && a.ref_id===v.id && a.decided_by);
+        return `<div class="muted">${v.delivery_seq?'#'+v.delivery_seq+' · '+k(L,'contentRound')+' '+v.round_no:''}
+          ${v.parent_script?' · '+k(L,'script')+' v'+(versions.find(x=>x.id===v.parent_script)?.version??'—'):''}</div>
+          ${vShow(v)}${decisions.map(a=>`<div>${esc(names.get(a.decided_by)??'')} · ${ts(a.decided_at)} · ${esc(a.comment||k(L,a.status))}</div>`).join('')}
+          ${v.revision_due?`<div class="bad">${k(L,'contentDue')} · ${esc(v.revision_due)}</div>`:''}`;
+      };
       return `<div style="margin-bottom:14px"><h3 style="margin:6px 0">${k(L, kind)}${rounds != null ? ` <span class="muted" style="font-weight:400;font-size:13px">${k(L, 'rounds_left')} ${rounds}</span>` : ''}</h3>
-${list.length ? `<table>${list.map((v) => `<tr><td style="width:60px">v${v.version}</td><td>${vShow(v)}</td><td style="width:90px">${esc(k(L, v.status))}</td><td class="muted" style="width:150px">${ts(v.created_at)}</td></tr>${kind === 'script' && seesPrecheck(u) ? `<tr><td></td><td colspan="3">${precheckHtml(L, col.id, v, checks.get(v.id))}</td></tr>` : ''}`).join('')}</table>` : `<span class="muted">${k(L, 'none')}</span>`}
+${list.length ? `<table>${list.map((v) => `<tr><td style="width:60px">v${v.version}</td><td>${history(v)}</td><td style="width:90px">${esc(k(L, v.status))}</td><td class="muted" style="width:150px">${ts(v.created_at)}</td></tr>${kind === 'script' && seesPrecheck(u) ? `<tr><td></td><td colspan="3">${precheckHtml(L, col.id, v, checks.get(v.id))}</td></tr>` : ''}`).join('')}</table>` : `<span class="muted">${k(L, 'none')}</span>`}
 ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}</div>`;
     };
     // KOC 不走 brief / 脚本 / 初稿审批
@@ -2016,10 +2046,11 @@ kol.post('/c/:id/version', async (c) => {
     if (file instanceof File && file.size) {
       if (file.size > 100 * 1024 * 1024) throw new KolError('文件不能超过 100MB，视频请用链接');
       const safe = file.name.replace(/[^\w.\-]+/g, '_').slice(-80);
-      fileKey = `kol/${col.id}/${kind}-${now()}-${safe}`;
+      fileKey = `kol/${col.id}/${kind}-${crypto.randomUUID()}-${safe}`;
       await c.env.RAW.put(fileKey, file.stream(), { httpMetadata: { contentType: file.type || 'application/octet-stream' } });
     }
-    const r = await submitVersion(c.env, u, col, kind, { body: String(f.body ?? '').trim() || null, link: link || null, file_key: fileKey });
+    const r = await submitVersion(c.env, u, col, kind, {
+      delivery_seq:Number(f.delivery_seq)||null, previous_id:f.previous_id==null?undefined:Number(f.previous_id), body: String(f.body ?? '').trim() || null, link: link || null, file_key: fileKey });
     // 脚本提交后后台跑 AI 初审（KOL-13），结果给审批人参考
     if (kind === 'script') c.executionCtx.waitUntil(runScriptPrecheck(c.env, r.id, u.id).catch(() => null));
     await audit(c.env, { actor_type: 'user', actor_id: u.id, action: `kol.version.${kind}`, target: String(col.id), shop_id: col.shop_id, after: { version: r.version } });

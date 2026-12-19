@@ -4,12 +4,13 @@
 import { alert } from '../ops/alerts';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
-import { audit, getSetting } from '../lib/db';
+import { audit, getSetting, inShopScope } from '../lib/db';
 import { loadShopCtx, TtsError, ttsCall } from '../lib/tts';
 import { amountIdr, usdIdr } from '../lib/fx';
 import type { MarketCreator } from './tiktok';
 import { skipRestricted } from './identity';
 import { openConversation, sendMessage } from './messages';
+import { checkpoint, claim, finishBatch, parts, recoverInterrupted, settle, uncertain } from './outreach_delivery';
 import { KolError } from './service';
 
 export const AGE_RANGES = ['AGE_RANGE_18_24', 'AGE_RANGE_25_34', 'AGE_RANGE_35_44', 'AGE_RANGE_45_54', 'AGE_RANGE_55_AND_ABOVE'] as const;
@@ -231,7 +232,7 @@ export async function addToBatch(env: Env, u: SessionUser, o: { shopId: number; 
   for (let i = 0; i < rows.length; i += 50)
     await env.DB.batch(
       rows.slice(i, i + 50).map((c) =>
-        env.DB.prepare(`INSERT OR IGNORE INTO outreach_items (batch_id, open_id, handle, nickname, followers, gmv, level) VALUES (?, ?, ?, ?, ?, ?, ?)`).bind(
+        env.DB.prepare(`INSERT OR IGNORE INTO outreach_items (batch_id, open_id, handle, nickname, followers, gmv, level) SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE EXISTS (SELECT 1 FROM outreach_batches WHERE id=?1 AND status='draft')`).bind(
           id,
           c.creator_open_id,
           c.username.toLowerCase(),
@@ -253,6 +254,8 @@ export interface InviteParams {
   free_sample: boolean;
   sample_exempt: boolean;
 }
+import { sealBatch } from './outreach_history';
+
 export interface DmParams {
   template: string;
   product_card?: string;
@@ -262,15 +265,15 @@ export interface DmParams {
 /** 发送前检查：近 N 天系统已触达过的、和同商品已有邀约冲突的，标记跳过 */
 export async function precheck(env: Env, batchId: number) {
   const b = await env.DB.prepare('SELECT * FROM outreach_batches WHERE id = ?').bind(batchId).first<any>();
-  if (!b) throw new KolError('批次不存在');
+  if (!b || b.status !== 'draft') throw new KolError('批次不存在');
   const days = Number((await getSetting(env, 'outreach_recent_days')) ?? 14) || 14;
   // 先把之前检查留下的跳过恢复成待发，重新判断
-  await env.DB.prepare(`UPDATE outreach_items SET status = 'pending', reason = NULL WHERE batch_id = ? AND status = 'skipped'`).bind(batchId).run();
+  await env.DB.prepare(`UPDATE outreach_items SET status = 'pending', reason = NULL WHERE batch_id = ?1 AND status = 'skipped' AND EXISTS (SELECT 1 FROM outreach_batches WHERE id=?1 AND status='draft')`).bind(batchId).run();
   await env.DB.prepare(
     `UPDATE outreach_items SET status = 'skipped', reason = ?2
-      WHERE batch_id = ?1 AND status = 'pending' AND open_id IN (
+      WHERE batch_id = ?1 AND status = 'pending' AND EXISTS (SELECT 1 FROM outreach_batches WHERE id=?1 AND status='draft') AND open_id IN (
         SELECT i.open_id FROM outreach_items i JOIN outreach_batches x ON x.id = i.batch_id
-         WHERE i.batch_id != ?1 AND x.kind = ?3 AND x.shop_id = ?4 AND i.status = 'sent' AND i.sent_at >= ?5)`,
+         WHERE i.batch_id != ?1 AND x.kind = ?3 AND x.shop_id = ?4 AND ((i.status='sent' AND i.sent_at>=?5) OR i.status IN ('sending','unknown','partial') OR (i.status='pending' AND x.status IN ('queued','running','paused'))))`,
   )
     .bind(batchId, `${days} 天内已${b.kind === 'dm' ? '私信' : '邀约'}过`, b.kind, b.shop_id, now() - days * 86400)
     .run();
@@ -290,7 +293,7 @@ export async function precheck(env: Env, batchId: number) {
         for (const c of d?.conflict_items ?? []) bad.set(String(c.creator_open_id), [...(bad.get(String(c.creator_open_id)) ?? []), String(c.product_id)]);
       }
       for (const [oid, prods] of bad) {
-        await env.DB.prepare(`UPDATE outreach_items SET status = 'skipped', reason = ? WHERE batch_id = ? AND open_id = ?`)
+        await env.DB.prepare(`UPDATE outreach_items SET status = 'skipped', reason = ? WHERE batch_id = ? AND open_id = ? AND status='pending' AND EXISTS (SELECT 1 FROM outreach_batches WHERE id=?2 AND status='draft')`)
           .bind(`已有这些商品的定向邀约：${prods.join(', ')}`, batchId, oid)
           .run();
         conflicts++;
@@ -300,11 +303,12 @@ export async function precheck(env: Env, batchId: number) {
   return { conflicts };
 }
 
-export async function confirmBatch(env: Env, u: SessionUser, batchId: number) {
+export async function confirmBatch(env: Env, u: SessionUser, batchId: number, slot?: number) {
   const b = await env.DB.prepare('SELECT * FROM outreach_batches WHERE id = ?').bind(batchId).first<any>();
-  if (!b || b.created_by !== u.id || !canOutreach(u)) throw new KolError('只有发起人能确认');
+  if (!b || b.created_by !== u.id || !canOutreach(u) || !inShopScope(u.shop_scope, b.shop_id)) throw new KolError('只有发起人能确认');
   if (b.status !== 'draft') throw new KolError('这个批次已经确认过了');
   if (!b.params_json) throw new KolError('还没有填邀约内容 / 私信内容');
+  await sealBatch(env,b);
   if (b.kind === 'invite') {
     const p: InviteParams = JSON.parse(b.params_json);
     if (!p.products.length) throw new KolError('请至少选一个商品并填佣金');
@@ -312,8 +316,44 @@ export async function confirmBatch(env: Env, u: SessionUser, batchId: number) {
   }
   const n = await env.DB.prepare(`SELECT COUNT(*) AS n FROM outreach_items WHERE batch_id = ? AND status = 'pending'`).bind(batchId).first<{ n: number }>();
   if (!n?.n) throw new KolError('没有要发送的达人');
-  const r = await env.DB.prepare(`UPDATE outreach_batches SET status = 'running', confirmed_by = ?, confirmed_at = ? WHERE id = ? AND status = 'draft'`).bind(u.id, now(), batchId).run();
-  if (!r.meta.changes) throw new KolError('这个批次已经确认过了');
+  // 名额检查与确认在同一条 SQL 内完成。并发模板、不同批次进入发送队列时再次按店铺排重。
+  const t = now();
+  const day = Math.floor((t + 25200) / 86400) * 86400 - 25200;
+  const cap = Number(await getSetting(env, 'outreach_auto_daily_cap')) || AUTO_CAP_DEFAULT;
+  const recent = Number(await getSetting(env, 'outreach_recent_days')) || 14;
+  const auto = slot == null ? 'AND auto_tpl IS NULL' : `AND EXISTS (SELECT 1 FROM outreach_templates a JOIN users u ON u.id=a.auto_by
+         WHERE a.id=outreach_batches.auto_tpl AND a.auto_on=1 AND a.last_auto_at=?10 AND a.auto_by=?1 AND a.shop_id=?5
+         AND a.params_json=?11 AND a.filters_json=?12 AND COALESCE(trim(a.dm_text),'')=COALESCE(outreach_batches.followup_dm,'')
+         AND u.active=1 AND COALESCE(u.role_ext,u.role) IN ('admin','supervisor')
+         AND (u.shop_scope='*' OR instr(','||replace(u.shop_scope,' ','')||',',','||a.shop_id||',')>0))
+       AND NOT EXISTS (SELECT 1 FROM settings WHERE key='outreach_auto_paused' AND value='1')
+       AND (SELECT COUNT(*) FROM outreach_batches x JOIN outreach_items i ON i.batch_id=x.id
+         WHERE x.shop_id=?5 AND x.kind='invite' AND x.auto_tpl IS NOT NULL AND x.id!=?3 AND x.status!='draft'
+         AND (x.created_at>=?13 OR i.sent_at>=?13 OR i.status IN ('sending','pending'))
+         AND (i.status IN ('sent','unknown','sending') OR (i.status='pending' AND x.status IN ('queued','running','paused')))) + ?7 <= ?14`;
+  // 在一笔事务内先经过版本触发器，再把本次确认的批次交给新队列。旧版只认 running。
+  const confirm = () => env.DB.batch([env.DB.prepare(`UPDATE outreach_batches SET status='running', confirmed_by=?1, confirmed_at=?2
+    WHERE id=?3 AND status='draft' AND params_json=?4 AND shop_id=?5 AND kind=?6
+      AND (SELECT COUNT(*) FROM outreach_items WHERE batch_id=?3 AND status='pending')=?7
+      AND NOT EXISTS (SELECT 1 FROM outreach_items i JOIN outreach_items j ON j.open_id=i.open_id
+        JOIN outreach_batches x ON x.id=j.batch_id
+        WHERE i.batch_id=?3 AND i.status='pending' AND x.id!=?3 AND x.shop_id=?5 AND x.kind=?6 AND (
+          (x.status IN ('queued','running','paused') AND j.status='pending') OR j.status IN ('sending','unknown','partial')
+          OR ((j.status='sent' OR (j.status='skipped' AND j.sent_parts>0)) AND (j.sent_at>=?8 OR (?9 AND EXISTS (
+            SELECT 1 FROM json_each(x.params_json,'$.products') old JOIN json_each(?4,'$.products') cur
+            ON json_extract(old.value,'$.id')=json_extract(cur.value,'$.id')))))))
+      ${auto} AND filters_json IS ? AND followup_dm IS ? AND name=? AND auto_tpl IS ?`)
+    .bind(u.id,t,batchId,b.params_json,b.shop_id,b.kind,n.n,t-recent*86400,b.kind==='invite'?1:0,
+      ...(slot == null ? [] : [slot,b.params_json,b.filters_json,day,cap]), b.filters_json,b.followup_dm,b.name,b.auto_tpl),
+    env.DB.prepare("UPDATE outreach_batches SET status='queued' WHERE id=? AND status='running' AND changes()=1").bind(batchId),
+  ]);
+  const [r, queued] = await confirm().catch(async error => {
+    // 极窄窗口内，读草稿以后、提交以前恰好应用了 0081。只重试被触发器回滚的本地确认。
+    if ('version_key' in b || !String(error).includes('outreach version changed')) throw error;
+    await sealBatch(env,{...b,version_key:null,origin_kind:null,origin_tpl:null});
+    return confirm();
+  });
+  if (!r.meta.changes || !queued.meta.changes) throw new KolError('批次已变化、存在重复触达或已到上限，请重新检查');
   await audit(env, { actor_type: 'user', actor_id: u.id, action: `kol.outreach.${b.kind}.confirm`, target: String(batchId), shop_id: b.shop_id, after: { count: n.n, params: JSON.parse(b.params_json) } });
   return n.n;
 }
@@ -323,50 +363,22 @@ const render = (tpl: string, it: { handle: string; nickname: string | null }) =>
 /** 后台发送：确认后马上跑一段，之后每 10 分钟接着跑，直到发完 */
 export async function runBatches(env: Env, budgetMs = 20_000) {
   const deadline = Date.now() + budgetMs;
-  const batches = (await env.DB.prepare(`SELECT * FROM outreach_batches WHERE status = 'running' ORDER BY id`).all<any>()).results;
+  await recoverInterrupted(env);
+  const batches = (await env.DB.prepare(`SELECT * FROM outreach_batches b WHERE status='queued'
+    AND (EXISTS (SELECT 1 FROM outreach_items WHERE batch_id=b.id AND status='pending')
+      OR NOT EXISTS (SELECT 1 FROM outreach_items WHERE batch_id=b.id AND status IN ('unknown','partial','sending')))
+    ORDER BY id`).all<any>()).results;
   for (const b of batches) {
     if (Date.now() > deadline) return;
+    if (b.auto_tpl && (await getSetting(env,'outreach_auto_paused'))==='1') continue;
     if (b.kind === 'invite') await runInvite(env, b, deadline);
     else await runDm(env, b, deadline);
-    const left = await env.DB.prepare(`SELECT COUNT(*) AS n FROM outreach_items WHERE batch_id = ? AND status = 'pending'`).bind(b.id).first<{ n: number }>();
-    if (!left?.n) {
-      await env.DB.prepare(`UPDATE outreach_batches SET status = 'done', finished_at = ? WHERE id = ? AND status = 'running'`).bind(now(), b.id).run();
-      if (b.kind === 'invite' && b.followup_dm && !b.followup_batch) await startFollowupDm(env, b);
-    }
+    await finishBatch(env, b.id);
   }
 }
 
-/** 邀约发完后配套私信：把这批「已发」的达人放进一个私信批次，直接排队发送（模板 / 直接邀约时已由人确认过内容） */
-export async function startFollowupDm(env: Env, b: any) {
-  const sent = (await env.DB.prepare(`SELECT open_id, handle, nickname, followers, gmv, level FROM outreach_items WHERE batch_id = ? AND status = 'sent'`).bind(b.id).all<any>()).results;
-  if (!sent.length) {
-    await env.DB.prepare('UPDATE outreach_batches SET followup_batch = 0 WHERE id = ?').bind(b.id).run();
-    return null;
-  }
-  const r = await env.DB.prepare(
-    `INSERT INTO outreach_batches (shop_id, kind, name, filters_json, params_json, status, created_by, created_at, confirmed_by, confirmed_at, auto_tpl) VALUES (?, 'dm', ?, ?, ?, 'running', ?, ?, ?, ?, ?)`,
-  )
-    .bind(b.shop_id, `配套私信 · #${b.id} ${b.name}`.slice(0, 80), b.filters_json ?? '{}', JSON.stringify({ template: b.followup_dm, invite_from: b.id } satisfies DmParams), b.confirmed_by, now(), b.confirmed_by, now(), b.auto_tpl ?? null)
-    .run();
-  const dmId = Number(r.meta.last_row_id);
-  for (let i = 0; i < sent.length; i += 50)
-    await env.DB.batch(
-      sent.slice(i, i + 50).map((x) =>
-        env.DB.prepare(`INSERT OR IGNORE INTO outreach_items (batch_id, open_id, handle, nickname, followers, gmv, level) VALUES (?, ?, ?, ?, ?, ?, ?)`).bind(dmId, x.open_id, x.handle, x.nickname, x.followers, x.gmv, x.level),
-      ),
-    );
-  await env.DB.prepare('UPDATE outreach_batches SET followup_batch = ? WHERE id = ?').bind(dmId, b.id).run();
-  await audit(env, { actor_type: 'system', actor_id: b.confirmed_by, action: 'kol.outreach.dm.followup', target: String(dmId), shop_id: b.shop_id, after: { invite_batch: b.id, count: sent.length } });
-  return dmId;
-}
-
-async function mark(env: Env, batchId: number, openIds: string[], status: string, reason: string | null, ref: string | null) {
-  for (let i = 0; i < openIds.length; i += 50)
-    await env.DB.batch(
-      openIds.slice(i, i + 50).map((o) =>
-        env.DB.prepare(`UPDATE outreach_items SET status = ?, reason = ?, ref_id = ?, sent_at = ? WHERE batch_id = ? AND open_id = ?`).bind(status, reason, ref, now(), batchId, o),
-      ),
-    );
+export async function startFollowupDm(env: Env, b: {id:number}) {
+  return finishBatch(env, b.id);
 }
 
 /** 定向邀约接口的商品项：标准佣金 target_commission_rate，广告佣金 shop_ads_commission_rate（没填就不传，广告订单按开放合作的广告佣金或本邀约的标准佣金） */
@@ -395,11 +407,9 @@ async function runInvite(env: Env, b: any, deadline: number) {
       await sleep(INVITE_GAP_MS);
     }
     // 同一次邀约只放同一等级的达人（TikTok 按等级分配额）
-    const first = await env.DB.prepare(`SELECT level FROM outreach_items WHERE batch_id = ? AND status = 'pending' LIMIT 1`).bind(b.id).first<{ level: number | null }>();
-    if (!first) return;
-    const items = (
-      await env.DB.prepare(`SELECT open_id FROM outreach_items WHERE batch_id = ? AND status = 'pending' AND level IS ? LIMIT 50`).bind(b.id, first.level).all<{ open_id: string }>()
-    ).results.map((r) => r.open_id);
+    const group = await claim(env, b.id, 'invite');
+    if (!group.length) return;
+    const items = group.map(r => r.open_id);
     const body = {
       name: `MG-batch${b.id}-${now()}`.slice(0, 50),
       message: p.message || undefined,
@@ -413,21 +423,24 @@ async function runInvite(env: Env, b: any, deadline: number) {
       sentOnce = true;
       const d = await ttsCall<any>(env, ctx, '/affiliate_seller/202508/target_collaborations', { method: 'POST', body, retries: 0 });
       locks = 0;
-      const id = d?.target_collaboration?.id ? String(d.target_collaboration.id) : null;
+      const raw = d?.target_collaboration?.id;
+      const id = (typeof raw==='string' || Number.isSafeInteger(raw)) && /^\d{6,30}$/.test(String(raw)) ? String(raw) : null;
       const invalid = new Set<string>((d?.invalid_open_id_list ?? []).map(String));
-      const ok = items.filter((o) => !invalid.has(o));
-      if (id) await mark(env, b.id, ok, 'sent', null, id);
-      else await mark(env, b.id, ok, 'failed', 'TikTok 没有创建邀约：通常是这些达人已有这个商品的定向邀约，或商品不能邀约', null);
-      if (invalid.size) await mark(env, b.id, [...invalid], 'failed', '达人 ID 无效', null);
-      // 没建成时把 TikTok 返回的内容留在审计里（截断），方便排查
-      await audit(env, { actor_type: 'system', actor_id: b.confirmed_by, action: 'kol.outreach.invite.send', target: `${b.id}`, shop_id: b.shop_id, after: { target_collab_id: id, count: ok.length, ...(id ? {} : { resp: JSON.stringify(d ?? null).slice(0, 800) }) } });
+      const ok = group.filter(row => !invalid.has(row.open_id));
+      await settle(env, b.id, ok, id ? 'sent' : 'unknown', null, id ?? undefined);
+      await settle(env, b.id, group.filter(row => invalid.has(row.open_id)), 'failed', '达人 ID 无效');
+      await audit(env, { actor_type: 'system', actor_id: b.confirmed_by, action: 'kol.outreach.invite.send', target: String(b.id),
+        shop_id: b.shop_id, after: { target_collab_id: id, count: ok.length } });
     } catch (e) {
-      if (e instanceof TtsError && e.isRateLimited) return; // 下次再发（这一组没发出去，不算重复）
       const code = e instanceof TtsError ? e.code : 0;
-      // 编辑锁冲突：TikTok 没有创建邀约，这组留着待发，等一会儿再发（本轮最多等 3 次，之后交给每 10 分钟的定时任务）
-      if (isEditLock(code)) {
-        if (++locks >= 3) return;
-        continue;
+      if ((e instanceof TtsError && e.isRateLimited) || isEditLock(code)) {
+        await settle(env, b.id, group, 'pending');
+        if (isEditLock(code) && ++locks < 3) continue;
+        return;
+      }
+      if (uncertain(e)) {
+        await settle(env, b.id, group, 'unknown');
+        return;
       }
       const why =
         code === 16024049 || code === 16024019
@@ -439,8 +452,7 @@ async function runInvite(env: Env, b: any, deadline: number) {
               : code === 16024006
                 ? '不能邀约自己的官方号'
                 : String((e as Error).message).slice(0, 200);
-      if (code === 16024049 || code === 16024019) await env.DB.prepare(`UPDATE outreach_items SET status = 'skipped', reason = ? WHERE batch_id = ? AND status = 'pending' AND level IS ?`).bind(why, b.id, first.level).run();
-      else await mark(env, b.id, items, 'failed', why, null);
+      await settle(env, b.id, group, code === 16024049 || code === 16024019 ? 'skipped' : 'failed', why);
     }
   }
 }
@@ -450,41 +462,42 @@ async function runDm(env: Env, b: any, deadline: number) {
   const p: DmParams = JSON.parse(b.params_json);
   // TikTok 私信接口每店每天 10,000 次调用，一条私信要 2 次（开会话 + 发送），默认 4,000 条，给收件箱同步留余量
   const cap = Math.min(4800, Number((await getSetting(env, 'outreach_dm_daily_cap')) ?? DM_CAP_DEFAULT) || DM_CAP_DEFAULT);
-  const dayStart = Math.floor((now() + 7 * 3600) / 86400) * 86400 - 7 * 3600;
   const user = { id: b.confirmed_by } as SessionUser;
   while (Date.now() < deadline) {
-    const sent = await env.DB.prepare(
-      `SELECT COUNT(*) AS n FROM outreach_items i JOIN outreach_batches x ON x.id = i.batch_id WHERE x.kind = 'dm' AND x.shop_id = ? AND i.status = 'sent' AND i.sent_at >= ?`,
-    )
-      .bind(b.shop_id, dayStart)
-      .first<{ n: number }>();
-    if ((sent?.n ?? 0) >= cap) return; // 今天的上限到了，明天接着发
-    const it = await env.DB.prepare(`SELECT open_id, handle, nickname FROM outreach_items WHERE batch_id = ? AND status = 'pending' LIMIT 1`).bind(b.id).first<any>();
+    const [it] = await claim(env, b.id, 'dm', cap);
     if (!it) return;
     try {
-      const conv = await openConversation(env, b.shop_id, it.open_id);
-      await sendMessage(env, user, b.shop_id, conv, 'TEXT', render(p.template, it));
-      if (p.product_card) await sendMessage(env, user, b.shop_id, conv, 'PRODUCT_CARD', p.product_card).catch(() => undefined);
-      if (p.invite_from) {
-        const inv = await env.DB.prepare(`SELECT ref_id FROM outreach_items WHERE batch_id = ? AND open_id = ? AND status = 'sent'`).bind(p.invite_from, it.open_id).first<{ ref_id: string | null }>();
-        if (inv?.ref_id && /^\d{6,30}$/.test(inv.ref_id)) await sendMessage(env, user, b.shop_id, conv, 'TARGET_COLLABORATION_CARD', inv.ref_id).catch(() => undefined);
+      const conv = it.ref_id || await openConversation(env, b.shop_id, it.open_id);
+      const send = async (part: 'text'|'product'|'card', value: string) => {
+        if (it.sent_parts & parts[part]) return true;
+        if (!await checkpoint(env, b.id, it, part, conv, it.sent_parts)) return false;
+        const type = part === 'text' ? 'TEXT' : part === 'product' ? 'PRODUCT_CARD' : 'TARGET_COLLABORATION_CARD';
+        await sendMessage(env, user, b.shop_id, conv, type, value);
+        return checkpoint(env, b.id, it, part, conv, it.sent_parts | parts[part]);
+      };
+      if (!await send('text', render(p.template, it))) return;
+      if (p.product_card && !await send('product', p.product_card)) return;
+      if (p.invite_from && !(it.sent_parts & parts.card)) {
+        const inv = await env.DB.prepare(`SELECT i.ref_id FROM outreach_items i JOIN outreach_batches x ON x.id=i.batch_id
+          WHERE i.batch_id=? AND i.open_id=? AND i.status='sent' AND x.shop_id=? AND x.kind='invite'`)
+          .bind(p.invite_from, it.open_id, b.shop_id).first<{ ref_id: string | null }>();
+        if (!await send('card', inv?.ref_id ?? '')) return;
       }
-      await mark(env, b.id, [it.open_id], 'sent', null, conv);
+      await settle(env,b.id,[it],'sent',null,conv);
     } catch (e) {
-      if (e instanceof TtsError && e.isRateLimited) return;
+      if (e instanceof TtsError && e.isRateLimited) {
+        await settle(env,b.id,[it],'pending');
+        return;
+      }
       const code = e instanceof TtsError ? e.code : 0;
-      const why =
-        code === 16030100 || code === 16032001
-          ? '和这个达人的私信到上限了：达人没回复前，店铺最多给他发 5 条（邀约卡片也算一条），等达人回复'
-          : code === 16030101
-            ? '店铺等级不够或账号异常，不能联系这个达人'
-            : String((e as Error).message).slice(0, 200);
-      await mark(env, b.id, [it.open_id], code === 16030100 || code === 16032001 ? 'skipped' : 'failed', why, null);
+      const limited = code === 16030100 || code === 16032001;
+      const status = uncertain(e) ? 'unknown' : it.sent_parts ? 'partial' : limited ? 'skipped' : 'failed';
+      await settle(env,b.id,[it],status,code ? `TikTok ${code}` : null);
     }
-    await new Promise((r) => setTimeout(r, 1200));
+    if (Date.now() + 1200 >= deadline) return;
+    await sleep(1200);
   }
 }
-
 
 async function hashText(t: string) {
   const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t));
@@ -538,7 +551,7 @@ export async function saveTemplate(env: Env, u: SessionUser, batchId: number, na
 export async function autoInvite(
   env: Env,
   u: SessionUser,
-  o: { shopId: number; filters: Filters; params: InviteParams; want: number; name?: string; deadlineMs: number; followupDm?: string | null; autoTpl?: number },
+  o: { shopId: number; filters: Filters; params: InviteParams; want: number; name?: string; deadlineMs: number; followupDm?: string | null; autoTpl?: number; slot?: number },
 ) {
   if (!canOutreach(u)) throw new KolError('只有管理员、电商主管和 BD 能发起批量触达');
   if (!o.params.products.length) throw new KolError('请至少选一个商品并填佣金');
@@ -556,7 +569,7 @@ export async function autoInvite(
   const { conflicts } = await precheck(env, id); // 出错就抛出，批次停在草稿，不发
   const kept = await trimPending(env, id, want);
   if (!kept) throw new KolError(`按条件找到 ${creators.length} 个达人，都已经邀约过这些商品或近期触达过，换个条件或商品再试（批次 #${id} 留作草稿）`);
-  const n = await confirmBatch(env, u, id);
+  const n = await confirmBatch(env, u, id, o.slot);
   return { batchId: id, found: creators.length, conflicts, skipped: creators.length - kept, sending: n };
 }
 
@@ -567,7 +580,7 @@ export async function knownCreators(env: Env, shopId: number, productIds: string
   const rows = (
     await env.DB.prepare(
       `SELECT DISTINCT i.open_id FROM outreach_items i JOIN outreach_batches x ON x.id = i.batch_id
-        WHERE x.shop_id = ? AND x.kind = 'invite' AND i.status = 'sent' AND (i.sent_at >= ? OR ${like})`,
+        WHERE x.shop_id = ? AND x.kind = 'invite' AND ((i.status='sent' AND (i.sent_at >= ? OR ${like})) OR (x.status IN ('queued','running','paused') AND i.status='pending') OR i.status IN ('sending','unknown'))`,
     )
       .bind(shopId, now() - days * 86400, ...productIds.slice(0, 20).map((p) => `%"id":"${p}"%`))
       .all<{ open_id: string }>()
@@ -578,7 +591,7 @@ export async function knownCreators(env: Env, shopId: number, productIds: string
 /** 批次里只留按顺序的前 want 个待发达人，多出来的删掉（下次用同样条件还能找到他们） */
 export async function trimPending(env: Env, batchId: number, want: number) {
   await env.DB.prepare(
-    `DELETE FROM outreach_items WHERE batch_id = ?1 AND status = 'pending' AND rowid NOT IN (SELECT rowid FROM outreach_items WHERE batch_id = ?1 AND status = 'pending' ORDER BY rowid LIMIT ?2)`,
+    `DELETE FROM outreach_items WHERE batch_id = ?1 AND status = 'pending' AND EXISTS (SELECT 1 FROM outreach_batches WHERE id=?1 AND status='draft') AND rowid NOT IN (SELECT rowid FROM outreach_items WHERE batch_id = ?1 AND status = 'pending' ORDER BY rowid LIMIT ?2)`,
   )
     .bind(batchId, want)
     .run();
@@ -606,7 +619,7 @@ export function autoDue(t: { auto_on: number; auto_hours: string | null; auto_da
 /** 今天（雅加达）这个店自动邀约已占用的名额：自动批次里已发 + 待发 */
 export async function autoUsedToday(env: Env, shopId: number, dayStart: number) {
   const r = await env.DB.prepare(
-    `SELECT COUNT(*) AS n FROM outreach_batches b JOIN outreach_items i ON i.batch_id = b.id WHERE b.shop_id = ? AND b.kind = 'invite' AND b.auto_tpl IS NOT NULL AND b.created_at >= ? AND i.status IN ('sent', 'pending')`,
+    `SELECT COUNT(*) AS n FROM outreach_batches b JOIN outreach_items i ON i.batch_id = b.id WHERE b.shop_id = ? AND b.kind = 'invite' AND b.auto_tpl IS NOT NULL AND b.status!='draft' AND (b.created_at>=?2 OR i.sent_at>=?2 OR i.status IN ('sending','pending')) AND (i.status IN ('sent','unknown','sending') OR (i.status='pending' AND b.status IN ('queued','running','paused')))`,
   )
     .bind(shopId, dayStart)
     .first<{ n: number }>();
@@ -625,9 +638,13 @@ export async function runAutoInvites(env: Env, at = Date.now()) {
   const tpls = (await env.DB.prepare(`SELECT * FROM outreach_templates WHERE auto_on = 1 AND kind = 'invite' ORDER BY id`).all<any>()).results;
   const report: string[] = [];
   const setMsg = (id: number, msg: string, off = false) =>
-    env.DB.prepare(`UPDATE outreach_templates SET last_auto_at = ?, last_auto_msg = ?${off ? ', auto_on = 0' : ''} WHERE id = ?`).bind(now(), msg.slice(0, 300), id).run();
+    env.DB.prepare(`UPDATE outreach_templates SET last_auto_msg = ?${off ? ', auto_on = 0' : ''} WHERE id = ? AND last_auto_at=?`).bind(msg.slice(0, 300), id, hourStart).run();
   for (const t of tpls) {
     if (!autoDue(t, weekday, hour, hourStart)) continue;
+    const won = await env.DB.prepare(`UPDATE outreach_templates SET last_auto_at=?1,last_auto_msg=NULL
+      WHERE id=?2 AND auto_on=1 AND (last_auto_at IS NULL OR last_auto_at<?1) AND auto_set_at IS ?3 AND updated_at=?4`)
+      .bind(hourStart,t.id,t.auto_set_at,t.updated_at).run();
+    if (!won.meta.changes) continue;
     // 保险：上一轮自动批次失败多于成功（且 ≥ 5 个）就关掉自动，等人看
     const last = await env.DB.prepare(
       `SELECT b.id, SUM(i.status = 'failed') AS f, SUM(i.status = 'sent') AS s FROM outreach_batches b JOIN outreach_items i ON i.batch_id = b.id WHERE b.auto_tpl = ? AND b.kind = 'invite' AND b.status = 'done' GROUP BY b.id ORDER BY b.id DESC LIMIT 1`,
@@ -640,8 +657,8 @@ export async function runAutoInvites(env: Env, at = Date.now()) {
       report.push(`⚠️ 模板「${t.name}」${m}`);
       continue;
     }
-    const by = await env.DB.prepare(`SELECT id, username, display_name, role, shop_scope, lang FROM users WHERE id = ? AND active = 1`).bind(t.auto_by).first<SessionUser>();
-    if (!by || !canAuto(by)) {
+    const by = await env.DB.prepare(`SELECT id, username, display_name, COALESCE(role_ext,role) AS role, shop_scope, lang FROM users WHERE id = ? AND active = 1`).bind(t.auto_by).first<SessionUser>();
+    if (!by || !canAuto(by) || !inShopScope(by.shop_scope,t.shop_id)) {
       const m = '已自动关闭：打开自动的人已不是管理员 / 主管或已停用';
       await setMsg(t.id, m, true);
       report.push(`⚠️ 模板「${t.name}」${m}`);
@@ -663,14 +680,14 @@ export async function runAutoInvites(env: Env, at = Date.now()) {
         name: t.name,
         deadlineMs: Date.now() + 150_000, // 定时任务不受页面请求时长限制，多翻几页找新人
         followupDm: t.dm_text,
-        autoTpl: t.id,
+        autoTpl: t.id, slot: hourStart,
       });
       await env.DB.prepare('UPDATE outreach_templates SET use_count = use_count + 1 WHERE id = ?').bind(t.id).run();
       const m = `批次 #${r.batchId}：发送 ${r.sending} 个（找了 ${r.found} 个，跳过 ${r.skipped} 个）${t.dm_text ? '，发完配套私信' : ''}`;
       await setMsg(t.id, m);
       report.push(`模板「${t.name}」${m}`);
     } catch (e) {
-      const m = `没有发：${(e as Error).message}`;
+      const m = e instanceof KolError ? `没有发：${e.message}` : '运行中断，请先核实批次状态，勿重复发送';
       await setMsg(t.id, m);
       report.push(`模板「${t.name}」${m}`);
     }

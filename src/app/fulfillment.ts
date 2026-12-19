@@ -167,7 +167,7 @@ interface Row {
   day: string | null;
   ship_day: string | null;
   skus: string | null; // sku_name 用 \x1f 拼接
-  sku_refs?: string | null; // sku_name \x1e sku_id \x1e product_id，每件用 \x1f 拼接（取 SKU 图用）
+  sku_refs?: string | null; // sku_name \x1e sku_id \x1e product_id \x1e product_name，每件用 \x1f 拼接（取 SKU 图、按标题补容量用）
   last_track_code: number | null;
   last_track_at: number | null;
   tracked_at: number | null;
@@ -217,10 +217,18 @@ export function fate(r: Pick<Row, "status" | "collection_time" | "delivery_faile
 // SKU 名拆成容量和款式。MerryGift 的 SKU 形如「21 Neon Sweetheart 10 mL + MerryGift Bag Charm」：
 // 容量取数字 + 单位（10 mL）；款式取去掉容量、括号说明和「+ 赠品」之后的部分（21 Neon Sweetheart）
 const CAP_RE = /(\d+(?:[.,]\d+)?)\s?(ml|l|g|gr|gram|kg|pcs|pc|sachet|pack)\b/i;
-export function splitSku(name: string | null) {
+// 配件单卖的 SKU（只有包挂 / 礼盒 / 纸袋这类，没有香型编号）不从商品标题借容量，
+// 否则挂在「… 10 mL」商品下的「MerryGift Bag Charm」会被算成 10 mL
+const ACCESSORY_RE = /\b(bag ?charm|charm|paper ?bag|gift ?box|pouch|keychain|gantungan)\b/i;
+function titleCapAllowed(raw: string) {
+  return !ACCESSORY_RE.test(raw) || /^\d{1,3}\s+\S/.test(raw);
+}
+/** title：这件商品的标题。SKU 名里认不出容量时（老链接的 SKU 名没写容量，如「21 Neon Sweetheart + MerryGift Bag Charm」），用标题里的容量 */
+export function splitSku(name: string | null, title?: string | null) {
   const raw = String(name ?? '').trim();
   if (!raw) return { cap: null, style: null };
-  const m = raw.match(CAP_RE);
+  let m = raw.match(CAP_RE);
+  if (!m && title && titleCapAllowed(raw)) m = String(title).match(CAP_RE);
   const unit = m ? (m[2].toLowerCase() === 'ml' ? 'mL' : m[2].toLowerCase() === 'l' ? 'L' : m[2].toLowerCase()) : '';
   const cap = m ? `${m[1].replace(',', '.')} ${unit}` : null;
   let style = raw
@@ -371,7 +379,7 @@ export async function fulfillmentSection(env: Env, u: SessionUser, L: Lang, q: R
       `SELECT o.order_id, o.shop_id, o.status, o.total_minor, o.currency, o.order_type, o.is_cod, o.region_l1, o.creator_username, o.content_id,
               o.collection_time, o.buyer_hash, o.delivery_failed_at, o.cancel_reason, o.cancel_initiator, o.cancel_time, o.create_time, o.day, o.ship_day, o.last_track_code, o.last_track_at, o.tracked_at,
               (SELECT GROUP_CONCAT(IFNULL(i.sku_name, ''), char(31)) FROM order_items i WHERE i.shop_id = o.shop_id AND i.order_id = o.order_id) AS skus,
-              (SELECT GROUP_CONCAT(IFNULL(i.sku_name, '') || char(30) || IFNULL(i.sku_id, '') || char(30) || IFNULL(i.product_id, ''), char(31)) FROM order_items i WHERE i.shop_id = o.shop_id AND i.order_id = o.order_id) AS sku_refs
+              (SELECT GROUP_CONCAT(IFNULL(i.sku_name, '') || char(30) || IFNULL(i.sku_id, '') || char(30) || IFNULL(i.product_id, '') || char(30) || IFNULL(i.product_name, ''), char(31)) FROM order_items i WHERE i.shop_id = o.shop_id AND i.order_id = o.order_id) AS sku_refs
          FROM orders o WHERE o.shop_id IN (${shopIds.map(() => '?').join(',')}) AND o.day BETWEEN ? AND ?`,
     )
       .bind(...shopIds, from, to)
@@ -387,7 +395,14 @@ export async function fulfillmentSection(env: Env, u: SessionUser, L: Lang, q: R
   const capSet = new Set<string>();
   const styleSet = new Set<string>();
   const provSet = new Set<string>();
-  const skuOf = (r: Row) => String(r.skus ?? '').split('\x1f').filter(Boolean).map(splitSku);
+  const skuOf = (r: Row) =>
+    r.sku_refs
+      ? String(r.sku_refs)
+          .split('\x1f')
+          .map((x) => x.split('\x1e'))
+          .filter(([name]) => !!name)
+          .map(([name, , , title]) => splitSku(name, title))
+      : String(r.skus ?? '').split('\x1f').filter(Boolean).map((n) => splitSku(n));
   for (const r of rows) {
     for (const s of skuOf(r)) {
       if (s.cap) capSet.add(s.cap);

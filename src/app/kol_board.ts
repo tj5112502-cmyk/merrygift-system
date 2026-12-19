@@ -1,12 +1,13 @@
 // 达人看板（短视频 KOL）：合作进度总览 /kol/overview、达人数据看板 /kol/analytics
 // 口径沿用旧版 MerryGift KOL 合作协同系统 v50（lib/progress-summary.ts、lib/analytics.ts），数据换成本系统的表：
-// - 合作确认时间 = 合同审批通过时间（kol_approvals step='contract' 最后一次通过），预算占用记在这个月
-// - 合作费用 = kol_collabs.quote_minor（改价审批通过后已写回）
+// - 合作确认时间 = 合同审批通过时间（当前完整一轮全部通过），预算占用记在这个月
+// - 合作费用 = 含税合同额，缺失时才用税前价
 // - 播放量 = 视频监测汇总 video_stats（最新累计或第 1/3/7/14 天快照），缺数据就是缺，不当 0
 // - 支付 GMV = 归因到该视频的联盟订单买家实付（orders.content_id，含取消单）；净 GMV = 支付 GMV − 取消单 − 已完成退款
 // - 主类型 = TikTok 达人资料里的第一个类目（单人主营类目）；粉丝段 <100k / 100k–500k / 500k–1M / ≥1M
 // - 同一条视频挂在两个合作下算冲突，不计入效果
 import type { Hono } from 'hono';
+import { APPROVED_AT_SQL, SHOP_FILTER, scopeArgs } from '../kol/approved_budget';
 import { numLocale } from '../lib/fmt';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
@@ -117,9 +118,9 @@ const B = {
   b_left: ['可用预算（负数为超额）', 'Available (negative = over)', 'Sisa (negatif = lebih)'],
   b_unset: ['未设置', 'Not set', 'Belum diatur'],
   b_note: [
-    '月预算是全团队总额，不按分类分，也不随日期或筛选折算。占用只算合同审批通过的合作价，不含样品、物流、广告；合同通过后取消的合作仍保留金额。',
-    'The monthly budget is the whole-team total, not split or prorated by filters. Commitments count only approved contract fees (no samples, shipping or ads); cancelled rounds with approved contracts stay included.',
-    'Anggaran bulanan adalah total tim, tidak dibagi atau diprorata filter. Komitmen hanya biaya kontrak yang disetujui (tanpa sampel, ongkir, iklan); kerja sama batal setelah kontrak disetujui tetap dihitung.',
+    '全团队短视频月预算按本轮合同全部通过的月份占用，按含税金额计算，缺失时沿用税前报价。取消不再占用，实付保留在付款记录中。',
+    'Team video budget uses gross fees in the month of full approval, falling back to pre-tax rates. Cancellation releases the commitment. Payments remain on record.',
+    'Anggaran video tim memakai nilai bruto pada bulan persetujuan lengkap, atau tarif sebelum pajak bila kosong. Pembatalan melepas anggaran. Pembayaran tetap tercatat.',
   ],
   b_reason: ['调整原因', 'Reason', 'Alasan'],
   save: ['保存', 'Save', 'Simpan'],
@@ -186,20 +187,24 @@ type Row = Collab & { handle: string; follower_count: number | null; category_id
 
 // 当前用户能看的短视频 KOL 合作，以及每个合作的子记录
 async function load(env: Env, u: SessionUser) {
-  const base = `JOIN kol_collabs k ON k.id = x.collab_id WHERE k.kind = 'video' AND IFNULL(k.is_koc, 0) = 0`;
+  // 在读取子记录前统一限定权限。总览只需要状态和关联字段，不读取脚本文本、凭证或审批意见。
+  const eligible = `k.kind='video' AND IFNULL(k.is_koc,0)=0 AND ${SHOP_FILTER}${seesAllCollabs(u)?'':' AND k.bd_user_id=?'}`;
+  const args = [...scopeArgs(u.shop_scope), ...(seesAllCollabs(u)?[]:[u.id])];
+  const base = `JOIN kol_collabs k ON k.id=x.collab_id WHERE ${eligible}`;
+  const select = (sql:string) => env.DB.prepare(sql).bind(...args);
   const [cols, aps, pays, vers, dels, chg, plans, smp, trk] = await env.DB.batch([
-    env.DB.prepare(
-      `SELECT k.*, cr.handle, cr.follower_count, cr.category_ids FROM kol_collabs k JOIN creators cr ON cr.id = k.creator_id
-        WHERE k.kind = 'video' AND IFNULL(k.is_koc, 0) = 0 ORDER BY k.updated_at DESC`,
-    ),
-    env.DB.prepare(`SELECT x.* FROM kol_approvals x ${base} ORDER BY x.id DESC`),
-    env.DB.prepare(`SELECT x.* FROM kol_payments x ${base} ORDER BY x.seq`),
-    env.DB.prepare(`SELECT x.* FROM kol_versions x ${base} ORDER BY x.kind, x.version DESC`),
-    env.DB.prepare(`SELECT x.* FROM kol_deliverables x ${base} ORDER BY x.seq`),
-    env.DB.prepare(`SELECT x.* FROM kol_changes x ${base} AND x.status = 'pending'`),
-    env.DB.prepare(`SELECT x.* FROM kol_sample_plans x ${base} ORDER BY x.id`),
-    env.DB.prepare(`SELECT x.collab_id, x.status FROM kol_samples x ${base}`),
-    env.DB.prepare(`SELECT x.id, x.collab_id, x.video_id, x.deliverable_id FROM video_tracks x ${base} AND x.video_id IS NOT NULL`),
+    select(`SELECT k.*, (${APPROVED_AT_SQL}) AS approved_at, cr.handle, cr.follower_count, cr.category_ids
+      FROM kol_collabs k JOIN creators cr ON cr.id=k.creator_id WHERE ${eligible} ORDER BY k.updated_at DESC,k.id DESC`),
+    select(`SELECT x.collab_id,x.role,x.step,x.status,x.ref_id FROM kol_approvals x ${base} ORDER BY x.id DESC`),
+    select(`SELECT x.id,x.collab_id,x.status,x.trigger,x.label,x.reject_note IS NOT NULL AS reject_note
+      FROM kol_payments x ${base} ORDER BY x.seq`),
+    select(`SELECT x.collab_id,x.kind,x.status FROM kol_versions x ${base} ORDER BY x.kind,x.version DESC`),
+    select(`SELECT x.collab_id,x.kind,x.status FROM kol_deliverables x ${base} ORDER BY x.seq`),
+    select(`SELECT x.collab_id,x.kind FROM kol_changes x ${base} AND x.status='pending'`),
+    select(`SELECT x.collab_id,x.status FROM kol_sample_plans x ${base} ORDER BY x.id`),
+    select(`SELECT x.collab_id,x.status FROM kol_samples x ${base} AND x.shop_id=k.shop_id`),
+    select(`SELECT x.id,x.collab_id,x.video_id,x.deliverable_id FROM video_tracks x ${base}
+      AND x.video_id IS NOT NULL AND (x.shop_id IS NULL OR x.shop_id=k.shop_id)`),
   ]);
   const rows = (cols.results as Row[]).filter((r) => inShopScope(u.shop_scope, r.shop_id) && (seesAllCollabs(u) || r.bd_user_id === u.id));
   const ids = new Set(rows.map((r) => r.id));
@@ -404,14 +409,10 @@ ${visible.length > LIMIT ? `<p class="muted">${esc(bt(L, 'more', { n: LIMIT }))}
     const names = await userNames(c.env);
     const cats = await categoryNames(c.env);
 
-    // 合同审批通过时间
-    const confirmAt = (id: number) => {
-      const a = D.approvals(id).filter((x) => x.step === 'contract' && x.status === 'approved');
-      return a.length ? Math.max(...a.map((x) => x.decided_at ?? 0)) || null : null;
-    };
+    // 按当前完整审批轮次确认含税承诺。
     type M = { col: Row; at: number | null; fee: number | null; dir: string; tier: string; type: string; bd: string };
     const metas = new Map<number, M>();
-    for (const col of D.rows) metas.set(col.id, { col, at: confirmAt(col.id), fee: col.quote_minor ?? null, dir: dirOf(col.purpose), tier: tierOf(col.follower_count), type: typeOf(col.category_ids), bd: String(col.bd_user_id ?? 'unknown') });
+    for (const col of D.rows) metas.set(col.id, { col, at: col.approved_at, fee: col.gross_minor ?? col.quote_minor ?? null, dir: dirOf(col.purpose), tier: tierOf(col.follower_count), type: typeOf(col.category_ids), bd: String(col.bd_user_id ?? 'unknown') });
     const pick = (m: M) => (dir === 'all' || m.dir === dir) && (tier === 'all' || m.tier === tier) && (cat === 'all' || m.type === cat);
     const inRange = (sec: number | null) => sec != null && jakDay(sec) >= start && jakDay(sec) <= end;
     const eligible = [...metas.values()].filter(pick);
@@ -559,7 +560,7 @@ ${kpi(bt(L, 'net_gmv'), idr(S.net.value), bt(L, 'of_n', { a: wl, c: S.net.covere
 
     // 预算（只给能看全部合作的角色）
     let budget = '';
-    if (seesAllCollabs(u)) {
+    if (seesAllCollabs(u) && u.shop_scope==='*') {
       const raw = await getSetting(c.env, `kol_budget:${bm}`);
       const amount = raw != null && raw !== '' ? Number(raw) : null;
       const used = [...metas.values()].filter((m) => m.at && jakDay(m.at).slice(0, 7) === bm).reduce((n, m) => n + (m.fee ?? 0), 0);
@@ -678,7 +679,7 @@ ${items
     const keep = new URLSearchParams();
     for (const key of ['start', 'end', 'dir', 'tier', 'cat', 'win', 'seg', 'bm']) if (f[key]) keep.set(key, String(f[key]));
     const back = (msg: string, err = false) => c.redirect(`/kol/analytics?${keep.toString()}&m=${encodeURIComponent(msg)}${err ? '&err=1' : ''}`);
-    if (u.role !== 'admin' && u.role !== 'supervisor') return back('只有电商主管或管理员可以设置预算', true);
+    if (u.shop_scope!=='*' || (u.role !== 'admin' && u.role !== 'supervisor')) return back(k(L,'no_kol_access'),true);
     const bm = String(f.bm ?? '');
     if (!/^\d{4}-\d{2}$/.test(bm)) return back('月份不对', true);
     const digits = String(f.amount ?? '').replace(/[.,\s]/g, '');

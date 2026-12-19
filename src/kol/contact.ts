@@ -29,13 +29,6 @@ export const waShow = (wa: string) => {
   return `+62 ${[r.slice(0, 3), r.slice(3, 7), r.slice(7)].filter(Boolean).join('-')}`;
 };
 
-/** 手动保存：三项都按表单写（空 = 清空） */
-export async function saveContact(env: Env, userId: number, creatorId: number, c: { whatsapp: string | null; email: string | null; other: string | null }) {
-  await env.DB.prepare('UPDATE creators SET whatsapp = ?, email = ?, contact_other = ?, contact_updated_at = ?, contact_updated_by = ?, updated_at = ? WHERE id = ?')
-    .bind(c.whatsapp, c.email, c.other, now(), userId, now(), creatorId)
-    .run();
-}
-
 /** 表格导入：只补空着的，不覆盖已有 */
 export async function fillContact(env: Env, userId: number, handle: string, c: { whatsapp: string | null; email: string | null }) {
   if (!c.whatsapp && !c.email) return false;

@@ -251,6 +251,9 @@ details.mf>summary{display:none}
 @media(max-width:1000px){.split{grid-template-columns:minmax(0,1fr)}.split-aside{position:static;max-height:none}}
 button.link{background:none;border:none;box-shadow:none;padding:4px 2px;min-height:0;color:var(--accent-link);font-size:12.5px;font-weight:500;cursor:pointer}button.link:hover{text-decoration:underline;background:none}
 .note{color:var(--text-2);font-size:12px;margin:10px 0 0}
+@media(max-width:680px){
+  main form[action^="/kol/"] button:is(.sm,.link){min-width:44px;min-height:44px}
+}
 @media(max-width:680px){button,input,select{min-height:44px}main label{min-width:0;max-width:100%}main .card>table,.split-aside table{display:block;overflow-x:auto}.seg{flex-wrap:nowrap;overflow-x:auto;max-width:100%;scrollbar-width:none;-webkit-overflow-scrolling:touch}.seg::-webkit-scrollbar{display:none}.seg a{min-height:40px}.seg.sub a,a.chip,a.pill{min-height:36px;display:inline-flex;align-items:center}.fgrid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}main{padding:16px 14px 40px}header{padding:0 14px}th,td{padding:7px 6px;font-size:13px}.right{width:100%;padding-bottom:6px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 @media(prefers-reduced-transparency:reduce){header{background:var(--bg);backdrop-filter:none;-webkit-backdrop-filter:none}}

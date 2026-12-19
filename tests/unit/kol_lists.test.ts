@@ -126,3 +126,20 @@ test('寄样处理中和已审不显示可通过项，解锁后的新表单带�
   assert.equal(page.match(/form="sampleApproval"/g)?.length,1);
   assert.match(page,/value="1:ready:new"/);
 });
+
+test('合作和原片的统计与分页用同一次 batch，仅非空列表越界补查末页',async t=>{
+  const {env}=setup();
+  const batch=t.mock.method(env.DB,'batch');
+  for(const [pg,q,first,count] of [['2','','51',2],['999','','1',3],['999','missing','',2],['1e100','','1',3]] as const) {
+    for(const asset of [false,true]) {
+      const before=env.DB.stats.queries;
+      const rows=asset?(await assetPage(env,bd,'zh',{pg,q})).list:(await dealPage(env,bd,'zh',{pg,q,stage:'all'})).rows;
+      assert.equal(batch.mock.callCount(),1);
+      assert.equal(batch.mock.calls[0].arguments[0].length,2);
+      assert.equal(env.DB.stats.queries-before,count);
+      assert.equal(String(rows[0]?.id??''),first);
+      assert.ok(rows.every(x=>x.shop_id===1&&x.bd_user_id===2));
+      batch.mock.resetCalls();
+    }
+  }
+});

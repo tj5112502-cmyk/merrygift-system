@@ -1,19 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import fc from 'fast-check';
 import { schemaDb } from './schema';
 import { d1 } from './d1shim';
 import { encryptString } from '../../src/lib/crypto';
 import { Hono } from 'hono';
 import { kol } from '../../src/app/kol';
-import { kocList, kocDetail, sampleStamp } from '../../src/kol/koc_samples';
+import { kocList, kocDetail, sampleStamp, progressOwner } from '../../src/kol/koc_samples';
 import { reviewSample } from '../../src/kol/sample_review';
 
 const boss = {id:1,role:'admin',shop_scope:'*',username:'boss',display_name:'Boss',lang:'zh'} as const;
 const bd = {...boss,id:2,role:'bd',username:'bd1',shop_scope:'1'} as const;
 const sup = {...boss,id:3,role:'supervisor',username:'sup'} as const;
 const bm = {...boss,id:4,role:'brand_manager',username:'bm'} as const;
-function fixture() {
-  const db = schemaDb();
+function fixture(through?:number) {
+  const db = schemaDb(through);
   db.exec(`PRAGMA foreign_keys=ON;
     INSERT INTO apps VALUES(1,'a','a','unused','a',1,1),(2,'b','b','unused','b',1,1);
     INSERT INTO shops(id,app_id,name,status,created_at,updated_at) VALUES(1,1,'A','active',1,1),(2,2,'B','active',1,1);
@@ -451,4 +454,101 @@ test('按索引核对身份与旧口径逐笔一致，现名、旧名、分店 I
   for(const id of [2,5]) assert.deepEqual(db.prepare(current).all(id,id,id),db.prepare(query(legacy)).all(id,id,id));
   const plan=db.prepare('EXPLAIN QUERY PLAN '+current).all(2,2,2);
   assert.ok(!plan.some((r:any)=>/SCAN (kol_creator_names|creators)\b/.test(r.detail)));
+});
+
+function compareProgress(db:any) {
+  const view=db.prepare(`SELECT v.shop_id,v.sample_id,v.revision,v.first_record,v.schedule,v.signed_on,
+    v.videos,v.next_on,r.user_id schedule_user,v.owner_id
+    FROM kol_sample_progress v JOIN kol_sample_records r ON r.id=COALESCE(v.schedule,v.first_record,v.revision)
+    ORDER BY v.shop_id,v.sample_id`);
+  const cache=db.prepare(`SELECT p.*,${progressOwner} owner_id FROM kol_sample_progress_cache p
+    JOIN kol_samples s ON s.shop_id=p.shop_id AND s.id=p.sample_id ORDER BY p.shop_id,p.sample_id`);
+  return ()=>assert.deepEqual(cache.all(),view.all());
+}
+
+test('0090 从已有档案回填，跨店同号、无人工操作和已撤销的记录保持原值，交接不写缓存',()=>{
+  const {db,row}=fixture(89);
+  db.exec(`INSERT INTO kol_samples(shop_id,id,status,creator_username,first_seen_at,status_changed_at,updated_at)
+    VALUES(1,'S','SHIPPED','free',1,1,1),(2,'S','SHIPPED','alpha',1,1,1),(1,'empty','SHIPPED','alpha',1,1,1);
+    UPDATE kol_samples SET status='CONTENT_PENDING' WHERE id='S';
+    INSERT INTO kol_sample_records(shop_id,sample_id,kind,at,user_id,status,summary,actual_on,video_id,next_on,target_id)
+    VALUES(1,'S','receipt',1,2,'CONTENT_PENDING','old','2026-01-02',NULL,NULL,NULL),
+      (1,'S','receipt',1,2,'CONTENT_PENDING','new','2026-01-03',NULL,NULL,NULL),
+      (1,'S','video',1,2,'CONTENT_PENDING',NULL,'2026-01-04','7000000000000000123',NULL,NULL),
+      (1,'S','remind',1,5,'CONTENT_PENDING','follow',NULL,NULL,'2026-01-05',NULL),
+      (1,'S','retract',1,3,'CONTENT_PENDING','receipt',NULL,NULL,NULL,4),
+      (1,'S','retract',1,3,'CONTENT_PENDING','video',NULL,NULL,NULL,5);`);
+  const records=()=>db.prepare('SELECT * FROM kol_sample_records ORDER BY id').all();
+  const old=records();
+  db.exec(readFileSync(join(__dirname,'../../migrations/0090_kol_sample_progress_cache.sql'),'utf8'));
+  assert.deepEqual(records(),old);
+  const compare=compareProgress(db);
+  compare();
+  const rows=()=>db.prepare('SELECT * FROM kol_sample_progress_cache ORDER BY shop_id').all();
+  const snapshot=rows();
+  assert.equal(snapshot.length,2);
+  assert.equal(snapshot[0].signed_on,'2026-01-02');
+  assert.equal(snapshot[0].videos,0);
+  assert.equal(snapshot[0].schedule_user,5);
+  assert.equal(snapshot[1].schedule_user,null);
+  assert.ok(!('owner_id' in snapshot[0]));
+  db.exec(`UPDATE creators SET owner_user_id=5 WHERE id=1;
+    INSERT INTO kol_creator_accounts(shop_id,creator_id,open_id,handle,verified_at,source)
+      VALUES(1,1,'acct','alpha',1,'manual');
+    UPDATE kol_samples SET creator_open_id='acct',creator_username='beta' WHERE shop_id=1 AND id='S';`);
+  compare();
+  db.exec(`INSERT INTO kol_collabs(id,shop_id,creator_id,bd_user_id,stage,created_at,updated_at)
+      VALUES(1,1,1,2,'content',1,1);
+    UPDATE kol_samples SET collab_id=1 WHERE shop_id=1 AND id='S'`);
+  compare();
+  assert.deepEqual(rows(),snapshot);
+  assert.equal(row("SELECT owner_id FROM kol_sample_progress WHERE shop_id=1 AND sample_id='S'").owner_id,2);
+  // 模拟同步的 UPSERT。只允许更新这张申请的进度，且事务回滚须同时撤销状态、档案与进度。
+  db.exec(`CREATE TEMP TRIGGER guard_progress BEFORE UPDATE ON kol_sample_progress_cache
+    WHEN NEW.shop_id<>1 OR NEW.sample_id<>'S' BEGIN SELECT RAISE(ABORT,'unexpected refresh'); END;
+    BEGIN;
+    INSERT INTO kol_samples(shop_id,id,status,first_seen_at,status_changed_at,updated_at)
+    VALUES(1,'S','COMPLETED',1,1,1) ON CONFLICT(shop_id,id) DO UPDATE SET status=excluded.status;`);
+  compare();
+  assert.ok(rows()[0].revision>snapshot[0].revision);
+  assert.deepEqual(rows()[1],snapshot[1]);
+  db.exec('ROLLBACK');
+  assert.deepEqual(records(),old);
+  assert.deepEqual(rows(),snapshot);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+
+test('进度表逐次对拍 0089 视图，涵盖状态变更、回访改期、取消、签收、出片和撤回',()=>{
+  const {db}=fixture();
+  db.exec(`INSERT INTO kol_samples(shop_id,id,status,creator_username,first_seen_at,status_changed_at,updated_at)
+    VALUES(1,'S','SHIPPED','free',1,1,1),(2,'S','SHIPPED','alpha',1,1,1),(1,'T','SHIPPED','beta',1,1,1)`);
+  const compare=compareProgress(db);
+  const append=db.prepare(`INSERT INTO kol_sample_records(shop_id,sample_id,kind,at,user_id,status,summary,next_on,actual_on,video_id,target_id)
+    SELECT shop_id,id,?,1,?,status,'demo',?,?,?,? FROM kol_samples WHERE shop_id=? AND id=?`);
+  const change=db.prepare(`UPDATE kol_samples SET status=CASE status WHEN 'SHIPPED' THEN 'CONTENT_PENDING' ELSE 'SHIPPED' END
+    WHERE shop_id=? AND id=?`);
+  const action=fc.record({
+    kind:fc.constantFrom('state','note','remind','clear','receipt','video','retract'),
+    who:fc.constantFrom(2,3,5), key:fc.integer({min:0,max:2}), day:fc.integer({min:1,max:28}),
+  });
+  fc.assert(fc.property(fc.array(action,{minLength:4,maxLength:40}),steps=>{
+    db.exec('SAVEPOINT trial');
+    const valid:number[][]=[[],[],[]];
+    try {
+      for(const {kind,who,key,day} of steps) {
+        const shop=key===1?2:1,sample=key===2?'T':'S',date='2026-01-'+String(day).padStart(2,'0');
+        if(kind==='state') change.run(shop,sample);
+        else {
+          const allowed=valid[key];
+          if(kind==='retract'&&!allowed.length) continue;
+          const target=kind==='retract'?allowed.splice(day%allowed.length,1)[0]:null;
+          const {lastInsertRowid}=append.run(kind,who,kind==='remind'?date:null,
+            kind==='receipt'||kind==='video'?date:null,kind==='video'?'70000000000000000'+day:null,target,shop,sample);
+          if(['receipt','video','note'].includes(kind)) allowed.push(Number(lastInsertRowid));
+        }
+        compare();
+      }
+    } finally {db.exec('ROLLBACK TO trial; RELEASE trial');}
+  }),{numRuns:100});
+  compare();
 });

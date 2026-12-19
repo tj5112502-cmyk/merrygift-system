@@ -254,6 +254,8 @@ test('原 11 张表及所有业务板块可按清单恢复到全新隔离库，�
     assert.deepEqual(restored.prepare(sql).all(), db.prepare(sql).all(), table);
   }
   assert.deepEqual(restored.prepare('PRAGMA foreign_key_check').all(), []);
+  const progress='SELECT * FROM kol_sample_progress_cache ORDER BY shop_id,sample_id';
+  assert.deepEqual(restored.prepare(progress).all(),db.prepare(progress).all());
   assert.equal(restored.prepare("SELECT SUM(amount_minor) AS paid FROM kol_payments WHERE status='paid'").get().paid, 40000000);
   assert.equal(files.get(restored.prepare('SELECT proof_key FROM kol_payments WHERE seq=1').get().proof_key)?.toString(), 'demo');
   assert.equal(restored.prepare('SELECT SUM(settlement_minor) AS n FROM fin_transactions').get().n, -12345);
@@ -608,10 +610,11 @@ test('独立巡检从当日分片复核原件，发现备份后丢件或同大�
   assert.equal(send.mock.callCount(),3);
 });
 
-test('缺寄样跟进表、视图或状态触发器均告警，保留之前清单',async t=>{
+test('缺寄样档案、进度表、视图或维护触发器均告警，保留之前清单',async t=>{
   t.mock.method(console,'error',()=>{});
   const send=t.mock.method(globalThis,'fetch',async()=>Response.json({code:0}));
   for(const broken of ['DROP TRIGGER kol_sample_record_state','DROP VIEW kol_sample_progress','DROP VIEW kol_sample_assignment',
+      'DROP TRIGGER kol_sample_progress_refresh','DROP TABLE kol_sample_progress_cache',
       'ALTER TABLE kol_sample_records RENAME TO hidden']) {
     const {db,env,files}=setup();
     db.exec("INSERT INTO settings VALUES ('lark_webhook','https://example.invalid/backup',0,0)");
@@ -622,7 +625,7 @@ test('缺寄样跟进表、视图或状态触发器均告警，保留之前清�
     await assert.rejects(dailyBackup(env,at),/读取各表记录数失败/);
     assert.deepEqual(files.get(manifest),last);
   }
-  assert.equal(send.mock.callCount(),4);
+  assert.equal(send.mock.callCount(),6);
 });
 
 test('原申请在备份中变化时不发布混合清单，跟进档案被篡改时巡检告警',async t=>{
@@ -641,9 +644,16 @@ test('原申请在备份中变化时不发布混合清单，跟进档案被篡�
   };
   await assert.rejects(dailyBackup(env,at),/寄样状态/);
   assert.deepEqual(files.get(manifest),good);
+  env.RAW.put=async(key:string,...args:unknown[])=>{
+    if(key.endsWith('/users.000.ndjson')) db.exec(`INSERT INTO kol_sample_records(shop_id,sample_id,kind,status,at,user_id,summary,next_on)
+      VALUES(1,'a','remind','CONTENT_PENDING',2,1,'note','2026-12-20')`);
+    return put(key,...args);
+  };
+  await assert.rejects(dailyBackup(env,at),/寄样状态/);
+  assert.deepEqual(files.get(manifest),good);
   const part=JSON.parse(good!.toString()).tables.at(-1).parts[0];
   files.set(part.key,Buffer.alloc(part.bytes,0));
   await checkBackup(env,at+32*60);
-  assert.equal(send.mock.callCount(),2);
+  assert.equal(send.mock.callCount(),3);
   assert.doesNotMatch(JSON.stringify(send.mock.calls.map(c=>c.arguments[1]!.body)),/private-record/);
 });

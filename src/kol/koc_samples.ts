@@ -71,13 +71,26 @@ export async function sampleAccess(env:Env,u:SessionUser,store:number) {
 // 有两种身份时不得忽略其中的冲突。仅有账号名的历史行不归集。
 export function peerScope(anchor:Sample) {
   const id=anchor.creator_id,open=anchor.creator_open_id;
-  if(id&&open) return {sql:'((s.creator_id=? AND (s.creator_open_id IS NULL OR s.creator_open_id=?)) OR (s.creator_id IS NULL AND s.creator_open_id=?))',args:[id,open,open]};
+  // 两种身份分别走索引，避免 OR 使同店统计退回读取整店历史。
+  if(id&&open) return {sql:`s.id IN (
+    SELECT id FROM kol_samples WHERE shop_id=? AND creator_id=? AND (creator_open_id IS NULL OR creator_open_id=?)
+    UNION ALL SELECT id FROM kol_samples WHERE shop_id=? AND creator_id IS NULL AND creator_open_id=?)`,
+    args:[anchor.shop_id,id,open,anchor.shop_id,open]};
   if(id) return {sql:'s.creator_id=?',args:[id]};
   if(open) return {sql:'s.creator_open_id=?',args:[open]};
   return null;
 }
 
-const progress='LEFT JOIN kol_sample_progress p ON p.shop_id=s.shop_id AND p.sample_id=s.id';
+// 与 kol_sample_assignment 的顺序相同。只按候选单据实时查负责人，交接无需改缓存。
+export const progressOwner=`COALESCE(
+  (SELECT k.bd_user_id FROM kol_collabs k WHERE k.id=s.collab_id AND k.shop_id=s.shop_id),
+  (SELECT c.owner_user_id FROM creators c WHERE c.id=COALESCE(s.creator_id,
+    (SELECT creator_id FROM kol_creator_accounts WHERE shop_id=s.shop_id AND open_id=s.creator_open_id),
+    (SELECT id FROM creators WHERE handle=s.creator_username))),
+  p.schedule_user)`;
+export const progressKey='p.shop_id=s.shop_id AND p.sample_id=s.id';
+export const visibleProgress=`(? OR IFNULL(${progressOwner}=?,1))`;
+export const progress=`LEFT JOIN kol_sample_progress_cache p ON ${progressKey}`;
 export const visits=['due','future'] as const;
 export async function kocList(env:Env,u:SessionUser,q:Record<string,string>) {
   const store=Number(q.store??0),{conditions,args}=await sampleAccess(env,u,store);
@@ -92,7 +105,9 @@ export async function kocList(env:Env,u:SessionUser,q:Record<string,string>) {
   const selected=stage==='all'?lanes:stage in groups?groups[stage as keyof typeof groups]:[stage];
   const src=q.src==='manual'||q.src==='tiktok'?q.src:'';
   const search=(q.q??'').trim().slice(0,100);
+  // 常规列表按店铺和来源取数。0006 限定只有这两个来源，未筛选时合并两者计算全部阶段。
   if(src) {conditions.push('s.source=?');args.push(src);}
+  else if(!peer&&!visit) conditions.push("s.source IN ('tiktok','manual')");
   if(search) {
     conditions.push(`(instr(lower(s.creator_username),lower(?))>0 OR instr(lower(s.product_title),lower(?))>0
       OR instr(lower(s.id),lower(?))>0 OR instr(lower(s.sku_name),lower(?))>0 OR instr(lower(s.sku_id),lower(?))>0
@@ -100,32 +115,41 @@ export async function kocList(env:Env,u:SessionUser,q:Record<string,string>) {
     args.push(search.replace(/^@(?=.)/,''),search,search,search,search,search);
   }
   const offset=(Math.max(1,Math.min(1000000,Math.floor(Number(q.pg))||1))-1)*samplePageSize;
+  // 回访从有日期的进度行出发。普通列表仍需所有阶段的总数，只有影响分组或展示的进度才核对归属。
+  const from=visit
+    ? `kol_sample_progress_cache p INDEXED BY kol_sample_progress_visit
+       CROSS JOIN kol_samples s ON ${progressKey} AND p.next_on IS NOT NULL`
+    : `kol_samples s ${progress} AND (p.next_on IS NOT NULL OR p.signed_on IS NOT NULL OR p.videos>0)`;
   // 同一条查询的快照内统计与分页，只按主键回读当前页的详情。分组取全集，筛选阶段不隐藏其他分组。
   const result=await env.DB.prepare(`WITH matches AS MATERIALIZED (
     SELECT s.shop_id,s.id,${lane} lane,COALESCE(s.approve_deadline,s.ship_deadline,s.status_changed_at) deadline,
       s.status_changed_at changed,p.next_on,p.signed_on,COALESCE(p.videos,0) videos,
       CASE WHEN p.next_on<=date('now','+7 hours') THEN 'due' WHEN p.next_on IS NOT NULL THEN 'future' END visit
-      FROM kol_samples s ${progress} AND (? OR p.owner_id IS NULL OR p.owner_id=?)
+      FROM ${from} AND ${visibleProgress}
       WHERE ${conditions.join(' AND ')}
-    ), base AS MATERIALIZED (SELECT * FROM matches WHERE ?='' OR visit=?
-    ), picked AS MATERIALIZED (SELECT *,CASE WHEN ?<>'' THEN next_on END visit_order,
+    ), wanted AS MATERIALIZED (SELECT value FROM json_each(?)),
+    totals AS MATERIALIZED (
+      SELECT json_group_object(lane,n) FILTER(WHERE n>0) counts,COALESCE(SUM(due),0) due,COALESCE(SUM(future),0) future,
+        COALESCE(SUM(n) FILTER(WHERE lane IN (SELECT value FROM wanted)),0) hits
+      FROM (SELECT lane,COUNT(*) FILTER(WHERE ?='' OR visit=?) n,
+        COUNT(*) FILTER(WHERE visit='due') due,COUNT(*) FILTER(WHERE visit='future') future FROM matches GROUP BY lane)
+    ), subset AS (
+      SELECT *,CASE WHEN ?<>'' THEN next_on END visit_order,
       CASE lane WHEN 'soon' THEN 0 WHEN 'verify' THEN 1 WHEN 'expired' THEN 2 WHEN 'undated' THEN 3
         WHEN 'dispatch' THEN 0 WHEN 'incident' THEN 1 WHEN 'delayed' THEN 2 WHEN 'overdue' THEN 0 ELSE 4 END priority,
       CASE WHEN lane IN ('soon','later','dispatch') THEN deadline
         WHEN lane IN ('done','rejected','closed','other','expired') THEN -changed ELSE changed END position
-      FROM base WHERE lane IN (SELECT value FROM json_each(?))),
-    totals AS (SELECT json_group_object(lane,n) counts,
-      (SELECT COUNT(*) FROM matches WHERE visit='due') due,(SELECT COUNT(*) FROM matches WHERE visit='future') future
-      FROM (SELECT lane,COUNT(*) n FROM base GROUP BY lane)),
-    subset AS (SELECT * FROM picked ORDER BY visit_order,priority,position,shop_id,id
-      LIMIT ? OFFSET MIN(?,(SELECT CAST(MAX(0,COUNT(*)-1)/? AS INTEGER)*? FROM picked)))
-    SELECT totals.*,q.lane,q.next_on,q.signed_on,q.videos,s.shop_id,s.id,s.status,s.source,sh.name shop_name,s.creator_username,s.product_title,
+      FROM matches WHERE (?='' OR visit=?) AND lane IN (SELECT value FROM wanted)
+      ORDER BY visit_order,priority,position,shop_id,id
+      LIMIT ? OFFSET MIN(?,(SELECT CAST(MAX(0,hits-1)/? AS INTEGER)*? FROM totals)))
+    SELECT totals.counts,totals.due,totals.future,q.lane,q.next_on,q.signed_on,q.videos,s.shop_id,s.id,s.status,s.source,sh.name shop_name,s.creator_username,s.product_title,
       s.sku_name,s.courier,s.tracking_number,s.collab_id,c.is_koc,s.approve_deadline,s.ship_deadline,
       s.status_changed_at,s.dispatched_at,s.received_at FROM totals LEFT JOIN subset q ON 1=1
       LEFT JOIN kol_samples s ON s.shop_id=q.shop_id AND s.id=q.id LEFT JOIN shops sh ON sh.id=s.shop_id
       LEFT JOIN kol_collabs c ON c.id=s.collab_id AND c.shop_id=s.shop_id
     ORDER BY q.visit_order,q.priority,q.position,q.shop_id,q.id`)
-    .bind(+(u.role!=='bd'),u.id,...args,visit,visit,visit,JSON.stringify(selected),samplePageSize,offset,samplePageSize,samplePageSize)
+    .bind(+(u.role!=='bd'),u.id,...args,JSON.stringify(selected),visit,visit,visit,visit,visit,
+      samplePageSize,offset,samplePageSize,samplePageSize)
     .all<Row & {counts:string;due:number;future:number}>();
   const byLane=JSON.parse(result.results[0].counts) as Partial<Record<Lane,number>>;
   const counts={} as Record<Stage,number>;
@@ -140,13 +164,14 @@ export async function kocDetail(env:Env,u:SessionUser,shop:number,id:string) {
   if(!shop||!/^[\w-]{1,64}$/.test(id)) throw new KolError(stale);
   const {conditions,args}=await sampleAccess(env,u,shop);
   const s=await env.DB.prepare(`SELECT s.*,${lane} lane,sh.name shop_name,c.is_koc,op.display_name operator,
-    (? OR NOT EXISTS(SELECT 1 FROM kol_sample_progress x WHERE x.shop_id=s.shop_id AND x.sample_id=s.id AND x.owner_id<>?)) can_track,
+    (p.revision IS NOT NULL OR NOT EXISTS(SELECT 1 FROM kol_sample_progress_cache x
+      WHERE x.shop_id=s.shop_id AND x.sample_id=s.id)) can_track,
     p.next_on,p.signed_on,COALESCE(p.revision,0) record_id,COALESCE(p.videos,0) videos
-    FROM kol_samples s ${progress} AND (? OR p.owner_id IS NULL OR p.owner_id=?)
+    FROM kol_samples s ${progress} AND ${visibleProgress}
     JOIN shops sh ON sh.id=s.shop_id LEFT JOIN users op ON op.id=s.reviewed_by
     LEFT JOIN kol_collabs c ON c.id=s.collab_id AND c.shop_id=s.shop_id
     WHERE s.shop_id=? AND s.id=? AND ${conditions.join(' AND ')}`)
-    .bind(+(u.role!=='bd'),u.id,+(u.role!=='bd'),u.id,shop,id,...args).first<Sample>();
+    .bind(+(u.role!=='bd'),u.id,shop,id,...args).first<Sample>();
   if(!s) throw new KolError(stale);
   return s;
 }

@@ -667,7 +667,7 @@ ${items
     const funnel = `<details class="card"><summary><b>${esc(bt(L, 'funnel'))}</b></summary><table style="margin-top:8px">${STAGES.map((s) => `<tr><td>${esc(stageName(L, s))}</td><td style="text-align:right">${eligible.filter((m) => m.col.stage === s).length}</td></tr>`).join('')}</table></details>`;
     const rating = `<div class="card"><h2>${esc(bt(L,'rating'))}</h2>${await ratingSummary(c.env,u,L,coop.map(m=>m.col.id))}</div>`;
 
-    return c.html(page(u, L, '/kol', bt(L, 'analytics'), `${await deps.nav(c, 'analytics')}${form}${kpis}${budget}${segCard}${detail}${rating}${funnel}`, flashOf(c)));
+    return c.html(page(u, L, '/kol', bt(L, 'analytics'), `${await deps.nav(c, 'analytics')}${u.role==='brand_manager'?'':`<p><a href="/kol/renewal">${k(L,'rn_title')} →</a></p>`}${form}${kpis}${budget}${segCard}${detail}${rating}${funnel}`, flashOf(c)));
   });
 
   // 保存月预算（电商主管 / 管理员；带原因写审计）

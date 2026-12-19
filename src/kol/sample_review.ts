@@ -55,8 +55,12 @@ type Application = {
   review_started:number|null;review_token:string|null;reviewed_at:number|null;
 };
 
+// KOC 单笔确认的快照。旧批量入口仍按原领取规则，两个入口共享同一把锁。
+const facts=['product_id','product_title','sku_id','sku_name','creator_id','collab_id','creator_open_id',
+  'creator_username','is_approvable','approve_deadline'] as const;
+type Confirmed=Record<typeof facts[number],string|number|null>;
 export async function reviewSample(env: Env, u: SessionUser, shop: number, id: string, approve: boolean,
-  reason: RejectReason|null, token='') {
+  reason: RejectReason|null, token='', confirmed?:Confirmed) {
   if (!inShopScope(u.shop_scope,shop) || !canOperate(u,u.id)) throw new KolError(denied);
   if (typeof id!=='string' || !/^[\w-]{1,64}$/.test(id)) throw new KolError('样品申请 ID 格式不对');
   const scoped=await scopedSamples(env);
@@ -72,13 +76,17 @@ export async function reviewSample(env: Env, u: SessionUser, shop: number, id: s
   if (!approve && (!reason || !REJECT_REASONS.includes(reason))) throw new KolError('拒绝必须选择原因');
   const ctx=await loadShopCtx(env,shop);
   const attempt=crypto.randomUUID(),intent=approve?'approve':'reject',t=now();
+  const checkFacts=confirmed?` AND (approve_deadline IS NULL OR approve_deadline>unixepoch())
+    AND is_approvable IS NOT 0 AND EXISTS(SELECT 1 FROM shops WHERE id=s.shop_id AND status='active')
+    AND ${facts.map(f=>'s.'+f+' IS ?').join(' AND ')}`:'';
   try {
     await env.DB.batch([
       env.DB.prepare(`UPDATE kol_samples AS s SET review_token=?,review_started=?,review_intent=?,updated_at=?
         WHERE shop_id=? AND id=? AND source='tiktok' AND status='PENDING' AND review_started IS NULL
         AND reviewed_at IS NULL AND review_token IS ? AND creator_id IS ? AND collab_id IS ?
-        AND creator_open_id IS ? AND creator_username IS ? AND (?=0 OR is_approvable IS NOT 0)${scope}`)
-        .bind(attempt,t,intent,t,shop,id,s.review_token,s.creator_id,s.collab_id,s.creator_open_id,s.creator_username,+approve,...args),
+        AND creator_open_id IS ? AND creator_username IS ? AND (?=0 OR is_approvable IS NOT 0)${scope}${checkFacts}`)
+        .bind(attempt,t,intent,t,shop,id,s.review_token,s.creator_id,s.collab_id,s.creator_open_id,s.creator_username,+approve,...args,
+          ...(confirmed?facts.map(f=>confirmed[f]):[])),
       log(env,u,shop,id,'review',{attempt,intent,reason}),
     ]);
   } catch { throw new KolError(invalid); }

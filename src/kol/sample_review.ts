@@ -15,16 +15,22 @@ export async function scopedSamples(env: Env) {
   return !!await env.DB.prepare("SELECT 1 FROM sqlite_schema WHERE name='kol_creator_names' AND type='view'").first();
 }
 
+// 同 kol_creator_names 的现名和旧名规则。关联子查询直接走现名唯一索引，只展开有旧名的行。
+export function sampleCreatorIds(scoped:boolean) {
+  return `${scoped?`WITH prior AS MATERIALIZED (
+    SELECT c.id,j.value handle FROM creators c,json_each(c.prior_handles) j WHERE c.prior_handles IS NOT NULL)`:''}
+    SELECT s.creator_id UNION ALL SELECT id FROM creators WHERE handle=s.creator_username
+    ${scoped?`UNION ALL SELECT id FROM prior WHERE handle=s.creator_username
+      UNION ALL SELECT creator_id FROM kol_creator_accounts WHERE shop_id=s.shop_id AND open_id=s.creator_open_id`:''}
+    UNION ALL SELECT id FROM creators WHERE open_id=s.creator_open_id`;
+}
+
 // 用同一个条件过滤列表、合计和写入。旧申请可能只有账号或平台 ID，不能把其他人的申请误当作公海。
 export function sampleScope(scoped: boolean) {
-  const known = scoped ? `SELECT creator_id FROM kol_creator_names WHERE handle=s.creator_username
-    UNION ALL SELECT creator_id FROM kol_creator_accounts WHERE shop_id=s.shop_id AND open_id=s.creator_open_id`
-    : 'SELECT id FROM creators WHERE handle=s.creator_username';
   return `((s.collab_id IS NULL AND (s.source<>'manual' OR COALESCE(
     (SELECT owner_user_id FROM creators WHERE id=COALESCE(s.creator_id,
       (SELECT id FROM creators WHERE handle=s.creator_username))),s.reviewed_by)=?) AND NOT EXISTS(
-    SELECT 1 FROM creators r WHERE r.owner_user_id<>? AND r.id IN (
-      SELECT s.creator_id UNION ALL ${known} UNION ALL SELECT id FROM creators WHERE open_id=s.creator_open_id)))
+    SELECT 1 FROM creators r WHERE r.owner_user_id<>? AND r.id IN (${sampleCreatorIds(scoped)})))
     OR EXISTS(SELECT 1 FROM kol_collabs c WHERE c.id=s.collab_id AND c.shop_id=s.shop_id AND c.bd_user_id=?
       AND (s.creator_id IS NULL OR s.creator_id=c.creator_id)))`;
 }

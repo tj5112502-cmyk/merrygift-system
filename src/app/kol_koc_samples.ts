@@ -6,11 +6,13 @@ import {canFollow} from '../kol/followups';
 import {groups,stages,kocDetail,kocList,reviewable,samplePageSize,sampleStamp,type Sample,type Stage} from '../kol/koc_samples';
 import {REJECT_REASONS,reviewSample,type RejectReason} from '../kol/sample_review';
 import {recordManualSample,setManualStatus} from '../kol/shipments';
+import {recordSampleEvent} from '../kol/sample_records';
 import {KolError} from '../kol/service';
 import type {Lang} from './i18n';
 import {k,stageName} from './kol_i18n';
 import {kocText,type KocKey} from './koc_i18n';
 import {parcelFields,receiveFields,showItems} from './kol_shipments';
+import {trackingCard} from './kol_sample_records';
 import {esc,money,page,pageOf,pager,panelHead,subnav,ts} from './layout';
 
 type Router=Hono<{Bindings:Env;Variables:{user:SessionUser|null;lang:Lang;fx:number}}>;
@@ -29,7 +31,7 @@ const reviewReason=(x:unknown):x is RejectReason=>REJECT_REASONS.some(r=>r===x);
 // 只允许回到本站相同的筛选结果，不接受回跳 URL。
 function params(q:Record<string,string>) {
   const result=new URLSearchParams();
-  for(const key of ['stage','store','src','q','pg']) if(q[key]) result.set(key,q[key].slice(0,100));
+  for(const key of ['stage','store','src','q','pg','visit','peer']) if(q[key]) result.set(key,q[key].slice(0,100));
   return result.size?'?'+result.toString():'';
 }
 
@@ -49,9 +51,9 @@ function manual(L:Lang,shops:Shops,store:number,retry:boolean) {
 }
 
 function board(L:Lang,result:List,shops:Shops,q:Record<string,string>) {
-  const {store,stage,src,search,counts,total,rows}=result,l=text(L);
+  const {store,stage,src,search,counts,total,rows,peer,visit,due,future}=result,l=text(L);
   const p=pageOf(q,total,samplePageSize);
-  const url=(key:Stage,n=1)=>params({stage:key,store:String(store),src,q:search,pg:String(n)});
+  const url=(key:Stage,n=1,v=visit)=>params({stage:key,store:String(store),src,q:search,pg:String(n),visit:v,peer});
   const group=Object.entries(groups).find(([,lanes])=>lanes.some(f=>f===stage))?.[0]??stage;
   const tabs=subnav((['review','delivery','posting','archive'] as const).map(f=>({
     href:root+url(f),label:kocText(L,f)+'\n'+num(counts[f]),on:f===group,
@@ -60,13 +62,19 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>) {
   return `<section class="card kol-desk koc-panel">${panelHead(kocText(L,'title'),kocText(L,'intro'),tools)}
     ${manual(L,shops,store,q.err==='1')}
     ${tabs}
+    ${due||future||visit?`<div class="ph-act"><a href="${esc(root+url('all',1,'due'))}">${l('due')} · ${num(due)}</a>
+      <a href="${esc(root+url('all',1,'future'))}">${l('future')} · ${num(future)}</a>
+      ${visit?`<a href="${esc(root+url('all',1,''))}">${l('all')} ×</a>`:''}</div>`:''}
+    ${peer?`<p>${l('peer')} · #${esc(peer)} <a href="${root}?stage=all&amp;store=${store}">${l('exitPeer')} ×</a></p>`:''}
     <form action="${root}" class="inline koc-filters">
-      <label>${k(L,'shop')}<select name="store">${option(0,k(L,'wd_allShops'))+shopOptions(shops,store)}</select></label>
+      <label>${k(L,'shop')}<select name="store">${peer?shopOptions(shops.filter(s=>s.id===store),store):option(0,k(L,'wd_allShops'))+shopOptions(shops,store)}</select></label>
       <label>${k(L,'source')}<select name="src">${option('',l('all'))+option('tiktok','TikTok',src==='tiktok')+option('manual',k(L,'manual_tag'),src==='manual')}</select></label>
       <label>${l('stage')}<select name="stage">${stages.map(f=>option(f,kocText(L,f)+' · '+num(counts[f]),f===stage)).join('')}</select></label>
       <label>${l('search')}<input name="q" type="search" value="${esc(search)}" maxlength="100"></label>
+      ${peer?`<input type="hidden" name="peer" value="${esc(peer)}">`:''}
+      ${visit?`<input type="hidden" name="visit" value="${visit}">`:''}
       <button>${k(L,'search')}</button></form>
-    <h3>${l(stage)} · ${num(total)}</h3>
+    <h3>${visit?l(visit)+' · ':''}${l(stage)} · ${num(total)}</h3>
     ${group==='delivery'||group==='posting'?`<p class="muted">${l('timing')}</p>`:''}
     ${rows.map(r=>{
       const due=r.status==='PENDING'?r.approve_deadline:r.status==='AWAITING_SHIPMENT'?r.ship_deadline:null;
@@ -77,6 +85,7 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>) {
         <span class="muted">${esc(r.shop_name)} · ${r.source==='manual'?k(L,'manual_tag'):'TikTok'} · #${esc(r.id)}
         ${r.tracking_number?' · '+esc(r.courier??'')+' '+esc(r.tracking_number):''}</span></span>
         <span class="meta"><b class="${alert?'bad':''}">${l(r.lane)}</b><br>
+        ${r.next_on?`${l('visit')} ${esc(r.next_on)}<br>`:''}
         ${due?k(L,'deadline')+' '+ts(due):l('since')+' '+ts(r.status_changed_at)}</span></a></div>`;
     }).join('')||`<p class="empty">${k(L,'none')}</p>`}
     ${pager(L,total,p,n=>root+url(stage,n))}</section>`;
@@ -123,6 +132,8 @@ function summary(L:Lang,s:Sample,fx:number,query:string) {
     ${showItems(L,s.shipment_lines)}
     ${s.dispatched_at?`<p>${k(L,'parcel_sent')} ${jakartaDay(s.dispatched_at)}</p>`:''}
     ${s.received_at?`<p>${k(L,'parcel_received')} ${jakartaDay(s.received_at)} · ${esc(s.receipt_note??'')}</p>`:''}
+    ${s.signed_on?`<p>${l('receipt')} · ${esc(s.signed_on)}</p>`:''}
+    ${s.videos?`<p>${l('withVideo')} · ${num(s.videos)}</p>`:''}
     ${s.note?`<p>${esc(s.note)}</p>`:''}`;
 }
 
@@ -165,8 +176,10 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
     if(!canFollow(u)) return c.notFound();
     const shops=await shopsFor(c.env,u);
     if(!shops.length||Number(q.store??0)!==0&&!shops.some(s=>s.id===Number(q.store))) return c.notFound();
-    const result=await kocList(c.env,u,q);
-    return c.html(page(u,L,'/kol',kocText(L,'title'),await nav(c)+board(L,result,shops,q),flash(c)));
+    try {
+      const result=await kocList(c.env,u,q);
+      return c.html(page(u,L,'/kol',kocText(L,'title'),await nav(c)+board(L,result,shops,q),flash(c)));
+    } catch(e) {if(e instanceof KolError) return c.notFound();throw e;}
   });
   app.get('/koc/plans',async c=>{
     const u=c.get('user')!,L=c.get('lang');
@@ -195,10 +208,26 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
     const u=c.get('user')!,L=c.get('lang'),query=params(c.req.query());
     try {
       const s=await kocDetail(c.env,u,Number(c.req.param('shop')),c.req.param('id'));
+      const stamp=await sampleStamp(s);
       const html=`<section class="card koc-panel">${summary(L,s,c.get('fx'),query)}
-        ${actions(L,s,await sampleStamp(s),query)}</section>`;
+        ${actions(L,s,stamp,query)}</section>`+(s.can_track?await trackingCard(c.env,u,L,s,stamp,path(s),query,c.req.query('log')):'');
       return c.html(page(u,L,'/kol',kocText(L,'title'),await nav(c)+html,flash(c)));
     } catch(e) {if(e instanceof KolError) return c.notFound();throw e;}
+  });
+  app.post('/koc/:shop/:id/record',async c=>{
+    const u=c.get('user')!,L=c.get('lang');
+    let s:Sample;
+    try {s=await kocDetail(c.env,u,Number(c.req.param('shop')),c.req.param('id'));}
+    catch(e) {if(e instanceof KolError) return c.notFound();throw e;}
+    const f=fields(await c.req.parseBody({all:true})),url=path(s)+params(c.req.query());
+    if(f('confirm')!=='1'||f('stamp')!==await sampleStamp(s)) return back(c,url,kocText(L,'changed'),true);
+    try {
+      await recordSampleEvent(c.env,u,s,{kind:f('kind'),summary:f('summary'),date:f('date'),video:f('video'),target:f('target')});
+      return back(c,url+'#tracking',kocText(L,'saved'));
+    } catch(e) {
+      if(e instanceof KolError) return back(c,url,kocText(L,'recordError'),true);
+      throw e;
+    }
   });
   app.post('/koc/:shop/:id',async c=>{
     const u=c.get('user')!,L=c.get('lang');

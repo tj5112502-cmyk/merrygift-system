@@ -261,7 +261,7 @@ button.link{background:none;border:none;box-shadow:none;padding:4px 2px;min-heig
 .kol-desk form{padding-bottom:14px;border-bottom:1px solid var(--hairline)}
 .koc-panel{overflow-wrap:anywhere}
 .koc-panel summary,.koc-panel .koc-check{display:flex;align-items:center;gap:8px;min-height:44px}
-.koc-panel a:not(.li>a){display:inline-flex;align-items:center;min-height:44px}
+.koc-panel a:not(.li>a){display:inline-flex;align-items:center;min-height:44px;min-width:44px}
 .koc-panel .ph{margin-bottom:0}
 .koc-panel .ph-act{column-gap:16px}
 .koc-panel #manual{margin:0 0 8px}

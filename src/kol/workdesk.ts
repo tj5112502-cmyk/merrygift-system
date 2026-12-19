@@ -1,6 +1,7 @@
 // 队列由当前业务状态推导，不复制一份能被手动误关的审批、应付、交付或跟进状态。
 import type {Env,SessionUser} from '../env';
 import {canActAs,canSeeKol} from './rules';
+import {sampleCreatorIds,sampleScope} from './sample_review';
 
 export type Work={
   area:string;task:string;shop_id:number;owner_id:number|null;deal:number|null;handle:string|null;
@@ -12,7 +13,7 @@ const roleDue='a.created_at+172800';
 const returned=`(SELECT a.comment FROM kol_approvals a WHERE a.collab_id=k.id AND a.status='rejected'
   AND a.step IN ('list','contract') AND a.id=(SELECT MAX(x.id) FROM kol_approvals x WHERE x.collab_id=k.id AND x.step=a.step)
   ORDER BY a.id DESC LIMIT 1)`;
-export const deskFilters=['priority','later','signals','all','kocTasks','applications','expired','verifySample','dispatch',
+export const deskFilters=['priority','later','signals','all','kocTasks','applications','expired','verifySample','dispatch','sampleVisit',
   'leadChat','leadSample','leadBoth','approval','overdue','soon','free','returned','follow','delivery','samples','payment','risk','review'] as const;
 export type DeskSummary={priority:number;later:number;signals:number;koc:number};
 export const deskSize=50;
@@ -21,7 +22,7 @@ async function features(env:Env) {
   // 分支可独立审核。只从静态清单选已启用的业务来源，不把缺失的字段当成金额或日期。
   const items=(await env.DB.prepare(`SELECT name,sql FROM sqlite_schema WHERE name IN (
     'kol_events','kol_collabs','kol_deliverables','kol_versions','kol_samples','kol_sample_plans','kol_issues',
-    'kol_intake','kol_follow_queue','kol_koc_gate','kol_usage_rights','kol_review_due','kol_contact_rules','outreach_items')`)
+    'kol_intake','kol_follow_queue','kol_koc_gate','kol_usage_rights','kol_review_due','kol_contact_rules','outreach_items','kol_sample_assignment')`)
     .all<{name:string;sql:string}>()).results;
   const found=new Map(items.map(x=>[x.name,x.sql]));
   return (name:string,key='')=>!!found.get(name)?.includes(key);
@@ -108,16 +109,24 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser) {
     'p.id',has('kol_sample_plans','ship_by')?`CASE WHEN p.status='approved' THEN ${end('p.ship_by')} END`:'NULL','NULL',
     `(SELECT a.comment FROM kol_approvals a WHERE a.collab_id=k.id AND a.step='sample' AND a.ref_id=p.id AND a.status='rejected' ORDER BY a.id DESC LIMIT 1)`);
   const held=has('kol_samples','review_started')?'(s.review_started IS NOT NULL OR s.reviewed_at IS NOT NULL)':'0';
-  const known=has('kol_contact_rules')?`SELECT creator_id FROM kol_creator_names WHERE handle=s.creator_username
-    UNION ALL SELECT creator_id FROM kol_creator_accounts WHERE shop_id=s.shop_id AND open_id=s.creator_open_id`:
-    'SELECT id FROM creators WHERE handle=s.creator_username';
+  // 只展示经办人明确安排且已到日期的回访。跟随合作或达人交接，无负责人时归安排人，不进入升级通知。
+  if(has('kol_sample_assignment')) {
+    const scope=sampleScope(has('kol_contact_rules')).replaceAll('?','w.uid');
+    add('samples','sampleVisit',`kol_sample_assignment p JOIN allowed b ON b.id=p.shop_id
+      JOIN kol_samples s ON s.shop_id=p.shop_id AND s.id=p.sample_id
+      CROSS JOIN who w WHERE p.kind='remind' AND p.next_on<=date('now','+7 hours')
+        AND NOT EXISTS(SELECT 1 FROM kol_sample_records newer WHERE newer.shop_id=p.shop_id AND newer.sample_id=p.sample_id
+          AND newer.kind IN ('remind','clear') AND newer.id>p.id)
+        AND (w.manager OR (p.owner_id=w.uid AND ${scope}))`,
+      's.id',end('p.next_on'),'s.product_title','NULL','s.shop_id,p.owner_id,s.collab_id,s.creator_username');
+  }
   add('samples',`CASE WHEN s.status<>'PENDING' THEN 'dispatch' WHEN ${held} THEN 'verifySample' ELSE 'application' END`,`kol_samples s
     JOIN allowed b ON b.id=s.shop_id LEFT JOIN deals k ON k.id=s.collab_id AND k.shop_id=s.shop_id
     LEFT JOIN creators c ON c.id=COALESCE(s.creator_id,(SELECT id FROM creators WHERE handle=s.creator_username)) CROSS JOIN who w
     WHERE s.source='tiktok' AND s.status IN ('PENDING','AWAITING_SHIPMENT')
     AND (w.manager OR (k.bd_user_id=w.uid AND (s.creator_id IS NULL OR s.creator_id=k.creator_id))
       OR (s.collab_id IS NULL AND NOT EXISTS(SELECT 1 FROM creators r WHERE r.owner_user_id<>w.uid AND r.id IN (
-         SELECT s.creator_id UNION ALL ${known} UNION ALL SELECT id FROM creators WHERE open_id=s.creator_open_id))))`,'s.id',
+         ${sampleCreatorIds(has('kol_contact_rules'))}))))`,'s.id',
     "CASE WHEN s.status='PENDING' THEN s.approve_deadline ELSE s.ship_deadline END",'s.product_title','NULL',
     's.shop_id,COALESCE(k.bd_user_id,c.owner_user_id),k.id,COALESCE(c.handle,s.creator_username)');
   // 无负责人、没登记跟进、没有实际入站回复的自动信号待核实。未读同步时间不能充当回复时间。
@@ -153,7 +162,8 @@ const filters:Record<string,string>={
   leadChat:"q.task='leadChat'",leadSample:"q.task='leadSample'",leadBoth:"q.task='leadBoth'",
   kocTasks:'q.koc=1',applications:"q.task IN ('application','verifySample')",
   expired:"q.task='application' AND q.due<unixepoch()",verifySample:"q.task='verifySample'",dispatch:"q.task='dispatch'",
-  escalate:`q.bucket='priority' AND ((q.area IN ('follow','samples','review') OR q.task IN ('fixDelivery','fixContent','verify','adjustment','issue'))
+  sampleVisit:"q.task='sampleVisit'",
+  escalate:`q.bucket='priority' AND q.task<>'sampleVisit' AND ((q.area IN ('follow','samples','review') OR q.task IN ('fixDelivery','fixContent','verify','adjustment','issue'))
       AND q.due<unixepoch() OR q.owner_id IS NULL AND q.area IN ('follow','samples','delivery')
       OR q.task IN ('resubmit','fixProof','fixSample','verifySample'))`,
   all:"q.bucket<>'signals'",free:"q.bucket<>'signals' AND q.owner_id IS NULL",overdue:'q.due<unixepoch()',
@@ -216,6 +226,7 @@ export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;filter?:st
 export function taskUrl(t:Work){
   if(t.area==='follow') return `/kol/follow/${t.shop_id}/${encodeURIComponent(t.handle??'')}`;
   if(t.task==='intake') return `/kol/intake/${Number(t.ref)}`;
+  if(t.task==='sampleVisit') return `/kol/koc/${t.shop_id}/${encodeURIComponent(String(t.ref))}#tracking`;
   if(t.task==='batch') return `/kol/outreach/${Number(t.ref)}`;
   if(t.task==='conflict') return `/kol/identities/${Number(t.ref)}?shop=${t.shop_id}`;
   if(t.area==='review') return `/kol/reviews/${t.deal}?day=${Number(t.ref)}`;

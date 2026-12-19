@@ -5,6 +5,7 @@ import { reportNewKolVideos, runCreatorVideos } from './hub/creator_videos';
 import { handleLarkEvent } from './lark/bot';
 import { ttsCooling } from './lib/tts';
 import { pullSource } from './hub/video_monitor';
+import { scheduledReviews } from './kol/result_windows';
 import { cycleMaintenance } from './hub/video_watch';
 import { Hono } from 'hono';
 import type { Env } from './env';
@@ -35,7 +36,7 @@ import { scanTickets } from './hub/tickets';
 import { kolDailyReminders } from './kol/reminders';
 import { syncAllSamples } from './kol/samples';
 import { refreshUnread } from './kol/messages';
-import { dailyBackup, retention } from './ops/backup';
+import { checkBackup, dailyBackup, retention } from './ops/backup';
 import { esc } from './app/layout';
 
 const hub = new Hono<{ Bindings: Env }>();
@@ -99,6 +100,7 @@ export default {
         );
         break;
       case '*/15 * * * *': // 每 15 分钟：TikTok 视频监测——从 Vultr 采集器（Cloudflare Tunnel + Access）拉 history.csv 入库
+        if (jm===15) ctx.waitUntil(scheduledReviews(env)); // 独立读取已同步数据；不重试外部写入
         ctx.waitUntil(
           (async () => {
             await pullSource(env, 'cron');
@@ -109,6 +111,7 @@ export default {
         );
         break;
       case '7 * * * *': // 每小时：订单增量（按水位线，一小时一次不漏单）；联盟订单回看 3 天（佣金结算状态会变）；在途订单查物流轨迹识别派送失败；结算单
+        if (jh === 4) ctx.waitUntil(checkBackup(env, Math.floor(event.scheduledTime / 1000)));
         ctx.waitUntil(
           (async () => {
             // 低频项（机主 2026-12-08 定，省 TikTok 额度）：物流轨迹每 6 小时；联盟订单、结算单、自营每 12 小时；商品和商品图片每天一次
@@ -150,17 +153,19 @@ export default {
           })(),
         );
         break;
-      case '0 20 * * *': // 每天 UTC 20:00 = 雅加达 03:00：联盟回看 45 天、备份、清理
+      case '0 20 * * *': // 每天 UTC 20:00 = 雅加达 03:00：联盟回看 45 天、清理
         ctx.waitUntil(
           (async () => {
             await syncAllAffiliate(env, 45);
             await syncAllSamples(env, true);
             await syncAllFinance(env, 45); // 结算单到账状态可能晚几天才变
             await syncAllOwn(env, 7); // 自营数据偶尔晚几天补
-            await dailyBackup(env);
             await retention(env);
           })(),
         );
+        break;
+      case '35 20 * * *': // 雅加达 03:35 独立备份，不受 03:00 同步成败影响。04:07 巡检。
+        ctx.waitUntil(dailyBackup(env, Math.floor(event.scheduledTime / 1000)));
         break;
       case '0 1 * * *': // 每天 UTC 01:00 = 雅加达 08:00：达人联盟提醒
         ctx.waitUntil(kolDailyReminders(env));

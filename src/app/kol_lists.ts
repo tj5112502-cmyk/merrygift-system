@@ -1,0 +1,95 @@
+// 达人列表权限、汇总、搜索与排序。先限定用户能查看的全集，再分页。
+import type {Env,SessionUser} from '../env';
+import {canSeeKol,seesAllCollabs,STAGES} from '../kol/rules';
+import type {Lang} from './i18n';
+import {k} from './kol_i18n';
+import {esc,pageOf,pager} from './layout';
+
+type Query=Record<string,string|undefined>;
+const closed=['accepted','closed','rejected','cancelled'];
+const shopIds=(u:SessionUser)=>u.shop_scope.split(',').map(Number).filter(n=>Number.isSafeInteger(n)&&n>0);
+export function dealScope(u:SessionUser) {
+  if(!canSeeKol(u)) return {clause:'0',args:[]};
+  const filters=['1'],args:(string|number)[]=[];
+  if(u.shop_scope!=='*') {
+    filters.push('k.shop_id IN (SELECT value FROM json_each(?))');
+    args.push(JSON.stringify(shopIds(u)));
+  }
+  if(!seesAllCollabs(u)) {
+    filters.push('k.bd_user_id=?');
+    args.push(u.id);
+  }
+  return {clause:filters.join(' AND '),args};
+}
+
+export function listLink(path:string,q:Query,page:number,keys:string[]) {
+  const p=new URLSearchParams();
+  for(const key of keys) if(q[key]) p.set(key,q[key]!);
+  if(page>1) p.set('pg',String(page));
+  return path+(p.size?'?'+p.toString():'');
+}
+
+function day(s:string|undefined) {
+  if(!s||! /^\d{4}-\d{2}-\d{2}$/.test(s)) return '';
+  const t=Date.parse(s);
+  return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===s?s:'';
+}
+
+export async function dealPage(env:Env,u:SessionUser,L:Lang,q:Query) {
+  const stage=['active','all',...STAGES].find(v=>v===q.stage)??'active';
+  const text=q.q?.trim().slice(0,100)??'';
+  const search=text.replace(/^@/,'').toLowerCase();
+  const start=day(q.start),end=day(q.end);
+  const query={stage,start,end,q:text};
+  const link=(page:number,s=stage)=>listLink('/kol',{...query,stage:s},page,['stage','q','start','end']);
+  const form=`<form method="get" class="inline" action="/kol">
+    <input type="hidden" name="stage" value="${esc(stage)}">
+    <label>${k(L,'klSearch')}<input type="search" maxlength="100" name="q" value="${esc(text)}"></label>
+    <label>${k(L,'klFrom')}<input name="start" type="date" value="${esc(start)}"></label>
+    <label>${k(L,'klUntil')}<input name="end" type="date" value="${esc(end)}"></label>
+    <button class="ghost">${k(L,'search')}</button></form>`;
+  const {clause,args}=dealScope(u);
+  const where=[clause];
+  if(start){where.push("k.created_at>=unixepoch(?||'T00:00:00+07:00')");args.push(start);}
+  if(end){where.push("k.created_at<unixepoch(?||'T00:00:00+07:00')+86400");args.push(end);}
+  if(search) {
+    // 输入作为普通文本查找。商品只匹配当前店铺的商品编号或名称。
+    where.push(`(instr(cr.handle,?)>0 OR instr(lower(cr.nickname),?)>0 OR instr(lower(s.name),?)>0
+      OR instr(lower(p.name),?)>0 OR instr(lower(b.display_name),?)>0 OR CAST(k.id AS TEXT)=?
+      OR EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(k.products) THEN k.products ELSE '[]' END) pr
+        LEFT JOIN products item ON item.shop_id=k.shop_id AND item.product_id=json_extract(CASE WHEN pr.type='object' THEN pr.value END,'$.product_id')
+        WHERE instr(CAST(json_extract(CASE WHEN pr.type='object' THEN pr.value END,'$.product_id') AS TEXT),?)>0 OR instr(lower(item.title),?)>0))`);
+    args.push(search,search,search,search,search,search.replace(/^#/,''),search,search);
+  }
+  const from=`FROM kol_collabs k JOIN creators cr ON cr.id=k.creator_id JOIN shops s ON s.id=k.shop_id
+    LEFT JOIN kol_projects p ON p.id=k.project_id AND (p.shop_id IS NULL OR p.shop_id=k.shop_id)
+    LEFT JOIN users b ON b.id=k.bd_user_id WHERE ${where.join(' AND ')}`;
+  const counts=(await env.DB.prepare(`SELECT k.stage,COUNT(*) n ${from} GROUP BY k.stage`)
+    .bind(...args).all<{stage:string;n:number}>()).results;
+  const cnt=new Map(counts.map(x=>[x.stage,x.n]));
+  cnt.set('all',counts.reduce((a,x)=>a+x.n,0));
+  cnt.set('active',counts.reduce((a,x)=>a+(closed.includes(x.stage)?0:x.n),0));
+  const total=cnt.get(stage)??0;
+  const paging=pageOf(q,total,50);
+  const condition=stage==='active'?"AND k.stage NOT IN ('accepted','closed','rejected','cancelled')":stage==='all'?'':'AND k.stage=?';
+  const rows=total?(await env.DB.prepare(`SELECT k.id,k.shop_id,k.kind,k.stage,k.bd_user_id,k.quote_minor,k.currency,
+      cr.handle,cr.nickname,s.name shop_name,p.name project_name ${from} ${condition}
+      ORDER BY k.updated_at DESC,k.id DESC LIMIT ? OFFSET ?`)
+    .bind(...args,...(stage==='active'||stage==='all'?[]:[stage]),paging.per,paging.offset).all<any>()).results:[];
+  return {stage,form,cnt,rows,link,nav:pager(L,total,paging,n=>link(n))};
+}
+
+export async function assetPage(env:Env,u:SessionUser,L:Lang,q:Query) {
+  const {clause,args}=dealScope(u);
+  const text=(q.q??'').trim().replace(/^@/,'').toLowerCase().slice(0,100);
+  const from=`FROM kol_assets a JOIN kol_collabs k ON k.id=a.collab_id
+    JOIN creators cr ON cr.id=a.creator_id WHERE ${clause} ${text?'AND instr(cr.handle,?)>0':''}`;
+  if(text) args.push(text);
+  const size=await env.DB.prepare(`SELECT COUNT(*) n,COALESCE(SUM(a.size),0) bytes ${from}`)
+    .bind(...args).first<{n:number;bytes:number}>();
+  const n=size?.n??0;
+  const p=pageOf(q,n,50);
+  const list=n?(await env.DB.prepare(`SELECT a.*,cr.handle,k.shop_id,k.bd_user_id ${from}
+    ORDER BY a.id DESC LIMIT ? OFFSET ?`).bind(...args,p.per,p.offset).all<any>()).results:[];
+  return {list,text,n,bytes:size?.bytes??0,nav:pager(L,n,p,num=>listLink('/kol/assets',{q:text},num,['q']))};
+}

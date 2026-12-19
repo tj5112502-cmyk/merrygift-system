@@ -35,13 +35,15 @@ import {
 import { dueOf, listProjects, projectBudget, signedAtMap } from '../kol/payplan';
 import { registerPayBoard } from './kol_pay';
 import { DIMENSIONS, latestScores, scoreCreator, type ScoreDetail } from '../kol/scoring';
+import { canReadInbox, readVersion, inboxJoin, unreadSync, visibleUnread } from '../kol/inbox_sync';
 import { fetchMessages, listConversations, markRead, openConversation, sendMessage, type MsgType } from '../kol/messages';
 import { recordManualSample, REJECT_REASONS, reviewSample, setManualStatus, syncSamples, ACTIVE_STATUSES, type RejectReason, createSamplePlan, shipSamplePlan, receiveSamplePlan } from '../kol/samples';
 import { latestReview, runContractReview, type ReviewResult } from '../kol/review';
 import { enrichCreator, enrichOrQueue, getMarketCreator, getQuota, inviteEndTime, searchMarketplace, sendTargetInvite } from '../kol/tiktok';
 import { getSetting } from '../lib/db';
 import { LarkError, listTabs, quoteSheets, readTab, resolveSheet } from '../lark/sheets';
-import { applyImport, guessMapping, previewImport, type Mapping } from '../kol/quotes';
+import { pageOf as quotePage, pager as quotePager } from './layout';
+import { applyImport, guessMapping, previewImport, importStamp, IMPORTABLE, IMPORT_STAGES, IMPORT_PAGE, type Mapping, type QuoteScope } from '../kol/quotes';
 import { collabRoi, type Roi } from '../kol/roi';
 import { addIssue, closeBlockers, closeCollab, ISSUE_CATEGORIES, rate, rateAs, raterRoles, ratingsOf } from '../kol/wrapup';
 import { curveSvg, getTrack, lastHourGain, markPotential, samplesOf, setPaused, trackForCollab, type Track } from '../kol/tracking';
@@ -170,10 +172,10 @@ async function userNames(env: Env) {
 
 // 达人联盟导航：待办 · 合作 · 达人 · 寄样 · 私信 · 回收（素材 / 数据 / 投入产出合在一起）
 const RECOVER_TABS = ['roi', 'videos', 'assets'];
-type NavCounts = { pending: number; unread: number } | number;
+type NavCounts = { pending: number; unread: number|null } | number;
 const subnav = (L: Lang, on: string, counts: NavCounts) => {
   const pendingCount = typeof counts === 'number' ? counts : counts.pending;
-  const unread = typeof counts === 'number' ? 0 : counts.unread;
+  const unread = typeof counts === 'number' ? null : counts.unread;
   const isOn = (key: string) => on === key || (key === 'recover' && RECOVER_TABS.includes(on)) || (key === 'collabs' && on === 'quotes') || (key === 'payments' && on === 'projects');
   const tab = (href: string, key: string, label: string, badge = 0): NavItem => ({ href, label, on: isOn(key), badge });
   const main = segNav([
@@ -185,7 +187,7 @@ const subnav = (L: Lang, on: string, counts: NavCounts) => {
     tab('/kol/creators', 'creators', k(L, 'creators')),
     tab('/kol/radar', 'radar', k(L, 'radar')),
     tab('/kol/samples', 'samples', k(L, 'samples')),
-    tab('/kol/inbox', 'inbox', k(L, 'inbox'), unread),
+    ...(unread==null?[]:[tab('/kol/inbox', 'inbox', k(L, 'inbox'), unread)]),
     tab('/kol/lives', 'lives', k(L, 'creator_lives')),
     tab('/kol/outreach', 'outreach', k(L, 'outreach')),
     tab('/kol/roi', 'recover', k(L, 'recover')),
@@ -214,7 +216,7 @@ kol.get('/videos/monitor', (c) => c.redirect('/videos?kind=kol'));
 
 // 导航上的待办数：待我审批 + 待我登记付款（主管 / 管理员）+ 我负责、轮到我做的合作
 async function myPending(env: Env, u: SessionUser) {
-  const unread = (await env.DB.prepare('SELECT COUNT(*) AS n FROM kol_conversations WHERE unread_count > 0').first<{ n: number }>())?.n ?? 0;
+  const unread = canReadInbox(u)?await visibleUnread(env,u):null;
   const roles = u.role === 'admin' ? ['supervisor', 'brand_manager'] : [u.role];
   const r = await env.DB.prepare(
     `SELECT COUNT(*) AS n FROM kol_approvals a JOIN kol_collabs c ON c.id = a.collab_id WHERE a.status = 'pending' AND a.role IN (${roles.map(() => '?').join(',')})`,
@@ -1501,61 +1503,61 @@ function renderMsg(type: string, raw: string | null) {
   }
 }
 
+async function inboxOwners(env: Env, u: SessionUser, shop: number, ids: string[]) {
+  const r = await env.DB.prepare(`SELECT cv.id AS cid,cr.id,cr.owner_user_id ${await inboxJoin(env)}
+    JOIN shops s ON s.id=cv.shop_id AND s.status='active' WHERE cv.shop_id=? AND cv.id IN (SELECT value FROM json_each(?))
+    AND (? OR cr.owner_user_id IS NULL OR cr.owner_user_id=?)`)
+    .bind(shop, JSON.stringify(ids), Number(seesAllCollabs(u)), u.id).all<{cid:string; id:number|null; owner_user_id:number|null}>();
+  return new Map(r.results.map(x => [x.cid,x.id ? x : null]));
+}
+
 async function canSeeConversation(env: Env, u: SessionUser, shopId: number, convId: string) {
-  if (!inShopScope(u.shop_scope, shopId)) return false;
-  if (seesAllCollabs(u)) return true;
-  const r = await env.DB.prepare(
-    `SELECT cr.owner_user_id FROM kol_conversations cv LEFT JOIN creators cr ON cr.id = cv.creator_id WHERE cv.shop_id = ? AND cv.id = ?`,
-  )
-    .bind(shopId, convId)
-    .first<{ owner_user_id: number | null }>();
-  return !r || r.owner_user_id == null || r.owner_user_id === u.id;
+  return canReadInbox(u) && inShopScope(u.shop_scope, shopId) && /^[\w-]{1,128}$/.test(convId)
+    && (await inboxOwners(env, u, shopId, [convId])).has(convId);
 }
 
 kol.get('/inbox', async (c) => {
   const u = c.get('user')!;
+  if (!canReadInbox(u)) return c.text('forbidden',403);
+  c.header('Cache-Control','private, no-store');
+  c.header('Referrer-Policy','no-referrer');
   const L = c.get('lang');
   const shops = await visibleShops(c.env, u);
   const shopId = Number(c.req.query('shop') ?? shops[0]?.id ?? 0);
   const status = (['UNREAD', 'UNREPLIED', 'ALL'].includes(c.req.query('status') ?? '') ? c.req.query('status') : 'UNREPLIED') as 'UNREAD' | 'UNREPLIED' | 'ALL';
   let listHtml = '';
+  let syncHtml = '';
   if (shops.some((s) => s.id === shopId)) {
+    const sync = await unreadSync(c.env, shopId);
+    syncHtml = `<p class="muted" role="status">${k(L,'inbox_sync')} · ${ts(sync?.at)}
+      ${sync?.state === 'error' ? `<span class="bad">${k(L,'inbox_failed')}</span>` : sync?.state === 'running' ? k(L,'inbox_running') : ''}</p>`;
     try {
       const r = await listConversations(c.env, shopId, status, c.req.query('page') || undefined);
-      const handles = r.list.map((x) => normHandleSafe(x.username)).filter(Boolean) as string[];
-      const lib = new Map(
-        handles.length
-          ? (await allIn<any>(c.env.DB, handles, (ph) => `SELECT handle, id, owner_user_id, open_id FROM creators WHERE handle IN (${ph})`)).map((x) => [x.handle, x])
-          : [],
-      );
+      const lib = await inboxOwners(c.env, u, shopId, r.list.map(x => x.id));
       const names = await userNames(c.env);
-      const rows = r.list.filter((x) => {
-        if (seesAllCollabs(u)) return true;
-        const cr = lib.get(normHandleSafe(x.username) ?? '');
-        return !cr || cr.owner_user_id == null || cr.owner_user_id === u.id;
-      });
+      const rows = r.list.filter(x => lib.has(x.id));
       const nextQs = new URLSearchParams({ shop: String(shopId), status, page: r.next ?? '' });
       listHtml = rows.length
         ? `<table>${rows
             .map((x) => {
-              const h = normHandleSafe(x.username);
-              const cr = h ? lib.get(h) : null;
+              const cr = lib.get(x.id);
               return `<tr><td style="width:44px">${x.avatar ? `<img src="${esc(x.avatar)}" alt="" style="width:36px;height:36px;border-radius:50%" referrerpolicy="no-referrer">` : ''}</td>
 <td><a href="/kol/inbox/${shopId}/${encodeURIComponent(x.id)}"><b>@${esc(x.username ?? '')}</b></a> <a href="https://www.tiktok.com/@${encodeURIComponent(x.username ?? '')}" target="_blank" rel="noopener" aria-label="TikTok">↗</a>
 ${cr ? `<div class="muted">${k(L, 'in_library')}${cr.owner_user_id ? ` · ${esc(names.get(cr.owner_user_id) ?? '')}` : ''}</div>` : ''}</td>
 <td>${x.unread_count ? `<span class="pill" style="background:var(--bad-bg)">${k(L, 'unread')} ${x.unread_count}</span>` : ''}</td></tr>`;
             })
-            .join('')}</table>${r.next ? `<p><a href="/kol/inbox?${nextQs}">${k(L, 'more')} →</a></p>` : ''}`
+            .join('')}</table>`
         : `<p class="muted">${k(L, 'none')}</p>`;
-    } catch (e) {
-      listHtml = `<div class="flash err">${esc((e as Error).message)}</div>`;
+      if (r.next) listHtml += `<p><a href="/kol/inbox?${esc(nextQs.toString())}">${k(L, 'more')} →</a></p>`;
+    } catch {
+      listHtml = `<div class="flash err">${k(L,'inbox_live_err')}</div>`;
     }
   }
   const tabs = (['UNREPLIED', 'UNREAD', 'ALL'] as const)
     .map((st) => `<a class="pill${st === status ? ' on' : ''}" href="/kol/inbox?shop=${shopId}&status=${st}">${k(L, st === 'UNREAD' ? 'unread' : st === 'UNREPLIED' ? 'unreplied' : 'all_conv')}</a>`)
     .join(' ');
   const shopSel = shops.length > 1 ? shops.map((s) => `<a class="pill${s.id === shopId ? ' on' : ''}" href="/kol/inbox?shop=${s.id}&status=${status}">${esc(s.name)}</a>`).join(' ') + ' · ' : '';
-  return c.html(page(u, L, '/kol', k(L, 'inbox'), `${subnav(L, 'inbox', await myPending(c.env, u))}<div class="card"><div style="line-height:2;margin-bottom:8px">${shopSel}${tabs} <a class="pill" href="/kol/inbox/triage?shop=${shopId}">${k(L, 'triage')}</a></div>${listHtml}</div>`, flashOf(c)));
+  return c.html(page(u, L, '/kol', k(L, 'inbox'), `${subnav(L, 'inbox', await myPending(c.env, u))}<div class="card"><div style="line-height:2;margin-bottom:8px">${shopSel}${tabs} <a class="pill" href="/kol/inbox/triage?shop=${shopId}">${k(L, 'triage')}</a></div>${syncHtml}${listHtml}</div>`, flashOf(c)));
 });
 
 function normHandleSafe(h: unknown) {
@@ -1595,6 +1597,9 @@ function msgPlain(type: string, raw: string | null): string {
 
 kol.get('/inbox/triage', async (c) => {
   const u = c.get('user')!;
+  if (!canReadInbox(u)) return c.text('forbidden',403);
+  c.header('Cache-Control','private, no-store');
+  c.header('Referrer-Policy','no-referrer');
   const L = c.get('lang');
   const shops = await visibleShops(c.env, u);
   const shopId = Number(c.req.query('shop') ?? shops[0]?.id ?? 0);
@@ -1603,35 +1608,31 @@ kol.get('/inbox/triage', async (c) => {
   let err = '';
   let nextPage: string | undefined;
   const convs: any[] = [];
+  let lib = new Map<string, {owner_user_id:number|null}|null>();
   try {
     // 一次处理一页（最多 50 个会话），避免请求超时；并发 8 个拉消息（GET，不标已读）
     const r = await listConversations(c.env, shopId, 'UNREPLIED', c.req.query('page') || undefined);
-    convs.push(...r.list);
+    lib = await inboxOwners(c.env, u, shopId, r.list.map(x => x.id));
+    convs.push(...r.list.filter(x => lib.has(x.id)));
     nextPage = r.next;
     const ids = convs.map((x) => String(x.id ?? x.conversation_id));
     for (let i = 0; i < ids.length; i += 8) {
       await Promise.all(ids.slice(i, i + 8).map((id) => fetchMessages(c.env, shopId, id).catch(() => null)));
     }
-  } catch (e) {
-    err = (e as Error).message;
+  } catch {
+    err = k(L,'inbox_live_err');
   }
-  const handles = convs.map((x) => normHandleSafe(x.username)).filter(Boolean) as string[];
-  const lib = new Map(
-    handles.length
-      ? (await allIn<any>(c.env.DB, handles, (ph) => `SELECT handle, owner_user_id FROM creators WHERE handle IN (${ph})`)).map((x) => [x.handle, x])
-      : [],
-  );
+  const recent = convs.length ? await c.env.DB.batch(convs.map(x => c.env.DB.prepare(
+    'SELECT type, content, from_creator, create_time FROM kol_messages WHERE shop_id=? AND conversation_id=? ORDER BY create_time DESC LIMIT 20'
+  ).bind(shopId, x.id))) : [];
   const names = await userNames(c.env);
   const nowS = now();
   const rows: Array<{ id: string; h: string; cr: any; unread: number; text: string; tags: string[]; rank: number; wait: number; n: number }> = [];
-  for (const cv of convs) {
-    const id = String(cv.id ?? cv.conversation_id);
+  for (const [index, cv] of convs.entries()) {
+    const id = cv.id;
     const h = normHandleSafe(cv.username) ?? '';
-    const cr = lib.get(h);
-    if (!seesAllCollabs(u) && cr && cr.owner_user_id != null && cr.owner_user_id !== u.id) continue;
-    const msgs = (
-      await c.env.DB.prepare('SELECT type, content, from_creator, create_time FROM kol_messages WHERE shop_id = ? AND conversation_id = ? ORDER BY IFNULL(create_time, 0) DESC LIMIT 20').bind(shopId, id).all<any>()
-    ).results.filter((m) => !isSystemMsg(m.type, m.content));
+    const cr = lib.get(id);
+    const msgs = (recent[index].results as any[]).filter(m => !isSystemMsg(m.type, m.content));
     // 我方最后一条之后、达人发来的消息
     const waiting = [];
     for (const m of msgs) {
@@ -1643,7 +1644,7 @@ kol.get('/inbox/triage', async (c) => {
     const tags = TRIAGE_TAGS.filter(([, re]) => re.test(text)).map(([t]) => t);
     if (pool.some((m) => m.type === 'FREE_SAMPLE_CARD') && !tags.includes('sample')) tags.push('sample');
     if (!tags.length) tags.push('other');
-    const firstWait = Math.min(...pool.map((m) => Number(m.create_time) || nowS));
+    const firstWait = Math.min(nowS, ...pool.map((m) => Number(m.create_time) || nowS));
     rows.push({ id, h, cr, unread: cv.unread_count ?? 0, text, tags, rank: Math.min(...tags.map((t) => TAG_ORDER.indexOf(t))), wait: nowS - firstWait, n: waiting.length });
   }
   rows.sort((a, b) => a.rank - b.rank || b.wait - a.wait);
@@ -1681,13 +1682,14 @@ kol.get('/inbox/:shop/:id', async (c) => {
   let next: string | undefined;
   let err = '';
   try {
-    // 会话还没在本地时先登记（从列表点进来一定有，直接打开链接时可能没有）
+    // 查看和翻页只同步消息，不能通过 GET 请求修改平台已读状态。
     const r = await fetchMessages(c.env, shopId, convId, c.req.query('page') || undefined);
     next = r.next;
-    if (!c.req.query('page')) await markRead(c.env, shopId, convId).catch(() => {});
-  } catch (e) {
-    err = (e as Error).message;
+  } catch {
+    err = k(L,'inbox_live_err');
   }
+  c.header('Cache-Control','private, no-store');
+  c.header('Referrer-Policy','no-referrer');
   const conv = await c.env.DB.prepare('SELECT * FROM kol_conversations WHERE shop_id = ? AND id = ?').bind(shopId, convId).first<any>();
   const msgs = (
     await c.env.DB.prepare(`SELECT * FROM kol_messages WHERE shop_id = ? AND conversation_id = ? ORDER BY IFNULL(create_time, 0) DESC LIMIT 200`).bind(shopId, convId).all<any>()
@@ -1711,12 +1713,32 @@ ${tpl.length ? `<label class="muted">${k(L, 'templates')} <select onchange="if(t
 <div style="display:flex;gap:8px;align-items:flex-start;margin-top:6px"><select name="type"><option value="TEXT">${k(L, 'msg_text')}</option><option value="PRODUCT_CARD">${k(L, 'msg_product')}</option><option value="TARGET_COLLABORATION_CARD">${k(L, 'msg_invite')}</option><option value="FREE_SAMPLE_CARD">${k(L, 'msg_sample')}</option></select>
 <textarea name="value" required maxlength="2000" style="min-height:70px;flex:1"></textarea><button>${k(L, 'send')}</button></div></form>`
     : '';
+  const read=conv?.unread_count>0 && !err && !c.req.query('page') ? `<form method="post" class="inline"
+    action="/kol/inbox/${shopId}/${encodeURIComponent(convId)}/read">
+    <input type="hidden" name="version" value="${esc(readVersion(conv))}">
+    <button name="confirm" value="1" class="ghost">${k(L,'inbox_mark')} (${esc(conv.unread_count)})</button>
+    <span class="muted">${k(L,'inbox_mark_note')}</span></form>`:'';
   const handle = conv?.username ?? '';
-  const body = `${subnav(L, 'inbox', await myPending(c.env, u))}<div class="card"><h2>@${esc(handle)} <a href="https://www.tiktok.com/@${encodeURIComponent(handle)}" target="_blank" rel="noopener" style="font-weight:400;font-size:14px">${k(L, 'open_tiktok')} ↗</a></h2>
+  const body = `${subnav(L, 'inbox', await myPending(c.env, u))}<div class="card">${read}<h2>@${esc(handle)} <a href="https://www.tiktok.com/@${encodeURIComponent(handle)}" target="_blank" rel="noopener" style="font-weight:400;font-size:14px">${k(L, 'open_tiktok')} ↗</a></h2>
 ${err ? `<div class="flash err">${esc(err)}</div>` : ''}${next ? `<p><a href="/kol/inbox/${shopId}/${encodeURIComponent(convId)}?page=${encodeURIComponent(next)}">↑ ${k(L, 'earlier')}</a></p>` : ''}
 <div style="max-height:60vh;overflow:auto" id="msgs">${bubbles || `<p class="muted">${k(L, 'none')}</p>`}</div>${form}</div>
 <script>var m=document.getElementById('msgs');m.scrollTop=m.scrollHeight</script>`;
   return c.html(page(u, L, '/kol', `@${handle}`, body, flashOf(c)));
+});
+
+kol.post('/inbox/:shop/:id/read', async (c) => {
+  const u=c.get('user')!, shopId=Number(c.req.param('shop')), id=c.req.param('id');
+  const path=`/kol/inbox/${shopId}/${encodeURIComponent(id)}`;
+  const f=await c.req.parseBody();
+  if(f.confirm!=='1') return back(c,path,'请勾选确认',true);
+  if(!await canSeeConversation(c.env,u,shopId,id)) return c.text('forbidden',403);
+  try {
+    await markRead(c.env,shopId,id,String(f.version??''));
+    await audit(c.env,{actor_type:'user',actor_id:u.id,action:'kol.inbox.read',target:id,shop_id:shopId});
+    return back(c,path,'已标记为已读');
+  } catch(e) {
+    return back(c,path,e instanceof KolError?e.message:'未能确认已读结果，请同步后核对',true);
+  }
 });
 
 kol.post('/inbox/:shop/:id/send', async (c) => {
@@ -1741,7 +1763,11 @@ kol.post('/inbox/open', async (c) => {
   const shopId = Number(f.shop_id);
   if (u.role === 'brand_manager' || !inShopScope(u.shop_scope, shopId)) return back(c, '/kol/inbox', '没有权限', true);
   try {
-    const id = await openConversation(c.env, shopId, String(f.open_id ?? ''));
+    const oid = String(f.open_id ?? '').trim();
+    if (!oid || (!seesAllCollabs(u) && await c.env.DB.prepare('SELECT 1 FROM creators WHERE open_id=? AND owner_user_id IS NOT NULL AND owner_user_id<>?').bind(oid,u.id).first())) {
+      return back(c, '/kol/inbox', '没有权限', true);
+    }
+    const id = await openConversation(c.env, shopId, oid);
     return c.redirect(`/kol/inbox/${shopId}/${encodeURIComponent(id)}`);
   } catch (e) {
     return back(c, '/kol/inbox', (e as Error).message, true);
@@ -2259,7 +2285,7 @@ kol.get('/quotes', async (c) => {
     // 列对应：表头行默认第 1 行，按表头猜账号 / 报价 / 备注列，可手动改
     const headerRow = Math.max(1, Number(c.req.query('hrow') ?? 1) || 1);
     const guess = guessMapping(rows[headerRow - 1] ?? []);
-    const num = (q: string, d: number | null) => (c.req.query(q) == null || c.req.query(q) === '' ? d : Number(c.req.query(q)));
+    const num = (q: string, d: number | null) => c.req.query(q) == null ? d : c.req.query(q) === '' ? null : Number(c.req.query(q));
     const m: Mapping = {
       mode: c.req.query('mode') === 'koc' ? 'koc' : c.req.query('mode') === 'quote' ? 'quote' : guess.mode,
       headerRow,
@@ -2271,51 +2297,73 @@ kol.get('/quotes', async (c) => {
       approvalCol: num('ac', guess.approvalCol),
       sampleCol: num('spc', guess.sampleCol),
       waCol: num('wc', guess.waCol ?? null),
+      openCol: num('oc', guess.openCol ?? null),
       emailCol: num('ec', guess.emailCol ?? null),
     };
     const shops = await visibleShops(c.env, u);
+    const shopId = Number(c.req.query('shop') || shops[0]?.id);
+    if (!shops.some(x => x.id === shopId)) return wrap(`<div class="card">${k(L,'no_kol_access')}</div>`);
+    const projects = (await listProjects(c.env,true)).filter(p => p.shop_id===null || p.shop_id===shopId);
+    const scope: QuoteScope = {
+      shopId, kind: m.mode==='quote' && c.req.query('kind')==='live' ? 'live' : 'video',
+      projectId: projects.find(x => x.id===Number(c.req.query('project')))?.id ?? null, sheet: JSON.stringify([token,tab.sheet_id]),
+    };
+    const scopeName = [shops.find(s => s.id===shopId)?.name, m.mode==='koc'?'KOC':k(L,scope.kind==='live'?'kind_live':'kind_video'),
+      projects.find(x => x.id===scope.projectId)?.name || k(L,'q_no_project')].join(' · ');
     const head = rows[headerRow - 1] ?? [];
     const colOpts = (sel: number | null, allowNone = false) =>
       `${allowNone ? `<option value="">—</option>` : ''}${Array.from({ length: width }, (_, i) => `<option value="${i}" ${sel === i ? 'selected' : ''}>${colLetter(i)} · ${esc((head[i] ?? '').slice(0, 24))}</option>`).join('')}`;
     const mapForm = `<form class="inline" method="get" action="/kol/quotes"><input type="hidden" name="s" value="${si}"><input type="hidden" name="tab" value="${esc(tab.sheet_id)}">
+<label>${k(L,'shop')}<select name="shop">${shops.map(x => `<option value="${x.id}" ${x.id===shopId?'selected':''}>${esc(x.name)}</option>`).join('')}</select></label>
+<label>${k(L,'kind')}<select name="kind"><option value="video">${k(L,'kind_video')}</option><option value="live" ${scope.kind==='live'?'selected':''}>${k(L,'kind_live')}</option></select></label>
+<label>${k(L,'project')}<select name="project"><option value="">${k(L,'q_no_project')}</option>${projects.map(p => `<option value="${p.id}" ${p.id===scope.projectId?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label>
 <label>${k(L, 'q_mode')}<select name="mode"><option value="quote" ${m.mode === 'quote' ? 'selected' : ''}>${k(L, 'q_mode_quote')}</option><option value="koc" ${m.mode === 'koc' ? 'selected' : ''}>${k(L, 'q_mode_koc')}</option></select></label>
 <label>${k(L, 'q_header_row')}<input name="hrow" value="${headerRow}" size="3" inputmode="numeric"></label>
 <label>${k(L, 'q_handle_col')}<select name="hc">${colOpts(m.handleCol)}</select></label>
 ${m.mode === 'koc' ? `<label>${k(L, 'q_approval_col')}<select name="ac">${colOpts(m.approvalCol, true)}</select></label><label>${k(L, 'q_sample_col')}<select name="spc">${colOpts(m.sampleCol, true)}</select></label>` : `<label>${k(L, 'q_quote_col')}<select name="qc">${colOpts(m.quoteCol)}</select></label>`}
 <label>${k(L, 'q_note_col')}<select name="nc">${colOpts(m.noteCol, true)}</select></label>
 <label>${k(L, 'q_bd_col')}<select name="bc">${colOpts(m.bdCol, true)}</select></label><label>${k(L, 'q_link_col')}<select name="lc">${colOpts(m.linkCol, true)}</select></label>
+<label>Open ID<select name="oc">${colOpts(m.openCol ?? null,true)}</select></label>
 <label>WhatsApp<select name="wc">${colOpts(m.waCol ?? null, true)}</select></label><label>${k(L, 'ct_email')}<select name="ec">${colOpts(m.emailCol ?? null, true)}</select></label><button class="ghost">${k(L, 'q_preview')}</button></form>`;
-    const pv = await previewImport(c.env, u, rows, m);
+    const pv = await previewImport(c.env, u, rows, m, scope);
+    const stamp = await importStamp(u,scope,m,pv);
+    const shown = pv.filter(p => !['empty','no_handle','not_approved'].includes(p.status));
+    const pg = quotePage(c.req.query(),shown.length,IMPORT_PAGE);
+    const slice = shown.slice(pg.offset,pg.offset+pg.per);
+    const navPages = quotePager(L,shown.length,pg,n => '/kol/quotes?'+new URLSearchParams({...c.req.query(),pg:String(n)}));
     const counts = new Map<string, number>();
     for (const p of pv) counts.set(p.status, (counts.get(p.status) ?? 0) + 1);
-    const IMPORTABLE = ['ok', 'change', 'new', 'new_collab', 'new_koc'];
-    const canImport = pv.some((p) => IMPORTABLE.includes(p.status));
+    const canImport = slice.some((p) => IMPORTABLE.includes(p.status));
     const pvTable = pv.length
       ? `<form method="post" action="/kol/quotes/import"><input type="hidden" name="s" value="${si}"><input type="hidden" name="tab" value="${esc(tab.sheet_id)}">
 <input type="hidden" name="hrow" value="${m.headerRow}"><input type="hidden" name="hc" value="${m.handleCol}"><input type="hidden" name="qc" value="${m.quoteCol}"><input type="hidden" name="nc" value="${m.noteCol ?? ''}">
 <input type="hidden" name="bc" value="${m.bdCol ?? ''}"><input type="hidden" name="lc" value="${m.linkCol ?? ''}">
 <input type="hidden" name="mode" value="${m.mode}"><input type="hidden" name="ac" value="${m.approvalCol ?? ''}"><input type="hidden" name="spc" value="${m.sampleCol ?? ''}">
+<input type="hidden" name="stamp" value="${stamp}"><input type="hidden" name="pg" value="${pg.pg}">
+<input type="hidden" name="shop" value="${shopId}"><input type="hidden" name="project" value="${scope.projectId ?? ''}">
+<input type="hidden" name="kind" value="${scope.kind}"><input type="hidden" name="oc" value="${m.openCol ?? ''}">
 <input type="hidden" name="wc" value="${m.waCol ?? ''}"><input type="hidden" name="ec" value="${m.emailCol ?? ''}">
 <p>${[...counts].map(([st, n]) => `<span class="pill"${['ok', 'change', 'new', 'new_collab', 'new_koc'].includes(st) ? ' style="background:var(--ok-bg)"' : ''}>${k(L, ('qs_' + st) as any)} ${n}</span>`).join(' ')}</p>
 <div style="overflow:auto;max-height:60vh"><table><tr><th></th><th>#</th><th>${k(L, 'handle')}</th><th>${m.mode === 'koc' ? 'APPROVAL' : k(L, 'quote')}</th><th>${k(L, 'q_current')}</th><th>${k(L, 'status')}</th></tr>
-${pv
-  .filter((p) => p.status !== 'empty' && p.status !== 'no_handle' && p.status !== 'not_approved')
+${slice
   .map((p) => {
-    const can = IMPORTABLE.includes(p.status);
-    return `<tr><td>${can ? `<input type="checkbox" name="row" value="${p.row}" ${p.status !== 'change' ? 'checked' : ''}>` : ''}</td><td class="muted">${p.row}</td>
-<td>${p.handle ? (p.collabId ? `<a href="/kol/c/${p.collabId}">@${esc(p.handle)}</a>` : `@${esc(p.handle)}`) : '<span class="muted">—</span>'}${p.shopName ? `<div class="muted" style="font-size:12px">${esc(p.shopName)} · ${esc(stageName(L, p.stage as any))}</div>` : ''}</td>
+    const can = IMPORTABLE.includes(p.status) && u.role!=='brand_manager';
+    const choose = p.status==='ambiguous' ? `<select aria-label="${k(L,'qs_ambiguous')} #${p.row}" name="target_${p.row}">
+      <option value="">${k(L,'qs_ambiguous')}</option>${p.candidates.map(x => `<option value="${x.id}" ${IMPORT_STAGES.includes(x.stage)&&x.quote_minor!==p.quote?'':'disabled'}>#${x.id} · ${esc(stageName(L,x.stage as any))} · ${money(x.quote_minor,'IDR')}</option>`).join('')}</select>` : '';
+    return `<tr><td>${can ? `<input type="checkbox" name="row" value="${p.row}" aria-label="${k(L,'q_import')} #${p.row}">` : ''}</td><td class="muted">${p.row}</td>
+<td>${p.handle ? (p.collabId ? `<a href="/kol/c/${p.collabId}">@${esc(p.handle)}</a>` : `@${esc(p.handle)}`) : '<span class="muted">—</span>'}<div class="muted">${esc(scopeName)}${p.stage ? ` · #${p.collabId} ${esc(stageName(L,p.stage as any))}` : ''}</div>${p.wa || p.email ? `<small>${k(L,'q_fill')} · ${[p.wa?'WhatsApp':'',p.email?k(L,'ct_email'):''].filter(Boolean).join(' / ')}</small>` : ''}</td>
 <td>${m.mode === 'koc' ? `${esc(p.rawQuote)}${p.sample ? `<div class="muted" style="font-size:12px">${k(L, 'sample_items')}：${esc(p.sample.slice(0, 60))}</div>` : ''}` : p.quote != null ? money(p.quote, 'IDR') : `<span class="bad">${esc(p.rawQuote) || '—'}</span>`}${p.bdName ? `<div class="muted" style="font-size:12px">BD：${esc(p.bdName)}</div>` : ''}${p.note ? `<div class="muted" style="font-size:12px">${esc(p.note.slice(0, 80))}</div>` : ''}</td>
-<td>${p.current != null ? money(p.current, 'IDR') : '<span class="muted">—</span>'}</td><td${p.status === 'change' ? ' class="bad"' : can ? ' class="ok"' : ' class="muted"'}>${k(L, ('qs_' + p.status) as any)}</td></tr>`;
+<td>${choose || (p.current != null ? money(p.current,'IDR') : '<span class="muted">—</span>')}</td><td${p.status === 'change' ? ' class="bad"' : can ? ' class="ok"' : ' class="muted"'}>${k(L, ('qs_' + p.status) as any)}</td></tr>`;
   })
   .join('')}</table></div>
 <p class="muted">${k(L, 'q_hidden')}。${k(L, 'q_import_hint')}</p>${
         canImport && u.role !== 'brand_manager'
-          ? `<div class="inline" style="display:flex;gap:8px;align-items:end;flex-wrap:wrap"><label>${k(L, 'q_new_shop')}<select name="shop">${shops.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label><button>${k(L, 'q_import')}</button></div>`
+          ? `<p><button>${k(L, 'q_import')}</button> · ${esc(scopeName)}</p>`
           : ''
       }</form>`
       : `<p class="muted">${k(L, 'none')}</p>`;
     return wrap(`<div class="card"><p>${sheetSel}</p><p>${esc(k(L, 'quotes_tab'))}：${tabLinks}</p><p class="muted">${esc(tab.title)} · ${Math.max(0, rows.length - headerRow)} ${esc(k(L, 'quotes_rows'))}</p>${mapForm}</div>
-<div class="card"><h2>${k(L, 'q_preview')}</h2>${pvTable}</div>`);
+<div class="card"><h2>${k(L, 'q_preview')}</h2><p>${esc(scopeName)} · ${k(L,'q_confirm_scope')}</p>${pvTable}${navPages}</div>`);
   } catch (e) {
     const msg = e instanceof LarkError ? e.message : `Lark 读取出错：${(e as Error).message}`;
     return wrap(`<div class="card"><p>${sheetSel}</p><p class="bad">${esc(msg)}</p></div>`);
@@ -2326,7 +2374,7 @@ kol.post('/quotes/import', async (c) => {
   const u = c.get('user')!;
   const f = await c.req.parseBody({ all: true });
   const one = (k2: string) => String(Array.isArray(f[k2]) ? (f[k2] as any[])[0] : f[k2] ?? '');
-  const qs = new URLSearchParams({ s: one('s'), tab: one('tab'), mode: one('mode'), hrow: one('hrow'), hc: one('hc'), qc: one('qc'), nc: one('nc'), bc: one('bc'), lc: one('lc'), ac: one('ac'), spc: one('spc') });
+  const qs = new URLSearchParams({ s: one('s'), tab: one('tab'), mode: one('mode'), hrow: one('hrow'), hc: one('hc'), qc: one('qc'), nc: one('nc'), bc: one('bc'), lc: one('lc'), ac: one('ac'), spc: one('spc'), wc: one('wc'), ec: one('ec'), oc:one('oc'), shop:one('shop'), project:one('project'), kind:one('kind'), pg:one('pg') });
   const path = `/kol/quotes?${qs}`;
   try {
     if (!seesAllCollabs(u) || u.role === 'brand_manager') throw new KolError('没有权限导入报价');
@@ -2349,14 +2397,24 @@ kol.post('/quotes/import', async (c) => {
       approvalCol: opt('ac'),
       sampleCol: opt('spc'),
       waCol: opt('wc'),
+      openCol: opt('oc'),
       emailCol: opt('ec'),
     };
     const shopId = Number(one('shop'));
     if (!(await visibleShops(c.env, u)).some((x) => x.id === shopId)) throw new KolError('请选择店铺');
-    const pv = await previewImport(c.env, u, rows, m);
+    const scope: QuoteScope = {
+      shopId, kind: m.mode==='quote' && one('kind')==='live' ? 'live' : 'video',
+      projectId: opt('project'), sheet: JSON.stringify([token,tab.sheet_id]),
+    };
+    const pv = await previewImport(c.env, u, rows, m, scope);
+    if (one('stamp')!==await importStamp(u,scope,m,pv)) throw new KolError('导入内容或目标已变化，请重新预览');
     const sel = new Set((Array.isArray(f.row) ? f.row : f.row != null ? [f.row] : []).map((x) => Number(x)));
-    const r = await applyImport(c.env, u, pv, sel, `${sheet.name}/${tab.title}`, shopId);
-    return back(c, path, `已导入：新建合作 ${r.created} 个，更新报价 ${r.updated} 个${r.contacts ? `，补了 ${r.contacts} 个达人的联系方式` : ''}${r.remaining ? `；还剩 ${r.remaining} 个，请再点一次「导入」继续` : ''}`);
+    const shown = pv.filter(p => !['empty','no_handle','not_approved'].includes(p.status));
+    const pg = quotePage({pg:one('pg')},shown.length,IMPORT_PAGE);
+    const targets = new Map([...sel].map(x => [x,Number(one('target_'+x))]));
+    const r = await applyImport(c.env, u, shown.slice(pg.offset,pg.offset+pg.per), sel, `${sheet.name===sheet.url ? 'Lark' : sheet.name}/${tab.title}`, scope,targets);
+    const L = c.get('lang');
+    return back(c, path, `${k(L,'imported')} · ${k(L,'qs_new_collab')} ${r.created} · ${k(L,'quote')} ${r.updated} · ${k(L,'q_fill')} ${r.contacts}`);
   } catch (e) {
     return back(c, path, e instanceof LarkError || e instanceof KolError ? e.message : `导入出错：${(e as Error).message}`, true);
   }

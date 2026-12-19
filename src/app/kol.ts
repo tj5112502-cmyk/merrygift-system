@@ -279,11 +279,11 @@ kol.get('/performance',async c=>{
   }
 });
 
-// 导航上的待办数：待我审批 + 待我登记付款（主管 / 管理员）+ 我负责、轮到我做的合作
-async function myPending(env: Env, u: SessionUser) {
+// 待办页未限定店铺时复用同一条查询的汇总，和导航保持一致。
+async function myPending(env: Env, u: SessionUser, priority?:number) {
   const unread = canReadInbox(u)?await visibleUnread(env,u):null;
   const roles = u.role === 'admin' ? ['supervisor', 'brand_manager'] : [u.role];
-  const n=roles.some(r=>['supervisor','brand_manager','bd'].includes(r))?(await desk(env,u,{count:true})).total:0;
+  const n=roles.some(r=>['supervisor','brand_manager','bd'].includes(r))?priority??(await desk(env,u,{count:true,filter:'priority'})).total:0;
   return { pending: n, unread };
 }
 
@@ -758,7 +758,7 @@ ${r.profile_synced_at ? '' : `<div class="bad" style="font-size:12px">${k(L, 'no
     const n = issueCount(JSON.parse(chk.result_json));
     aiPill.set(chk.version_id, ` <span class="pill ${n ? 'bad' : 'ok'}">AI ${n ? `${n} ⚠` : '✓'}</span>`);
   }
-  const otherTable = (await kocWork(c.env,u,L))+(otherRows.length
+  const otherTable = (await kocWork(c.env,{...u,shop_scope:(selected?[selected.id]:shops.map(s=>s.id)).join(',')},L))+(otherRows.length
     ? `<div class="card"><h2>${esc(k(L, 'pending'))}（${otherRows.length}）</h2><table><tr><th>${k(L, 'step')}</th><th>${k(L, 'handle')}</th><th>${k(L, 'shop')}</th><th>${k(L, 'amount')}</th><th></th></tr>
 ${otherRows
   .map(
@@ -787,7 +787,7 @@ ${otherRows
         .join('')}</table></div>`
     : '';
   const extra=listTable+otherTable+payTable;
-  const body=`${subnav(L,'approvals',await myPending(c.env,u))}${panel}
+  const body=`${subnav(L,'approvals',await myPending(c.env,u,panel.priority))}${panel.html}
     ${extra?`<details class="card"><summary>${k(L,'wd_detail')}</summary>${extra}</details>`:''}`;
   return c.html(page(u, L, '/kol', k(L, 'todo'), body, flashOf(c)));
 });

@@ -37,6 +37,7 @@ import { bigUpload } from './bigupload';
 import { adminNav, withToc } from './admin_nav';
 import { videoHub } from './video_hub';
 import { registerAds } from './ads_admin';
+import { registerAdsUpload } from './ads_upload';
 import { readR2Usage, usageCard } from '../ops/r2usage';
 import { saveWeekly, weeklyPage, weeklyTitle } from './weekly';
 import { fulfillmentSection, sortScript } from './fulfillment';
@@ -251,18 +252,11 @@ registerEnrichMissing(web);
 registerSeptBackfill(web);
 registerKolImport(web, (c, title, body) => c.html(page(c.get('user')!, c.get('lang'), '/admin', title, body)));
 
-for (const [path, key] of [
-  ['/ads', 'ads'],
-] as const) {
-  web.get(path, requireUser, (c) => {
-    const L = c.get('lang');
-    return c.html(page(c.get('user'), L, path, t(L, key), `<div class="card"><h1>${t(L, key)} <span class="pill">${t(L, 'coming_soon')}</span></h1><p class="muted">${t(L, 'coming_soon_note')}</p></div>`));
-  });
-}
 
 // ---------- 订单与经营 ----------
 const flashQ = (c: any) => (c.req.query('m') ? { msg: String(c.req.query('m')), err: c.req.query('err') === '1' } : undefined);
 registerAds(web, { page, requireAdmin, flashQ }); // 广告 API 连接 /admin/ads
+registerAdsUpload(web, { page, requireUser, flashQ }); // 投放 /ads：广告表格导入（API 审核前的过渡）
 // 经营分析的一块（骨架屏单独取）
 web.get('/orders/insights/frag', requireUser, async (c) => {
   const u = c.get('user')!;

@@ -138,7 +138,7 @@ details.menu>summary::-webkit-details-marker{display:none}details.menu>summary:h
 tr.muted .pname,tr.muted td{color:var(--text-3)}
 /* 长表格每行重复的样式收成类（2026-12-09 页面瘦身） */
 .pthumb.s32{width:32px;height:32px}form.il{display:inline}.cv-acc{min-width:200px}.cv-prod{min-width:220px;max-width:300px}.cv-prod .pcell{margin:2px 0}.cv-prod .pname{font-weight:400}
-.thumb{display:inline-block;object-fit:cover;border-radius:var(--r-chip);background:var(--track);flex:none}.f12{font-size:12px}.strike{text-decoration:line-through}.pr-name{display:flex;gap:10px;align-items:flex-start}tr.cv88{content-visibility:auto;contain-intrinsic-size:auto 88px}.f13{font-size:13px}.tk-take{margin:6px 0 0}.tk-btn{min-height:32px;padding:4px 14px;font-size:12.5px}.tk-st{min-width:150px}
+.or-prods{max-height:420px;overflow:auto;border:1px solid var(--hairline);border-radius:var(--r-chip);padding:2px 10px}.or-prod{display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--hairline)}.or-prod:last-child{border-bottom:0}.or-pick{display:flex;align-items:center;gap:10px;flex:1;min-width:0;min-height:44px;cursor:pointer}.or-pick span{overflow:hidden;text-overflow:ellipsis}.or-rates{display:flex;gap:8px;flex:none}.or-rates label{display:flex;flex-direction:column;font-size:11.5px;color:var(--text-2);margin:0}.or-rates input{width:76px}.or-sum{margin:4px 0 8px}.or-sum .or-prod{padding:4px 0}.or-r{margin-left:auto;font-size:12.5px;white-space:nowrap}.or-msg{white-space:pre-wrap;border-left:3px solid var(--hairline);padding-left:8px;margin:6px 0}.or-tpl-act{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:10px}@media(max-width:640px){.or-prod{flex-wrap:wrap}.or-rates{width:100%;justify-content:flex-end}}.thumb{display:inline-block;object-fit:cover;border-radius:var(--r-chip);background:var(--track);flex:none}.f12{font-size:12px}.strike{text-decoration:line-through}.pr-name{display:flex;gap:10px;align-items:flex-start}tr.cv88{content-visibility:auto;contain-intrinsic-size:auto 88px}.f13{font-size:13px}.tk-take{margin:6px 0 0}.tk-btn{min-height:32px;padding:4px 14px;font-size:12.5px}.tk-st{min-width:150px}
 .tk-more{margin-top:6px}.tk-more>summary{font-size:12.5px;color:var(--accent-link)}.tk-more>div{display:grid;gap:6px;margin-top:6px;min-width:200px}
 .tk-row{display:flex;gap:6px}.tk-row>input,.tk-row>select{flex:1;min-width:0}.tk-row>button{min-height:32px;padding:4px 12px;font-size:12.5px}
 .pager{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0 0;font-size:13px;color:var(--text-2)}.pager a,.pager span.cur{min-width:36px;min-height:36px;display:inline-flex;align-items:center;justify-content:center;padding:0 10px;border-radius:var(--r-pill,999px)}.pager a{border:1px solid var(--hairline);color:var(--text)}.pager span.cur{background:var(--sel);color:var(--text);font-weight:600}.pager .sp{flex:1}
@@ -264,7 +264,7 @@ const menu: Array<{ href: string; key: Parameters<typeof t>[1]; soon?: boolean; 
   { href: '/products', key: 'products' },
   { href: '/orders', key: 'orders' },
   { href: '/tickets', key: 'tickets', roles: ['admin', 'supervisor', 'ops', 'warehouse'] },
-  { href: '/ads', key: 'ads', soon: true },
+  { href: '/ads', key: 'ads', roles: ['admin', 'supervisor', 'brand_manager'] },
   { href: '/kb', key: 'kb' },
   { href: '/brain', key: 'brain' },
   { href: '/admin', key: 'settings', adminOnly: true },

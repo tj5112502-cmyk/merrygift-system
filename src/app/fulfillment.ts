@@ -44,6 +44,11 @@ const T = {
   by_basis: { zh: '拒收的判定依据', en: 'How rejections were identified', id: 'Dasar penentuan ditolak' },
   basis_track: { zh: '物流轨迹有派送失败', en: 'Tracking shows failed delivery', id: 'Pelacakan: gagal kirim' },
   basis_reason: { zh: '取消原因是派送失败 / 拒收', en: 'Cancel reason says failed / refused', id: 'Alasan batal: gagal / ditolak' },
+  cancel_list: { zh: '取消订单明细（按取消时间，最新在前）', en: 'Cancelled orders (latest cancel first)', id: 'Pesanan dibatalkan (terbaru dulu)' },
+  cancelled_at: { zh: '取消时间', en: 'Cancelled at', id: 'Waktu batal' },
+  cancel_gap: { zh: '下单后多久', en: 'After order', id: 'Setelah pesan' },
+  cancel_by: { zh: '谁取消', en: 'By', id: 'Oleh' },
+  reason_col: { zh: '原因', en: 'Reason', id: 'Alasan' },
   no_reason: { zh: '（TikTok 没给原因）', en: '(no reason from TikTok)', id: '(tanpa alasan)' },
   tab_sku: { zh: '容量 / 款式', en: 'Size / variant', id: 'Ukuran / varian' },
   tab_batch: { zh: '发货批次', en: 'Shipping batches', id: 'Batch pengiriman' },
@@ -157,10 +162,12 @@ interface Row {
   delivery_failed_at: number | null;
   cancel_reason: string | null;
   cancel_initiator: string | null;
+  cancel_time: number | null;
   create_time: number | null;
   day: string | null;
   ship_day: string | null;
   skus: string | null; // sku_name 用 \x1f 拼接
+  sku_refs?: string | null; // sku_name \x1e sku_id \x1e product_id，每件用 \x1f 拼接（取 SKU 图用）
   last_track_code: number | null;
   last_track_at: number | null;
   tracked_at: number | null;
@@ -267,6 +274,37 @@ function add(a: Agg, r: Row) {
   a.gmv += r.total_minor ?? 0;
   a.currency = a.currency ?? r.currency;
 }
+/**
+ * 分组缩略图：每组取件数最多的那个 SKU 的图（SKU 图优先，商品主图兜底）。
+ * keyOf 把 sku_name 变成分组键（款式 / SKU 名），返回 null 的不参与。
+ */
+async function groupThumbs(env: Env, rows: Row[], keyOf: (skuName: string) => string | null) {
+  const best = new Map<string, Map<string, number>>(); // 组 → (shop|sku|product → 件数)
+  for (const r of rows)
+    for (const ref of String(r.sku_refs ?? '').split('\x1f')) {
+      if (!ref) continue;
+      const [name, sku, prod] = ref.split('\x1e');
+      const k = keyOf(name ?? '');
+      if (!k || (!sku && !prod)) continue;
+      const m = best.get(k) ?? new Map<string, number>();
+      const id = `${r.shop_id}|${sku ?? ''}|${prod ?? ''}`;
+      m.set(id, (m.get(id) ?? 0) + 1);
+      best.set(k, m);
+    }
+  const pick = new Map<string, { shop_id: number; sku_id: string | null; product_id: string | null }>();
+  for (const [k, m] of best) {
+    const [id] = [...m.entries()].sort((a, b) => b[1] - a[1])[0];
+    const [shop, sku, prod] = id.split('|');
+    pick.set(k, { shop_id: Number(shop), sku_id: sku || null, product_id: prod || null });
+  }
+  const { thumbsOf, imgTag } = await import('./products'); // 动态引入：products.ts 也引用本文件
+  const th = await thumbsOf(env, [...pick.values()]);
+  return (k: string) => {
+    const x = pick.get(k);
+    return imgTag(x ? th(x) : null, 32);
+  };
+}
+
 function groupBy(rows: Row[], keys: (r: Row) => string | string[]) {
   const m = new Map<string, Agg>();
   for (const r of rows) {
@@ -281,7 +319,7 @@ function groupBy(rows: Row[], keys: (r: Row) => string | string[]) {
 
 const pct = (n: number, d: number) => (d ? `${((n / d) * 100).toFixed(2)}%` : '—');
 
-function table(L: Lang, title: string, aggs: Agg[], opts: { sortByKey?: boolean; label?: (k: string) => string } = {}) {
+function table(L: Lang, title: string, aggs: Agg[], opts: { sortByKey?: boolean; label?: (k: string) => string; thumb?: (k: string) => string } = {}) {
   const list = [...aggs].sort((a, b) => (opts.sortByKey ? b.key.localeCompare(a.key) : b.orders - a.orders));
   if (!list.length) return `<h3>${esc(title)}</h3><p class="muted">—</p>`;
   const head = ['group', 'orders', 'cancel', 'cancel_rate', 'shipped', 'reject', 'reject_rate', 'post_cancel_short', 'post_cancel_rate', 'sign', 'sign_rate', 'open_short', 'gmv', 'hint'] as K[];
@@ -291,7 +329,7 @@ function table(L: Lang, title: string, aggs: Agg[], opts: { sortByKey?: boolean;
     .map((a) => {
       const open = a.shipped - a.rejected - a.postCancel - a.delivered;
       const cells: Array<[string, number | string]> = [
-        [esc(opts.label ? opts.label(a.key) : a.key), a.key],
+        [opts.thumb ? `<span class="pr-name">${opts.thumb(a.key)}<span>${esc(opts.label ? opts.label(a.key) : a.key)}</span></span>` : esc(opts.label ? opts.label(a.key) : a.key), a.key],
         [String(a.orders), a.orders],
         [String(a.cancel), a.cancel],
         [pct(a.cancel, a.orders), a.orders ? a.cancel / a.orders : 0],
@@ -331,8 +369,9 @@ export async function fulfillmentSection(env: Env, u: SessionUser, L: Lang, q: R
   const all = (
     await env.DB.prepare(
       `SELECT o.order_id, o.shop_id, o.status, o.total_minor, o.currency, o.order_type, o.is_cod, o.region_l1, o.creator_username, o.content_id,
-              o.collection_time, o.buyer_hash, o.delivery_failed_at, o.cancel_reason, o.cancel_initiator, o.create_time, o.day, o.ship_day, o.last_track_code, o.last_track_at, o.tracked_at,
-              (SELECT GROUP_CONCAT(IFNULL(i.sku_name, ''), char(31)) FROM order_items i WHERE i.shop_id = o.shop_id AND i.order_id = o.order_id) AS skus
+              o.collection_time, o.buyer_hash, o.delivery_failed_at, o.cancel_reason, o.cancel_initiator, o.cancel_time, o.create_time, o.day, o.ship_day, o.last_track_code, o.last_track_at, o.tracked_at,
+              (SELECT GROUP_CONCAT(IFNULL(i.sku_name, ''), char(31)) FROM order_items i WHERE i.shop_id = o.shop_id AND i.order_id = o.order_id) AS skus,
+              (SELECT GROUP_CONCAT(IFNULL(i.sku_name, '') || char(30) || IFNULL(i.sku_id, '') || char(30) || IFNULL(i.product_id, ''), char(31)) FROM order_items i WHERE i.shop_id = o.shop_id AND i.order_id = o.order_id) AS sku_refs
          FROM orders o WHERE o.shop_id IN (${shopIds.map(() => '?').join(',')}) AND o.day BETWEEN ? AND ?`,
     )
       .bind(...shopIds, from, to)
@@ -424,15 +463,16 @@ ${shops.length > 1 ? `<label>${tr(L, 'shop')}<select name="shop">${opt('', q.sho
   } else if (tab === 'sku') {
     body =
       table(L, tr(L, 'by_cap'), groupBy(rows, (r) => skuOf(r).map((s) => s.cap ?? tr(L, 'unknown')))) +
-      table(L, tr(L, 'by_style'), groupBy(rows, (r) => skuOf(r).map((s) => s.style ?? tr(L, 'unknown')))) +
-      table(L, tr(L, 'by_sku'), groupBy(rows, (r) => String(r.skus ?? '').split('\x1f').filter(Boolean).map((x) => x || tr(L, 'unknown'))));
+      table(L, tr(L, 'by_style'), groupBy(rows, (r) => skuOf(r).map((s) => s.style ?? tr(L, 'unknown'))), { thumb: await groupThumbs(env, rows, (name) => splitSku(name).style) }) +
+      table(L, tr(L, 'by_sku'), groupBy(rows, (r) => String(r.skus ?? '').split('\x1f').filter(Boolean).map((x) => x || tr(L, 'unknown'))), { thumb: await groupThumbs(env, rows, (name) => name || null) });
   } else if (tab === 'batch') {
     body = table(L, tr(L, 'by_batch'), groupBy(rows, (r) => r.ship_day ?? tr(L, 'not_shipped')), { sortByKey: true });
   } else if (tab === 'reason') {
     const hit = rows.filter((r) => r.status === 'CANCELLED' || r.delivery_failed_at != null);
     body =
       table(L, tr(L, 'by_reason'), groupBy(hit, (r) => `${r.cancel_reason || tr(L, 'no_reason')}${r.cancel_initiator ? ` · ${r.cancel_initiator}` : ''}`)) +
-      table(L, tr(L, 'by_basis'), groupBy(rows.filter((r) => fate(r).rejected), (r) => tr(L, r.delivery_failed_at != null ? 'basis_track' : 'basis_reason')));
+      table(L, tr(L, 'by_basis'), groupBy(rows.filter((r) => fate(r).rejected), (r) => tr(L, r.delivery_failed_at != null ? 'basis_track' : 'basis_reason'))) +
+      cancelList(L, rows);
   } else if (tab === 'track') {
     body = trackTab(L, rows);
   } else if (tab === 'buyers') {
@@ -635,4 +675,25 @@ function buyersCsv(L: Lang, filtered: Row[], shops: { id: number; name: string }
       );
   }
   return '﻿' + lines.join('\r\n');
+}
+
+// 取消订单明细（取消原因页签）：按取消时间倒序，带下单到取消隔了多久，方便查「什么时候、谁取消的」
+function cancelList(L: Lang, rows: Row[]) {
+  const list = rows.filter((r) => r.status === 'CANCELLED').sort((a, b) => (b.cancel_time ?? 0) - (a.cancel_time ?? 0));
+  if (!list.length) return '';
+  const th = (ks: K[]) => `<thead><tr>${ks.map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(tr(L, h))} ↕</th>`).join('')}</tr></thead>`;
+  const sv = (html: string, v: string | number) => `<td data-v="${esc(v)}">${html}</td>`;
+  const body = list
+    .map((r) => {
+      const gap = r.cancel_time && r.create_time ? r.cancel_time - r.create_time : null;
+      return `<tr>${sv(esc(r.order_id), r.order_id)}${sv(wib(r.create_time), r.create_time ?? 0)}${sv(wib(r.cancel_time), r.cancel_time ?? 0)}${sv(gap == null ? '—' : hours(gap), gap ?? -1)}${sv(
+        esc(r.cancel_initiator ?? '—'),
+        r.cancel_initiator ?? '',
+      )}${sv(esc(r.cancel_reason || tr(L, 'no_reason')), r.cancel_reason ?? '')}${sv(esc(fate(r).shipped ? tr(L, 'st_post') : tr(L, 'st_pre')), fate(r).shipped ? 1 : 0)}${sv(
+        esc(String(r.skus ?? '').split('\x1f').filter(Boolean).join(' · ')),
+        r.skus ?? '',
+      )}${sv(esc(r.region_l1 ?? '—'), r.region_l1 ?? '')}</tr>`;
+    })
+    .join('');
+  return `<h3 style="margin:18px 0 8px">${esc(tr(L, 'cancel_list'))} · ${list.length}</h3><div style="overflow-x:auto"><table class="sortable">${th(['order_id', 'ordered_at', 'cancelled_at', 'cancel_gap', 'cancel_by', 'reason_col', 'status', 'sku', 'prov'])}<tbody>${body}</tbody></table></div>`;
 }

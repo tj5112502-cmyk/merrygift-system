@@ -13,6 +13,7 @@ import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import { loadShopCtx, ttsCall } from '../lib/tts';
 import { cached } from './biz_insights';
 import { gmvMaxSum } from '../hub/ads';
+import { uploadSum } from '../hub/ads_upload';
 import { FATE_SQL } from './fulfillment';
 import type { Lang } from './i18n';
 import { esc } from './layout';
@@ -65,6 +66,8 @@ const W = {
   sign_est_share: ['其中预估部分', 'of which estimated', 'bagian estimasi'],
   ship_signrate: ['发货签收率（已有结果）', 'Delivered ÷ shipped with outcome', 'Diterima ÷ terkirim (ada hasil)'],
   aov: ['客单价', 'Avg order value', 'Rata-rata pesanan'],
+  ads_cost: ['广告消耗（投放页导入）', 'Ad spend (imported on Ads page)', 'Biaya iklan (impor di halaman Iklan)'],
+  ads_roi: ['全店广告 ROI（导入）', 'Shop ad ROI (imported)', 'ROI iklan toko (impor)'],
   save: ['保存目标和手填项', 'Save targets & manual cells', 'Simpan target & isian manual'],
   saved: ['已保存', 'Saved', 'Tersimpan'],
   note_h: ['口径说明', 'How numbers are computed', 'Cara perhitungan'],
@@ -74,16 +77,16 @@ const W = {
   readonly: ['目标只有管理员和电商主管能改', 'Only admin and supervisor can edit targets', 'Hanya admin dan supervisor yang bisa mengubah target'],
   errs: ['有接口没取到，这几格空着：', 'Some API calls failed; those cells are blank: ', 'Sebagian API gagal; sel tersebut kosong: '],
   note: [
-    '口径：GMV、渠道拆分、订单、转化率来自 TikTok 数据分析接口（和 Seller Center 一致，含取消单）。达人 = 达人账号视频带来的 GMV；直播 = 直播渠道 GMV；商品卡 = 商品卡渠道；自营短视频 = 短视频渠道减去达人（官号 + 营销号，GMV Max 投在营销号上的成交在这里），四行加起来等于总 GMV。接口数据只到昨天。Affiliates：曝光量 = 达人视频在这段时间的播放量；发布数 = 当周发布、之后有数据的达人视频；出单视频数 = 月初到当周累计有订单的达人视频（去重）；KOL = 系统里有合作（非 KOC）的达人，其余达人都算 KOC；爆款 = 这周发布、到昨天为止月内累计播放 ≥ 30 万；KOL 花费 = 这周合同审批通过的合作价。短视频（自营）：GMV 同上面的自营短视频；播放量 = 官号 + 营销号视频这段时间的播放；矩阵号 = 营销号；CTOR = 官号 + 营销号视频订单 ÷ 商品点击（GMV Max 广告成交不一定经过视频里的商品点击，可能超过 100%）。直播：场次指标来自自营直播场次，时长只算有订单的场次、重叠时间算一次；日均观看 = 观看人数 ÷ 天数；CTOR = 订单 ÷ 商品点击；GPM = 场次 GMV ÷ 观看次数 × 1000。运营：取消率 = 发货前取消 ÷ 全部订单；退货拒收率 = （拒收 + 发货后取消 + 签收后退货退款完成）÷ 已发货；签收率（预估）=（已签收 + 未定单的预估签收）÷ 全部订单，都去掉样品单、分母含发货前取消、签收不扣退货；未定单按「达人单 / 非达人单」×「已发货在途 / 未发货」分组，用这段时间开始前 15–75 天下单的订单算历史比例（在途 × 发货后签收率；未发货 × 发货率 × 发货后签收率），某组有结果的不到 20 单用店铺整体比例；「其中预估部分」= 估出来的签收占签收的比例，越高越不准；发货签收率 = 签收 ÷ 已发货且有结果（只看实际）；按下单日期归周，会随物流更新继续变；客单价 = GMV ÷ 订单数（接口）。动态达成率：累加类 = 整月实际 ÷（目标 × 已过天数 ÷ 整月天数），比率类 = 实际 ÷ 目标。ROAS、ROI_GMVmax 等广告接入后自动填。',
-    'GMV, channel split, orders and conversion come from the TikTok analytics API (matches Seller Center, incl. cancelled). Creators = GMV from creator-account videos; LIVE = LIVE channel; product card = product card channel; marketing/official videos = video channel minus creators (GMV Max on marketing accounts lands here) — the four add up to GMV. Analytics data runs to yesterday. Exposure = creator video views in the period; own short-video section = official + marketing (matrix) accounts, CTOR = their orders ÷ product clicks (GMV Max orders may exceed 100%); posts = creator videos posted that week; videos with orders = cumulative distinct since month start. KOL = creators with a non-KOC collaboration in the system; all other creators count as KOC. Hit = posted that week with ≥300k views since month start. KOL expense = fees of contracts approved that week. LIVE session metrics come from own sessions; hours count sessions with orders, overlaps once. Cancel rate = pre-ship cancels ÷ all orders; return/reject rate = (rejected + post-ship cancels + completed returns after delivery) ÷ shipped; delivery rate (estimated) = (delivered + estimated deliveries of pending orders) ÷ all orders, sample orders excluded; pending orders are split by creator / non-creator × in transit / not shipped and use rates from orders placed 15–75 days before the period (fallback to the shop overall when a group has <20 outcomes); “of which estimated” = estimated share of deliveries; shipped delivery rate = delivered ÷ shipped with an outcome (actuals only); by order date; AOV = GMV ÷ orders. Pace: additive = month actual ÷ (target × elapsed ÷ days in month); ratios = actual ÷ target. ROAS and ROI fill in once ads are connected.',
-    'GMV, pembagian kanal, pesanan dan konversi dari API analitik TikTok (sama dengan Seller Center, termasuk batal). Kreator = GMV dari video akun kreator; LIVE = kanal LIVE; kartu produk = kanal kartu produk; video sendiri = kanal video dikurangi kreator — empat baris = GMV. Data affiliate dari video kreator TikTok (tayangan bertambah dalam periode). KOL = kreator dengan kerja sama non-KOC di sistem; lainnya KOC. Hit = diunggah minggu itu dengan ≥300rb tayangan sejak awal bulan. Biaya KOL = biaya kontrak yang disetujui minggu itu. Tingkat batal per jumlah pesanan. Laju: aditif = realisasi bulan ÷ (target × hari berjalan ÷ hari sebulan); rasio = realisasi ÷ target.',
+    '口径：GMV、渠道拆分、订单、转化率来自 TikTok 数据分析接口（和 Seller Center 一致，含取消单）。达人 = 达人账号视频带来的 GMV；直播 = 直播渠道 GMV；商品卡 = 商品卡渠道；自营短视频 = 短视频渠道减去达人（官号 + 营销号，GMV Max 投在营销号上的成交在这里），四行加起来等于总 GMV。接口数据只到昨天。Affiliates：曝光量 = 达人视频在这段时间的播放量；发布数 = 当周发布、之后有数据的达人视频；出单视频数 = 月初到当周累计有订单的达人视频（去重）；KOL = 系统里有合作（非 KOC）的达人，其余达人都算 KOC；爆款 = 这周发布、到昨天为止月内累计播放 ≥ 30 万；KOL 花费 = 这周合同审批通过的合作价。短视频（自营）：GMV 同上面的自营短视频；播放量 = 官号 + 营销号视频这段时间的播放；矩阵号 = 营销号；CTOR = 官号 + 营销号视频订单 ÷ 商品点击（GMV Max 广告成交不一定经过视频里的商品点击，可能超过 100%）。直播：场次指标来自自营直播场次，时长只算有订单的场次、重叠时间算一次；日均观看 = 观看人数 ÷ 天数；CTOR = 订单 ÷ 商品点击；GPM = 场次 GMV ÷ 观看次数 × 1000。运营：取消率 = 发货前取消 ÷ 全部订单；退货拒收率 = （拒收 + 发货后取消 + 签收后退货退款完成）÷ 已发货；签收率（预估）=（已签收 + 未定单的预估签收）÷ 全部订单，都去掉样品单、分母含发货前取消、签收不扣退货；未定单按「达人单 / 非达人单」×「已发货在途 / 未发货」分组，用这段时间开始前 15–75 天下单的订单算历史比例（在途 × 发货后签收率；未发货 × 发货率 × 发货后签收率），某组有结果的不到 20 单用店铺整体比例；「其中预估部分」= 估出来的签收占签收的比例，越高越不准；发货签收率 = 签收 ÷ 已发货且有结果（只看实际）；按下单日期归周，会随物流更新继续变；客单价 = GMV ÷ 订单数（接口）。动态达成率：累加类 = 整月实际 ÷（目标 × 已过天数 ÷ 整月天数），比率类 = 实际 ÷ 目标。ROAS、ROI_GMVmax 等广告接入后自动填。广告消耗 / 全店广告 ROI：投放页（/ads）导入的广告后台 Campaign overview 表，按天加总，只算美金；ROI = 广告收入 ÷ 消耗（GMV Max 的收入含自然成交）。',
+    'GMV, channel split, orders and conversion come from the TikTok analytics API (matches Seller Center, incl. cancelled). Creators = GMV from creator-account videos; LIVE = LIVE channel; product card = product card channel; marketing/official videos = video channel minus creators (GMV Max on marketing accounts lands here) — the four add up to GMV. Analytics data runs to yesterday. Exposure = creator video views in the period; own short-video section = official + marketing (matrix) accounts, CTOR = their orders ÷ product clicks (GMV Max orders may exceed 100%); posts = creator videos posted that week; videos with orders = cumulative distinct since month start. KOL = creators with a non-KOC collaboration in the system; all other creators count as KOC. Hit = posted that week with ≥300k views since month start. KOL expense = fees of contracts approved that week. LIVE session metrics come from own sessions; hours count sessions with orders, overlaps once. Cancel rate = pre-ship cancels ÷ all orders; return/reject rate = (rejected + post-ship cancels + completed returns after delivery) ÷ shipped; delivery rate (estimated) = (delivered + estimated deliveries of pending orders) ÷ all orders, sample orders excluded; pending orders are split by creator / non-creator × in transit / not shipped and use rates from orders placed 15–75 days before the period (fallback to the shop overall when a group has <20 outcomes); “of which estimated” = estimated share of deliveries; shipped delivery rate = delivered ÷ shipped with an outcome (actuals only); by order date; AOV = GMV ÷ orders. Pace: additive = month actual ÷ (target × elapsed ÷ days in month); ratios = actual ÷ target. ROAS and ROI fill in once ads are connected. Ad spend / shop ad ROI: from Campaign overview files imported on the Ads page (/ads), summed by day, USD only; ROI = ad revenue ÷ spend (GMV Max revenue includes organic).',
+    'GMV, pembagian kanal, pesanan dan konversi dari API analitik TikTok (sama dengan Seller Center, termasuk batal). Kreator = GMV dari video akun kreator; LIVE = kanal LIVE; kartu produk = kanal kartu produk; video sendiri = kanal video dikurangi kreator — empat baris = GMV. Data affiliate dari video kreator TikTok (tayangan bertambah dalam periode). KOL = kreator dengan kerja sama non-KOC di sistem; lainnya KOC. Hit = diunggah minggu itu dengan ≥300rb tayangan sejak awal bulan. Biaya KOL = biaya kontrak yang disetujui minggu itu. Tingkat batal per jumlah pesanan. Laju: aditif = realisasi bulan ÷ (target × hari berjalan ÷ hari sebulan); rasio = realisasi ÷ target. Biaya iklan / ROI iklan toko: dari file Campaign overview yang diimpor di halaman Iklan (/ads), dijumlah per hari, hanya USD; ROI = pendapatan iklan ÷ biaya (GMV Max termasuk organik).',
   ],
 } as const;
 type WK = keyof typeof W;
 const wt = (L: Lang, k: WK) => W[k][L === 'en' ? 1 : L === 'id' ? 2 : 0] as string;
 
 // ---------- 指标定义 ----------
-type Fmt = 'money' | 'int' | 'pct' | 'ratio';
+type Fmt = 'money' | 'int' | 'pct' | 'ratio' | 'usd';
 type Agg = 'sum' | 'rate';
 interface Metric { key: string; label: WK; fmt: Fmt; agg: Agg; manual?: boolean; sub?: boolean; muted?: boolean }
 const SECTIONS: Array<{ sec: WK; rows: Metric[] }> = [
@@ -145,6 +148,8 @@ const SECTIONS: Array<{ sec: WK; rows: Metric[] }> = [
       { key: 'sign_est_share', label: 'sign_est_share', fmt: 'pct', agg: 'rate', sub: true, muted: true },
       { key: 'ship_signrate', label: 'ship_signrate', fmt: 'pct', agg: 'rate', sub: true },
       { key: 'aov', label: 'aov', fmt: 'money', agg: 'rate' },
+      { key: 'ads_cost', label: 'ads_cost', fmt: 'usd', agg: 'sum' },
+      { key: 'ads_roi', label: 'ads_roi', fmt: 'ratio', agg: 'rate' },
     ],
   },
 ];
@@ -494,6 +499,7 @@ const fmtVal = (fmt: Fmt, x: number | null | undefined) => {
   if (x === null || x === undefined || !Number.isFinite(x)) return '';
   if (fmt === 'pct') return `${(x * 100).toFixed(2)}%`;
   if (fmt === 'ratio') return x.toFixed(2);
+  if (fmt === 'usd') return `$${x.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   return Math.round(x).toLocaleString(numLocale());
 };
 const inputVal = (fmt: Fmt, x: number | undefined) => (x === undefined ? '' : fmt === 'pct' ? String(+(x * 100).toFixed(4)) : String(x));
@@ -556,8 +562,16 @@ export async function weeklyPage(env: Env, u: SessionUser, L: Lang, q: Record<st
     const r = await gmvMaxSum(env, shopIds, w.from, w.to, 'LIVE').catch(() => null);
     autoRoi[i === 'month' ? 'month' : wkeys[i as number]] = r && r.cost ? r.revenue / r.cost : undefined;
   }
+  // 投放页导入的广告表（/ads）：全店消耗（只认美金）和 ROI = 广告收入 ÷ 消耗
+  const upl: Record<string, { cost?: number; roi?: number }> = {};
+  for (const [i, w] of [...weeks.map((w, i) => [i, w] as const), ['month', { from: start, to: last }] as const]) {
+    const r = await uploadSum(env, shopIds, w.from, w.to).catch(() => null);
+    upl[i === 'month' ? 'month' : wkeys[i as number]] = r && r.currency === 'USD' ? { cost: r.cost / 100, roi: r.revenue != null && r.cost ? r.revenue / r.cost : undefined } : {};
+  }
   const cell = (m: Metric, i: number | 'month') => {
     const wk = i === 'month' ? 'month' : wkeys[i];
+    if (m.key === 'ads_cost') return upl[wk]?.cost;
+    if (m.key === 'ads_roi') return upl[wk]?.roi;
     if (m.manual) return saved.m[m.key]?.[wk] ?? (m.key === 'live_roi' ? autoRoi[wk] : undefined);
     const r = i === 'month' ? monthVals : weekVals[i];
     return r ? r[m.key] : undefined;

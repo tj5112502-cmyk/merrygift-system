@@ -29,7 +29,7 @@ import { scanR2Usage } from './ops/r2usage';
 import { syncAllOwn } from './hub/own';
 import { translatePending } from './brain/translate';
 import { processEnrichQueue } from './kol/tiktok';
-import { runBatches } from './kol/outreach';
+import { runAutoInvites, runBatches } from './kol/outreach';
 import { liveReminders } from './kol/lives';
 import { scanTickets } from './hub/tickets';
 import { kolDailyReminders } from './kol/reminders';
@@ -132,6 +132,8 @@ export default {
               await syncAllProductPerf(env, jh >= 19 || jh < 6); // 商品流量（按商品按天，每店每小时最多 120 次；夜里补历史最多 500 次）
               await fillAllRegions(env); // 历史拒收单补省份（物流轨迹里的城市 → 省，每店每小时最多 150 单，补完就不再调用）
             }
+            // 批量邀约全自动（机主 2026-12-15 定）：到点的模板按条件找达人直接发，每店每天有上限
+            if (!(await ttsCooling(env))) await runAutoInvites(env).catch((e) => console.warn('[outreach_auto]', String(e)));
             // 商品起量 / 掉量：每天雅加达 10 点发 Lark（只读库，不调 TikTok）
             if (jh === 10) await notifyProductTrends(env).catch((e) => console.warn('[product_trends]', String(e)));
             // 达人雷达：每天雅加达 02 点拉一次类目达人榜快照（避开 03 点大回看、04 点商品同步）

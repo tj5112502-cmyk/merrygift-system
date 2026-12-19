@@ -1,5 +1,6 @@
 // 付款计划：每笔款的应付日期（固定日期 / 签约后 N 天 / 首发后 N 天 / 全部验收后 N 天）、项目清单
 import type { Env } from '../env';
+import { APPROVED_AT_SQL, SHOP_FILTER, scopeArgs } from './approved_budget';
 import type { DueMode } from './service';
 
 const jakDay = (unix: number) => new Date((unix + 7 * 3600) * 1000).toISOString().slice(0, 10);
@@ -50,16 +51,13 @@ export async function listProjects(env: Env, activeOnly = false) {
   return (await env.DB.prepare(`SELECT id, name, shop_id, start_month, end_month, status, note, budget_minor FROM kol_projects ${activeOnly ? `WHERE status = 'active'` : ''} ORDER BY status, COALESCE(start_month, '') DESC, id DESC`).all<Project>()).results;
 }
 
-/** 项目预算占用：合同审批通过的合作的含税总额（没填含税用税前报价），和项目看板同一口径 */
-export async function projectBudget(env: Env, projectId: number) {
-  const r = await env.DB.prepare(
-    `SELECT p.name, p.budget_minor,
-            (SELECT COALESCE(SUM(COALESCE(k.gross_minor, k.quote_minor, 0)), 0) FROM kol_collabs k
-              WHERE k.project_id = p.id AND IFNULL(k.is_koc, 0) = 0
-                AND EXISTS (SELECT 1 FROM kol_approvals a WHERE a.collab_id = k.id AND a.step = 'contract' AND a.status = 'approved')) AS used
-       FROM kol_projects p WHERE p.id = ?`,
-  )
-    .bind(projectId)
-    .first<{ name: string; budget_minor: number | null; used: number }>();
-  return r ?? null;
+// 项目在审、完整通过分列。取消不继续承诺原金额，已经实际付出的款仍保留在付款流水。
+export async function projectBudget(env: Env, projectId: number, scope='*') {
+  return env.DB.prepare(`SELECT p.name,CASE WHEN p.shop_id IS NOT NULL OR ?='*' THEN p.budget_minor END budget_minor,
+      SUM(CASE WHEN (${APPROVED_AT_SQL}) IS NOT NULL THEN COALESCE(k.gross_minor,k.quote_minor,0) ELSE 0 END) used,
+      SUM(CASE WHEN k.stage='contract_review' THEN COALESCE(k.gross_minor,k.quote_minor,0) ELSE 0 END) review
+    FROM kol_projects p LEFT JOIN kol_collabs k ON k.project_id=p.id AND k.is_koc=0 AND ${SHOP_FILTER}
+    WHERE p.id=? AND (p.shop_id IS NULL OR ?='*' OR p.shop_id IN (SELECT value FROM json_each(?)))
+    GROUP BY p.id`).bind(scope,...scopeArgs(scope),projectId,...scopeArgs(scope))
+    .first<{name:string;budget_minor:number|null;used:number;review:number}>();
 }

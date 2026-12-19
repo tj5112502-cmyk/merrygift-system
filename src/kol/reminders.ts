@@ -1,4 +1,5 @@
 // 达人联盟每日提醒（雅加达早上 8 点）：超过交付日未发布、审批超过 48 小时未处理
+import { APPROVED_AT_SQL } from './approved_budget';
 import { dueOf, signedAtMap } from './payplan';
 import type { Env } from '../env';
 import { now } from '../env';
@@ -30,7 +31,7 @@ export async function kolDailyReminders(env: Env) {
     await env.DB.prepare(
       `SELECT p.collab_id, p.label, p.amount_minor, p.due_mode, p.due_days, p.due_date, k.published_at, cr.handle, u.display_name AS bd
          FROM kol_payments p JOIN kol_collabs k ON k.id = p.collab_id JOIN creators cr ON cr.id = k.creator_id LEFT JOIN users u ON u.id = k.bd_user_id
-        WHERE p.status != 'paid' AND p.due_mode IS NOT NULL AND k.stage NOT IN ('rejected','cancelled')`,
+        WHERE p.status != 'paid' AND p.due_mode IS NOT NULL AND (${APPROVED_AT_SQL}) IS NOT NULL`,
     ).all<any>()
   ).results;
   if (pays.length) {

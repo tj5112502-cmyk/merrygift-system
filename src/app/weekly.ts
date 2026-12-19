@@ -3,10 +3,11 @@
 // 数据来源：
 // - TikTok 数据分析接口（和 Seller Center 一致）：店铺 GMV 分渠道（LIVE / VIDEO / PRODUCT_CARD）、订单数、转化率；
 //   达人视频列表（shop_videos account_type=AFFILIATE_ACCOUNTS）：发布时间、播放、订单、GMV
-// - 本系统库：自营直播场次 own_lives、官号视频 own_videos / own_video_days、取消率（orders）、达人合作花费（合同审批通过时间 + 合作价）
+// - 本系统库：自营直播场次 own_lives、官号视频 own_videos / own_video_days、取消率（orders）、达人合作花费（本轮完全批准日期 + 含税合作费）
 // - 手填：目标、达人投放 ROAS、ROI_GMVmax（广告数据还没接）
 // 过去的周缓存 30 天，本周和整月缓存 1 小时；接口数据晚 1 天出
 import type { Env, SessionUser } from '../env';
+import { APPROVED_AT_SQL } from '../kol/approved_budget';
 import { numLocale } from '../lib/fmt';
 import { now, toMinor } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
@@ -47,7 +48,7 @@ const W = {
   aff_views: ['曝光量（视频播放量）', 'Exposure (video views)', 'Eksposur (tayangan video)'],
   kol_posted: ['KOL 发布数', 'KOL videos posted', 'Video KOL'],
   kol_hits: ['KOL 爆款视频量（30 万播放）', 'KOL hit videos (300k)', 'Video hit KOL (300rb)'],
-  kol_cost: ['KOL 合作花费', 'KOL expense', 'Biaya KOL'],
+  kol_cost: ['KOL 已批合同承诺（含税优先）', 'Approved KOL commitments (gross first)', 'Komitmen KOL disetujui (utamakan bruto)'],
   koc_posted: ['KOC 发布数', 'KOC videos posted', 'Video KOC'],
   koc_hits: ['KOC 爆款视频量（30 万播放）', 'KOC hit videos (300k)', 'Video hit KOC (300rb)'],
   live_gmv: ['直播GMV', 'LIVE GMV', 'GMV LIVE'],
@@ -325,9 +326,10 @@ async function dbAgg(env: Env, shopIds: number[], from: string, to: string): Pro
     `SELECT COUNT(*) AS n FROM own_videos WHERE shop_id IN (${ph}) AND account_type = 'MARKETING_ACCOUNTS' AND post_time >= ? AND post_time < ?`,
   ).bind(...shopIds, s, e).first<{ n: number }>();
   const cost = await env.DB.prepare(
-    `SELECT SUM(c.quote_minor) AS v FROM kol_collabs c
-       JOIN (SELECT collab_id, MAX(decided_at) AS at FROM kol_approvals WHERE step = 'contract' AND status = 'approved' GROUP BY collab_id) a ON a.collab_id = c.id
-      WHERE c.shop_id IN (${ph}) AND c.is_koc = 0 AND a.at >= ? AND a.at < ?`,
+    `WITH approved AS MATERIALIZED (
+       SELECT COALESCE(k.gross_minor,k.quote_minor,0) fee,(${APPROVED_AT_SQL}) at
+       FROM kol_collabs k WHERE k.shop_id IN (${ph}) AND k.is_koc=0)
+     SELECT SUM(fee) AS v FROM approved WHERE at>=? AND at<?`,
   ).bind(...shopIds, s, e).first<{ v: number | null }>();
   const sum = (k: 'gmv_minor' | 'sku_orders' | 'viewers' | 'views' | 'clicks') => lives.reduce((a, x) => a + (x[k] ?? 0), 0);
   return {
@@ -395,7 +397,7 @@ async function weekRaw(env: Env, shopIds: number[], from: string, to: string, mo
     }
   }
   const dTo = minDay(to, today);
-  const db = await cached(env, `wr6:db:${shopIds.join('.')}:${from}:${dTo}`, () => dbAgg(env, shopIds, from, dTo), 3600) // 签收 / 拒收会在下单后几周内继续变化，不长期缓存;
+  const db = await cached(env, `wr7:db:${shopIds.join('.')}:${from}:${dTo}`, () => dbAgg(env, shopIds, from, dTo), 3600) // 签收 / 拒收会在下单后几周内继续变化，不长期缓存;
   return { perf, aff, own, vids, sold, db, days: from <= yday ? span(from, minDay(to, yday)) : 0 };
 }
 
@@ -544,7 +546,7 @@ export async function weeklyPage(env: Env, u: SessionUser, L: Lang, q: Record<st
       own: all((r) => !!r.own || r.days === 0) && got.some((r) => r.own) ? { clicks: got.reduce((a, r) => a + (r.own?.clicks ?? 0), 0), orders: got.reduce((a, r) => a + (r.own?.orders ?? 0), 0) } : null,
       vids: got.flatMap((r) => r.vids ?? []),
       sold: null,
-      db: await cached(env, `wr6:db:${shopIds.join('.')}:${start}:${dTo}`, () => dbAgg(env, shopIds, start, dTo), 3600),
+      db: await cached(env, `wr7:db:${shopIds.join('.')}:${start}:${dTo}`, () => dbAgg(env, shopIds, start, dTo), 3600),
       days: start <= yday ? span(start, minDay(last, yday)) : 0,
     };
     monthVals = derive(mRaw, start, last, soldOk ? soldSet.size : null, hitViews, kol);

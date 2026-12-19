@@ -4,6 +4,8 @@ import type { Lang } from './i18n';
 type Pair = [en: string, id: string];
 
 const EXACT: Record<string, Pair> = {
+  '批次已变化、存在重复触达或已到上限，请重新检查': ['Batch changed, duplicate contact or quota reached. Check again.', 'Batch berubah, kontak duplikat atau kuota habis. Periksa lagi.'],
+  '请核对发送结果': ['Verify the send result.', 'Periksa hasil pengiriman.'],
   'TikTok 没有返回会话': ['TikTok did not return a conversation', 'TikTok tidak mengembalikan percakapan'],
   '上一次审核还在进行中，请稍后刷新': ['The previous review is still running — refresh in a moment', 'Tinjauan sebelumnya masih berjalan — muat ulang sebentar lagi'],
   上一版还在审批中: ['The previous version is still in review', 'Versi sebelumnya masih ditinjau'],
@@ -13,6 +15,9 @@ const EXACT: Record<string, Pair> = {
   内容不能为空: ['Content cannot be empty', 'Isi tidak boleh kosong'],
   初稿审批通过后才能发布: ['Publication can be recorded only after the draft is approved', 'Publikasi hanya bisa dicatat setelah draf disetujui'],
   '发出邀约后才能提交 brief、脚本和初稿': ['Brief, script and draft open after the invite is sent', 'Brief, skrip, dan draf dibuka setelah undangan terkirim'],
+  "已标记为已读": ["Marked as read","Ditandai dibaca"],
+  "消息已变化，请刷新核对": ["Messages changed. Refresh and check again","Pesan berubah. Muat ulang dan periksa lagi"],
+  "未能确认已读结果，请同步后核对": ["Read status unconfirmed. Sync and check","Status baca belum pasti. Sinkronkan dan periksa"],
   发布后才能验收: ['Acceptance is possible only after publication', 'Penerimaan hanya setelah dipublikasikan'],
   只有主动寄样可以手动改状态: ['Only samples we sent can be updated manually', 'Hanya sampel yang kami kirim yang bisa diubah manual'],
   只有待审核的申请可以处理: ['Only pending requests can be reviewed', 'Hanya pengajuan yang menunggu yang bisa ditinjau'],
@@ -78,6 +83,13 @@ const EXACT: Record<string, Pair> = {
   '请填写内容、链接或上传文件': ['Enter text, a link, or upload a file', 'Isi teks, tautan, atau unggah berkas'],
   请填写取消原因: ['Enter a reason for cancelling', 'Isi alasan pembatalan'],
   请填写快递单号: ['Enter the tracking number', 'Isi nomor resi'],
+  '导入内容或目标已变化，请重新预览': ['The source or destination changed. Preview again.', 'Sumber atau tujuan berubah. Pratinjau lagi.'],
+  '本页未写入，请重新预览后再试': ['This page was not saved. Preview again.', 'Halaman tidak tersimpan. Pratinjau lagi.'],
+  请选择有效的店铺和项目: ['Choose a valid shop and project', 'Pilih toko dan proyek yang valid'],
+  请选择需要导入的行: ['Select the rows to import', 'Pilih baris untuk diimpor'],
+  同一达人请只勾选一条报价: ['Choose only one quote per creator', 'Pilih satu tarif per kreator'],
+  请为多候选报价选择合作单: ['Select a deal when several match', 'Pilih satu kerja sama jika ada beberapa yang cocok'],
+  没有权限导入报价: ['Not allowed to import quotes', 'Tidak diizinkan mengimpor tarif'],
   请填写税前报价: ['Enter the pre-tax quote', 'Isi harga sebelum pajak'],
   '请管理员先在「系统设置」填写邀约联系方式（WhatsApp 或邮箱）': [
     'An admin must first set the invite contact (WhatsApp or email) in System settings',

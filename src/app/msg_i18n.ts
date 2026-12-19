@@ -198,6 +198,10 @@ const EXACT: Record<string, Pair> = {
   '暂时无法审核合同，请联系管理员后重试': ['Contract review is unavailable. Contact the administrator and try again.', 'Tinjauan kontrak belum tersedia. Hubungi administrator lalu coba lagi.'],
   'AI 审核完成': ['AI review finished', 'Tinjauan AI selesai'],
   已开始同步: ['Sync started', 'Sinkron dimulai'],
+  "请核对项目和店铺权限": ["Check project and shop access","Periksa akses proyek dan toko"],
+  "请按模板填写待核记录并重新预览": ["Check the format and preview again","Periksa format dan pratinjau ulang"],
+  "核对范围或记录已变化，请刷新": ["Records changed. Refresh first.","Data berubah. Muat ulang."],
+  "仍有差异或原件缺失，请先核实": ["Resolve discrepancies or missing originals first","Periksa selisih dan berkas asli dahulu"],
   请上传文件: ['Upload a file', 'Unggah berkas'],
 };
 

@@ -5,6 +5,7 @@ import { checkRecipient } from '../kol/identity';
 import { registerIdentity } from './kol_identity';
 import { numLocale } from '../lib/fmt';
 import { ensureFootage } from './footage';
+import { registerIntake } from './kol_intake';
 import { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
@@ -241,6 +242,7 @@ registerFollowups(kol,visibleShops,async c=>subnav(c.get('lang'),'creators',awai
 registerOutreach(kol, async (c) => subnav(c.get('lang'), 'outreach', await myPending(c.env, c.get('user')!)));
 // 达人看板（合作进度总览 / 达人数据看板）在 kol_board.ts；nextStep 定义在本文件下方（函数声明会提升）
 registerPayBoard(kol, { nav: async (c, on) => subnav(c.get('lang'), on, await myPending(c.env, c.get('user')!)) });
+registerIntake(kol,visibleShops,async c=>subnav(c.get('lang'),'projects',await myPending(c.env,c.get('user')!)),back,flashOf);
 registerRadar(kol, { nav: async (c, on) => subnav(c.get('lang'), on, await myPending(c.env, c.get('user')!)) });
 registerBoard(kol, { nav: async (c, on) => subnav(c.get('lang'), on, await myPending(c.env, c.get('user')!)), nextStep: (L, col, a, p, v) => nextStep(L, col, a, p, v) });
 registerLives(kol, { header: async (c) => subnav(c.get('lang'), 'lives', await myPending(c.env, c.get('user')!)), loadForOp: (c) => loadForOp(c), back: (c, p, m, e) => back(c, p, m, e) });

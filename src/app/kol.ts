@@ -36,6 +36,8 @@ import {
   type DueMode,
 } from '../kol/service';
 import { dueOf, listProjects, projectBudget, signedAtMap } from '../kol/payplan';
+import { desk } from '../kol/workdesk';
+import { taskPanel } from './kol_workdesk';
 import { registerPayBoard } from './kol_pay';
 import { paymentStamp, resubmitPayment } from '../kol/payment_ledger';
 import { DIMENSIONS, latestScores, scoreCreator, type ScoreDetail } from '../kol/scoring';
@@ -249,31 +251,9 @@ kol.get('/videos/monitor', (c) => c.redirect('/videos?kind=kol'));
 async function myPending(env: Env, u: SessionUser) {
   const unread = canReadInbox(u)?await visibleUnread(env,u):null;
   const roles = u.role === 'admin' ? ['supervisor', 'brand_manager'] : [u.role];
-  const r = await env.DB.prepare(
-    `SELECT COUNT(*) AS n FROM kol_approvals a JOIN kol_collabs c ON c.id = a.collab_id WHERE a.status = 'pending' AND a.role IN (${roles.map(() => '?').join(',')})`,
-  )
-    .bind(...roles)
-    .first<{ n: number }>();
-  let n = r?.n ?? 0;
-  if (u.role === 'admin' || u.role === 'supervisor') {
-    n += (await env.DB.prepare(`SELECT COUNT(*) AS n FROM kol_payments WHERE status = 'proof_submitted'`).first<{ n: number }>())?.n ?? 0;
-  }
-  if (['admin', 'supervisor', 'bd'].includes(u.role)) {
-    n += (
-      await env.DB.prepare(
-        `SELECT COUNT(*) AS n FROM kol_collabs k WHERE ${MY_COLLABS_SQL} AND k.stage IN ('draft','negotiating','contracted','invited','content','published')
-           AND NOT EXISTS (SELECT 1 FROM kol_approvals a WHERE a.collab_id = k.id AND a.status = 'pending')
-           AND NOT EXISTS (SELECT 1 FROM kol_payments p WHERE p.collab_id = k.id AND p.status = 'proof_submitted')`,
-      )
-        .bind(u.id)
-        .first<{ n: number }>()
-    )?.n ?? 0;
-  }
+  const n=roles.some(r=>['supervisor','brand_manager','bd'].includes(r))?(await desk(env,u,{count:true})).total:0;
   return { pending: n, unread };
 }
-
-// 「我负责的合作」：BD 是自己负责的；主管 / 管理员另外兜底还没分配 BD 的
-const MY_COLLABS_SQL = `(k.bd_user_id = ?1 OR (k.bd_user_id IS NULL AND EXISTS (SELECT 1 FROM users me WHERE me.id = ?1 AND me.role IN ('admin','supervisor'))))`;
 
 // ---------- AI 打分展示 ----------
 const recColor: Record<string, string> = { recommend: 'var(--ok-bg)', consider: 'var(--heat-bg)', skip: 'var(--bad-bg)' };
@@ -715,6 +695,10 @@ kol.get('/approvals', async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
   const roles = u.role === 'admin' ? ['supervisor', 'brand_manager'] : [u.role];
+  const shops=await visibleShops(c.env,u);
+  const selected=shops.find(sh=>sh.id===Number(c.req.query('store')));
+  const scope=JSON.stringify(selected?[selected.id]:shops.map(sh=>sh.id));
+  const panel=await taskPanel(c.env,u,L,shops,c.req.query());
   const rows = (
     await c.env.DB.prepare(
       `SELECT a.*, k.shop_id, k.quote_minor, k.currency, k.kind, k.bd_user_id, cr.handle, cr.nickname, cr.follower_count, cr.gmv_minor, cr.gmv_currency,
@@ -722,11 +706,14 @@ kol.get('/approvals', async (c) => {
               p.label AS pay_label, p.amount_minor AS pay_amount
          FROM kol_approvals a JOIN kol_collabs k ON k.id = a.collab_id JOIN creators cr ON cr.id = k.creator_id JOIN shops s ON s.id = k.shop_id
          LEFT JOIN kol_payments p ON a.step = 'payment' AND p.id = a.ref_id
-        WHERE a.status = 'pending' AND a.role IN (${roles.map(() => '?').join(',')}) ORDER BY a.created_at`,
+        WHERE a.status = 'pending' AND a.role IN (${roles.map(() => '?').join(',')})
+          AND k.shop_id IN (SELECT value FROM json_each(?)) AND k.stage NOT IN ('closed','cancelled','rejected')
+          AND NOT EXISTS(SELECT 1 FROM kol_approvals x WHERE x.collab_id=k.id AND x.step=a.step AND x.ref_id IS a.ref_id
+            AND x.created_at=a.created_at AND x.status='approved' AND x.decided_by=?) ORDER BY a.created_at LIMIT 200`,
     )
-      .bind(...roles)
+      .bind(...roles,scope,u.id)
       .all<any>()
-  ).results.filter((r) => inShopScope(u.shop_scope, r.shop_id));
+  ).results;
   const names = await userNames(c.env);
   const listRows = rows.filter((r) => r.step === 'list');
   const crIds = listRows.length ? await allIn<{ id: number; creator_id: number }>(c.env.DB, listRows.map((r) => r.collab_id), (ph) => `SELECT id, creator_id FROM kol_collabs WHERE id IN (${ph})`) : [];
@@ -752,15 +739,17 @@ ${r.profile_synced_at ? '' : `<div class="bad" style="font-size:12px">${k(L, 'no
     : '';
   // 脚本审批旁边显示 AI 初审结论
   const aiPill = new Map<number, string>();
-  for (const r of otherRows.filter((x) => x.step === 'script' && x.ref_id)) {
-    const chk = await latestCheck(c.env, r.ref_id);
-    if (!chk) continue;
+  const scripts=otherRows.filter(x=>x.step==='script' && x.ref_id).map(x=>x.ref_id);
+  const checks=await allIn<{version_id:number;status:string;result_json:string}>(c.env.DB,scripts,ph=>
+    `SELECT version_id,status,result_json FROM kol_ai_checks WHERE id IN
+      (SELECT MAX(id) FROM kol_ai_checks WHERE version_id IN (${ph}) GROUP BY version_id)`);
+  for(const chk of checks) {
     if (chk.status !== 'done') {
-      aiPill.set(r.ref_id, ` <span class="pill">${chk.status === 'running' ? 'AI…' : 'AI ✗'}</span>`);
+      aiPill.set(chk.version_id, ` <span class="pill">${chk.status === 'running' ? 'AI…' : 'AI ✗'}</span>`);
       continue;
     }
     const n = issueCount(JSON.parse(chk.result_json));
-    aiPill.set(r.ref_id, ` <span class="pill ${n ? 'bad' : 'ok'}">AI ${n ? `${n} ⚠` : '✓'}</span>`);
+    aiPill.set(chk.version_id, ` <span class="pill ${n ? 'bad' : 'ok'}">AI ${n ? `${n} ⚠` : '✓'}</span>`);
   }
   const otherTable = (await kocWork(c.env,u,L))+(otherRows.length
     ? `<div class="card"><h2>${esc(k(L, 'pending'))}（${otherRows.length}）</h2><table><tr><th>${k(L, 'step')}</th><th>${k(L, 'handle')}</th><th>${k(L, 'shop')}</th><th>${k(L, 'amount')}</th><th></th></tr>
@@ -776,9 +765,10 @@ ${otherRows
     u.role === 'admin' || u.role === 'supervisor'
       ? (
           await c.env.DB.prepare(
-            `SELECT p.*, k.shop_id, k.bd_user_id, k.currency, cr.handle FROM kol_payments p JOIN kol_collabs k ON k.id = p.collab_id JOIN creators cr ON cr.id = k.creator_id WHERE p.status = 'proof_submitted' ORDER BY p.updated_at`,
-          ).all<any>()
-        ).results.filter((r) => inShopScope(u.shop_scope, r.shop_id))
+            `SELECT p.*, k.shop_id, k.bd_user_id, k.currency, cr.handle FROM kol_payments p JOIN kol_collabs k ON k.id = p.collab_id JOIN creators cr ON cr.id = k.creator_id WHERE p.status = 'proof_submitted'
+              AND k.shop_id IN (SELECT value FROM json_each(?)) AND p.paid_by IS NOT ? ORDER BY p.updated_at LIMIT 100`,
+          ).bind(scope,u.id).all<any>()
+        ).results
       : [];
   const payTable = toPay.length
     ? `<div class="card"><h2>${k(L, 'todo_pay')}（${toPay.length}）</h2><table><tr><th>${k(L, 'handle')}</th><th>${k(L, 'payments')}</th><th>${k(L, 'amount')}</th><th>${k(L, 'proof')}</th><th></th></tr>${toPay
@@ -789,49 +779,20 @@ ${otherRows
         )
         .join('')}</table></div>`
     : '';
-  // 我负责、轮到我做的合作（含最近被退回、超过交付日）
-  let mineTable = '';
-  if (['admin', 'supervisor', 'bd'].includes(u.role)) {
-    const cols = (
-      await c.env.DB.prepare(
-        `SELECT k.*, cr.handle FROM kol_collabs k JOIN creators cr ON cr.id = k.creator_id
-          WHERE ${MY_COLLABS_SQL} AND k.stage IN ('draft','negotiating','contracted','invited','content','published','accepted') ORDER BY k.updated_at`,
-      )
-        .bind(u.id)
-        .all<any>()
-    ).results.filter((r) => inShopScope(u.shop_scope, r.shop_id));
-    const ids = cols.map((x) => x.id);
-    const q = async (table: string, order: string) =>
-      ids.length ? await allIn<any>(c.env.DB, ids, (ph) => `SELECT * FROM ${table} WHERE collab_id IN (${ph}) ORDER BY ${order}`) : [];
-    const [aps, pays, vers, sps] = await Promise.all([q('kol_approvals', 'id DESC'), q('kol_payments', 'seq'), q('kol_versions', 'kind, version DESC'), q('kol_sample_plans', 'id')]);
-    for (const col of cols) col._plans = sps.filter((x) => x.collab_id === col.id).length;
-    const today = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
-    const recent = Math.floor(Date.now() / 1000) - 14 * 86400;
-    const items = cols
-      .map((col) => {
-        const a = aps.filter((x) => x.collab_id === col.id);
-        const nx = nextStep(L, col, a, pays.filter((x) => x.collab_id === col.id), vers.filter((x) => x.collab_id === col.id));
-        if (!nx || nx.who !== 'bd') return null;
-        const lastRej = a.find((x) => x.status === 'rejected' && (x.decided_at ?? 0) > recent);
-        const lastDecided = a.find((x) => x.status === 'approved' || x.status === 'rejected');
-        const returned = lastRej && lastDecided?.id === lastRej.id ? lastRej : null;
-        const overdue = col.delivery_date && col.delivery_date < today && ['invited', 'content'].includes(col.stage);
-        return { col, nx, returned, overdue, rank: returned ? 0 : overdue ? 1 : 2 };
-      })
-      .filter(Boolean) as Array<{ col: any; nx: NonNullable<Next>; returned: any; overdue: boolean; rank: number }>;
-    items.sort((x, y) => x.rank - y.rank);
-    if (items.length)
-      mineTable = `<div class="card"><h2>${k(L, 'todo_mine')}（${items.length}）</h2><table>${items
-        .map(
-          (it) => `<tr><td><a href="/kol/c/${it.col.id}">@${esc(it.col.handle)}</a><div class="muted" style="font-size:12px">${esc(stageName(L, it.col.stage))}</div></td>
-<td>${esc(it.nx.text)}${it.returned ? `<div class="bad" style="font-size:12px">${k(L, 'todo_returned')} · ${esc(stepLabel(L, it.returned.step))}：${esc(it.returned.comment ?? '')}</div>` : ''}${it.overdue ? `<div class="bad" style="font-size:12px">${k(L, 'todo_overdue')} ${esc(it.col.delivery_date)}</div>` : ''}</td>
-<td><a href="/kol/c/${it.col.id}">${k(L, 'open')} →</a></td></tr>`,
-        )
-        .join('')}</table></div>`;
-  }
-  const total = rows.length + toPay.length + (mineTable ? 1 : 0);
-  const body = `${subnav(L, 'approvals', await myPending(c.env, u))}${listTable}${otherTable}${payTable}${mineTable}${total ? '' : `<div class="card muted">${esc(k(L, 'todo_none'))}</div>`}`;
+  const extra=listTable+otherTable+payTable;
+  const body=`${subnav(L,'approvals',await myPending(c.env,u))}${panel}
+    ${extra?`<details class="card"><summary>${k(L,'wd_detail')}</summary>${extra}</details>`:''}`;
   return c.html(page(u, L, '/kol', k(L, 'todo'), body, flashOf(c)));
+});
+
+kol.use('/approvals/:id',async (c,next)=>{
+  if(c.req.param('id')==='batch') return next();
+  const id=Number(c.req.param('id'));
+  if(!Number.isSafeInteger(id)) return c.notFound();
+  const target=await c.env.DB.prepare('SELECT c.shop_id FROM kol_approvals a JOIN kol_collabs c ON c.id=a.collab_id WHERE a.id=?')
+    .bind(id).first<{shop_id:number}>();
+  if(!target || !inShopScope(c.get('user')!.shop_scope,target.shop_id)) return c.notFound();
+  return next();
 });
 
 kol.post('/approvals/batch', async (c) => {
@@ -840,8 +801,9 @@ kol.post('/approvals/batch', async (c) => {
   const ids = ([] as unknown[]).concat(f.ids ?? []).map(Number).filter(Boolean);
   let n = 0;
   for (const id of ids) {
-    const a = await c.env.DB.prepare('SELECT step FROM kol_approvals WHERE id = ?').bind(id).first<{ step: string }>();
-    if (a?.step !== 'list') continue; // 批量只用于名单审核
+    const a = await c.env.DB.prepare('SELECT a.step,c.shop_id FROM kol_approvals a JOIN kol_collabs c ON c.id=a.collab_id WHERE a.id=?')
+      .bind(id).first<{step:string;shop_id:number}>();
+    if (a?.step !== 'list' || !inShopScope(u.shop_scope,a.shop_id)) continue; // 批量只用于名单审核
     try {
       await decide(c.env, u, id, true, '');
       n++;
@@ -1057,7 +1019,7 @@ ${col.kind === 'live' ? `<tr><th>${k(L, 'live_sessions')}</th><td>${col.live_ses
   const proofHistory = (p:any) => events.filter(e=>e.payment_id===p.id && e.proof_key && e.proof_key!==p.proof_key)
     .map(e=>`<div><a href="/kol/payments/${p.id}/proof?event=${e.id}">${k(L,'proof')} · ${ts(e.at)}</a></div>`).join('');
   const payCard = payments.length
-    ? `<div class="card"><h2>${k(L, 'payments')}</h2>${taxLine}<table><tr><th>#</th><th>${k(L, 'payments')}</th><th>%</th><th>${k(L, 'amount')}</th><th>${k(L, 'due_at')}</th><th>${k(L, 'status')}</th><th></th></tr>
+    ? `<div id="debt" class="card"><h2>${k(L, 'payments')}</h2>${taxLine}<table><tr><th>#</th><th>${k(L, 'payments')}</th><th>%</th><th>${k(L, 'amount')}</th><th>${k(L, 'due_at')}</th><th>${k(L, 'status')}</th><th></th></tr>
 ${payments
   .map(
     (p) => `<tr><td>${p.seq}</td><td>${esc(p.label)} <span class="muted">${k(L, `trig_${p.trigger}` as any)}</span></td><td>${p.percent_bp / 100}%</td><td>${money(p.amount_minor, col.currency)}</td><td>${dueCell(p)}</td>
@@ -1168,7 +1130,7 @@ ${list.length ? `<table>${list.map((v) => `<tr><td style="width:60px">v${v.versi
 ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}</div>`;
     };
     // KOC 不走 brief / 脚本 / 初稿审批
-    if (!isKoc) contentCard = `<div class="card"><h2>${k(L, 'content')}</h2>${section('brief')}${col.script_rounds === 0 ? '' : section('script')}${col.draft_rounds === 0 ? '' : section('draft')}</div>`;
+    if (!isKoc) contentCard = `<div id="content" class="card"><h2>${k(L, 'content')}</h2>${section('brief')}${col.script_rounds === 0 ? '' : section('script')}${col.draft_rounds === 0 ? '' : section('draft')}</div>`;
     const ds = await deliverablesOf(c.env, col);
     contentCard += await deliverablesCard(c.env, L, col, ds, approvals, op, versions, c.req.query('claim'));
     if (col.kind === 'live') contentCard = (await liveCard(c.env, L, col, op)) + contentCard;
@@ -1487,10 +1449,17 @@ kol.get('/samples', async (c) => {
   const L = c.get('lang');
   const tab = SAMPLE_TABS[c.req.query('tab') ?? ''] ? c.req.query('tab')! : 'pending';
   const shops = await visibleShops(c.env, u);
-  const shopIds = shops.map((s) => s.id);
+  const shop=Number(c.req.query('shop'));
+  const scopedShop=Number.isSafeInteger(shop) && shop>0 ? shop : null;
+  const shopIds = shops.map(s=>s.id).filter(id=>scopedShop===null || id===scopedShop);
   if (!shopIds.length) return c.html(page(u, L, '/kol', k(L, 'samples'), `${subnav(L, 'samples', 0)}<div class="card">${k(L, 'none')}</div>`));
   const where = [`s.shop_id IN (${shopIds.map(() => '?').join(',')})`];
   const binds: unknown[] = [...shopIds];
+  const sample=c.req.query('sample');
+  if(sample && scopedShop) {
+    where.push('s.id=?');
+    binds.push(sample);
+  }
   const t = SAMPLE_TABS[tab];
   if (tab === 'stuck') {
     where.push(`((s.status = 'CONTENT_PENDING' AND s.status_changed_at < ?) OR s.status IN ('UNFULFILL_CANCELLED','OVERDUE_CANCELLED') OR (s.source = 'manual' AND s.status IN ('SHIPPED','CONTENT_PENDING') AND s.status_changed_at < ?))`);
@@ -1526,7 +1495,7 @@ kol.get('/samples', async (c) => {
   const tabs = Object.keys(SAMPLE_TABS)
     .map((key) => {
       const n = tabCount(key);
-      return `<a href="/kol/samples?tab=${key}" class="pill${key === tab ? ' on' : ''}">${k(L, SAMPLE_TABS[key].label as any)}${n ? ` ${n}` : ''}</a>`;
+      return `<a href="/kol/samples?tab=${key}${scopedShop?`&amp;shop=${scopedShop}`:''}" class="pill${key === tab ? ' on' : ''}">${k(L, SAMPLE_TABS[key].label as any)}${n ? ` ${n}` : ''}</a>`;
     })
     .join(' ');
   const names = await userNames(c.env);

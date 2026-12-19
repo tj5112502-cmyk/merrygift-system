@@ -1,6 +1,7 @@
 // 达人联盟每日提醒（雅加达早上 8 点）：超过交付日未发布、审批超过 48 小时未处理
 import { APPROVED_AT_SQL } from './approved_budget';
 import { dueOf, signedAtMap } from './payplan';
+import {desk,taskUrl} from './workdesk';
 import type { Env } from '../env';
 import { now } from '../env';
 import { renewals } from './rights';
@@ -18,7 +19,7 @@ export async function kolDailyReminders(env: Env) {
   const overdue = await overdueCollabs(env);
   if (overdue.length) {
     lines.push(`超过交付日还没贴发布链接（${overdue.length}）：`);
-    for (const o of overdue.slice(0, 30)) lines.push(`· @${o.handle}，交付日 ${o.delivery_date}，BD ${o.bd ?? '未分配'}（#${o.id}）`);
+    for (const o of overdue.slice(0, 30)) lines.push(`· @${o.handle}，交付日 ${o.delivery_date}，BD ${o.bd ?? '未分配'}（#${o.id}） https://${env.APP_HOST}/kol/c/${o.id}`);
   }
   const stale = (
     await env.DB.prepare(
@@ -31,7 +32,15 @@ export async function kolDailyReminders(env: Env) {
   if (stale.length) {
     lines.push(`审批超过 48 小时未处理（${stale.length}）：`);
     const roleZh: Record<string, string> = { supervisor: '电商主管', brand_manager: '品牌经理' };
-    for (const s of stale.slice(0, 30)) lines.push(`· ${stepName(s.step)} @${s.handle}，待${roleZh[s.role] ?? s.role}（#${s.id}）`);
+    for (const s of stale.slice(0, 30)) lines.push(`· ${stepName(s.step)} @${s.handle}，待${roleZh[s.role] ?? s.role}（#${s.id}） https://${env.APP_HOST}/kol/c/${s.id}#approve`);
+  }
+  // 与页面共用队列。仅提供需要登录的目标链接，不带私信、报价、账号或退回原文。
+  const escalated=await desk(env,{role:'admin',shop_scope:'*',id:0,lang:'zh',username:'',display_name:''},{filter:'escalate'});
+  if (escalated.total) {
+    lines.push(`无人接手、退回或超时的事项（${escalated.total}） https://${env.APP_HOST}/kol/approvals`);
+    const labels:Record<string,string>={delivery:'交付',payment:'付款',risk:'问题',review:'复盘',follow:'跟进',samples:'寄样'};
+    const links=new Set(escalated.items.map(t=>`· ${labels[t.area]} https://${env.APP_HOST}${taskUrl(t)}`));
+    lines.push(...[...links].slice(0,15));
   }
   // 付款：今天到期、已逾期没付的（按合同约定的应付日期）
   const pays = (
@@ -47,7 +56,7 @@ export async function kolDailyReminders(env: Env) {
     const due = pays.map((p) => ({ ...p, due: dueOf(p, signed.get(p.collab_id), p.published_at, signed.accepted.get(p.collab_id)) })).filter((p) => p.due && p.due <= today).sort((a, b) => a.due.localeCompare(b.due));
     if (due.length) {
       lines.push(`今天到期或已逾期未付的款（${due.length}）：`);
-      for (const p of due.slice(0, 30)) lines.push(`· @${p.handle} ${p.label} Rp ${(p.amount_minor / 100).toLocaleString('en-US')}，应付 ${p.due}${p.due < today ? '（已逾期）' : ''}，BD ${p.bd ?? '未分配'}（#${p.collab_id}）`);
+      for (const p of due.slice(0, 30)) lines.push(`· @${p.handle} ${p.label} Rp ${(p.amount_minor / 100).toLocaleString('en-US')}，应付 ${p.due}${p.due < today ? '（已逾期）' : ''}，BD ${p.bd ?? '未分配'}（#${p.collab_id}） https://${env.APP_HOST}/kol/c/${p.collab_id}#debt`);
     }
   }
   const grants=await renewals(env);

@@ -67,6 +67,8 @@ export const cycleEnd = (t: Pick<WatchTrack, 'cycle_start' | 'cycle_days'>) => (
 export const isActive = (t: WatchTrack, at = now()) => !t.paused && !t.ended_at && t.track_until > at;
 export const dayOf = (t: WatchTrack, at = now()) => Math.min(t.cycle_days, Math.floor((Math.min(at, t.track_until) - (t.cycle_start ?? at)) / DAY) + 1);
 
+export class TrackConflict extends Error { constructor() { super('视频已关联其他店铺、账号或合作，请核实'); } }
+
 export async function trackByVideo(env: Env, videoId: string) {
   return env.DB.prepare('SELECT * FROM video_tracks WHERE video_id = ? ORDER BY id LIMIT 1').bind(videoId).first<WatchTrack>();
 }
@@ -83,27 +85,44 @@ export async function watchVideo(
   if (!vid) throw new Error('链接里找不到视频 ID');
   const account = (o.account ?? handleOf(o.url))?.toLowerCase() ?? null;
   const cu = collectUrlOf(account, vid);
+  if (o.collabId && (o.kind!=='kol' || !await env.DB.prepare(
+    `SELECT 1 FROM kol_collabs c JOIN creators r ON r.id=c.creator_id WHERE c.id=? AND c.kind='video'
+      AND (? IS NULL OR c.shop_id=?) AND (? IS NULL OR LOWER(r.handle)=?)`)
+    .bind(o.collabId,o.shopId??null,o.shopId??null,account,account).first())) throw new TrackConflict();
   const ex = await trackByVideo(env, vid);
   const t = now();
-  if (ex) {
-    await env.DB.prepare(
+  const reuse=async(ex:WatchTrack)=>{
+    const saved=await env.DB.prepare(
       `UPDATE video_tracks SET kind = COALESCE(kind, ?), shop_id = COALESCE(shop_id, ?), collab_id = COALESCE(collab_id, ?),
          account = COALESCE(account, ?), creator_handle = COALESCE(creator_handle, ?), collect_url = COALESCE(collect_url, ?),
-         origin = CASE WHEN ? = 'auto' THEN 'auto' ELSE origin END WHERE id = ?`,
+         origin = COALESCE(origin,?) WHERE id = ? AND video_id=?
+           AND (shop_id IS NULL OR ? IS NULL OR shop_id=?) AND (collab_id IS NULL OR ? IS NULL OR collab_id=?)
+           AND (kind IS NULL OR kind=?) AND (source!='own' OR ?='own')
+           AND (COALESCE(account,creator_handle) IS NULL OR ? IS NULL OR LOWER(COALESCE(account,creator_handle))=?)
+           AND NOT EXISTS(SELECT 1 FROM video_tracks x WHERE x.video_id=? AND x.id<>?)`,
     )
-      .bind(o.kind, o.shopId ?? null, o.collabId ?? null, account, account, cu, o.origin, ex.id)
+      .bind(o.kind, o.shopId ?? null, o.collabId ?? null, account, account, cu, o.origin, ex.id,vid,o.shopId??null,o.shopId??null,
+        o.collabId??null,o.collabId??null,o.kind,o.kind,account,account,vid,ex.id)
       .run();
+    if (!saved.meta.changes) throw new TrackConflict();
     return { id: ex.id, created: false, collectable: !!(ex.collect_url ?? cu) };
-  }
+  };
+  if (ex) return reuse(ex);
   // url 唯一：极少数旧数据里同一链接已登记但没解析出 video_id，换个后缀避免冲突
   const taken = await env.DB.prepare('SELECT 1 FROM video_tracks WHERE url = ?').bind(o.url).first();
   const r = await env.DB.prepare(
     `INSERT INTO video_tracks (shop_id, collab_id, source, url, video_id, creator_handle, started_at, track_until, created_by, created_at,
        kind, origin, account, collect_url, cycle_start, cycle_days)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS(SELECT 1 FROM video_tracks WHERE video_id=?)`,
   )
-    .bind(o.shopId ?? null, o.collabId ?? null, o.kind, taken ? `${o.url}#${t}` : o.url, vid, account, t, t + BASE_DAYS * DAY, o.userId ?? null, t, o.kind, o.origin, account, cu, t, BASE_DAYS)
+    .bind(o.shopId ?? null, o.collabId ?? null, o.kind, taken ? `${o.url}#${t}` : o.url, vid, account, t, t + BASE_DAYS * DAY, o.userId ?? null, t, o.kind, o.origin, account, cu, t, BASE_DAYS,vid)
     .run();
+  // 并发自动收录与人工登记可能同时发现空位。只允许一个插入，另一方重新检查归属。
+  if (!r.meta.changes) {
+    const winner=await trackByVideo(env,vid);
+    if (!winner) throw new TrackConflict();
+    return reuse(winner);
+  }
   const id = Number(r.meta.last_row_id);
   await refreshStats(env, [id]);
   return { id, created: true, collectable: !!cu };
@@ -142,14 +161,24 @@ export async function resumeTrack(env: Env, tr: WatchTrack) {
 
 /** 删除一条视频：追踪、采集记录、冲突记录、汇总一起删（不可恢复）；以后再加入就是新的 7 天周期 */
 export async function deleteTrack(env: Env, tr: WatchTrack) {
+  // 已认领的交付保留采集和历史曲线，可以停采。并发认领与删除通过同一批写入串行校验。
   const stmts = [
+    env.DB.prepare(`INSERT INTO audit_log(at,actor_type,action,target)
+      SELECT NULL,'system','video.protected',CAST(id AS TEXT) FROM video_tracks
+        WHERE id=? AND (deliverable_id IS NOT NULL OR collab_id IS NOT NULL)`).bind(tr.id),
     env.DB.prepare('DELETE FROM video_samples WHERE track_id = ?').bind(tr.id),
     env.DB.prepare('DELETE FROM video_monitor_conflicts WHERE track_id = ?').bind(tr.id),
     env.DB.prepare('DELETE FROM video_stats WHERE track_id = ?').bind(tr.id),
   ];
   if (tr.video_id) stmts.push(env.DB.prepare('DELETE FROM video_stat_days WHERE video_id = ? AND NOT EXISTS (SELECT 1 FROM video_tracks WHERE video_id = ? AND id <> ?)').bind(tr.video_id, tr.video_id, tr.id));
+  stmts.push(env.DB.prepare('UPDATE creator_videos SET track_id=NULL WHERE track_id=?').bind(tr.id));
   stmts.push(env.DB.prepare('DELETE FROM video_tracks WHERE id = ?').bind(tr.id));
-  await env.DB.batch(stmts);
+  try { await env.DB.batch(stmts); }
+  catch (e) {
+    if (await env.DB.prepare('SELECT 1 FROM video_tracks WHERE id=? AND (collab_id IS NOT NULL OR deliverable_id IS NOT NULL)').bind(tr.id).first())
+      throw new TrackConflict();
+    throw e;
+  }
 }
 
 /** 采集总开关：暂停时给采集器的清单是空的（新版采集器每轮先取清单，取到空清单就不采） */

@@ -66,7 +66,7 @@ test('BD 只见自己和可认领的线索，退回可直达，处理后消失�
   const rejected=await desk(env,bd,{filter:'returned'});
   assert.deepEqual(rejected.items.map(taskUrl),['/kol/c/1#debt']);
   for(const lang of ['zh','en','id'] as const) {
-    const html=await taskPanel(env,bd,lang,[{id:1,name:'<shop>'}],{task:'returned'});
+    const {html}=await taskPanel(env,bd,lang,[{id:1,name:'<shop>'}],{task:'returned'});
     assert.ok(html.includes('&lt;script&gt;'));
     assert.doesNotMatch(html,/class="bar"/);
     assert.doesNotMatch(html,/<script>|<shop>|undefined/);
@@ -131,4 +131,108 @@ test('已停批次仍保留未知结果，已核实和明确失败不重复挂�
   assert.equal((await pending()).length,1);
   db.exec("UPDATE outreach_items SET status='skipped' WHERE open_id='x'");
   assert.equal((await pending()).length,0);
+});
+
+test('未认领且只有会话或申样的线索单列，已读不删除，真实回复和人工跟进进入优先待办',async()=>{
+  const {db,env}=fixture();
+  db.exec(`INSERT INTO kol_conversations(shop_id,id,username,unread_count,synced_at) VALUES
+    (1,'i','chat_only',1,1),(1,'j','both',2,1),(1,'k','reply',1,2),(1,'l','alpha',1,1),(2,'m','chat_only',1,1);
+    INSERT INTO kol_messages(shop_id,message_id,conversation_id,type,from_creator,create_time)
+      VALUES(1,'r','k','TEXT',1,unixepoch());
+    INSERT INTO kol_samples(shop_id,id,status,creator_username,approve_deadline,first_seen_at,status_changed_at,updated_at)
+      VALUES(1,'a','PENDING','sample_only',unixepoch()+200000,3,3,3),(1,'b','PENDING','both',unixepoch()+99,3,3,3);
+    INSERT INTO kol_followups(shop_id,handle,owner_id,state,created_at,updated_at) VALUES(1,'noted',2,'open',1,1)`);
+  const work=await desk(env,bd);
+  assert.deepEqual(work.summary,{priority:4,later:1,signals:3,koc:0});
+  assert.equal(work.total,4);
+  assert.deepEqual(work.items.map(t=>t.handle).sort(),['alpha','both','noted','reply']);
+  assert.equal((await desk(env,bd,{filter:'all'})).total,5);
+  const leads=await desk(env,bd,{filter:'signals'});
+  assert.deepEqual(leads.items.map(t=>t.task).sort(),['leadBoth','leadChat','leadSample']);
+  assert.ok(leads.items.every(x=>x.due===null && taskUrl(x).startsWith('/kol/follow/1/')));
+  assert.equal((await desk(env,bd,{filter:'leadBoth'})).total,1);
+  assert.equal((await desk(env,bd,{filter:'follow'})).total,3);
+  assert.equal((await desk(env,bd,{filter:'overdue'})).total,1);
+  assert.equal((await desk(env,bd,{filter:'free'})).total,3);
+  assert.equal((await desk(env,boss,{filter:'signals'})).total,4);
+  assert.equal((await desk(env,bm,{filter:'signals'})).total,0);
+  db.exec("UPDATE kol_conversations SET unread_count=0 WHERE id='i'");
+  assert.equal((await desk(env,bd,{filter:'signals'})).total,3);
+  db.exec("INSERT INTO kol_messages(shop_id,message_id,conversation_id,type,from_creator,create_time) VALUES(1,'real','i','TEXT',1,unixepoch())");
+  assert.equal((await desk(env,bd,{filter:'signals'})).total,2);
+  assert.equal((await desk(env,bd,{count:true})).total,5);
+  assert.ok((await desk(env,bd)).items.some(t=>t.handle==='chat_only'));
+});
+
+test('申样按截止与待核实拆分，保留逐申请动作，页码越界和空筛选不丢统计，三语可用',async()=>{
+  const {db,env}=fixture();
+  db.exec(`INSERT INTO kol_samples(shop_id,id,status,creator_username,approve_deadline,first_seen_at,status_changed_at,updated_at) VALUES
+   (1,'sooner','PENDING','newbie',unixepoch()+172799,1,1,1),(1,'unconfirmed','PENDING','newbie',unixepoch()+240000,1,1,1),
+   (1,'expired','PENDING','other',1,1,1,1),(1,'none','PENDING','missing',NULL,1,1,1),(1,'ship','AWAITING_SHIPMENT','shipper',NULL,1,1,1);
+   UPDATE kol_samples SET review_started=1 WHERE id='unconfirmed';
+   WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<105)
+   INSERT INTO kol_samples(shop_id,id,status,creator_username,approve_deadline,first_seen_at,status_changed_at,updated_at)
+      SELECT 1,'late-'||i,'PENDING','newbie',unixepoch()+172999,1,1,1 FROM seq;`);
+  const result=await desk(env,boss);
+  assert.deepEqual(result.summary,{priority:5,later:105,signals:3,koc:0});
+  assert.equal(result.total,5);
+  assert.deepEqual(result.items.map(x=>x.ref).sort(),['expired','none','ship','sooner','unconfirmed']);
+  assert.equal((await desk(env,boss,{filter:'applications'})).total,109);
+  assert.equal((await desk(env,boss,{filter:'expired'})).total,1);
+  assert.equal((await desk(env,boss,{filter:'verifySample'})).total,1);
+  assert.equal((await desk(env,boss,{filter:'dispatch'})).total,1);
+  const urgent=await desk(env,boss,{filter:'escalate'});
+  assert.equal(urgent.total,5);
+  assert.ok(urgent.items.every(x=>x.area==='samples'));
+  const none=await desk(env,boss,{filter:'payment'});
+  assert.equal(none.total,0);
+  assert.deepEqual(none.summary,result.summary);
+  assert.equal(none.items.length,0);
+  assert.equal((await desk(env,boss,{filter:'later',page:9999})).items.length,5);
+  const pages=(await Promise.all([1,2,3].map(page=>desk(env,boss,{filter:'later',page})))).flatMap(x=>x.items);
+  assert.equal(new Set(pages.map(x=>x.ref)).size,105);
+  assert.equal((await desk(env,boss,{filter:'__proto__'})).total,5);
+  for(const L of ['zh','en','id'] as const) {
+    const {html:s}=await taskPanel(env,boss,L,[{id:1,name:'<shop>'}],{store:'1',task:'later',page:'2'});
+    assert.match(s,/task=later&amp;store=1&amp;page=3/);
+    assert.match(s,/task=signals&amp;store=1/);
+    assert.doesNotMatch(s,/undefined|<shop>|NaN/);
+  }
+});
+
+test('KOC 待办由同店合作标记限定，不把平台申样认作正式合作，受负责人和店铺权限约束',async()=>{
+  const {db,env}=queue();
+  db.exec("UPDATE kol_collabs SET is_koc=1 WHERE id=2");
+  const result=await desk(env,boss,{filter:'kocTasks'});
+  assert.ok(result.summary.koc>0);
+  assert.equal(result.total,result.summary.koc);
+  assert.ok(result.items.every(x=>x.deal===2 && x.shop_id===2));
+  assert.equal((await desk(env,bd,{filter:'kocTasks'})).total,0);
+  assert.equal((await desk(env,boss,{filter:'kocTasks',shop:1})).total,0);
+});
+
+test('顶部在大型自动线索队列中仍按可见店铺的优先事项计数，切店后保留全局数字',async()=>{
+  const {db,env}=fixture();
+  db.exec(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<3240)
+    INSERT INTO kol_conversations(shop_id,id,username,unread_count,synced_at)
+      SELECT 1,'c'||i,'creator_'||i,1,unixepoch()-300000 FROM seq;
+    WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1189)
+    INSERT INTO kol_samples(shop_id,id,status,creator_username,approve_deadline,first_seen_at,status_changed_at,updated_at)
+      SELECT 1,'s'||i,'PENDING','creator_'||(3188+(i-1)%913),unixepoch()+CASE WHEN i<=104 THEN -i*100
+        WHEN i<=250 THEN i*600 ELSE i*1200 END,1,1,1 FROM seq;
+    INSERT INTO kol_samples(shop_id,id,status,creator_username,first_seen_at,status_changed_at,updated_at)
+       VALUES(2,'ship','AWAITING_SHIPMENT','shipper',1,1,1)`);
+  const shops=[{id:1,name:'A'},{id:2,name:'B'}];
+  const panel=await taskPanel(env,boss,'zh',shops,{});
+  assert.equal(panel.priority,251);
+  assert.match(panel.html,/自动线索\s+4,100/);
+  assert.match(panel.html,/稍后申样\s+939/);
+  assert.equal((await taskPanel(env,boss,'zh',shops,{store:'2'})).priority,undefined);
+  assert.equal((await desk(env,boss,{count:true})).total,251);
+  assert.equal((await desk(env,bd,{count:true})).total,250);
+  assert.equal((await desk(env,boss,{filter:'signals',count:true})).total,4100);
+  assert.equal((await desk(env,boss,{filter:'all',count:true})).total,1190);
+  assert.equal((await desk(env,boss,{filter:'expired',count:true})).total,104);
+  assert.equal((await desk(env,boss,{filter:'escalate',count:true})).total,251);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM kol_followups').get().n,0);
 });

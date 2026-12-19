@@ -1,34 +1,39 @@
-// 防回退：经营相关页面跑一遍，检查每条 SQL 的执行计划，不许对大表做「只按店铺」的全店历史扫描。
+// 防回退：经营和寄样页面跑一遍，检查每条 SQL 的执行计划，不许对大表做「只按店铺」的全店历史扫描。
 // 历史：skuRows 一次读 25 万行（先扫全店明细）、经营分析扣费构成一个月读 1,100 万行（先扫全店结算明细）、
 // 利润的样品 / 结算 / 售后子查询同样先扫全店历史（2026-12-09 修）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { seededDb, seedFinance } from '../bench/seed';
 import { d1 } from './d1shim';
+import { schemaDb } from './schema';
 import { bizPage, costsPage, insightsCard, profitOf, profitSection } from '../../src/app/biz';
 import { productsPage, skuRows } from '../../src/app/products';
 import { projectSales } from '../../src/app/video_projects';
 import { funnelPage } from '../../src/app/biz_insights';
 import { productTrends } from '../../src/hub/product_trends';
+import { kocList, kocDetail } from '../../src/kol/koc_samples';
+import { recordSampleEvent, sampleArchive } from '../../src/kol/sample_records';
 
 const BIG = ['orders', 'order_items', 'fin_transactions', 'after_sales', 'after_sale_items', 'kol_samples'];
 // 只用到 shop_id 一列的索引查找 = 扫这家店的全部历史
 const BAD = new RegExp(`(SEARCH|SCAN) (${BIG.join('|')}|[a-z]) USING (COVERING )?INDEX \\w+ \\(shop_id=\\?\\)|SCAN (${BIG.join('|')})\\b(?! VIRTUAL)`);
 
-test('经营 / 商品 / 利润 / 经营分析的每条 SQL 都不做全店历史扫描', async () => {
-  const db = seededDb(10, 30, 5);
-  seedFinance(db, 5);
+function watchPlans(db: any) {
   const prep = db.prepare.bind(db);
-  const alias = new Map<string, string>(); // 别名 → 表名，用来判断 SEARCH x 的 x 是不是大表
   const bad: string[] = [];
   let checked = 0;
+  let history = 0;
+  let visits = 0;
   db.prepare = (sql: string) => {
     const s = prep(sql);
     const wrap = (f: string) => (...a: any[]) => {
-      if (/^\s*(SELECT|WITH)/i.test(sql)) {
+      if (/^\s*(SELECT|WITH|INSERT INTO kol_sample_records\b)/i.test(sql)) {
         checked++;
+        const alias = new Map<string, string>(); // 仅本条语句有效
         for (const m of sql.matchAll(/\b(orders|order_items|fin_transactions|after_sales|after_sale_items|kol_samples)\s+(?:AS\s+)?([a-z]\w*)/gi)) alias.set(m[2], m[1]);
+        const records = new Set([...sql.matchAll(/\b(?:FROM|JOIN)\s+kol_sample_records\s+(?:AS\s+)?(\w+)/gi)].map(m => m[1]));
         const plan = prep('EXPLAIN QUERY PLAN ' + sql).all(...a) as any[];
+        if (/\bkol_sample_progress\b/i.test(sql)) bad.push('页面又调用了整表聚合的旧进度视图');
         // 嵌套循环里外层整表扫、内层再按日期范围扫（或再整表扫）= 平方级（历史：重下单配对一个月读 1,000 万行）
         const scanned = new Set<number>();
         for (const r of plan) {
@@ -40,6 +45,12 @@ test('经营 / 商品 / 利润 / 经营分析的每条 SQL 都不做全店历史
           }
         }
         for (const r of plan) {
+          // 视图展开后的别名不会出现在外层 SQL 中。即使用历史索引，SCAN 也会读完全部事件。
+          const scan = r.detail.match(/^SCAN (\w+)/);
+          if (scan && (records.has(scan[1]) || /\bkol_sample_records(?:_|\b)/.test(r.detail)))
+            bad.push(`寄样档案全扫描：${r.detail}`);
+          if (/^SEARCH \w+ USING (?:COVERING )?INDEX kol_sample_records_\w+ \(shop_id=\? AND sample_id=\?/.test(r.detail)) history++;
+          if (/^SEARCH \w+ USING (?:COVERING )?INDEX kol_sample_progress_visit \(shop_id=\? AND next_on/.test(r.detail)) visits++;
           const m = r.detail.match(BAD);
           if (!m) continue;
           const tbl = m[2] && m[2].length === 1 ? alias.get(m[2]) : m[2] ?? m[4];
@@ -50,6 +61,16 @@ test('经营 / 商品 / 利润 / 经营分析的每条 SQL 都不做全店历史
     };
     return { get: wrap('get'), all: wrap('all'), run: wrap('run') };
   };
+  return () => {
+    assert.deepEqual(bad, [], `全店历史扫描：\n${bad.join('\n')}`);
+    return {checked, history, visits};
+  };
+}
+
+test('经营 / 商品 / 利润 / 经营分析的每条 SQL 都不做全店历史扫描', async () => {
+  const db = seededDb(10, 30, 5);
+  seedFinance(db, 5);
+  const finish = watchPlans(db);
   const env: any = { DB: d1(db), MASTER_KEY: 'x'.repeat(44) };
   const u: any = { id: 1, role: 'admin', shop_scope: '*', lang: 'zh' };
   await bizPage(env, u, 'zh', { p: '30' });
@@ -64,6 +85,63 @@ test('经营 / 商品 / 利润 / 经营分析的每条 SQL 都不做全店历史
            SELECT shop_id, product_id, '2026-12-05', 100, 10, 8, 1, 1, 10000, '{}', 0 FROM products`);
   await funnelPage(env, 'zh', [{ id: 1, name: 'MG' }, { id: 2, name: 'Anna' }], { p: '30' });
   await productTrends(env, [1, 2], '2026-12-08');
+  const {checked} = finish();
   assert.ok(checked > 40, `检查的语句太少：${checked}`);
-  assert.deepEqual(bad, [], `全店历史扫描：\n${bad.join('\n')}`);
+});
+
+test('KOC 管理员、BD 的寄样列表、到期回访、详情和同达人档案不扫描全部跟进记录', async () => {
+  const db = schemaDb();
+  db.exec(`PRAGMA foreign_keys=ON;
+    INSERT INTO apps VALUES(1,'a','a','unused','a',1,1),(2,'b','b','unused','b',1,1);
+    INSERT INTO shops(id,app_id,name,status,created_at,updated_at) VALUES(1,1,'A','active',1,1),(2,2,'B','active',1,1);
+    INSERT INTO users(id,username,display_name,role,shop_scope,pw_hash,active,created_at,updated_at) VALUES
+      (1,'boss','Boss','admin','*','x',1,0,0),(2,'bd1','A','bd','*','x',1,0,0),(3,'bd2','B','bd','*','x',1,0,0);
+    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<400)
+    INSERT INTO creators(id,handle,open_id,owner_user_id,created_at,updated_at)
+      SELECT i,'koc_'||i,'acct_'||i,CASE WHEN i%5=0 THEN 3 ELSE 2 END,1,1 FROM n;
+    INSERT INTO kol_samples(shop_id,id,status,creator_username,creator_id,creator_open_id,first_seen_at,status_changed_at,updated_at)
+      SELECT sh.id,'s'||c.id,CASE WHEN c.id%2=1 THEN 'PENDING' ELSE 'SHIPPED' END,c.handle,c.id,c.open_id,1,1,1
+      FROM shops sh CROSS JOIN creators c;
+    INSERT INTO kol_sample_records(shop_id,sample_id,kind,at,user_id,status,summary)
+      SELECT shop_id,id,'note',1,2,status,'note' FROM kol_samples;
+    INSERT INTO kol_sample_records(shop_id,sample_id,kind,at,user_id,status,summary,next_on)
+      SELECT shop_id,id,'remind',2,2,status,'call','2020-01-01' FROM kol_samples WHERE creator_id%9=1;
+    UPDATE kol_samples SET creator_open_id=NULL WHERE id='s2';
+    UPDATE kol_samples SET creator_id=NULL WHERE id='s3'`);
+  const finish = watchPlans(db);
+  const env = { DB: d1(db) } as any;
+  for (const role of ['admin','bd'] as const) {
+    const u = {id:role==='bd'?2:1,role,shop_scope:'*',username:'local',display_name:'Test',lang:'zh'} as const;
+    for (const stage of ['review','all']) {
+      const page = await kocList(env,u,{stage});
+      assert.equal(page.total,(stage==='all'?800:400)*(role==='bd'?.8:1));
+    }
+    const due = await kocList(env,u,{visit:'due'});
+    assert.ok(due.total>0 && due.total===due.due);
+    for (const peer of ['s1','s2','s3']) {
+      const s = await kocDetail(env,u,1,peer);
+      const archive = await sampleArchive(env,u,s,{});
+      assert.equal(archive.total,peer==='s1'?2:1);
+      assert.equal(archive.peers?.total,1);
+      assert.equal((await kocList(env,u,{peer,store:'1'})).total,1);
+    }
+    // 写入也会在 INSERT ... SELECT 内重查当前 BD 和最后一条记录。
+    const sample = await kocDetail(env,u,1,'s7');
+    await recordSampleEvent(env,u,sample,{kind:'note',summary:'checked'});
+    assert.ok((await kocDetail(env,u,1,'s7')).record_id>sample.record_id);
+  }
+  const {checked,history,visits} = finish();
+  assert.ok(checked>=36 && history>=6 && visits>=2, `未覆盖单笔档案或按日期索引回访：${checked}/${history}/${visits}`);
+});
+
+test('寄样进度触发器按单号和店铺取历史，按目标记录索引找撤回', () => {
+  const db = schemaDb();
+  // SQLite 的顶层 INSERT 执行计划不展开触发器。直接取出实际触发器语句，给 NEW 绑定一笔申请。
+  const {sql} = db.prepare("SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='kol_sample_progress_refresh'").get();
+  const body = sql.slice(sql.indexOf('BEGIN')+5,sql.lastIndexOf('END'))
+    .replaceAll('NEW.shop_id','1').replaceAll('NEW.sample_id',"'s1'");
+  const plan = db.prepare('EXPLAIN QUERY PLAN '+body).all().map((r:any)=>r.detail).join('\n');
+  assert.match(plan,/SEARCH t USING INDEX kol_sample_records_history \(shop_id=\? AND sample_id=\?\)/);
+  assert.match(plan,/SEARCH x USING (?:COVERING )?INDEX kol_sample_records_target \(target_id=\?\)/);
+  assert.doesNotMatch(plan,/SCAN (?:t|x|r)\b/);
 });

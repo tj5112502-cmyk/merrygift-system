@@ -7,8 +7,11 @@ import { DatabaseSync } from 'node:sqlite';
 
 const DIR = join(__dirname, '..', '..', 'migrations');
 
-export function schemaDb(): any {
+export function schemaDb(through?: number): any {
   const db = new DatabaseSync(':memory:');
-  for (const f of readdirSync(DIR).filter((x) => x.endsWith('.sql')).sort()) db.exec(readFileSync(join(DIR, f), 'utf8'));
+  for (const f of readdirSync(DIR).filter((x) => x.endsWith('.sql')).sort()) {
+    if (through !== undefined && parseInt(f, 10) > through) break;
+    db.exec(readFileSync(join(DIR, f), 'utf8'));
+  }
   return db;
 }

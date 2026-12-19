@@ -67,6 +67,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 设置读写（加密）、审计 | src/lib/db.ts、crypto.ts |
 | 合作结算调整：已收到退款、已付解约费/违约金与合同计划分列，扣款关联已通过的降价单，不重复抵扣。独立凭证、双人核验，无打款动作。已验收且计划全部实付的旧差额，只登记与差额完全一致的真实补付或收回，多笔、方向不符和复用旧凭证均拦截。保留原始差额、实付与核账依据。 | src/kol/legacy_proofs.ts、src/kol/settlement.ts、src/app/kol_settlements.ts；迁移 0070 |
 | 订单 / 物流同步 | src/hub/sync.ts；Webhook：hub/webhooks.ts |
+| 达人投入产出 /kol/roi：按权限筛合作创建期后算全量、再分页。按同店唯一内容 ID 或已验收直播场次认订单，疑似销售不分摊；寄样按实际包裹与订单明细，估价单列，净 ROI 仅用资料完整记录。已核补付或收回的合同差额只调整实际净支出，合同成本不重复计入。短视频看板共用订单口径 | src/kol/roi.ts、src/kol/sample_totals.ts、src/app/kol_roi.ts；迁移 0072 |
 | AI 调用与路由 | src/brain/brain.ts（表 ai_routes）；做 AI 功能时参考 .claude/skills 里的上下文工程合集（提示词、工具描述、上下文压缩、多模型协作、评估、防提示注入，见 SOURCES.md） |
 | Lark 报价导入（0065）：按店、形式、项目与身份匹配。歧义选择具体合作，重新读取后校验全表预览摘要，仅勾选行同批保存和补空白联系方式，来源指纹防重 | src/kol/quotes.ts、src/app/kol.ts 的 /kol/quotes |
 | Lark 表格只读 | src/lark/sheets.ts |

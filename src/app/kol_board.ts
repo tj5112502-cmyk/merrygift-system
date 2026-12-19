@@ -143,7 +143,7 @@ const B = {
   confirmed_on: ['合同通过', 'Contract approved', 'Kontrak disetujui'],
   fee: ['合作价', 'Fee', 'Biaya'],
   videos_n: ['视频', 'Videos', 'Video'],
-  roi: ['净 ROI', 'Net ROI', 'ROI bersih'],
+  roi: ['净成交 / 合同费', 'Net sales / fee', 'Penjualan bersih / tarif'],
   evidence: ['判断依据', 'Evidence', 'Bukti'],
   e_noviews: ['还没有播放数据，不能判断传播', 'No views yet; reach cannot be judged', 'Belum ada tayangan'],
   e_zeroviews: ['播放为 0：先查视频是否可见、统计时间', 'Zero views: check visibility and cutoff first', 'Tayangan nol: cek visibilitas dulu'],
@@ -419,48 +419,49 @@ ${visible.length > LIMIT ? `<p class="muted">${esc(bt(L, 'more', { n: LIMIT }))}
     const coop = eligible.filter((m) => inRange(m.at));
 
     // 视频：监测里挂了合作的视频；发布时间取交付项 → 合作 → 监测周期开始
+    const allowedIds=JSON.stringify([...metas.keys()]);
     const vrows = (
       await c.env.DB.prepare(
-        `SELECT t.id, t.collab_id, t.video_id, t.cycle_start, t.started_at, d.published_at AS dpub, vs.plays, vs.d1_json, vs.d3_json, vs.d7_json, vs.d14_json
-           FROM video_tracks t JOIN kol_collabs k ON k.id = t.collab_id
-           LEFT JOIN kol_deliverables d ON d.id = t.deliverable_id
-           LEFT JOIN video_stats vs ON vs.video_id = t.video_id
-          WHERE t.video_id IS NOT NULL AND k.kind = 'video' AND IFNULL(k.is_koc, 0) = 0`,
-      ).all<any>()
+        `SELECT t.id,t.collab_id,t.video_id,t.cycle_start,t.started_at,d.published_at dpub,
+           vs.plays,vs.d1_json,vs.d3_json,vs.d7_json,vs.d14_json,k.shop_id,v.collab_id credited
+         FROM video_tracks t JOIN kol_collabs k ON k.id=t.collab_id
+         JOIN kol_content_credit v ON v.shop_id=k.shop_id AND v.vid=t.video_id AND v.kind='video'
+         LEFT JOIN kol_deliverables d ON d.id=t.deliverable_id AND d.collab_id=t.collab_id
+         LEFT JOIN video_stats vs ON vs.video_id=t.video_id AND (vs.shop_id IS NULL OR vs.shop_id=k.shop_id)
+         WHERE k.id IN (SELECT value FROM json_each(?)) AND (t.shop_id IS NULL OR t.shop_id=k.shop_id)
+           AND t.source<>'own' AND IFNULL(t.kind,'kol')='kol' AND (t.deliverable_id IS NULL OR d.status IN ('published','accepted'))
+         ORDER BY (d.published_at IS NOT NULL) DESC,t.id DESC`,
+      ).bind(allowedIds).all<any>()
     ).results;
-    const owners = new Map<string, Set<number>>();
-    for (const v of vrows) (owners.get(v.video_id) ?? owners.set(v.video_id, new Set()).get(v.video_id)!).add(v.collab_id);
-    const conflicts = new Set([...owners].filter(([, s]) => s.size > 1).map(([id]) => id));
+    const keyOfVideo = (v:any)=>v.shop_id+':'+v.video_id;
+    const conflicts = new Set(vrows.filter(v=>v.credited==null).map(keyOfVideo));
     const pubAt = (v: any) => v.dpub ?? metas.get(v.collab_id)?.col.published_at ?? v.cycle_start ?? v.started_at;
-    const hasVideo = new Set(vrows.filter((v) => !conflicts.has(v.video_id)).map((v) => v.collab_id));
+    const hasVideo = new Set(vrows.filter((v) => v.credited===v.collab_id).map((v) => v.collab_id));
     const isLive = (id: number) => hasVideo.has(id) || D.deliverables(id).some((d) => d.status !== 'pending');
 
     // 订单：按视频、按天汇总（买家实付，含取消单；取消额、已完成退款单独记）
     const gmvRows = (
-      await c.env.DB.prepare(
-        `WITH v AS (SELECT DISTINCT t.video_id FROM video_tracks t JOIN kol_collabs k ON k.id = t.collab_id WHERE t.video_id IS NOT NULL AND k.kind = 'video' AND IFNULL(k.is_koc, 0) = 0),
-              rf AS (SELECT a.shop_id, a.order_id, SUM(IFNULL(a.refund_minor, 0)) AS r FROM after_sales a
-                      WHERE a.kind = 'return' AND (a.status LIKE '%COMPLETE%' OR a.status LIKE '%SUCCESS%') GROUP BY a.shop_id, a.order_id)
-         SELECT o.content_id AS vid, o.day, SUM(IFNULL(o.total_minor, 0)) AS paid,
-                SUM(CASE WHEN o.status = 'CANCELLED' THEN IFNULL(o.total_minor, 0) ELSE 0 END) AS cancelled,
-                SUM(CASE WHEN o.status = 'CANCELLED' THEN 0 ELSE MIN(IFNULL(rf.r, 0), IFNULL(o.total_minor, 0)) END) AS refunded
-           FROM orders o JOIN v ON v.video_id = o.content_id LEFT JOIN rf ON rf.shop_id = o.shop_id AND rf.order_id = o.order_id
-          WHERE o.order_type = 'sale' GROUP BY o.content_id, o.day`,
-      ).all<{ vid: string; day: string; paid: number; cancelled: number; refunded: number }>()
+      await c.env.DB.prepare(`SELECT shop_id,vid,day,SUM(IFNULL(total_minor,0)) paid,
+        SUM(cancelled) cancelled,SUM(refunded) refunded FROM kol_order_credit
+        WHERE collab_id IN (SELECT value FROM json_each(?)) GROUP BY shop_id,vid,day`)
+        .bind(allowedIds).all<{shop_id:number;vid:string;day:string;paid:number;cancelled:number;refunded:number}>()
     ).results;
     const gmvBy = new Map<string, Array<{ day: string; paid: number; cancelled: number; refunded: number }>>();
-    for (const g of gmvRows) (gmvBy.get(g.vid) ?? gmvBy.set(g.vid, []).get(g.vid)!).push(g);
+    for (const g of gmvRows) {
+      const key=g.shop_id+':'+g.vid;
+      (gmvBy.get(key) ?? gmvBy.set(key, []).get(key)!).push(g);
+    }
 
     type V = { id: string; collab: number; pub: number; views: number | null; paid: number | null; net: number | null; reached: boolean };
     const content: V[] = [];
     const seen = new Set<string>();
     for (const v of vrows) {
-      if (conflicts.has(v.video_id) || seen.has(v.video_id)) continue;
+      if (v.credited!==v.collab_id || seen.has(keyOfVideo(v))) continue;
       const m = metas.get(v.collab_id);
       if (!m || !pick(m)) continue;
       const pub = pubAt(v);
       if (!inRange(pub)) continue;
-      seen.add(v.video_id);
+      seen.add(keyOfVideo(v));
       const reached = !winDays || pub + winDays * DAY <= t;
       let views: number | null = null;
       if (!winDays) views = v.plays ?? null;
@@ -476,7 +477,7 @@ ${visible.length > LIMIT ? `<p class="muted">${esc(bt(L, 'more', { n: LIMIT }))}
         const cut = winDays ? jakDay(pub + winDays * DAY) : '9999-12-31';
         paid = 0;
         net = 0;
-        for (const g of gmvBy.get(v.video_id) ?? []) {
+        for (const g of gmvBy.get(keyOfVideo(v)) ?? []) {
           if (g.day > cut) continue;
           paid += g.paid;
           net += g.paid - g.cancelled - g.refunded;

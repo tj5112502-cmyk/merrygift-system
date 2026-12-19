@@ -51,6 +51,7 @@ import { LarkError, listTabs, quoteSheets, readTab, resolveSheet } from '../lark
 import { pageOf as quotePage, pager as quotePager } from './layout';
 import { applyImport, guessMapping, previewImport, importStamp, IMPORTABLE, IMPORT_STAGES, IMPORT_PAGE, type Mapping, type QuoteScope } from '../kol/quotes';
 import { collabRoi, type Roi } from '../kol/roi';
+import { roiReport,coverageNote } from './kol_roi';
 import { addIssue, closeBlockers, closeCollab, ISSUE_CATEGORIES, rate, rateAs, raterRoles, ratingsOf } from '../kol/wrapup';
 import { curveSvg, getTrack, lastHourGain, markPotential, samplesOf, setPaused, trackForCollab, type Track } from '../kol/tracking';
 import { roleNames, type Lang } from './i18n';
@@ -2665,7 +2666,7 @@ function roiKpis(L: Lang, r: Roi, cur: string) {
   return `<div class="grid">
 ${kp(
   money(r.cost, cur),
-  k(L, 'roi_cost'),
+  k(L, r.complete?'roi_cost':'roi_subtotal'),
   `${k(L, r.feeIsGross ? 'roi_fee_gross' : 'roi_fee')} ${money(r.fee, cur)} · ${k(L, 'roi_samples')} ${money(r.samples, cur)}${r.sampleMissing ? ` <span class="bad">(${r.sampleMissing} ${k(L, 'roi_no_cost')})</span>` : ''} · ${k(L, 'shipping')} ${r.shipping == null ? '—' : money(r.shipping, cur)} · ${k(L, 'roi_ad')} ${money(r.ad, cur)} · ${k(L, 'roi_commission')} ${money(r.commission, cur)}`,
 )}
 ${kp(money(r.gmv, cur), k(L, 'roi_gmv'), `${k(L, 'orders_n')} ${r.orders} · ${k(L, 'roi_net_gmv')} ${money(r.netGmv, cur)}`)}
@@ -2682,8 +2683,8 @@ async function roiCard(env: Env, L: Lang, col: any, canOp: boolean) {
     ? `<form method="post" action="/kol/c/${col.id}/roi" class="inline" style="margin-top:12px"><label>${k(L, 'roi_ad')}<input name="ad" value="${col.ad_spend_minor != null ? col.ad_spend_minor / 100 : ''}" placeholder="例如 500k / 1,5jt"></label>
 <label>${k(L, 'roi_views_manual_label')}<input name="views" value="${col.views_manual ?? ''}" inputmode="numeric"></label><label>${k(L, 'shipping')}<input name="shipping" value="${col.shipping_minor != null ? col.shipping_minor / 100 : ''}" placeholder="25000"></label><button class="ghost">${k(L, 'roi_edit')}</button></form>`
     : '';
-  return `<div class="card"><h2>${k(L, 'roi')}</h2>${roiKpis(L, r, col.currency)}
-<p class="muted" style="margin-top:10px">${k(L, r.scope === 'video' ? 'roi_scope_video' : 'roi_scope_creator')} · ${k(L, 'roi_paid')} ${money(r.paid, col.currency)}<br>${k(L, 'roi_note')}</p>${form}</div>`;
+  return `<div class="card"><h2>${k(L, 'roi')}</h2>${roiKpis(L, r, col.currency)}${coverageNote(L,r)}
+<p class="muted" style="margin-top:10px">${k(L, r.scope==='live'?'roi_scope_live':r.scope === 'video' ? 'roi_scope_video' : 'roi_scope_creator')} · ${k(L, 'roi_paid')} ${money(r.paid, col.currency)}<br>${k(L, 'roi_note')}</p><a href="/kol/roi?detail=${col.id}#credited">${k(L,'orders_n')} · ${r.orders} →</a>${form}</div>`;
 }
 
 kol.post('/c/:id/roi', async (c) => {
@@ -2713,40 +2714,7 @@ kol.get('/roi', async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
   const nav = subnav(L, 'roi', await myPending(c.env, u));
-  const cols = (
-    await c.env.DB.prepare(
-      `SELECT c.*, cr.handle FROM kol_collabs c JOIN creators cr ON cr.id = c.creator_id
-       WHERE c.stage IN ('invited','content','published','accepted','closed') ORDER BY IFNULL(c.published_at, c.updated_at) DESC LIMIT 200`,
-    ).all<any>()
-  ).results.filter((col) => canView(u, col));
-  const rows: Array<{ col: any; r: Roi }> = [];
-  for (const col of cols) rows.push({ col, r: await collabRoi(c.env, col) });
-  const sum = rows.reduce(
-    (a, { col, r }) => {
-      a.cost += r.cost;
-      a.gmv += r.gmv;
-      // 合计 CPM 只算有播放数据的合作，否则没播放的费用会把 CPM 抬高
-      if (r.views) {
-        a.views += r.views;
-        a.media += (r.fee ?? 0) + (r.ad ?? 0);
-      }
-      a.cur = col.currency;
-      return a;
-    },
-    { cost: 0, gmv: 0, media: 0, views: 0, cur: 'IDR' },
-  );
-  const table = rows.length
-    ? `<div style="overflow:auto"><table><tr><th>${k(L, 'handle')}</th><th>${k(L, 'roi_fee')}</th><th>${k(L, 'roi_ad')}</th><th>${k(L, 'roi_cost')}</th><th>${k(L, 'roi_gmv')}</th><th>ROI</th><th>${k(L, 'views')}</th><th>CPM</th></tr>
-${rows
-  .map(
-    ({ col, r }) => `<tr><td><a href="/kol/c/${col.id}">@${esc(col.handle)}</a><div class="muted" style="font-size:12px">${esc(stageName(L, col.stage))}</div></td>
-<td>${money(r.fee, col.currency)}</td><td>${money(r.ad, col.currency)}</td><td>${money(r.cost, col.currency)}</td><td>${money(r.gmv, col.currency)}</td>
-<td${r.roi != null && r.roi < 1 ? ' class="bad"' : ''}>${fmtRoi(r.roi)}</td><td>${r.views == null ? '-' : fmtN(r.views)}</td><td>${money(r.cpm, col.currency)}</td></tr>`,
-  )
-  .join('')}
-<tr><th>${k(L, 'total')}</th><th></th><th></th><th>${money(sum.cost, sum.cur)}</th><th>${money(sum.gmv, sum.cur)}</th><th>${sum.cost ? (sum.gmv / sum.cost).toFixed(2) : '-'}</th><th>${fmtN(sum.views)}</th><th>${sum.views && sum.media ? money(Math.round((sum.media / sum.views) * 1000), sum.cur) : '-'}</th></tr></table></div>`
-    : `<p class="muted">${k(L, 'none')}</p>`;
-  return c.html(page(u, L, '/kol', k(L, 'roi'), `${nav}<div class="card"><h2>${k(L, 'roi')}</h2><p class="muted">${k(L, 'roi_note')}</p>${table}</div>`, flashOf(c)));
+  return c.html(page(u,L,'/kol',k(L,'roi'),nav+await roiReport(c.env,u,L,c.req.query()),flashOf(c)));
 });
 
 // ---------- KOL-16 素材库 ----------

@@ -19,7 +19,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 要改的 | 文件 |
 |---|---|
 | 入口、域名分流、cron 接线 | src/index.ts |
-| 每日备份（雅加达 03:35 独立运行，04:07 复查，异常走现有 Lark）。保留原 11 张表，覆盖达人、店铺授权密文、商品、售后、结算、广告、自营直播、视频、素材成片、知识库基础 74 张表。按迁移成组纳入分店身份、跟进和未结清单，0089 新增逐笔寄样档案，共 79 表。缺表、缺寄样状态触发器或备份期间原申请状态改变按失败告警。13 张会话、缓存、运行状态及原始响应索引等排除项见测试，增表或新增附件字段时同步核对。私有 R2 按 UTC 日保存，校验行数、分片大小、SHA-256 和附件引用后发布 `backup/YYYY-MM-DD/manifest.json`，成功后才清理超过 35 天的备份。按清单顺序导入隔离空库，勿混用同日多轮分片。逐表逻辑备份，发布前按原边界复读合作、审批、付款、事件等 8 表，核对最新付款审批状态。发现不一致保留上次清单，告警后重跑。独立巡检按归档分片核对原件存在、已知大小和对象标识摘要，兼容旧清单。仍需另保全原件和一致性快照。保留自营素材软删除记录，跳过已移除原件。 | src/ops/backup.ts、src/ops/alerts.ts、src/index.ts、wrangler.toml、tests/unit/backup.test.ts |
+| 每日备份（雅加达 03:35 独立运行，04:07 复查，异常走现有 Lark）。保留原 11 张表，覆盖达人、店铺授权密文、商品、售后、结算、广告、自营直播、视频、素材成片、知识库基础 74 张表。按迁移成组纳入分店身份、跟进和未结清单，再纳入 0089 寄样档案和 0090 寄样进度，共 80 张表。恢复时先导入进度再导入档案，触发器按单重算。缺表、缺寄样维护触发器或备份期间原申请状态或已有进度改变按失败告警。13 张会话、缓存、运行状态及原始响应索引等排除项见测试，增表或新增附件字段时同步核对。私有 R2 按 UTC 日保存，校验行数、分片大小、SHA-256 和附件引用后发布 `backup/YYYY-MM-DD/manifest.json`，成功后才清理超过 35 天的备份。按清单顺序导入隔离空库，勿混用同日多轮分片。逐表逻辑备份，发布前按原边界复读合作、审批、付款、事件等 8 表，核对最新付款审批状态。发现不一致保留上次清单，告警后重跑。独立巡检按归档分片核对原件存在、已知大小和对象标识摘要，兼容旧清单。仍需另保全原件和一致性快照。保留自营素材软删除记录，跳过已移除原件。 | src/ops/backup.ts、src/ops/alerts.ts、src/index.ts、wrangler.toml、tests/unit/backup.test.ts |
 | 页面外壳、CSS、菜单、`esc`、子菜单 `subnav()`、已选条件 `chips()`、表单网格 `.fgrid` / 筛选面板 `details.more` + `.fbar` | src/app/layout.ts（规范见 .interface-design/system.md「页面整理规范」） |
 | 达人跟进 /kol/follow，按店铺和账号合并新回复、申样及回访。未读清零不结单，冷邀约不建合作，外部沟通仅存授权摘要与引用，报价按轮留存，不自动改合同或授权。 | src/kol/followups.ts、src/app/kol_followups.ts、migrations/0082_kol_followups.sql |
 | 曲线图（2026-12-08 统一）：所有折线图用 `lineChart()` / `chartBlock()`（刻度网格、紧凑数字 `compact` / `compactIdr`、面积、末点、图例最新值、悬停读数；SVG 只画线、文字用 HTML 叠加不随宽度缩放）；报表表格 `table.rpt`（首列固定、数字右对齐、分组行 `tr.sec`）；`sortScript` 自动把整列数字右对齐 | src/app/charts.ts；样式在 layout.ts |
@@ -59,7 +59,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 达人联系方式按需查看 /kol/contacts/:id，按关系或已通过名单的在办合作和店铺复核权限；同名会话、申样和草稿不新增跨店权限。联系方式查看、修改和文件读取留痕，不复制联系方式到审计。 | src/kol/contact_access.ts、src/kol/contact.ts、src/app/kol.ts、src/app/media.ts、migrations/0084_kol_contact_access.sql |
 | 品牌知识库：商品资料卡、话术与脚本、爆款视频库、附件（R2 `kb/`）、版本历史、搜索 | src/app/kb.ts（路由挂在 /kb） |
 | KOC 寄样与出片：新建合作确认自备或约定寄样，退回补提，按签收日和约定天数算期限，豁免、催交和停止复投留痕，历史无约定不补填 | src/kol/koc.ts、src/app/kol_koc.ts；迁移 0073 |
-| 寄样跟进档案（0089）：状态变更、回访、平台实收和出片凭据按店铺与申请单追加，主管纠错保留原记录。身份归集不按同名猜测，回访按雅加达日到期计入待办，不自动催交或修改平台、履约、结算。未分配申请的回访内容仅经办人及主管可见，交接后随负责人。 | src/kol/sample_records.ts、src/app/kol_sample_records.ts、migrations/0089_kol_sample_records.sql |
+| 寄样跟进档案（0089、0090）按单存储。状态变更、回访、平台实收和出片凭据按店铺与申请单追加，主管纠错保留原记录。身份归集不按同名猜测，回访按雅加达日到期计入待办，不自动催交或修改平台、履约、结算。未分配申请的回访内容仅经办人及主管可见，交接后随负责人。进度表按店铺与单号在写入时重算，只存经办人，当前负责人实时查。原进度视图用于回填和对拍。列表、回访、详情与档案的执行计划不得全扫跟进记录。 | src/kol/koc_samples.ts、src/kol/sample_records.ts、src/app/kol_sample_records.ts、migrations/0089_kol_sample_records.sql、migrations/0090_kol_sample_progress_cache.sql、tests/unit/query_plans.test.ts |
 | KOC 工作台 /kol/koc 按店铺及负责人逐笔核对申样、发货、签收与出片，14 天提示不替代正式约定。单笔同意和拒绝复用寄样页的审批锁，物流仍走平台。正式 KOC 走原寄样计划，独立包裹仅登记实际寄出，运单与建档同批防重。 | src/kol/koc_samples.ts、src/app/kol_koc_samples.ts、src/app/koc_i18n.ts、src/kol/sample_review.ts、src/kol/shipments.ts |
 | 达人联盟所有页面和路由 | src/app/kol.ts（大文件，用 grep 定位 `kol.get('/xxx'`） |
 | 合同变更：改价时税前、含税分开核对，保留原审批分档，涨价跨档加审；已付锁定，余款重分，有审批/凭证先对账，主管可撤销未实际打款的放行。已验收有差额时，只能按原合同重算无凭证待付项，异人按原分档审批，已付、合同及旧审批保持原样，付款仍单独送审。 | src/kol/reprice.ts、src/app/kol.ts、迁移 0069 |

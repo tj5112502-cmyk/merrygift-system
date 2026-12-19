@@ -28,8 +28,20 @@ def show(item, **data):
     print('BACKUP_CHECK ' + json.dumps(dict(item=item, **data), ensure_ascii=False, separators=(',', ':')), flush=True)
 
 
-LEGACY = 'users apps shops api_clients orders order_items affiliate_orders ai_routes ai_calls audit_log settings'.split()
-FULL = []
+FULL = '''
+users apps shops api_clients orders order_items affiliate_orders
+ai_routes ai_calls audit_log settings shop_credentials sku_costs products
+product_skus product_changes product_perf_days after_sales after_sale_items tickets fin_statements
+fin_transactions ad_spend_manual ads_upload_days ads_stores ads_campaigns ads_days creators
+creator_radar kol_projects kol_collabs kol_versions kol_reviews kol_ai_checks kol_changes
+kol_approvals kol_payments kol_deliverables kol_assets kol_events kol_issues kol_ratings
+kol_scores kol_sample_plans kol_samples kol_conversations kol_messages outreach_templates outreach_batches
+outreach_items live_slots own_lives own_videos own_video_days media_assets footage_meta
+clips cuts cut_versions cut_assets cut_clips cut_posts post_metrics
+video_tracks video_project_products creator_videos video_hot video_samples video_stats video_stat_days
+kb_items kb_versions kb_files kb_drafts kol_creator_accounts kol_followups kol_touchpoints
+kol_intake
+'''.split()
 PREFIXES = ['kol/', 'assets/', 'thumbs/', 'media/', 'cuts/', 'kb/', 'img/']
 
 
@@ -55,7 +67,7 @@ class Reader:
         self.headers = {'Authorization': 'Bearer ' + token,
                         'Content-Type': 'application/json'}
 
-    def _call(self, path, payload=None, cap=8 << 20, optional=False):
+    def _call(self, path, payload=None, cap=8 << 20):
         if payload is None:
             require(path in (self.triggers, self.deploys) or path.startswith(self.objects + '?') or
                     path.startswith(self.objects + '/backup/'), '只允许备份或定时查询')
@@ -69,8 +81,6 @@ class Reader:
             cx.request('GET' if payload is None else 'POST', self.root + path,
                        json.dumps(payload) if payload is not None else None, self.headers)
             res = cx.getresponse()
-            if optional and res.status == 404:
-                return None
             require(res.status == 200, 'http-' + str(res.status))
             body = res.read(cap + 1)
             require(len(body) <= cap, '超过读取上限')
@@ -92,6 +102,7 @@ class Reader:
         r = result[0]['results'][0]
         show('settings', configured=r['configured'] == 1, encrypted=r['protected'] == 1,
              migrations=int(r['migrations']))
+        require(r['configured'] == r['protected'] == 1 and int(r['migrations']) == 88, '设置或版本不匹配')
 
     deploys = '/workers/scripts/merrygift/deployments'
 
@@ -102,6 +113,57 @@ class Reader:
         require(all(re.fullmatch('[a-f0-9-]{36}', v['version_id']) for v in versions), '部署信息不完整')
         show('live', versions=[(v['version_id'], int(v['percentage'])) for v in versions],
              at=dt.datetime.fromisoformat(live['created_on'].replace('Z', '+00:00')).isoformat())
+
+    def window(self, begin, length, target, label):
+        body = {'view': 'events', 'limit': 100, 'queryId': 'merrygift-archive-' + label,
+                'timeframe': {'from': begin*1000, 'to': min((begin+length)*1000, int(time.time()*1000))},
+                'parameters': {'datasets': ['cloudflare-workers'], 'filterCombination': 'and', 'filters': [
+                    {'key': '$workers.scriptName', 'type': 'string', 'operation': 'eq', 'value': 'merrygift'},
+                    {'key': '$workers.eventType', 'type': 'string', 'operation': 'eq', 'value': 'scheduled'}]}}
+        data, _ = self.query(self.logs, body)
+        matched = []
+        results = {}
+        for e in data['events']['events']:
+            w, meta = e.get('$workers', {}), e.get('$metadata', {})
+            event = w.get('event', {}) or {}
+            cron = event.get('cron') or meta.get('trigger') or ''
+            if str(cron).strip() != target:
+                continue
+            outcome = w.get('outcome') or 'absent'
+            key = outcome if re.fullmatch('[a-zA-Z]{1,45}', outcome) else 'unknown'
+            results[key] = results.get(key, 0)+1
+            if w.get('requestId') and w.get('requestId') not in matched:
+                matched.append(w['requestId'])
+        show('scheduled-window', at=begin, job=label, requests=len(matched), outcomes=results)
+        return bool(results.get('ok')) and set(results) <= {'ok', 'absent'}
+
+    def verify_window(self, day):
+        base = int(dt.datetime.fromisoformat(day + 'T20:35:00+00:00').timestamp())
+        backup = self.window(base-15, 240, '35 20 * * *', 'backup')
+        check = self.window(base+32*60-15, 175, '7 * * * *', 'inspection')
+        require(backup and check, '两次触发记录需复核')
+
+    def previous_sample(self):
+        # 固定先前观测的截止时间，区分缺少 outcome 的应用日志和明确失败的调用。
+        end = int(dt.datetime.fromisoformat('2026-12-19T08:41:53+00:00').timestamp()*1000)
+        data, _ = self.query(self.logs, {
+            'view': 'events', 'limit': 100, 'queryId': 'merrygift-scheduled-sample-1',
+            'timeframe': {'from': end - 48 * 3600_000, 'to': end},
+            'parameters': {'datasets': ['cloudflare-workers'], 'filterCombination': 'and', 'filters': [
+                {'key': '$workers.scriptName', 'type': 'string', 'operation': 'eq', 'value': 'merrygift'},
+                {'key': '$workers.eventType', 'type': 'string', 'operation': 'eq', 'value': 'scheduled'}]}})
+        events = data['events']['events']
+        states = [e.get('$workers', {}).get('outcome') for e in events]
+        show('previous-sample', events=len(events), ok=states.count('ok'), absent=sum(not x for x in states),
+             non_ok=sum(bool(x) and x != 'ok' for x in states))
+        for e in events:
+            w = e.get('$workers', {})
+            if w.get('outcome') != 'ok':
+                stamp = int(e['timestamp'])
+                show('unclassified', complete=bool(w.get('outcome')), timestamp=stamp,
+                     is_backup=dt.datetime.fromtimestamp(stamp/1000,dt.timezone.utc).hour in (20,21),
+                     related_ok=bool(w.get('requestId')) and any(y.get('$workers',{}).get('requestId') == w['requestId']
+                         and y.get('$workers',{}).get('outcome') == 'ok' for y in events))
 
     def cron_events(self):
         end = int(time.time() * 1000)
@@ -134,35 +196,11 @@ class Reader:
         for row in results[:10]:
             show('scheduled-status', **row)
 
-    def past(self):
-        for d in ['2026-11-25', '2026-11-26', '2026-11-27', '2026-12-18']:
-            root = 'backup/' + d + '/'
-            files = dict(self.listing(root))
-            missing = [t for t in LEGACY if root + t + '.000.ndjson' not in files]
-            plan = legacy(d, files)
-            show('legacy-index', day=d, missing=missing, contiguous=True, objects=len(files))
-        # 两个小表的最早现存记录日期，仅作旧版空表旁证，不取用户标识。
-        result, _ = self.query(self.db, {'sql': """SELECT
-             (SELECT MIN(created_at) FROM api_clients) AS client,
-             (SELECT MIN(at) FROM ai_calls) AS ai,
-             (SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name IN
-              ('kol_creator_accounts','kol_followups','kol_touchpoints','kol_intake')) AS extra"""})
-        r = result[0]['results'][0]
-        show('dates', extra=int(r['extra']), **{f: dt.datetime.fromtimestamp(int(r[f]), dt.timezone.utc)
-                                                .date().isoformat() if r[f] else None for f in ['client', 'ai']})
-
-    def metadata(self):
-        for prefix in ('backup/2026-12-18/', 'img/'):
-            data, info = self.query(self.objects + '?' + urlencode({'prefix':prefix,'per_page':1000}))
-            m = data[0] if data else {}
-            show('metadata', category=prefix.split('/')[0], page=len(data), pagination=bool(info.get('cursor')),
-                 truncated=info.get('is_truncated') is True, etag=bool(m.get('etag')), checksums=bool(m.get('checksums')),
-                 uploaded=bool(m.get('uploaded')), key=bool(m.get('key')))
-
     def schedule(self):
         result, _ = self.query(self.triggers)
         crons = {s['cron'] for s in result['schedules']}
         show('schedule', total=len(crons), daily='35 20 * * *' in crons, review='7 * * * *' in crons)
+        require(crons == set(tomllib.loads(Path('wrangler.toml').read_text())['triggers']['crons']), '定时配置不一致')
 
     def telemetry(self):
         end = int(time.time() * 1000)
@@ -182,7 +220,9 @@ class Reader:
         body['queryId'] = 'merrygift-schedule-check'
         data, _ = self.query(self.logs, body)
         scheduled = [e.get('$workers', {}) for e in data['events']['events']]
-        show('sample', scheduled=len(scheduled), ok=sum(x.get('outcome') == 'ok' for x in scheduled))
+        show('sample', scheduled=len(scheduled), ok=sum(x.get('outcome') == 'ok' for x in scheduled),
+             absent=sum(not x.get('outcome') for x in scheduled),
+             non_ok=sum(bool(x.get('outcome')) and x['outcome'] != 'ok' for x in scheduled))
         filters[1] = {'key': '$metadata.message', 'type': 'string', 'operation': 'includes', 'value': '[alert:'}
         body['queryId'] = 'merrygift-alert-check'
         data, _ = self.query(self.logs, body)
@@ -232,33 +272,178 @@ def archive_days(reader):
     return days
 
 
-def inventory(reader, days):
-    newest = None
-    for day in reversed(days[-36:]):
-        root = 'backup/' + day + '/'
-        index = dict(reader.listing(root))
-        manifest = root + 'manifest.json' in index
-        n = sum(root + t + '.000.ndjson' in index for t in LEGACY)
-        show('inventory', day=day, manifest=manifest, first_parts=n, objects=len(index),
-             size=sum(z[0] for z in index.values()))
-        if not newest:
-            newest = day, index
-    return newest
+def logical_day(stamp):
+    return dt.datetime.fromtimestamp(stamp, dt.timezone.utc).date().isoformat()
 
 
-def legacy(day, index):
-    require(day < '2026-12-19', '新备份必须有正式清单')
+def integer(n):
+    return type(n) is int and 0 <= n < 2**53
+
+
+def digest(blob):
+    return hashlib.sha256(blob).hexdigest()
+
+
+def contract(raw, day, index, now):
+    """从发布日期对应的正式清单取得顺序。其它目录或同日重跑的分片不可替补。"""
+    m = json.loads(raw, object_pairs_hook=unique_map)
+    require(type(m['version']) is int and m['version'] == 1 and m['day'] == day, '清单日期或版本不符')
+    require(integer(m['started']) and integer(m['finished']) and logical_day(m['started']) == day and
+            m['started'] <= m['finished'] <= now, '清单时间异常')
+    require(integer(m['attachments']) and (re.fullmatch('[0-9a-f]{64}', m['attachmentDigest'])
+            if m['attachments'] else m['attachmentDigest'] == ''), '缺少原件摘要')
+    require([t['table'] for t in m['tables']] == FULL, '表顺序或覆盖范围异常')
+    root, first = 'backup/' + day + '/', None
+    count = size = 0
+    for t in m['tables']:
+        require(isinstance(t['parts'], list) and integer(t['rows']), '表统计格式异常')
+        total = 0
+        for i, p in enumerate(t['parts']):
+            key = p['key']
+            if first is None:
+                first = key[:key.rfind('/')+1]
+                require(first == root or re.fullmatch(root + r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/', first),
+                        '归档目录不合法')
+            require(key == first + t['table'] + f'.{i:03d}.ndjson', '混用归档或分片顺序异常')
+            require(integer(p['rows']) and p['rows'] and re.fullmatch('[a-f0-9]{64}', p['sha256']), '分片摘要或行数异常')
+            require(key in index and integer(p['bytes']) and 0 < p['bytes'] <= 128 << 20
+                    and p['bytes'] == index[key][0], '分片缺失或大小不符')
+            total += p['rows']
+            count += 1
+            size += p['bytes']
+        require(total == t['rows'], '表行数与分片之和不符')
+    require(count > 0 and count <= 3000 and size <= 2 << 30, '超出本轮恢复预算或数据为空')
+    return m
+
+
+def unique_map(pairs):
+    data = dict(pairs)
+    require(len(data) == len(pairs), 'JSON 字段重复')
+    return data
+
+
+def fetch_checked(remote, key, index):
+    size, tag = index[key]
+    blob = remote.object(key, size)
+    require(len(blob) == size, '实际大小不符')
+    # R2 单段对象的 ETag 仅用于核对传输。每个数据分片另按清单校验 SHA-256。
+    require(re.fullmatch('[a-f0-9]{32}', tag) and hashlib.md5(blob, usedforsecurity=False).hexdigest() == tag,
+            '对象回执不匹配')
+    return blob
+
+
+def drill(reader, day):
     root = 'backup/' + day + '/'
-    tables = []
-    for t in LEGACY:
-        items = sorted(k for k in index if k.startswith(root + t + '.'))
-        parts = []
-        for i, k in enumerate(items):
-            require(k == root + f'{t}.{i:03d}.ndjson', '旧版分片编号不连续')
-            parts.append(dict(key=k, bytes=index[k][0]))
-        tables.append(dict(table=t, parts=parts))
-    require(sum(len(t['parts']) for t in tables) == len(index), '旧版目录有额外对象')
-    return {'version': 0, 'day': day, 'tables': tables}
+    name = root + 'manifest.json'
+    index = dict(reader.listing(root))
+    show('candidate', day=day, objects=len(index), manifest=name in index)
+    require(name in index and 0 < index[name][0] <= 16 << 20, '本轮未发布有效清单，不降级为旧版或散片')
+    raw = fetch_checked(reader, name, index)
+    m = contract(raw, day, index, int(time.time()))
+    show('manifest', day=day, digest=digest(raw), start=m['started'], finish=m['finished'],
+         tables=len(m['tables']), attachments=m['attachments'])
+
+    def source():
+        for item in m['tables']:
+            for p in item['parts']:
+                data = fetch_checked(reader, p['key'], index)
+                require(digest(data) == p['sha256'], '归档分片 SHA-256 不符')
+                yield data
+        # 只核对元数据，不读取任何原件内容。每次传递不超过 512 项。
+        group = []
+        if m['attachments']:
+            for prefix in PREFIXES:
+                for key, (size, tag) in reader.listing(prefix):
+                    group.append((key, size, tag))
+                    if len(group) == 512:
+                        yield json.dumps(group).encode()
+                        group.clear()
+            if group:
+                yield json.dumps(group).encode()
+        yield b'[]'
+
+    result = isolated(m, source())
+    end = dict(reader.listing(root))
+    require(index[name] == end.get(name) and fetch_checked(reader, name, end) == raw, '核对期间清单已变化')
+    used = [p['key'] for t in m['tables'] for p in t['parts']]
+    require(all(index[k] == end.get(k) for k in used), '核对期间归档分片已变化')
+    require(archive_days(reader)[-1] == day, '核对期间出现更新目录')
+    totals = result.pop('tables')
+    for row in totals:
+        show('table', **row)
+    show('restore', day=day, tables=len(totals), with_data=sum(x['rows'] > 0 for x in totals),
+         parts=len(used), unreferenced=len(index)-1-len(used), rows=sum(x['rows'] for x in totals),
+         size=sum(x['size'] for x in totals), hashes=True, stable=True, **result)
+    require(result['matched_orders'] and result['payment_consistent'], '业务关联需复核')
+
+
+FIELDS = {
+    'kol_collabs': ['contract_key', 'invoice_key'], 'kol_reviews': ['contract_key', 'invoice_key'],
+    'kol_payments': ['proof_key'], 'kol_events': ['proof_key', 'settlement_key'],
+    'kol_versions': ['file_key'], 'kol_assets': ['r2_key'], 'footage_meta': ['thumb_key'],
+    'media_assets': ['r2_key'], 'cuts': ['r2_key'], 'cut_versions': ['r2_key'], 'kb_files': ['r2_key'],
+}
+
+
+def collect(files, t, row):
+    def add(key, size=None):
+        require(isinstance(key, str) and key, '无效附件引用')
+        require(size is None or integer(size), '无效附件长度')
+        known = files.get(key)
+        require(known is None or size is None or known == size, '同一附件长度不一致')
+        files[key] = size if size is not None else known
+
+    if t == 'media_assets' and row['deleted_at'] is not None:
+        return
+    for col in FIELDS.get(t, []):
+        if row.get(col) or (col == 'r2_key' and not (t == 'kol_assets' and row['kind'] == 'link')):
+            add(row.get(col), row.get('size'))
+    if t == 'products' and row['images_json'] is not None:
+        images = json.loads(row['images_json'])
+        require(isinstance(images, list), '商品图格式异常')
+        for image in images:
+            require(isinstance(image['k'], str) and image['k'], '缺少图片标识')
+            add('img/' + image['k'] + '.jpg')
+    if t == 'product_skus' and row.get('image_k'):
+        add('img/' + row['image_k'] + '.jpg')
+
+
+def verify_refs(files, plan, stream):
+    count = len(files)
+    require(count == plan['attachments'], '去重附件数不符')
+    buf = []
+    previous = ''
+
+    def step():
+        nonlocal previous
+        if buf:
+            previous = digest((previous + '\n'.join(buf)).encode())
+            buf.clear()
+
+    while batch := json.loads(receive(stream)):
+        for key, size, etag in batch:
+            if key not in files:
+                continue
+            require(size > 0 and etag and (files[key] is None or files[key] == size), '附件长度或标识不符')
+            del files[key]
+            buf.append(json.dumps([key, size, etag], ensure_ascii=False, separators=(',', ':')))
+            if len(buf) == 512:
+                step()
+    step()
+    require(not files, '缺失备份引用的原件')
+    require(previous == plan['attachmentDigest'], '原件标识摘要已改变')
+    return count
+
+
+def payments_ok(db):
+    mismatched = db.execute("""WITH latest AS (
+      SELECT collab_id,ref_id,MAX(id) AS id FROM kol_approvals
+      WHERE step='payment' GROUP BY collab_id,ref_id
+    ) SELECT 1 FROM latest l JOIN kol_approvals a ON a.id=l.id
+      JOIN kol_payments p ON p.collab_id=l.collab_id AND p.id=l.ref_id
+    WHERE (a.status='pending' AND p.status IN ('approved','proof_submitted','paid'))
+       OR (a.status IN ('approved','rejected') AND p.status='pending_approval') LIMIT 1""").fetchone()
+    return mismatched is None
 
 
 # Restore only the local schema. All rows are bound parameters, no raw SQL from R2.
@@ -268,6 +453,8 @@ def schema(up_to):
     db.execute('PRAGMA temp_store=MEMORY')
     files = sorted(Path('migrations').glob('*.sql'))[:up_to]
     require(len(files) == up_to and all(f.name.startswith(f'{i:04d}_') for i, f in enumerate(files, 1)), '迁移目录未对齐')
+    expected = '105640df311e4fa6265cc2dc7658becba42b45267a52763963b7ec815ac4396f'
+    require(digest(b''.join(f.read_bytes() for f in files)) == expected, '迁移内容未对齐')
     for f in files:
         db.executescript(f.read_text())
     require(db.execute('PRAGMA database_list').fetchone()[2] == '', '非内存库')
@@ -292,10 +479,10 @@ def send(stream, data):
 
 def offline(stream):
     plan = json.loads(receive(stream))
-    old = plan['version'] == 0
-    names = LEGACY if old else FULL
+    files = {}
+    names = FULL
     require([t['table'] for t in plan['tables']] == names, '表顺序不匹配')
-    migration_count = 63 if old else 88
+    migration_count = 88
     db = schema(migration_count)
     totals = []
     with db:
@@ -306,17 +493,14 @@ def offline(stream):
             insert = f'INSERT INTO "{t}" VALUES (' + ','.join('?' for f in fields) + ')'
             n = length = 0
             for i, part in enumerate(item['parts']):
-                if old:
-                    part.update(json.loads(receive(stream)))
                 blob = receive(stream)
                 require(len(blob) == part['bytes'] and hashlib.sha256(blob).hexdigest() == part['sha256'], '隔离区分片摘要不符')
                 lines = blob.split(b'\n')
                 require(len(lines) == part['rows'], '分片行数不符')
-                if old:
-                    require(0 < len(lines) <= 5000 and (i+1 == len(item['parts']) or len(lines) == 5000), '旧版中间分片不满')
                 rows = []
                 for line in lines:
-                    record = json.loads(line)
+                    record = json.loads(line, object_pairs_hook=unique_map)
+                    collect(files, t, record)
                     require(tuple(record) == fields, '归档字段与迁移不符')
                     rows.append(tuple(record.values()))
                 db.executemany(insert, rows)
@@ -328,13 +512,16 @@ def offline(stream):
             count = db.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]
             require(n == count == item.get('rows', n), '恢复后的表行数不符')
             totals.append(dict(name=t, rows=n, parts=len(item['parts']), size=length))
+    verified = verify_refs(files, plan, stream)
     require(stream.read(1) == b'', '发现多余分片')
     require(not db.execute('PRAGMA foreign_key_check').fetchone(), '外键校验失败')
     require(db.execute('PRAGMA integrity_check').fetchall() == [('ok',)], '数据库完整性校验失败')
     missing = db.execute("""SELECT EXISTS(SELECT 1 FROM order_items i WHERE NOT EXISTS(
              SELECT 1 FROM orders o WHERE o.shop_id=i.shop_id AND o.order_id=i.order_id))""").fetchone()[0]
+    payment = payments_ok(db)
     db.close()
-    return dict(tables=totals, migrations=migration_count, fk=True, integrity=True, matched_orders=not missing)
+    return dict(tables=totals, migrations=migration_count, fk=True, integrity=True, matched_orders=not missing,
+                attachments=verified, attachment_digest=True, payment_consistent=payment)
 
 
 def isolated(plan, source):
@@ -363,48 +550,21 @@ def isolated(plan, source):
         return status
 
 
-def legacy_run(reader, days):
-    day, index = inventory(reader, days)
-    manifest = legacy(day, index)
-    counters = {'downloaded': 0, 'etag_matches': 0}
-
-    def source():
-        for item in manifest['tables']:
-            for part in item['parts']:
-                key = part['key']
-                size, tag = index[key]
-                require(0 < size <= 128 << 20, '旧版分片大小超过上限')
-                blob = reader.object(key, size)
-                require(len(blob) == size, '传输字节数不符')
-                if re.fullmatch('[a-f0-9]{32}', tag):
-                    # 旧版没有原始 SHA-256。仅按 R2 的单段 ETag 核对传输。
-                    require(hashlib.md5(blob, usedforsecurity=False).hexdigest() == tag, '旧版 ETag 不符')
-                    counters['etag_matches'] += 1
-                counters['downloaded'] += 1
-                yield json.dumps(dict(sha256=hashlib.sha256(blob).hexdigest(), rows=1+blob.count(b'\n'))).encode()
-                yield blob
-
-    status = isolated(manifest, source())
-    require(index == dict(reader.listing('backup/' + day + '/')), '旧版目录在恢复期间变化')
-    totals = status.pop('tables')
-    for row in totals:
-        show('table', **row)
-    show('legacy', day=day, tables=len(totals), with_data=sum(x['rows'] > 0 for x in totals),
-         rows=sum(x['rows'] for x in totals), size=sum(x['size'] for x in totals), **counters, **status)
-    require(status['matched_orders'], '明细存在缺失订单')
-    require(all(x['rows'] for x in totals), '无清单的空表无法断定是否完整')
-
-
 def main():
     remote = Reader()
     failed = False
-    for method in (remote.current, remote.schedule, remote.config, remote.telemetry, remote.cron_events, remote.past, remote.metadata):
+    days = archive_days(remote)
+    day = logical_day(time.time()-20*3600-35*60)
+    for method in (remote.current, remote.schedule, remote.config, remote.telemetry, remote.cron_events,
+                   remote.previous_sample, lambda: remote.verify_window(day)):
         try:
             method()
         except Exception as error:
             show(method.__name__, failure=error_code(error))
             failed = True
-    require(not failed, '部分只读证据不足')
+    require(days[-1] == day, '未找到最近应生成的日期目录')
+    drill(remote, day)
+    require(not failed, '辅助证据需复核')
 
 
 def error_code(error):

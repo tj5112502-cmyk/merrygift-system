@@ -1,13 +1,20 @@
 // 达人联盟每日提醒（雅加达早上 8 点）：超过交付日未发布、审批超过 48 小时未处理
+import { APPROVED_AT_SQL } from './approved_budget';
 import { dueOf, signedAtMap } from './payplan';
 import type { Env } from '../env';
 import { now } from '../env';
 import { renewals } from './rights';
 import { alert } from '../ops/alerts';
+import { kocDue } from './koc';
 import { overdueCollabs, stepName } from './service';
 
 export async function kolDailyReminders(env: Env) {
   const lines: string[] = [];
+  const koc=await kocDue(env);
+  if (koc.length) {
+    lines.push(`KOC 寄样与出片待办（${koc.length}）`);
+    for (const r of koc.slice(0,20)) lines.push(`· #${r.id} ${r.blocker==='return'?'寄样退回补提':r.due?'出片 '+r.due:'核实寄样'} https://${env.APP_HOST}/kol/c/${r.id}#koc`);
+  }
   const overdue = await overdueCollabs(env);
   if (overdue.length) {
     lines.push(`超过交付日还没贴发布链接（${overdue.length}）：`);
@@ -31,13 +38,13 @@ export async function kolDailyReminders(env: Env) {
     await env.DB.prepare(
       `SELECT p.collab_id, p.label, p.amount_minor, p.due_mode, p.due_days, p.due_date, k.published_at, cr.handle, u.display_name AS bd
          FROM kol_payments p JOIN kol_collabs k ON k.id = p.collab_id JOIN creators cr ON cr.id = k.creator_id LEFT JOIN users u ON u.id = k.bd_user_id
-        WHERE p.status != 'paid' AND p.due_mode IS NOT NULL AND k.stage NOT IN ('rejected','cancelled')`,
+        WHERE p.status != 'paid' AND p.due_mode IS NOT NULL AND (${APPROVED_AT_SQL}) IS NOT NULL`,
     ).all<any>()
   ).results;
   if (pays.length) {
     const signed = await signedAtMap(env, [...new Set(pays.map((p) => p.collab_id as number))]);
     const today = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
-    const due = pays.map((p) => ({ ...p, due: dueOf(p, signed.get(p.collab_id), p.published_at) })).filter((p) => p.due && p.due <= today).sort((a, b) => a.due.localeCompare(b.due));
+    const due = pays.map((p) => ({ ...p, due: dueOf(p, signed.get(p.collab_id), p.published_at, signed.accepted.get(p.collab_id)) })).filter((p) => p.due && p.due <= today).sort((a, b) => a.due.localeCompare(b.due));
     if (due.length) {
       lines.push(`今天到期或已逾期未付的款（${due.length}）：`);
       for (const p of due.slice(0, 30)) lines.push(`· @${p.handle} ${p.label} Rp ${(p.amount_minor / 100).toLocaleString('en-US')}，应付 ${p.due}${p.due < today ? '（已逾期）' : ''}，BD ${p.bd ?? '未分配'}（#${p.collab_id}）`);

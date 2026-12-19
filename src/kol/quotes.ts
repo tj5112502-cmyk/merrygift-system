@@ -2,12 +2,18 @@
 // 只写报价，不动合同字段；只写到还在谈判前后阶段的合作（合同送审后报价决定审批层级，不能再被表格覆盖）
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
-import { audit } from '../lib/db';
-import { canOperate } from './rules';
-import { fillContact, normEmail, normWa } from './contact';
-import { createCollab, event, importAsNegotiating, importKocApproved, KolError, normHandle, upsertCreator } from './service';
+import { inShopScope } from '../lib/db';
+import { sha256Hex } from '../lib/crypto';
+import { normEmail, normWa } from './contact';
+import { KolError, normHandle } from './service';
 
 export const IMPORT_STAGES = ['draft', 'list_review', 'negotiating'];
+
+export type QuoteScope = { shopId: number; kind: 'video'|'live'; projectId: number|null; sheet: string };
+type Candidate = {
+  id: number; stage: string; quote_minor: number|null; quote_note: string|null; updated_at: number;
+  bd_user_id: number|null; project_id: number|null; is_koc: number;
+};
 
 export type Mapping = {
   mode: 'quote' | 'koc'; // quote：达人报价表；koc：KOC 表（没有价格，看 APPROVAL）
@@ -20,6 +26,7 @@ export type Mapping = {
   approvalCol: number | null;
   sampleCol: number | null;
   waCol?: number | null; // WhatsApp（可选，只补达人库里空着的）
+  openCol?: number | null;
   emailCol?: number | null;
 };
 
@@ -30,7 +37,12 @@ export type PreviewRow = {
   rawQuote: string;
   note: string | null;
   // new：达人不在库，会建达人 + 合作；new_collab：达人在库但没有进行中的合作，会建合作；done_in_lark：Lark 里已有发布链接，是历史合作，不导入
-  status: 'ok' | 'same' | 'change' | 'new' | 'new_collab' | 'done_in_lark' | 'locked' | 'bad_quote' | 'empty' | 'no_handle' | 'no_permission' | 'new_koc' | 'not_approved' | 'exists';
+  key: string;
+  openId: string|null;
+  creatorId?: number;
+  candidates: Candidate[];
+  assignee: number|null;
+  status: 'ambiguous'|'mismatch'|'other_project'|'imported'|'ok' | 'same' | 'change' | 'new' | 'new_collab' | 'done_in_lark' | 'locked' | 'bad_quote' | 'empty' | 'no_handle' | 'no_permission' | 'new_koc' | 'not_approved' | 'exists';
   sample?: string | null;
   bdName?: string | null;
   wa?: string | null;
@@ -53,11 +65,13 @@ export function parseQuote(v: string): number | null {
     mul = 1_000;
     s = s.replace(/(k|rb|ribu)$/, '');
   }
+  if (!/^[0-9][0-9.,]*$/.test(s)) return null;
   if (mul > 1) s = s.replace(',', '.');
   else s = s.replace(/[.,](?=\d{3}(\D|$))/g, '').replace(',', '.');
   const n = Number(s);
   if (!Number.isFinite(n) || n <= 0) return null;
-  return Math.round(n * mul * 100);
+  const value = Math.round(n * mul * 100);
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
 /** 按表头猜列：账号列、报价列、备注列 */
@@ -82,154 +96,181 @@ export function guessMapping(header: string[]): Mapping {
     approvalCol: opt(approvalCol),
     sampleCol: opt(find(/^sample|样品|寄样/i)),
     waCol: opt(find(/whats ?app|^wa$|^wa |no\.? ?wa|nomor wa|手机|电话|phone|^hp$|no\.? ?hp/i)),
+    openCol: opt(find(/^(creator[ _]?)?open[ _]?id$/i)),
     emailCol: opt(find(/e-?mail|邮箱/i)),
   };
 }
 
-/** 逐行匹配达人和合作，算出会发生什么（不写库） */
-export async function previewImport(env: Env, u: SessionUser, rows: string[][], m: Mapping): Promise<PreviewRow[]> {
-  const out: PreviewRow[] = [];
-  for (let i = m.headerRow; i < rows.length; i++) {
-    const r = rows[i] ?? [];
-    const rawHandle = (r[m.handleCol] ?? '').trim();
-    const rawQuote = (r[m.quoteCol] ?? '').trim();
-    if (!rawHandle && !rawQuote) continue;
-    const contact = { wa: m.waCol != null ? normWa(r[m.waCol]) : null, email: m.emailCol != null ? normEmail(r[m.emailCol]) : null };
-    if (m.mode === 'koc') {
-      const h1 = rawHandle ? normHandle(rawHandle) : '';
-      const kh = /^[a-z0-9._]{2,30}$/.test(h1) ? h1 : null;
-      const approval = m.approvalCol != null ? (r[m.approvalCol] ?? '').trim() : '';
-      const kbase = {
-        row: i + 1,
-        handle: kh,
-        rawQuote: approval,
-        quote: null,
-        note: m.noteCol != null ? (r[m.noteCol] ?? '').trim() || null : null,
-        bdName: m.bdCol != null ? (r[m.bdCol] ?? '').trim() || null : null,
-        sample: m.sampleCol != null ? (r[m.sampleCol] ?? '').trim() || null : null,
-        ...contact,
-      };
-      if (!kh) {
-        if (rawHandle) out.push({ ...kbase, status: 'no_handle' });
-        continue;
-      }
-      if (!/^(yes|y|ok|approved?|是|通过)$/i.test(approval)) {
-        out.push({ ...kbase, status: 'not_approved' });
-        continue;
-      }
-      if (m.linkCol != null && /tiktok\.com/i.test(r[m.linkCol] ?? '')) {
-        out.push({ ...kbase, status: 'done_in_lark' });
-        continue;
-      }
-      const kcr = await env.DB.prepare('SELECT id FROM creators WHERE handle = ?').bind(kh).first<{ id: number }>();
-      const kcol = kcr
-        ? await env.DB.prepare(`SELECT id, stage FROM kol_collabs WHERE creator_id = ? AND stage NOT IN ('rejected','cancelled','closed') ORDER BY id DESC LIMIT 1`).bind(kcr.id).first<{ id: number; stage: string }>()
-        : null;
-      if (kcol) out.push({ ...kbase, status: 'exists', collabId: kcol.id, stage: kcol.stage });
-      else out.push({ ...kbase, status: 'new_koc' });
+const changed = '导入内容或目标已变化，请重新预览';
+const active = "stage NOT IN ('rejected','cancelled','closed')";
+export const IMPORTABLE = ['ok','change','new','new_collab','new_koc','ambiguous'];
+export const IMPORT_PAGE = 25;
+
+function parseRow(r: string[], row: number, m: Mapping): PreviewRow | null {
+  const get = (i?: number|null) => i == null ? '' : (r[i] ?? '').trim();
+  const koc = m.mode === 'koc';
+  const h = normHandle(get(m.handleCol));
+  const rawQuote = get(koc ? m.approvalCol : m.quoteCol);
+  if (!h && !rawQuote) return null;
+  const handle = /^[a-z0-9._]{2,40}$/.test(h) ? h : null;
+  const quote = koc ? null : parseQuote(rawQuote);
+  const status = !handle ? 'no_handle'
+    : koc && !/^(yes|y|ok|approved?|是|通过)$/i.test(rawQuote) ? 'not_approved'
+    : !rawQuote ? 'empty'
+    : !koc && !quote ? 'bad_quote'
+    : /tiktok\.com/i.test(get(m.linkCol)) ? 'done_in_lark' : 'ok';
+  return {
+    row, handle, rawQuote, quote, status, openId: get(m.openCol) || null,
+    note:get(m.noteCol) || null, bdName:get(m.bdCol) || null, sample:get(m.sampleCol) || null,
+    wa:normWa(get(m.waCol)), email:normEmail(get(m.emailCol)), key:'', candidates:[], assignee:null,
+  };
+}
+
+type Creator = {id:number; handle:string; open_id:string|null; owner_user_id:number|null};
+type Match = Candidate & {creator_id:number};
+const allowed = (u: SessionUser, scope: QuoteScope) => inShopScope(u.shop_scope,scope.shopId)
+  && ['video','live'].includes(scope.kind) && !!scope.sheet
+  && (scope.projectId == null || (Number.isSafeInteger(scope.projectId) && scope.projectId > 0));
+
+/** 只读匹配。按店、形式、项目和身份限定，多个在办目标不默认选最新一条。 */
+export async function previewImport(env: Env, u: SessionUser, rows: string[][], m: Mapping, scope: QuoteScope) {
+  if (!allowed(u,scope) || !['admin','supervisor','brand_manager'].includes(u.role)
+    || (m.mode==='koc' && scope.kind!=='video') || !Number.isSafeInteger(m.headerRow) || m.headerRow < 1) throw new KolError('没有权限');
+  const out = rows.slice(m.headerRow).map((r,i) => parseRow(r,i+m.headerRow+1,m)).filter((x): x is PreviewRow => !!x);
+  const koc = m.mode === 'koc';
+  const handles = JSON.stringify([...new Set(out.map(x => x.handle).filter(Boolean))]);
+  const opens = JSON.stringify([...new Set(out.map(x => x.openId).filter(Boolean))]);
+  const source = await sha256Hex(JSON.stringify([scope.sheet,scope.shopId,scope.kind,scope.projectId,m.mode]));
+  for (const p of out) if (p.status==='ok') p.key = `${source}:${p.handle}:${p.quote ?? 'koc'}`;
+  const [shop,people,collabs,team,previous] = await env.DB.batch<Record<string, unknown>>([
+    env.DB.prepare(`SELECT name FROM shops WHERE id=? AND status='active' AND (? IS NULL OR EXISTS(
+      SELECT 1 FROM kol_projects WHERE id=? AND status='active' AND (shop_id IS NULL OR shop_id=shops.id)))`)
+      .bind(scope.shopId,scope.projectId,scope.projectId),
+    env.DB.prepare(`SELECT id,handle,open_id,owner_user_id FROM creators WHERE handle IN (SELECT value FROM json_each(?))
+      OR open_id IN (SELECT value FROM json_each(?))`).bind(handles,opens),
+    env.DB.prepare(`SELECT id,creator_id,stage,quote_minor,quote_note,updated_at,bd_user_id,project_id,is_koc FROM kol_collabs
+      WHERE shop_id=? AND kind=? AND ${active}
+      AND creator_id IN (SELECT id FROM creators WHERE handle IN (SELECT value FROM json_each(?))) ORDER BY id`)
+      .bind(scope.shopId,scope.kind,handles),
+    env.DB.prepare(`SELECT id,username,display_name,shop_scope FROM users WHERE active=1 AND COALESCE(role_ext,role)='bd'`),
+    env.DB.prepare(`SELECT quote_import_key FROM kol_events WHERE quote_import_key IN (SELECT value FROM json_each(?))`)
+      .bind(JSON.stringify(out.map(p => p.key).filter(Boolean))),
+  ]);
+  if (!shop.results.length) throw new KolError('请选择有效的店铺和项目');
+  const peopleByName = new Map((people.results as Creator[]).map(p => [p.handle,p]));
+  const taken = new Set(previous.results.map(r => r.quote_import_key));
+  const groups = new Map<number, Match[]>();
+  for (const c of collabs.results as Match[]) {
+    if (!groups.has(c.creator_id)) groups.set(c.creator_id,[]);
+    groups.get(c.creator_id)!.push(c);
+  }
+  for (const p of out) {
+    if (p.status !== 'ok' || !p.handle) continue;
+    p.shopName = String(shop.results[0].name || scope.shopId);
+    const cr = peopleByName.get(p.handle);
+    if (p.openId && ((cr?.open_id && cr.open_id!==p.openId)
+      || people.results.some(x => x.open_id===p.openId && x.handle!==p.handle))) {
+      p.status = 'mismatch';
       continue;
     }
-    const h0 = rawHandle ? normHandle(rawHandle) : '';
-    const handle = /^[a-z0-9._]{2,30}$/.test(h0) ? h0 : null; // 不像 TikTok 账号的（第二行英文表头等）当作没有账号
-    const note = m.noteCol != null ? (r[m.noteCol] ?? '').trim() || null : null;
-    const bdName = m.bdCol != null ? (r[m.bdCol] ?? '').trim() || null : null;
-    const published = m.linkCol != null && /tiktok\.com/i.test(r[m.linkCol] ?? '');
-    const base = { row: i + 1, handle, rawQuote, note, bdName, quote: parseQuote(rawQuote), ...contact };
-    if (!handle) {
-      out.push({ ...base, status: 'no_handle' });
+    if (taken.has(p.key)) { p.status='imported'; continue; }
+    p.creatorId = cr?.id;
+    const name = p.bdName?.toLowerCase();
+    const matching = team.results.filter(x => inShopScope(String(x.shop_scope),scope.shopId) &&
+      (name ? [String(x.username).toLowerCase(),String(x.display_name).toLowerCase()].includes(name) : x.id===cr?.owner_user_id));
+    if (matching.length === 1) p.assignee = Number(matching[0].id);
+    const all = cr ? groups.get(cr.id) ?? [] : [];
+    p.candidates = all.filter(c => c.project_id===scope.projectId && c.is_koc===Number(koc));
+    if (!p.candidates.length) {
+      p.status = all.length ? 'other_project' : koc ? 'new_koc' : cr ? 'new_collab' : 'new';
       continue;
     }
-    if (!rawQuote) {
-      out.push({ ...base, status: 'empty' });
+    if (p.candidates.length > 1) {
+      p.status = koc ? 'exists' : p.candidates.some(c => IMPORT_STAGES.includes(c.stage) && c.quote_minor!==p.quote) ? 'ambiguous' : 'locked';
       continue;
     }
-    if (base.quote == null) {
-      out.push({ ...base, status: 'bad_quote' });
-      continue;
-    }
-    if (published) {
-      out.push({ ...base, status: 'done_in_lark' });
-      continue;
-    }
-    const cr = await env.DB.prepare('SELECT id FROM creators WHERE handle = ?').bind(handle).first<{ id: number }>();
-    if (!cr) {
-      out.push({ ...base, status: 'new' });
-      continue;
-    }
-    const col = await env.DB.prepare(
-      `SELECT c.id, c.stage, c.quote_minor, c.bd_user_id, c.shop_id, s.name AS shop_name FROM kol_collabs c JOIN shops s ON s.id = c.shop_id
-       WHERE c.creator_id = ? AND c.stage NOT IN ('rejected','cancelled','closed') ORDER BY c.id DESC LIMIT 1`,
-    )
-      .bind(cr.id)
-      .first<{ id: number; stage: string; quote_minor: number | null; bd_user_id: number | null; shop_id: number; shop_name: string }>();
-    if (!col) {
-      out.push({ ...base, status: 'new_collab' });
-      continue;
-    }
-    const info = { collabId: col.id, stage: col.stage, current: col.quote_minor, shopName: col.shop_name };
-    if (!IMPORT_STAGES.includes(col.stage)) out.push({ ...base, ...info, status: 'locked' });
-    else if (!canOperate(u, col.bd_user_id)) out.push({ ...base, ...info, status: 'no_permission' });
-    else if (col.quote_minor === base.quote) out.push({ ...base, ...info, status: 'same' });
-    else out.push({ ...base, ...info, status: col.quote_minor ? 'change' : 'ok' });
+    const col = p.candidates[0];
+    p.collabId = col.id; p.stage = col.stage; p.current = col.quote_minor;
+    p.status = koc ? 'exists' : !IMPORT_STAGES.includes(col.stage) ? 'locked'
+      : col.quote_minor===p.quote ? 'same' : col.quote_minor ? 'change' : 'ok';
   }
   return out;
 }
 
-/** 写入勾选的行（服务端重新预览一遍，只认 ok / change / new / new_collab） */
-export async function applyImport(env: Env, u: SessionUser, preview: PreviewRow[], selected: Set<number>, source: string, shopId: number) {
-  if (u.role !== 'admin' && u.role !== 'supervisor') {
-    if (preview.some((p) => selected.has(p.row) && (p.status === 'new' || p.status === 'new_collab' || p.status === 'new_koc'))) throw new KolError('只有电商主管和管理员能从报价表新建合作');
-  }
-  const users = (await env.DB.prepare(`SELECT id, display_name, username FROM users WHERE role = 'bd' AND active = 1`).all<{ id: number; display_name: string; username: string }>()).results;
-  const bdOf = (name: string | null | undefined) => {
-    if (!name) return null;
-    const n = name.trim().toLowerCase();
-    return users.find((x) => x.display_name.toLowerCase() === n || x.username.toLowerCase() === n)?.id ?? null;
-  };
-  let updated = 0;
+// 服务端重新读取原表和库后比对，页面只回传摘要、勾选行号和歧义目标。
+export const importStamp = (u: SessionUser, scope: QuoteScope, m: Mapping, pv: PreviewRow[]) =>
+  sha256Hex(JSON.stringify([u.id,scope,m,pv]));
+
+export async function applyImport(env: Env, u: SessionUser, preview: PreviewRow[], selected: Set<number>,
+  source: string, scope: QuoteScope, targets: Map<number,number> = new Map()) {
+  if (!['admin','supervisor'].includes(u.role) || !allowed(u,scope)) throw new KolError('没有权限导入报价');
+  if (!selected.size || selected.size > IMPORT_PAGE) throw new KolError('请选择需要导入的行');
+  const list = preview.filter(p => selected.has(p.row));
+  if (list.length !== selected.size || list.some(p => !p.handle || !p.key || !IMPORTABLE.includes(p.status))) throw new KolError(changed);
+  if (new Set(list.map(p => p.handle)).size !== list.length) throw new KolError('同一达人请只勾选一条报价');
+  const t = now();
+  const stmts: D1PreparedStatement[] = [];
+  const contacts: number[] = [];
   let created = 0;
-  let remaining = 0;
-  // 一次最多处理 20 秒，剩下的再点一次导入（预览会重新算，已导入的不会重复）
-  const deadline = Date.now() + 20_000;
-  for (const p of preview) {
-    if (!selected.has(p.row) || !p.handle) continue;
-    if (Date.now() > deadline) {
-      if (['ok', 'change', 'new', 'new_collab', 'new_koc'].includes(p.status)) remaining++;
-      continue;
-    }
-    if (p.status === 'new_koc') {
-      const cr = await upsertCreator(env, u, { handle: p.handle, source: 'bd', notes: `来自 Lark KOC 表（${source}）${p.bdName ? `，负责 BD：${p.bdName}` : ''}` });
-      const id = await createCollab(env, u, cr.id, shopId, 'video', true);
-      await importKocApproved(env, u, id, bdOf(p.bdName), `${source} 第 ${p.row} 行`, [p.sample ? `样品：${p.sample}` : '', p.note ? `反馈：${p.note}` : ''].filter(Boolean).join('；'));
+  const { shopId, kind, projectId } = scope;
+  const mode = list[0].status==='new_koc' ? 'koc' : 'quote';
+  const origin = await sha256Hex(JSON.stringify([scope.sheet,shopId,kind,projectId,mode]));
+  for (const p of list) {
+    const id = p.status==='ambiguous' ? targets.get(p.row) : p.collabId;
+    const col = p.candidates.find(c => c.id===id);
+    const koc = p.status==='new_koc';
+    if (koc !== (mode==='koc') || (koc && kind!=='video') || p.key!==`${origin}:${p.handle}:${p.quote ?? 'koc'}`) throw new KolError(changed);
+    const note = `${source} · #${p.row}`;
+    if (p.status==='ambiguous' && !col) throw new KolError('请为多候选报价选择合作单');
+    if (col && (!IMPORT_STAGES.includes(col.stage) || col.is_koc || col.quote_minor===p.quote)) throw new KolError(changed);
+    if (!koc && !p.quote) throw new KolError(changed);
+    // 所有写入在同一个 batch。必填外键用标量子查询定位，任何条件在确认瞬间改变则违反 NOT NULL，整页回滚。
+    if (!p.creatorId) stmts.push(env.DB.prepare(`INSERT INTO creators(handle,source,open_id,owner_user_id,notes,created_at,updated_at)
+      VALUES(?,'bd',?,?,?,?,?)`).bind(p.handle,p.openId,p.assignee,`Lark · ${note}`,t,t));
+    const identity = `r.handle=? AND (? IS NULL OR r.id=?) AND (? IS NULL OR r.open_id IS NULL OR r.open_id=?)
+      AND NOT EXISTS(SELECT 1 FROM creators x WHERE x.open_id=? AND x.id<>r.id)
+      AND EXISTS(SELECT 1 FROM shops WHERE id=? AND status='active')
+      AND (? IS NULL OR EXISTS(SELECT 1 FROM kol_projects WHERE id=? AND status='active' AND (shop_id IS NULL OR shop_id=?)))`;
+    const args = [p.handle,p.creatorId??null,p.creatorId??null,p.openId,p.openId,p.openId,shopId,projectId,projectId,shopId];
+    if (!col) {
+      if (!['new','new_collab','new_koc'].includes(p.status)) throw new KolError(changed);
+      stmts.push(env.DB.prepare(`INSERT INTO kol_collabs(shop_id,creator_id,kind,project_id,stage,bd_user_id,is_koc,script_rounds,draft_rounds,
+          quote_minor,quote_note,created_at,updated_at)
+        VALUES(?,(SELECT r.id FROM creators r WHERE ${identity} AND NOT EXISTS(
+          SELECT 1 FROM kol_collabs WHERE creator_id=r.id AND shop_id=? AND kind=? AND ${active})),?,?,?,?,?,?,?,?,?,?,?)`)
+        .bind(shopId,...args,shopId,kind,kind,projectId,koc?'content':'negotiating',p.assignee,Number(koc),koc?0:null,koc?0:null,
+          p.quote,p.note,t,t));
       created++;
-      continue;
     }
-    if (p.quote == null) continue;
-    if (p.status === 'new' || p.status === 'new_collab') {
-      const cr = await upsertCreator(env, u, { handle: p.handle, source: 'bd', notes: `来自 Lark 报价表（${source}）${p.bdName ? `，负责 BD：${p.bdName}` : ''}` });
-      const id = await createCollab(env, u, cr.id, shopId, 'video');
-      await importAsNegotiating(env, u, id, p.quote, p.note, bdOf(p.bdName), `${source} 第 ${p.row} 行`);
-      created++;
-      continue;
+    const guard = col ? `AND c.id=? AND c.stage=? AND c.quote_minor IS ? AND c.quote_note IS ? AND c.updated_at=? AND c.bd_user_id IS ?
+      AND (SELECT COUNT(*) FROM kol_collabs WHERE creator_id=r.id AND shop_id=c.shop_id AND kind=c.kind AND is_koc=c.is_koc
+        AND project_id IS c.project_id AND ${active})=?` : '';
+    const msg = koc ? `Lark KOC · ${note} · ${p.sample || ''} · ${p.note || ''}`
+      : `Lark · ${note} · IDR ${(col?.quote_minor??0)/100} → ${p.quote!/100}`;
+    stmts.push(env.DB.prepare(`INSERT INTO kol_events(collab_id,at,user_id,kind,text,quote_import_key)
+      VALUES((SELECT c.id FROM kol_collabs c JOIN creators r ON c.creator_id=r.id WHERE ${identity}
+        AND c.shop_id=? AND c.kind=? AND c.is_koc=? AND c.project_id IS ? AND ${active} ${guard}),?,?,'quote',?,?)`)
+      .bind(...args,shopId,kind,Number(koc),projectId,...(col ? [col.id,col.stage,col.quote_minor,col.quote_note,col.updated_at,col.bd_user_id,p.candidates.length] : []),t,u.id,msg,p.key));
+    if (col) stmts.push(env.DB.prepare(`UPDATE kol_collabs SET quote_minor=?,quote_note=COALESCE(?,quote_note),updated_at=? WHERE id=?`)
+      .bind(p.quote,p.note,t,col.id));
+    if (koc) stmts.push(env.DB.prepare(`INSERT INTO kol_deliverables(collab_id,seq,kind,created_at,updated_at)
+      SELECT collab_id,1,'video',?,? FROM kol_events WHERE quote_import_key=?`).bind(t,t,p.key));
+    if (p.wa || p.email) {
+      contacts.push(stmts.length);
+      stmts.push(env.DB.prepare(`UPDATE creators SET whatsapp=COALESCE(whatsapp,?),email=COALESCE(email,?),contact_updated_at=?,contact_updated_by=?
+        WHERE handle=? AND ((whatsapp IS NULL AND ? IS NOT NULL) OR (email IS NULL AND ? IS NOT NULL))`)
+        .bind(p.wa,p.email,t,u.id,p.handle,p.wa,p.email));
     }
-    if ((p.status !== 'ok' && p.status !== 'change') || !p.collabId) continue;
-    // 上次导入中断、合作还停在「名单准备」的：补完（写报价、分 BD、进谈判中）
-    if (p.stage === 'draft') {
-      await importAsNegotiating(env, u, p.collabId, p.quote, p.note, bdOf(p.bdName), `${source} 第 ${p.row} 行（补完上次中断的导入）`);
-      created++;
-      continue;
-    }
-    const r = await env.DB.prepare(`UPDATE kol_collabs SET quote_minor = ?, quote_note = COALESCE(?, quote_note), updated_at = ? WHERE id = ? AND stage IN (${IMPORT_STAGES.map(() => '?').join(',')})`)
-      .bind(p.quote, p.note, now(), p.collabId, ...IMPORT_STAGES)
-      .run();
-    if (!r.meta.changes) continue;
-    await event(env, p.collabId, u.id, 'quote', `从 Lark 报价表导入报价 ${p.quote / 100}（${source} 第 ${p.row} 行）${p.current ? `，原报价 ${p.current / 100}` : ''}`);
-    await audit(env, { actor_type: 'user', actor_id: u.id, action: 'kol.quote.import', target: String(p.collabId), before: { quote_minor: p.current ?? null }, after: { quote_minor: p.quote, source, row: p.row } });
-    updated++;
+    stmts.push(env.DB.prepare(`INSERT INTO audit_log(at,actor_type,actor_id,action,shop_id,target,before_json,after_json)
+      SELECT ?,'user',?,'kol.quote.import',?,collab_id,?,? FROM kol_events WHERE quote_import_key=?`)
+      .bind(t,String(u.id),shopId,JSON.stringify({quote_minor:col?.quote_minor??null}),JSON.stringify({
+        source,row:p.row,quote_minor:p.quote,kind,koc,projectId,created:!col,contactProvided:!!(p.wa || p.email),
+      }),p.key));
   }
-  if (!updated && !created) throw new KolError('没有可导入的行');
-  // 联系方式：表格里有的，补到达人库里空着的（不覆盖已有）
-  let contacts = 0;
-  for (const p of preview) if (p.handle && (p.wa || p.email) && Date.now() < deadline + 5_000) if (await fillContact(env, u.id, p.handle, { whatsapp: p.wa ?? null, email: p.email ?? null })) contacts++;
-  return { updated, created, remaining, contacts };
+  try {
+    const results = await env.DB.batch(stmts);
+    return {created,updated:list.length-created,contacts:contacts.filter(i => results[i].meta.changes).length};
+  } catch {
+    throw new KolError('本页未写入，请重新预览后再试');
+  }
 }

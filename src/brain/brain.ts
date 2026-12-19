@@ -73,7 +73,8 @@ export async function runTask(
       await logCall(env, opts, provider, model, 'ok', r.inTok, r.outTok, Date.now() - started);
       return { ok: true, text, provider, model };
     } catch (e) {
-      lastErr = String(e);
+      // 上游异常可能引用合同片段。审核任务只记失败类型，保留服务商、模型和耗时便于定位。
+      lastErr = opts.task==='contract_review' ? '合同审核服务调用失败' : String(e);
       errs.push(`${provider}：${lastErr.replace(/^Error: /, '')}`);
       await logCall(env, opts, provider, model, 'error', null, null, Date.now() - started, lastErr);
     }

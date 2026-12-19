@@ -5,7 +5,8 @@ import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit, inShopScope, setSetting } from '../lib/db';
 import { numLocale } from '../lib/fmt';
-import { autotrackOn, notifyOn, runCreatorVideos, trackCreatorVideo } from '../hub/creator_videos';
+import { TrackConflict } from '../hub/video_watch';
+import { autotrackOn,possibleDeal, notifyOn, runCreatorVideos, trackCreatorVideo } from '../hub/creator_videos';
 import { seesAllCollabs } from '../kol/rules';
 import { sortScript } from './fulfillment';
 import type { Lang } from './i18n';
@@ -17,8 +18,8 @@ const T = {
   title: ['新发视频', 'New videos', 'Video baru'],
   intro: [
     '系统每 2 小时从 TikTok 数据分析接口找带我方商品的新视频（达人账号 = 达人，官号 / 矩阵号 = 自营），再用联盟订单补上已经出单的视频；按店铺、类型、挂的商品归类，默认自动加入采集器。TikTok 数据分析是离线数据，视频发布后约 1–2 天才查得到。',
-    'Every 4 hours the system finds new videos carrying our products from TikTok analytics (creator accounts = creator, official / marketing = own), plus videos that already have affiliate orders; classified by shop, type and product, and added to the collector automatically. Analytics data lags about 1–2 days.',
-    'Setiap 4 jam sistem mencari video baru yang membawa produk kita (akun kreator / akun resmi & marketing), ditambah video yang sudah ada pesanan afiliasi; dikelompokkan per toko, jenis, produk, dan otomatis masuk pengumpul. Data analitik terlambat ±1–2 hari.',
+    'Every 2 hours the system finds new videos carrying our products from TikTok analytics (creator accounts = creator, official / marketing = own), plus videos that already have affiliate orders; classified by shop, type and product, and added to the collector automatically. Analytics data lags about 1–2 days.',
+    'Setiap 2 jam sistem mencari video baru yang membawa produk kita (akun kreator / akun resmi & marketing), ditambah video yang sudah ada pesanan afiliasi; dikelompokkan per toko, jenis, produk, dan otomatis masuk pengumpul. Data analitik terlambat ±1–2 hari.',
   ],
   shop: ['店铺', 'Shop', 'Toko'],
   type: ['类型', 'Type', 'Jenis'],
@@ -29,6 +30,8 @@ const T = {
   posted: ['发布日期', 'Posted', 'Diposting'],
   only: ['只看', 'Only', 'Hanya'],
   only_collab: ['合作达人', 'Collab creators', 'Kreator kerja sama'],
+  claim:['待认领','Awaiting claim','Menunggu diklaim'],
+  mismatch:['视频归属冲突，请核实店铺、账号和合作','Review conflicting shop, account or collaboration','Periksa konflik toko, akun atau kerja sama'],
   only_untracked: ['未加入采集', 'Not collected', 'Belum dikumpulkan'],
   account: ['账号', 'Account', 'Akun'],
   go: ['筛选', 'Filter', 'Saring'],
@@ -83,6 +86,7 @@ export function registerCreatorVideos(videos: Hono<{ Bindings: Env; Variables: a
       to: isDay(q.to) ? q.to! : '',
       a: String(q.a ?? '').trim().replace(/^@/, '').toLowerCase().slice(0, 40),
       c: q.c === '1' ? '1' : '',
+      claim: q.claim==='1'?'1':'',
       u: q.u === '1' ? '1' : '',
     };
     const where = [`v.kind IN (${kinds.map(() => '?').join(',')})`, `v.shop_id IN (${sid.length ? sid.map(() => '?').join(',') : 'NULL'})`];
@@ -112,11 +116,14 @@ export function registerCreatorVideos(videos: Hono<{ Bindings: Env; Variables: a
       where.push('v.username LIKE ?');
       args.push(`%${f.a}%`);
     }
-    if (f.c) where.push('v.collab_id IS NOT NULL');
+    if (f.claim) where.push("v.kind='kol' AND v.collab_id IS NULL");
+    else if (f.c) where.push('v.collab_id IS NOT NULL');
     if (f.u) where.push('v.track_id IS NULL');
     if (!seesAllCollabs(u)) {
-      where.push(`(v.kind = 'own' OR v.creator_id IN (SELECT id FROM creators WHERE owner_user_id = ?) OR v.collab_id IN (SELECT id FROM kol_collabs WHERE bd_user_id = ?))`);
-      args.push(u.id, u.id);
+      where.push(`(v.kind='own' OR (v.collab_id IS NULL AND (v.creator_id IN (SELECT id FROM creators WHERE owner_user_id=?)
+        OR EXISTS(SELECT 1 FROM kol_collabs k WHERE ${possibleDeal} AND k.bd_user_id=?)))
+        OR v.collab_id IN (SELECT id FROM kol_collabs WHERE bd_user_id=? AND shop_id=v.shop_id))`);
+      args.push(u.id,u.id,u.id);
     }
     // 汇总数字和商品下拉按全部符合条件的视频算（原来按列表最多 500 行算）；列表每页 100 行（2026-12-09，原来一次 500 行约 675KB）
     const W = where.join(' AND ');
@@ -131,11 +138,14 @@ export function registerCreatorVideos(videos: Hono<{ Bindings: Env; Variables: a
     const pgi = pageOf(q, agg.n ?? 0);
     const rows = (
       await env.DB.prepare(
-        `SELECT v.*, k.stage AS collab_stage, tr.project, tr.product_id AS track_product FROM creator_videos v
-           LEFT JOIN kol_collabs k ON k.id = v.collab_id LEFT JOIN video_tracks tr ON tr.id = v.track_id
+        `SELECT v.*, k.stage AS collab_stage, tr.project, tr.product_id AS track_product,
+           CASE WHEN v.collab_id IS NULL AND v.kind='kol' THEN (SELECT json_group_array(k.id) FROM kol_collabs k
+             WHERE ${possibleDeal} AND (?=1 OR k.bd_user_id=?)) END candidates
+           FROM creator_videos v
+           LEFT JOIN kol_collabs k ON k.id = v.collab_id LEFT JOIN video_tracks tr ON tr.id = v.track_id AND tr.shop_id=v.shop_id
           WHERE ${W} ORDER BY IFNULL(v.post_time, v.first_seen) DESC, v.video_id LIMIT ? OFFSET ?`,
       )
-        .bind(...args, pgi.per, pgi.offset)
+        .bind(+seesAllCollabs(u),u.id,...args,pgi.per,pgi.offset)
         .all<any>()
     ).results;
     const prods = sid.length
@@ -174,6 +184,7 @@ ${kinds.length > 1 ? `<label>${esc(t(L, 'type'))}${sel('k', f.k, [['', t(L, 'all
 <label>${esc(t(L, 'posted'))}<input type="date" name="from" value="${f.from}"></label><label>&nbsp;<input type="date" name="to" value="${f.to}" aria-label="to"></label>
 <label>${esc(t(L, 'account'))}<input name="a" value="${esc(f.a)}" placeholder="@username" autocomplete="off"></label>
 </div><div class="fbar"><label style="display:inline-flex;gap:6px;align-items:center;font-weight:400"><input type="checkbox" name="c" value="1"${f.c ? ' checked' : ''}>${esc(t(L, 'only_collab'))}</label>
+<label><input type="checkbox" name="claim" value="1"${f.claim?' checked':''}>${esc(t(L,'claim'))}</label>
 <label style="display:inline-flex;gap:6px;align-items:center;font-weight:400"><input type="checkbox" name="u" value="1"${f.u ? ' checked' : ''}>${esc(t(L, 'only_untracked'))}</label>
 ${quick(L === 'zh' ? '近 3 天' : '3 days', jakDay(now() - 2 * 86400))}${quick(L === 'zh' ? '近 7 天' : '7 days', jakDay(now() - 6 * 86400))}<a class="pill" href="/videos/creators">${esc(t(L, 'clear'))}</a><span class="sp"></span><button>${esc(t(L, 'go'))}</button></div></form></div>`;
 
@@ -191,7 +202,9 @@ ${quick(L === 'zh' ? '近 3 天' : '3 days', jakDay(now() - 2 * 86400))}${quick(
 <td data-v="${esc(ps[0]?.id ?? '')}" class="cv-prod">${ps.length ? ps.map((p) => `<div class="pcell">${pImg(p.id)}<span class="pname" title="${esc(p.name ?? pName(p.id))}">${esc((p.name ?? pName(p.id)).replace(/^Merry\s*Gift\s*-\s*/i, ''))}</span></div>`).join('') : '<span class="muted">—</span>'}</td>
 <td data-v="${r.post_time ?? r.first_seen}" class="nowrap meta">${r.post_time ? ts(r.post_time) : `<span title="${esc(t(L, 'found'))}">${ts(r.first_seen)} *</span>`}</td>
 <td data-v="${r.views ?? ''}">${N(r.views)}</td><td data-v="${r.orders ?? ''}">${N(r.orders)}</td><td data-v="${r.gmv_minor ?? ''}">${r.gmv_minor ? money(r.gmv_minor, 'IDR') : '—'}</td>
-<td class="nowrap">${r.collab_id ? `<a href="/kol/c/${r.collab_id}">#${r.collab_id}</a>` : '<span class="muted">—</span>'}</td>
+<td>${r.collab_id ? `<a href="/kol/c/${r.collab_id}?claim=${encodeURIComponent(r.video_id)}#deliverables">#${r.collab_id}</a>` :
+  r.kind==='kol'?`<div class="muted">${t(L,'claim')}</div>${(JSON.parse(r.candidates??'[]') as number[]).map(id=>
+   `<a href="/kol/c/${id}?claim=${encodeURIComponent(r.video_id)}#deliverables">#${id} →</a>`).join(' ')}`:'—'}</td>
 <td class="nowrap">${
               r.track_id
                 ? `<a class="pill ok" href="/videos/collector?f=all&v=${r.track_id}#curve">${esc(t(L, 'tracking'))}</a>`
@@ -228,7 +241,17 @@ ${quick(L === 'zh' ? '近 3 天' : '3 days', jakDay(now() - 2 * 86400))}${quick(
     const [shop, vid] = String(b.k ?? '').split(':');
     const row = await env.DB.prepare('SELECT * FROM creator_videos WHERE shop_id = ? AND video_id = ?').bind(Number(shop), vid ?? '').first<any>();
     if (!row || !inShopScope(u.shop_scope, row.shop_id) || !(row.kind === 'own' ? d.seesOwn(u) : d.seesKol(u))) return go(c, back, t(L, 'no_perm'), true);
-    await trackCreatorVideo(env, row, u.id);
+    if (u.role==='bd' && row.kind==='kol' && !await env.DB.prepare(`SELECT 1 FROM creator_videos v WHERE v.shop_id=? AND v.video_id=? AND (
+      (v.collab_id IS NULL AND (v.creator_id IN (SELECT id FROM creators WHERE owner_user_id=?) OR
+      EXISTS(SELECT 1 FROM kol_collabs k WHERE ${possibleDeal} AND k.bd_user_id=?))) OR
+      EXISTS(SELECT 1 FROM kol_collabs k WHERE k.id=v.collab_id AND k.shop_id=v.shop_id AND k.bd_user_id=?))`)
+      .bind(row.shop_id,row.video_id,u.id,u.id,u.id).first()) return go(c,back,t(L,'no_perm'),true);
+    try {
+      if (!await trackCreatorVideo(env,row,u.id)) return go(c,back,t(L,'mismatch'),true);
+    } catch(e) {
+      if (e instanceof TrackConflict) return go(c,back,t(L,'mismatch'),true);
+      throw e;
+    }
     await audit(env, { actor_type: 'user', actor_id: u.id, action: 'video.add', target: row.video_id, shop_id: row.shop_id, after: { from: 'creator_videos', kind: row.kind } });
     return go(c, back, t(L, 'added'));
   });

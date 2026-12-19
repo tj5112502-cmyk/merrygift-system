@@ -1,0 +1,27 @@
+name: 私有核验达人工作台汇总
+on:
+  push:
+    branches: [codex/koc-queue-audit]
+permissions:
+  contents: read
+jobs:
+  readonly:
+    if: >-
+      github.repository == 'tj5112502-cmyk/merrygift-system' &&
+      github.event.repository.private == true &&
+      github.actor == 'tj5112502-cmyk' && github.triggering_actor == github.actor &&
+      github.ref == 'refs/heads/codex/koc-queue-audit' &&
+      github.event.before == 'be6bf03954534d060dfa0a8c335de9d416f5f814' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: 只读统计各类待办及交叉数量
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          umask 077
+          ulimit -c 0
+          python3 -I -B scripts/desk-aggregate.py

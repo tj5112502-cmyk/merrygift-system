@@ -123,10 +123,13 @@ class Reader:
         data, _ = self.query(self.logs, body)
         matched = []
         results = {}
+        unclassified = 0
         for e in data['events']['events']:
             w, meta = e.get('$workers', {}), e.get('$metadata', {})
             event = w.get('event', {}) or {}
             cron = event.get('cron') or meta.get('trigger') or ''
+            if not cron:
+                unclassified += 1
             if str(cron).strip() != target:
                 continue
             outcome = w.get('outcome') or 'absent'
@@ -134,7 +137,8 @@ class Reader:
             results[key] = results.get(key, 0)+1
             if w.get('requestId') and w.get('requestId') not in matched:
                 matched.append(w['requestId'])
-        show('scheduled-window', at=begin, job=label, requests=len(matched), outcomes=results)
+        show('scheduled-window', at=begin, job=label, requests=len(matched), outcomes=results,
+             events=len(data['events']['events']), without_cron=unclassified)
         return bool(results.get('ok')) and set(results) <= {'ok', 'absent'}
 
     def verify_window(self, day):
@@ -213,7 +217,14 @@ class Reader:
         events = data['events']['events']
         show('logs48h', events=len(events), **{
             k: sum('[backup:' + k + ']' in str(e.get('$metadata', {}).get('message', '')) for e in events)
-            for k in ('ok', 'error', 'alert-failed')})
+            for k in ('ok', 'error', 'alert-failed', 'check-ok', 'alert-accepted')})
+        for e in events:
+            msg = str(e.get('$metadata', {}).get('message',''))
+            if '[backup:error]' in msg:
+                stages = ['读取备份目录', '读取各表记录数', '导出或校验', '附件缺失', '附件校验失败',
+                          '备份分片不完整', '合同、审批、付款', '发布清单失败', '清理过期备份失败', '当日清单']
+                table = next((x for x in FULL if '（' + x + '）' in msg or '（' + x + ' 等共' in msg), None)
+                show('failure', time=int(e['timestamp']), table=table, stage=next((x for x in stages if x in msg),'其它'))
         # 对照同 Worker 定时记录，避免把错误查询或无日志误判成没有故障。
         filters = body['parameters']['filters']
         filters[1] = {'key': '$workers.eventType', 'type': 'string', 'operation': 'eq', 'value': 'scheduled'}
@@ -227,6 +238,9 @@ class Reader:
         body['queryId'] = 'merrygift-alert-check'
         data, _ = self.query(self.logs, body)
         show('general48h', failures=len(data['events']['events']))
+        require(not any('[backup:error]' in str(e.get('$metadata', {}).get('message', '')) or
+                        '[backup:alert-failed]' in str(e.get('$metadata', {}).get('message', ''))
+                        for e in events), '备份日志有异常，需核查')
 
     def listing(self, prefix, delimiter=False):
         """API 的 cursor 是不透明字符串，不输出。分页异常立即停止。"""
@@ -555,6 +569,15 @@ def main():
     failed = False
     days = archive_days(remote)
     day = logical_day(time.time()-20*3600-35*60)
+    if sys.argv[1:] == ['windows']:
+        remote.current()
+        remote.previous_sample()
+        remote.window(int(dt.datetime.fromisoformat('2026-12-18T19:59:45+00:00').timestamp()), 240, '0 20 * * *', 'prior')
+        remote.window(int(dt.datetime.fromisoformat('2026-12-19T08:06:45+00:00').timestamp()), 175, '7 * * * *', 'hourly')
+        remote.cron_events()
+        remote.telemetry()
+        return
+    require(sys.argv[1:] == ['restore'], '未知模式')
     for method in (remote.current, remote.schedule, remote.config, remote.telemetry, remote.cron_events,
                    remote.previous_sample, lambda: remote.verify_window(day)):
         try:

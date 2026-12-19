@@ -4,6 +4,7 @@ import type { Env, SessionUser } from '../env';
 import { now, toMinor } from '../env';
 import { getSetting } from '../lib/db';
 import { loadShopCtx, TtsError, ttsCall } from '../lib/tts';
+import { bindAccount, invitationIdentity } from './identity';
 import { toIdrMinor, usdIdr } from '../lib/fx';
 import { getCollab, KolError } from './service';
 import { claimInvite,finishInvite,flagInvite,uncertainInvite } from './contract_invite';
@@ -50,21 +51,21 @@ export async function searchMarketplace(env: Env, shopId: number, f: MarketFilte
 }
 
 // 把达人广场的一条结果写进达人档案（只更新数据字段，不动来源和负责人）
-export async function saveMarketProfile(env: Env, creatorId: number, m: MarketCreator) {
+export async function saveMarketProfile(env: Env, creatorId: number, m: MarketCreator, shopId: number) {
+  if (m.creator_open_id) await bindAccount(env,creatorId,shopId,m.creator_open_id,m.username);
   const p = m.creator_profile ?? {};
   // 达人广场给的是美元，存成印尼盾，和我们自己的订单数据同一个币种
   const fx = await usdIdr(env);
   const cur = m.gmv?.currency ?? m.video_gmv?.currency ?? null;
   const idr = (o?: { currency?: string; amount?: string }) => toIdrMinor(toMinor(o?.amount), o?.currency ?? cur, fx);
   await env.DB.prepare(
-    `UPDATE creators SET nickname = COALESCE(?, nickname), open_id = COALESCE(?, open_id), avatar_url = ?, follower_count = ?,
+    `UPDATE creators SET nickname = COALESCE(?, nickname), avatar_url = ?, follower_count = ?,
         gmv_minor = ?, video_gmv_minor = ?, live_gmv_minor = ?, gmv_currency = ?, units_sold_range = ?, avg_video_views = ?, avg_live_uv = ?,
         category_ids = ?, demographics = ?, creator_level = ?, pps_score = ?, mcn_name = ?, has_collaborated = ?, profile_synced_at = ?, updated_at = ?
       WHERE id = ?`,
   )
     .bind(
       m.nickname ?? null,
-      m.creator_open_id ?? null,
       m.avatar?.url ?? null,
       m.follower_count ?? null,
       idr(m.gmv),
@@ -92,9 +93,9 @@ export async function enrichCreator(env: Env, shopId: number, creatorId: number)
   const cr = await env.DB.prepare('SELECT handle FROM creators WHERE id = ?').bind(creatorId).first<{ handle: string }>();
   if (!cr) throw new KolError('达人不存在');
   const r = await searchMarketplace(env, shopId, { keyword: cr.handle });
-  const hit = r.creators.find((x) => x.username?.toLowerCase() === cr.handle);
-  if (!hit) return false;
-  await saveMarketProfile(env, creatorId, hit);
+  const hits = r.creators.filter((x) => x.username?.toLowerCase() === cr.handle);
+  if (hits.length !== 1) return false;
+  await saveMarketProfile(env, creatorId, hits[0], shopId);
   return true;
 }
 
@@ -102,11 +103,11 @@ export async function enrichCreator(env: Env, shopId: number, creatorId: number)
 export async function enrichOrQueue(env: Env, shopId: number, creatorId: number): Promise<'found' | 'missing' | 'queued'> {
   try {
     const ok = await enrichCreator(env, shopId, creatorId);
-    await env.DB.prepare('UPDATE creators SET enrich_pending = NULL WHERE id = ? AND enrich_pending IS NOT NULL').bind(creatorId).run();
+    await env.DB.prepare('UPDATE creators SET enrich_pending = NULL,enrich_shop=NULL WHERE id = ? AND enrich_pending IS NOT NULL AND (enrich_shop IS NULL OR enrich_shop=?)').bind(creatorId,shopId).run();
     return ok ? 'found' : 'missing';
   } catch (e) {
     if (e instanceof TtsError && e.isRateLimited) {
-      await env.DB.prepare('UPDATE creators SET enrich_pending = COALESCE(enrich_pending, ?) WHERE id = ?').bind(now(), creatorId).run();
+      await env.DB.prepare('UPDATE creators SET enrich_pending = COALESCE(enrich_pending, ?),enrich_shop=COALESCE(enrich_shop,?) WHERE id = ?').bind(now(),shopId,creatorId).run();
       return 'queued';
     }
     throw e;
@@ -117,12 +118,12 @@ export async function enrichOrQueue(env: Env, shopId: number, creatorId: number)
 export async function processEnrichQueue(env: Env, max = 30) {
   const shop = await env.DB.prepare(`SELECT id FROM shops WHERE status = 'active' ORDER BY id LIMIT 1`).first<{ id: number }>();
   if (!shop) return;
-  const ids = (await env.DB.prepare('SELECT id FROM creators WHERE enrich_pending IS NOT NULL ORDER BY enrich_pending LIMIT ?').bind(max).all<{ id: number }>()).results.map((r) => r.id);
-  for (const id of ids) {
+  const ids = (await env.DB.prepare('SELECT id,enrich_shop FROM creators WHERE enrich_pending IS NOT NULL ORDER BY enrich_pending LIMIT ?').bind(max).all<{ id: number;enrich_shop:number|null }>()).results;
+  for (const {id,enrich_shop} of ids) {
     try {
-      if ((await enrichOrQueue(env, shop.id, id)) === 'queued') return;
+      if ((await enrichOrQueue(env, enrich_shop??shop.id, id)) === 'queued') return;
     } catch {
-      await env.DB.prepare('UPDATE creators SET enrich_pending = NULL WHERE id = ?').bind(id).run();
+      await env.DB.prepare('UPDATE creators SET enrich_pending = NULL,enrich_shop=NULL WHERE id = ?').bind(id).run();
     }
     await new Promise((r) => setTimeout(r, 2000));
   }
@@ -155,8 +156,7 @@ export function inviteEndTime(deliveryDate: string | null) {
 export async function sendTargetInvite(env: Env, user: SessionUser, collabId: number, message: string, reviewed:string) {
   const c = await getCollab(env, collabId);
   if (c.stage !== 'contracted') throw new KolError('合同审批通过后才能发邀约');
-  const cr = await env.DB.prepare('SELECT handle, open_id FROM creators WHERE id = ?').bind(c.creator_id).first<{ handle: string; open_id: string | null }>();
-  if (!cr?.open_id) throw new KolError('还没有这个达人的 TikTok Open ID，请先在达人档案点「从达人广场补全」');
+  const cr = await invitationIdentity(env,c.creator_id,c.shop_id);
   const products: Array<{ product_id: string; commission_bp: number }> = c.products ? JSON.parse(c.products) : [];
   if (!products.length) throw new KolError('合同要点里还没有填合作商品和佣金');
   const contact = await getSetting(env, 'kol_contact');

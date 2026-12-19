@@ -1,5 +1,8 @@
 // 工作台 · 达人联盟（第 1 期）：达人库、名单、审批、报价与合同、付款节点
+import { pageOf as creatorPage,pager as creatorPager } from './layout';
 import { BIG_UPLOAD_JS, takeStaged } from './bigupload';
+import { checkRecipient } from '../kol/identity';
+import { registerIdentity } from './kol_identity';
 import { numLocale } from '../lib/fmt';
 import { ensureFootage } from './footage';
 import { Hono } from 'hono';
@@ -34,23 +37,32 @@ import {
 } from '../kol/service';
 import { dueOf, listProjects, projectBudget, signedAtMap } from '../kol/payplan';
 import { registerPayBoard } from './kol_pay';
+import { paymentStamp, resubmitPayment } from '../kol/payment_ledger';
 import { DIMENSIONS, latestScores, scoreCreator, type ScoreDetail } from '../kol/scoring';
+import { canReadInbox, readVersion, inboxJoin, unreadSync, visibleUnread } from '../kol/inbox_sync';
 import { fetchMessages, listConversations, markRead, openConversation, sendMessage, type MsgType } from '../kol/messages';
+import { sampleQuiet, sampleScope, scopedSamples, releaseReview } from '../kol/sample_review';
 import { recordManualSample, REJECT_REASONS, reviewSample, setManualStatus, syncSamples, ACTIVE_STATUSES, type RejectReason, createSamplePlan, shipSamplePlan, receiveSamplePlan } from '../kol/samples';
+import { attachContract, contractStamp, recordSigning, staleContract, withdrawContract } from '../kol/contract_rounds';
+import { contractHistory, reviewProgress } from './contract_history';
+import { trMsg } from './msg_i18n';
+import { reviewNotice } from '../kol/review';
 import { latestReview, runContractReview, type ReviewResult } from '../kol/review';
 import { canReconcile,inviteReview,reconcileInvite,type InviteDeal } from '../kol/contract_invite';
 import { enrichCreator, enrichOrQueue, getMarketCreator, getQuota, inviteEndTime, searchMarketplace, sendTargetInvite } from '../kol/tiktok';
 import { getSetting } from '../lib/db';
 import { LarkError, listTabs, quoteSheets, readTab, resolveSheet } from '../lark/sheets';
-import { applyImport, guessMapping, previewImport, type Mapping } from '../kol/quotes';
+import { pageOf as quotePage, pager as quotePager } from './layout';
+import { applyImport, guessMapping, previewImport, importStamp, IMPORTABLE, IMPORT_STAGES, IMPORT_PAGE, type Mapping, type QuoteScope } from '../kol/quotes';
 import { collabRoi, type Roi } from '../kol/roi';
+import { roiReport,coverageNote } from './kol_roi';
 import { addIssue, closeBlockers, closeCollab, ISSUE_CATEGORIES, rate, rateAs, raterRoles, ratingsOf } from '../kol/wrapup';
 import { curveSvg, getTrack, lastHourGain, markPotential, samplesOf, setPaused, trackForCollab, type Track } from '../kol/tracking';
 import { roleNames, type Lang } from './i18n';
 import { registerOutreach } from './outreach';
 import { registerBoard } from './kol_board';
 import { registerRadar } from './kol_radar';
-import { liveCard, registerLives } from './kol_lives';
+import { liveCardFor, registerLives } from './kol_lives';
 import { watchCard } from './video_monitor';
 import { issueCount, latestCheck, runScriptPrecheck, type CheckResult } from '../kol/precheck';
 import type { WatchTrack } from '../hub/video_watch';
@@ -77,6 +89,9 @@ const back = (c: any, path: string, msg: string, err = false) => {
   return c.redirect(`${p}${p.includes('?') ? '&' : '?'}m=${encodeURIComponent(msg)}${err ? '&err=1' : ''}${hash ? `#${hash}` : ''}`);
 };
 const flashOf = (c: any) => (c.req.query('m') ? { msg: c.req.query('m') as string, err: c.req.query('err') === '1' } : undefined);
+
+import { settlementCard,registerSettlements } from './kol_settlements';
+registerSettlements(kol,{loadForOp,back,parseIdr});
 
 async function visibleShops(env: Env, u: SessionUser) {
   const r = await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>();
@@ -153,9 +168,9 @@ function parsePayRows(f: Record<string, unknown>) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(dv)) throw new KolError(`「${label}」的付款日期格式是 2026-12-20`);
       due_mode = 'date';
       due_date = dv;
-    } else if (mode === 'signing' || mode === 'published') {
+    } else if (mode === 'signing' || mode === 'published' || mode === 'accepted') {
       const n = Number(dv);
-      if (!Number.isInteger(n) || n < 0 || n > 365) throw new KolError(`「${label}」请填几天（0–365）`);
+      if (!/^\d{1,3}$/.test(dv) || !Number.isInteger(n) || n < 0 || n > 365) throw new KolError(`「${label}」请填几天（0–365）`);
       due_mode = mode;
       due_days = n;
     } else if (dv) throw new KolError(`「${label}」先选付款时间的方式`);
@@ -171,10 +186,10 @@ async function userNames(env: Env) {
 
 // 达人联盟导航：待办 · 合作 · 达人 · 寄样 · 私信 · 回收（素材 / 数据 / 投入产出合在一起）
 const RECOVER_TABS = ['roi', 'videos', 'assets'];
-type NavCounts = { pending: number; unread: number } | number;
+type NavCounts = { pending: number; unread: number|null } | number;
 const subnav = (L: Lang, on: string, counts: NavCounts) => {
   const pendingCount = typeof counts === 'number' ? counts : counts.pending;
-  const unread = typeof counts === 'number' ? 0 : counts.unread;
+  const unread = typeof counts === 'number' ? null : counts.unread;
   const isOn = (key: string) => on === key || (key === 'recover' && RECOVER_TABS.includes(on)) || (key === 'collabs' && on === 'quotes') || (key === 'payments' && on === 'projects');
   const tab = (href: string, key: string, label: string, badge = 0): NavItem => ({ href, label, on: isOn(key), badge });
   const main = segNav([
@@ -186,7 +201,7 @@ const subnav = (L: Lang, on: string, counts: NavCounts) => {
     tab('/kol/creators', 'creators', k(L, 'creators')),
     tab('/kol/radar', 'radar', k(L, 'radar')),
     tab('/kol/samples', 'samples', k(L, 'samples')),
-    tab('/kol/inbox', 'inbox', k(L, 'inbox'), unread),
+    ...(unread==null?[]:[tab('/kol/inbox', 'inbox', k(L, 'inbox'), unread)]),
     tab('/kol/lives', 'lives', k(L, 'creator_lives')),
     tab('/kol/outreach', 'outreach', k(L, 'outreach')),
     tab('/kol/roi', 'recover', k(L, 'recover')),
@@ -215,7 +230,7 @@ kol.get('/videos/monitor', (c) => c.redirect('/videos?kind=kol'));
 
 // 导航上的待办数：待我审批 + 待我登记付款（主管 / 管理员）+ 我负责、轮到我做的合作
 async function myPending(env: Env, u: SessionUser) {
-  const unread = (await env.DB.prepare('SELECT COUNT(*) AS n FROM kol_conversations WHERE unread_count > 0').first<{ n: number }>())?.n ?? 0;
+  const unread = canReadInbox(u)?await visibleUnread(env,u):null;
   const roles = u.role === 'admin' ? ['supervisor', 'brand_manager'] : [u.role];
   const r = await env.DB.prepare(
     `SELECT COUNT(*) AS n FROM kol_approvals a JOIN kol_collabs c ON c.id = a.collab_id WHERE a.status = 'pending' AND a.role IN (${roles.map(() => '?').join(',')})`,
@@ -262,6 +277,19 @@ function scoreCard(L: Lang, sc: { total: number | null; detail: ScoreDetail; cre
     d ? `<p>${esc(L === 'id' ? d.summary_id ?? '' : d.summary_zh ?? '')}</p><table>${rows}</table><p class="muted">${ts(sc!.created_at)}</p>` : ''
   }<form method="post" action="${action}"><button class="ghost">${k(L, sc ? 'rescore' : 'ai_score')}</button></form></div>`;
 }
+
+import { kocCard,kocWork } from './kol_koc';
+import { setKocTerms } from '../kol/koc';
+kol.post('/c/:id/koc',async c=>{
+  const path=`/kol/c/${Number(c.req.param('id'))}#koc`;
+  try {
+    const {u,col}=await loadForOp(c);
+    const f=await c.req.parseBody();
+    await setKocTerms(c.env,u,col,{action:String(f.action??''),date:String(f.date??''),days:Number(f.days),
+      stamp:String(f.stamp??''),reason:String(f.reason??'')});
+    return back(c,path,'已保存');
+  } catch(e) { return back(c,path,(e as Error).message,true); }
+});
 
 // ---------- 合作列表 ----------
 kol.get('/', async (c) => {
@@ -343,8 +371,11 @@ function nextStep(L: Lang, col: Collab, approvals: any[], payments: any[], versi
   const live = !['draft', 'list_review', 'cancelled', 'rejected'].includes(col.stage);
   const proofPay = payments.find((p) => p.status === 'proof_submitted');
   if (proofPay && live) return { text: `${k(L, 'ns_confirm_paid')}：${proofPay.label}`, who: 'payer' };
+  const returnedPay = payments.find(p=>p.status==='waiting' && approvals.find(a=>a.step==='payment' && a.ref_id===p.id)?.status==='rejected');
+  if (returnedPay && live) return {text:`${k(L,'payment_resubmit')} · ${returnedPay.label}`,who:'bd'};
   const approvedPay = payments.find((p) => p.status === 'approved');
   if (approvedPay && live) return { text: `${k(L, 'ns_upload_proof')}：${approvedPay.label}${approvedPay.reject_note ? `（${k(L, 'proof_returned')}）` : ''}`, who: 'bd' };
+  if (col.contract_nonce && !col.contract_signed_at && ['contracted','invited','content','published','accepted'].includes(col.stage)) return {text:k(L,'contract_sign'),who:'bd'};
   const paidHead = !payments.some((p) => p.trigger === 'signing' && p.status !== 'paid');
   const latest = (kind: string) => versions.find((v) => v.kind === kind);
   const bd = (key: string) => ({ text: k(L, key as any), who: 'bd' as const });
@@ -357,7 +388,13 @@ function nextStep(L: Lang, col: Collab, approvals: any[], payments: any[], versi
       return bd('ns_invite');
     case 'invited':
     case 'content':
-      if ((col as any).is_koc) return bd((col as any)._plans ? 'ns_publish' : 'ns_sample_plan');
+      if (col.is_koc) {
+        const gate=(col as any)._kocGate;
+        if (gate) return bd(('kc_'+gate) as any);
+        const last=approvals.find(a=>a.step==='sample' && a.status!=='void');
+        if (last?.status==='rejected' && col.koc_mode!=='waived') return bd('kc_return');
+        return bd(col.koc_mode==='choose'?'kc_choose':'ns_publish');
+      }
       if (!latest('brief')) return bd('ns_brief');
       if (col.kind === 'video' && !paidHead) return { text: k(L, 'head_unpaid'), who: 'approver' };
       if (col.kind === 'video' && col.script_rounds !== 0 && latest('script')?.status !== 'approved') return bd('ns_script');
@@ -473,6 +510,8 @@ kol.post('/submit-list', async (c) => {
   return back(c, '/kol', `已提交 ${n} 个达人的名单审核`);
 });
 
+registerIdentity(kol,visibleShops,back,flashOf);
+
 // ---------- 达人库 ----------
 /** 合作页右栏：达人联系方式（存在达人身上，这个达人的所有合作共用） */
 function contactBox(L: Lang, collabId: number, cr: any, names: Map<number, string>) {
@@ -493,15 +532,19 @@ function contactBox(L: Lang, collabId: number, cr: any, names: Map<number, strin
 kol.get('/creators', async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
-  const q = (c.req.query('q') ?? '').trim().toLowerCase().replace(/^@/, '');
-  const rows = (
-    await c.env.DB.prepare(
-      `SELECT cr.*, (SELECT COUNT(*) FROM kol_collabs k WHERE k.creator_id = cr.id) AS collabs FROM creators cr
-        ${q ? 'WHERE cr.handle LIKE ? OR LOWER(IFNULL(cr.nickname, \'\')) LIKE ?' : ''} ORDER BY cr.updated_at DESC LIMIT 300`,
-    )
-      .bind(...(q ? [`%${q}%`, `%${q}%`] : []))
-      .all<any>()
-  ).results;
+  const q=(c.req.query('q')??'').trim().toLowerCase().replace(/^@/,'').slice(0,100);
+  const query=q?`WHERE instr(cr.handle,?)>0 OR cr.id IN (SELECT creator_id FROM kol_creator_names WHERE instr(handle,?)>0)
+        OR instr(lower(cr.nickname),?)>0`:'';
+  const terms=q?[q,q,q]:[];
+  const n=await c.env.DB.prepare(`SELECT COUNT(*) n FROM creators cr ${query}`).bind(...terms).first<number>('n')??0;
+  const paging=creatorPage(c.req.query(),n,50);
+  const nav=creatorPager(L,n,paging,pg=>'/kol/creators?q='+encodeURIComponent(q)+'&pg='+pg);
+  const scope=JSON.stringify(u.shop_scope.split(',').map(Number).filter(Number.isSafeInteger));
+  const rows=(await c.env.DB.prepare(
+    `SELECT cr.*, (SELECT COUNT(*) FROM kol_collabs k WHERE k.creator_id=cr.id
+       AND (? OR k.shop_id IN (SELECT value FROM json_each(?))) AND (? OR k.bd_user_id=?)) collabs
+     FROM creators cr ${query} ORDER BY cr.updated_at DESC,cr.id DESC LIMIT ? OFFSET ?`)
+    .bind(Number(u.shop_scope==='*'),scope,Number(seesAllCollabs(u)),u.id,...terms,paging.per,paging.offset).all<any>()).results;
   const shops = await visibleShops(c.env, u);
   const names = await userNames(c.env);
   const scores = await latestScores(c.env, rows.map((r) => r.id));
@@ -528,7 +571,7 @@ ${rows
       : shops.length
         ? `<form method="post" action="/kol/creators/${r.id}/enrich" style="display:inline"><button class="link" title="${esc(r.profile_synced_at ? ts(r.profile_synced_at) : '')}">${k(L, 'enrich')}</button></form>`
         : '';
-    return `<tr><td style="min-width:220px">${r.open_id && shops.length ? `<a href="/kol/market/creator/${encodeURIComponent(r.open_id)}?shop=${shops[0].id}"><b>@${esc(r.handle)}</b></a>` : `<b>@${esc(r.handle)}</b>`} <a href="https://www.tiktok.com/@${encodeURIComponent(r.handle)}" target="_blank" rel="noopener" title="${esc(k(L, 'open_tiktok'))}" aria-label="TikTok">↗</a>
+    return `<tr><td style="min-width:220px"><a href="/kol/identities/${r.id}"><b>@${esc(r.handle)}</b> · ${k(L,'idTitle')}</a> <a href="https://www.tiktok.com/@${encodeURIComponent(r.handle)}" target="_blank" rel="noopener" title="${esc(k(L, 'open_tiktok'))}" aria-label="TikTok">↗</a>
 ${r.nickname && r.nickname.toLowerCase() !== String(r.handle).toLowerCase() ? `<div class="meta">${esc(r.nickname)}</div>` : ''}${noteHtml(r.notes)}</td>
 ${r.whatsapp || r.email ? `<div class="meta">${r.whatsapp ? `<a href="${waLink(r.whatsapp)}" target="_blank" rel="noopener">WA ${esc(waShow(r.whatsapp))}</a>` : ''}${r.whatsapp && r.email ? ' · ' : ''}${r.email ? esc(r.email) : ''}</div>` : ''}</td>
 <td class="nowrap"><span class="pill">${esc(srcName(r.source))}</span></td>
@@ -550,7 +593,7 @@ ${r.whatsapp || r.email ? `<div class="meta">${r.whatsapp ? `<a href="${waLink(r
 <label>${k(L, 'notes')}<input name="notes"></label><label>&nbsp;<button>${k(L, 'add_creator')}</button></label></form></details></div>
 <div class="card"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><form method="get" style="display:flex;gap:6px"><input name="q" value="${esc(q)}" placeholder="@username" aria-label="@username" style="width:220px"><button class="ghost sm">${k(L, 'search')}</button></form>
 <span class="meta">${esc(k(L, 'shown_n').replace('{n}', String(rows.length)))}</span><span style="flex:1"></span>
-${unscored.length ? `<form method="post" action="/kol/score-batch">${unscored.slice(0, 20).map((r) => `<input type="hidden" name="ids" value="${r.id}">`).join('')}<button class="ghost sm">${k(L, 'score_batch')}</button></form>` : ''}</div>${list}</div>`;
+${unscored.length ? `<form method="post" action="/kol/score-batch">${unscored.slice(0, 20).map((r) => `<input type="hidden" name="ids" value="${r.id}">`).join('')}<button class="ghost sm">${k(L, 'score_batch')}</button></form>` : ''}</div>${list}${nav}</div>`;
   return c.html(page(u, L, '/kol', k(L, 'creators'), body, flashOf(c)));
 });
 
@@ -630,6 +673,19 @@ function precheckHtml(L: Lang, colId: number, v: { id: number }, chk: any) {
 }
 
 // ---------- 待我审批 ----------
+function paymentConfirmForm(L:Lang,u:SessionUser,p:any) {
+  const ref=esc(p.transfer_ref??'—');
+  return `<p>${k(L,'transfer_ref')} · ${ref}</p>`+
+    (p.paid_by===u.id ? `<span class="muted">${k(L,'other_verifier')}</span>` :
+    `<form method="post" class="inline" action="/kol/payments/${p.id}/confirm">
+      <input type="hidden" name="stamp" value="${esc(paymentStamp(p))}">
+      ${p.transfer_ref?'':`<label>${k(L,'transfer_ref')}<input name="transfer" maxlength="96"></label>`}
+      <label>${k(L,'comment')}<input name="comment" maxlength="500"></label>
+      <label><input type="checkbox" name="history_checked" value="1"> ${k(L,'history_checked')}</label>
+      <button name="decision" value="approve">${k(L,'confirm_paid')}</button>
+      <button class="ghost" name="decision" value="reject">${k(L,'reject')}</button></form>`);
+}
+
 kol.get('/approvals', async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
@@ -681,7 +737,7 @@ ${r.profile_synced_at ? '' : `<div class="bad" style="font-size:12px">${k(L, 'no
     const n = issueCount(JSON.parse(chk.result_json));
     aiPill.set(r.ref_id, ` <span class="pill ${n ? 'bad' : 'ok'}">AI ${n ? `${n} ⚠` : '✓'}</span>`);
   }
-  const otherTable = otherRows.length
+  const otherTable = (await kocWork(c.env,u,L))+(otherRows.length
     ? `<div class="card"><h2>${esc(k(L, 'pending'))}（${otherRows.length}）</h2><table><tr><th>${k(L, 'step')}</th><th>${k(L, 'handle')}</th><th>${k(L, 'shop')}</th><th>${k(L, 'amount')}</th><th></th></tr>
 ${otherRows
   .map(
@@ -689,7 +745,7 @@ ${otherRows
 <td>${r.step === 'payment' ? money(r.pay_amount, r.currency) : money(r.quote_minor, r.currency)}</td><td><a href="/kol/c/${r.collab_id}#approve">${k(L, 'open')}</a></td></tr>`,
   )
   .join('')}</table></div>`
-    : '';
+    : '');
   // 待确认付款（主管 / 管理员）：BD 已上传凭证
   const toPay =
     u.role === 'admin' || u.role === 'supervisor'
@@ -704,7 +760,7 @@ ${otherRows
         .map(
           (p) => `<tr><td><a href="/kol/c/${p.collab_id}">@${esc(p.handle)}</a></td><td>${esc(p.label)}</td><td>${money(p.amount_minor, p.currency)}</td>
 <td><a href="/kol/payments/${p.id}/proof" target="_blank">${k(L, 'proof')}</a> · ${esc(p.paid_date ?? '')} · ${esc(p.payee_name ?? '')}<div class="muted" style="font-size:12px">${esc(names.get(p.paid_by) ?? '')} · ${ts(p.updated_at)}</div></td>
-<td><form method="post" action="/kol/payments/${p.id}/confirm" class="inline"><input name="comment" placeholder="${esc(k(L, 'comment'))}" size="12"><button name="decision" value="approve">${k(L, 'confirm_paid')}</button><button name="decision" value="reject" class="ghost">${k(L, 'reject')}</button></form></td></tr>`,
+<td>${paymentConfirmForm(L,u,p)}</td></tr>`,
         )
         .join('')}</table></div>`
     : '';
@@ -771,13 +827,22 @@ kol.post('/approvals/batch', async (c) => {
   return back(c, '/kol/approvals', `已通过 ${n} 个`);
 });
 
+import { reviewContent } from '../kol/content';
 kol.post('/approvals/:id', async (c) => {
   const u = c.get('user')!;
   const f = await c.req.parseBody();
-  const a = await c.env.DB.prepare('SELECT collab_id FROM kol_approvals WHERE id = ?').bind(Number(c.req.param('id'))).first<{ collab_id: number }>();
+  const a = await c.env.DB.prepare('SELECT collab_id,step FROM kol_approvals WHERE id = ?').bind(Number(c.req.param('id'))).first<{ collab_id: number;step:string }>();
   if (!a) return back(c, '/kol/approvals', '审批不存在', true);
+  if (a.step==='script' || a.step==='draft') {
+    try {
+      await reviewContent(c.env,u,Number(c.req.param('id')),f.decision==='approve',String(f.comment??''),String(f.content_due??''));
+      return back(c, `/kol/c/${a.collab_id}#content`, '已处理');
+    } catch(e) {
+      return back(c, `/kol/c/${a.collab_id}#approve`, (e as Error).message, true);
+    }
+  }
   try {
-    await decide(c.env, u, Number(c.req.param('id')), f.decision === 'approve', String(f.comment ?? ''));
+    await decide(c.env, u, Number(c.req.param('id')), f.decision === 'approve', String(f.comment ?? ''), String(f.revision_due ?? ''));
     return back(c, `/kol/c/${a.collab_id}`, '已处理');
   } catch (e) {
     return back(c, `/kol/c/${a.collab_id}`, (e as Error).message, true);
@@ -799,7 +864,9 @@ kol.get('/c/:id', async (c) => {
   const DB = c.env.DB;
   const [batch, names] = await Promise.all([
     DB.batch([
-      DB.prepare('SELECT * FROM creators WHERE id = ?').bind(col.creator_id),
+      DB.prepare(`SELECT cr.*,(SELECT open_id FROM kol_creator_accounts WHERE creator_id=cr.id AND shop_id=? AND handle=cr.handle) scoped_id,
+        (SELECT effective FROM kol_contact_rules WHERE id=cr.id) contact_state
+        FROM creators cr WHERE cr.id=?`).bind(col.shop_id,col.creator_id),
       DB.prepare('SELECT name FROM shops WHERE id = ?').bind(col.shop_id),
       DB.prepare('SELECT * FROM kol_approvals WHERE collab_id = ? ORDER BY id DESC').bind(col.id),
       DB.prepare('SELECT * FROM kol_payments WHERE collab_id = ? ORDER BY seq').bind(col.id),
@@ -813,6 +880,7 @@ kol.get('/c/:id', async (c) => {
   ]);
   const rows = batch.map((r) => r.results as any[]);
   const cr = rows[0][0];
+  cr.open_id=cr.scoped_id;
   const shop = rows[1][0] as { name: string } | undefined;
   const [approvals, payments, events, versions, delivs, plans, changes] = rows.slice(2);
 
@@ -821,9 +889,10 @@ kol.get('/c/:id', async (c) => {
   const op = canOperate(u, col.bd_user_id);
 
   // 我能处理的待审批
-  const mine = approvals.filter((a) => a.status === 'pending' && canActAs(u, a.role));
+  const mine = approvals.filter(a => a.status==='pending' && canActAs(u,a.role) &&
+    (a.step!=='contract' || (a.ref_id && !approvals.some(x=>x.step==='contract' && x.ref_id===a.ref_id && x.decided_by===u.id))));
   // 合同审批时给审批人看项目预算：已占用 + 本单 → 通过后剩余
-  const pb = mine.some((a) => a.step === 'contract') && col.project_id ? await projectBudget(c.env, col.project_id) : null;
+  const pb = mine.some((a) => a.step === 'contract') && col.project_id ? await projectBudget(c.env, col.project_id, u.shop_scope) : null;
   const budgetLine = pb
     ? (() => {
         const thisOne = Number(col.gross_minor ?? col.quote_minor ?? 0);
@@ -848,27 +917,33 @@ kol.get('/c/:id', async (c) => {
                 : a.step === 'change'
                 ? `<div class="card" style="background:var(--hover)">${k(L, 'see_change_below')}</div>`
                 : a.step === 'contract'
-                ? budgetLine
+                ? `${budgetLine}<p>${k(L,'contract_version')} #${a.ref_id} · ${k(L,'contract_proxy')}</p>`
                 : '';
-          return `${ver ? `<div class="card" style="background:var(--hover)">${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" class="inline" style="margin-bottom:8px"><b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
+          return `${ver ? `<div class="card" style="background:var(--hover)">${ver.delivery_seq?'#'+ver.delivery_seq+' · ':''}${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" class="inline" style="margin-bottom:8px">${ver?`<label>${k(L,'contentDue')}<input type="date" name="content_due" value="${esc(col.delivery_date||'')}"></label>`:''}<b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
 <span class="muted">（${esc(roleNames[a.role]?.[L] ?? a.role)}）</span><input name="comment" placeholder="${esc(k(L, 'comment'))}" style="min-width:260px">
+${a.delivery_key ? `<label>${k(L,'deliveryDue')}<input type="date" name="revision_due" value="${esc(col.delivery_date||'')}"></label>` : ''}
 <button name="decision" value="approve">${k(L, 'approve')}</button><button name="decision" value="reject" class="ghost">${k(L, 'reject')}</button></form>`;
         })
         .join('')}<p class="muted">${k(L, 'comment_required')}</p></div>`
     : '';
 
   const products: Array<{ product_id: string; commission_bp: number }> = col.products ? JSON.parse(col.products) : [];
-  const review = await latestReview(c.env, col.id);
+  const [review, contractVersions, revision] = await Promise.all([
+    latestReview(c.env, col.id),
+    DB.prepare('SELECT id,created_at,created_by,terms_json,creator_snapshot FROM kol_reviews WHERE collab_id=? AND terms_json IS NOT NULL ORDER BY id DESC').bind(col.id).all<any>(),
+    contractStamp(col),
+  ]);
+  const revisionField = `<input type="hidden" name="revision" value="${revision}">`;
   const rf: ReviewResult['fields'] | undefined = review?.parsed?.fields;
   // 系统里还没填合同要点时，用 AI 提取的值预填表单（BD 核对后保存）
   const prefill = !col.quote_minor && rf ? rf : null;
   const pv = <T,>(own: T | null | undefined, ai: T | null | undefined) => (own != null && own !== ('' as any) ? own : prefill ? ai ?? null : null);
-  const fieldsEditable = op && ['negotiating', 'contract_review'].includes(col.stage);
+  const fieldsEditable = op && col.stage==='negotiating';
   const fileLink = (which: 'contract' | 'invoice', key: string | null) =>
     key ? `<a href="/kol/c/${col.id}/file/${which}">${esc(key.split('/').pop())}</a>` : `<span class="muted">${k(L, 'none')}</span>`;
   const ACC = '.pdf,.doc,.docx,.jpg,.jpeg,.png';
   const uploadBoth = fieldsEditable
-    ? `<form method="post" action="/kol/c/${col.id}/upload" enctype="multipart/form-data" class="inline" style="margin-top:10px">
+    ? `<form method="post" action="/kol/c/${col.id}/upload" enctype="multipart/form-data" class="inline" style="margin-top:10px">${revisionField}
 <label>${k(L, 'contract')}<input type="file" name="contract" accept="${ACC}"></label><label>${k(L, 'invoice')}<input type="file" name="invoice" accept="${ACC}"></label>
 <label>${k(L, 'invoice_amount')}<input name="invoice_amount" placeholder="5000000" size="12"></label><button>${k(L, 'upload_and_review')}</button></form>`
     : '';
@@ -896,9 +971,10 @@ kol.get('/c/:id', async (c) => {
       : `<div class="card"><h2>${k(L, 'contract_fields')}</h2>
 <div class="grid"><div><div class="muted">${k(L, 'contract')}</div>${fileLink('contract', col.contract_key)}</div>
 <div><div class="muted">${k(L, 'invoice')}</div>${fileLink('invoice', col.invoice_key)}</div></div>${uploadBoth}
+${contractHistory(L,col,contractVersions.results,approvals,op,revision,names)}
 ${
   fieldsEditable
-    ? `<form method="post" action="/kol/c/${col.id}/fields" style="margin-top:14px"><div class="grid">
+    ? `<form method="post" action="/kol/c/${col.id}/fields" style="margin-top:14px">${revisionField}<div class="grid">
 ${prefill ? `<p class="flash" style="grid-column:1/-1">${k(L, 'ai_prefilled')}</p>` : ''}
 <label>${k(L, 'quote')} (IDR)<br><input name="quote" value="${col.quote_minor ? col.quote_minor / 100 : prefill?.quote_idr ?? ''}" placeholder="5000000 / 5jt" required></label>
 <label>${k(L, 'quote_note')}<br><input name="quote_note" value="${esc(col.quote_note ?? '')}"></label>
@@ -924,7 +1000,7 @@ ${
 <div style="margin-top:12px"><div class="muted" style="margin-bottom:6px">${k(L, 'payments')}</div><div style="overflow-x:auto"><table><thead><tr><th>${k(L, 'pay_name')}</th><th>${k(L, 'pay_pct')}</th><th>${k(L, 'pay_trigger')}</th><th>${k(L, 'pay_due')}</th><th>${k(L, 'due_value')}</th></tr></thead><tbody>${payRows()}</tbody></table></div>
 <span class="muted" style="font-size:12px">${k(L, 'pay_rows_hint')}</span></div>
 <p><button>${k(L, 'save_fields')}</button></p></form>
-${col.stage === 'negotiating' ? `<form method="post" action="/kol/c/${col.id}/submit-contract"><button>${k(L, 'submit_contract')}</button></form>` : ''}`
+${col.stage === 'negotiating' ? `<form method="post" action="/kol/c/${col.id}/submit-contract">${revisionField}<button>${k(L, 'submit_contract')}</button></form>` : ''}`
     : `<table style="margin-top:10px"><tr><th>${k(L, 'quote')}</th><td>${money(col.quote_minor, col.currency)}${col.quote_note ? ` · ${esc(col.quote_note)}` : ''}</td></tr>
 <tr><th>${k(L, 'delivery_date')}</th><td>${esc(col.delivery_date ?? '—')}</td></tr>
 <tr><th>${k(L, 'script_rounds')} / ${k(L, 'draft_rounds')}</th><td>${col.script_rounds ?? '—'} / ${col.draft_rounds ?? '—'}</td></tr>
@@ -935,8 +1011,8 @@ ${col.kind === 'live' ? `<tr><th>${k(L, 'live_sessions')}</th><td>${col.live_ses
 
   const signedAt = payments.length ? (await signedAtMap(c.env, [col.id])).get(col.id) ?? null : null;
   const dueCell = (p: any) => {
-    const d = dueOf(p, signedAt, col.published_at);
-    const rule = p.due_mode === 'signing' || p.due_mode === 'published' ? `<div class="muted" style="font-size:12px">${k(L, `due_${p.due_mode}` as any).replace('N', String(p.due_days))}</div>` : '';
+    const d = dueOf(p, signedAt, col.published_at,col.accepted_at);
+    const rule = ['signing','published','accepted'].includes(p.due_mode) ? `<div class="muted" style="font-size:12px">${k(L, `due_${p.due_mode}` as any).replace('N', String(p.due_days))}</div>` : '';
     const today = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
     return d ? `<span class="${p.status !== 'paid' && d < today ? 'bad' : ''}">${esc(d)}</span>${rule}` : p.due_mode ? `<span class="muted">${k(L, 'due_pending')}</span>${rule}` : '—';
   };
@@ -944,23 +1020,36 @@ ${col.kind === 'live' ? `<tr><th>${k(L, 'live_sessions')}</th><td>${col.live_ses
     col.gross_minor != null && col.quote_minor != null
       ? `<p class="muted" style="font-size:13px">${k(L, 'gross')}：${money(col.gross_minor, col.currency)} · ${k(L, 'tax')} ${money(col.gross_minor - col.quote_minor, col.currency)}${col.tax_unverified ? ` · <span class="bad">${k(L, 'tax_unverified')}</span>` : ''}</p>`
       : '';
+  const resubmit = (p:any) => {
+    const previous=approvals.find(x=>x.step==='payment' && x.ref_id===p.id);
+    if (!op || previous?.status!=='rejected' || p.status!=='waiting' || ['cancelled','closed','rejected'].includes(col.stage)) return '';
+    return `<p class="bad">${k(L,'payment_returned')} · ${esc(previous.comment??'')}</p>
+      <form method="post" class="inline" action="/kol/payments/${p.id}/resubmit">
+      <input type="hidden" name="prior" value="${previous.id}"><label>${k(L,'payment_addendum')}<input name="note" required maxlength="500"></label>
+      <button>${k(L,'payment_resubmit')}</button></form>`;
+  };
+  const proofHistory = (p:any) => events.filter(e=>e.payment_id===p.id && e.proof_key && e.proof_key!==p.proof_key)
+    .map(e=>`<div><a href="/kol/payments/${p.id}/proof?event=${e.id}">${k(L,'proof')} · ${ts(e.at)}</a></div>`).join('');
   const payCard = payments.length
     ? `<div class="card"><h2>${k(L, 'payments')}</h2>${taxLine}<table><tr><th>#</th><th>${k(L, 'payments')}</th><th>%</th><th>${k(L, 'amount')}</th><th>${k(L, 'due_at')}</th><th>${k(L, 'status')}</th><th></th></tr>
 ${payments
   .map(
     (p) => `<tr><td>${p.seq}</td><td>${esc(p.label)} <span class="muted">${k(L, `trig_${p.trigger}` as any)}</span></td><td>${p.percent_bp / 100}%</td><td>${money(p.amount_minor, col.currency)}</td><td>${dueCell(p)}</td>
-<td>${esc(k(L, p.status))}${p.paid_at ? `<div class="muted">${ts(p.paid_at)} ${esc(p.paid_note ?? '')}</div>` : ''}</td>
+<td>${esc(k(L, p.status))}${resubmit(p)}${proofHistory(p)}${p.status==='paid'&&p.transfer_ref?`<div>${esc(p.transfer_ref)}</div>`:''}${p.paid_at ? `<div class="muted">${ts(p.paid_at)} ${esc(p.paid_note ?? '')}</div>` : ''}</td>
 <td>${
       p.status === 'paid'
         ? `${p.proof_key ? `<a href="/kol/payments/${p.id}/proof" target="_blank">${k(L, 'proof')}</a> · ` : ''}${esc(p.paid_date ?? '')} ${esc(p.payee_name ?? '')}${p.paid_by ? ` <span class="muted">(${esc(names.get(p.paid_by) ?? '')})</span>` : ''}`
         : p.status === 'proof_submitted'
           ? `${p.proof_key ? `<a href="/kol/payments/${p.id}/proof" target="_blank">${k(L, 'proof')}</a> · ` : ''}${esc(p.paid_date ?? '')} ${esc(p.payee_name ?? '')}${p.paid_by ? ` <span class="muted">(${esc(names.get(p.paid_by) ?? '')})</span>` : ''}${
               u.role === 'admin' || u.role === 'supervisor'
-                ? `<form method="post" action="/kol/payments/${p.id}/confirm" class="inline" style="margin-top:6px"><input name="comment" placeholder="${esc(k(L, 'comment'))}"><button name="decision" value="approve">${k(L, 'confirm_paid')}</button><button name="decision" value="reject" class="ghost">${k(L, 'reject')}</button></form>`
+                ? paymentConfirmForm(L,u,p)
                 : `<div class="muted">${k(L, 'wait_supervisor_confirm')}</div>`
             }`
           : p.status === 'approved' && op
-            ? `${p.reject_note ? `<div class="bad">${k(L, 'proof_returned')}：${esc(p.reject_note)}</div>` : ''}<form method="post" action="/kol/payments/${p.id}/paid" enctype="multipart/form-data" class="inline"><label>${k(L, 'proof')}<input type="file" name="proof" accept=".pdf,.jpg,.jpeg,.png" required></label>
+            ? `${p.reject_note ? `<div class="bad">${k(L, 'proof_returned')}：${esc(p.reject_note)}</div>` : ''}<form method="post" action="/kol/payments/${p.id}/paid" enctype="multipart/form-data" class="inline">
+<input type="hidden" name="stamp" value="${esc(paymentStamp(p))}">
+<label><input type="checkbox" name="verified" value="1" required> ${k(L,'check_amount')} · ${money(p.amount_minor,col.currency)}</label>
+<label>${k(L,'transfer_ref')}<input name="transfer" maxlength="96" required autocomplete="off"></label><label>${k(L, 'proof')}<input type="file" name="proof" accept=".pdf,.jpg,.jpeg,.png" required></label>
 <label>${k(L, 'paid_date')}<input type="date" name="paid_date" value="${new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10)}" required></label>
 <label>${k(L, 'payee_name')}<input name="payee_name" value="${esc(payments.find((x) => x.payee_name)?.payee_name ?? '')}" required></label><label>${k(L, 'paid_note')}<input name="note"></label><button>${k(L, 'submit_proof')}</button></form>`
             : p.status === 'approved'
@@ -994,7 +1083,7 @@ ${
 }
 <p class="muted">${esc(review.provider ?? '')}/${esc(review.model ?? '')} · ${ts(review.finished_at)} · <a href="/kol/c/${col.id}/review/${review.id}/print" target="_blank">${k(L, 'print_report')}</a></p>`;
     } else if (review?.status === 'error') {
-      result = `<p class="bad">${k(L, 'review_failed')}：${esc(review.error ?? '')}</p>`;
+      result = `<p class="bad">${k(L, 'review_failed')}：${esc(trMsg(L,reviewNotice(review.error)))}</p>`;
     } else if (review?.status === 'running') {
       result = `<p class="muted">${k(L, 'reviewing')}</p>`;
     }
@@ -1007,33 +1096,55 @@ ${
   }
 
   let contentCard = '';
+  const liveCard=liveCardFor(u);
   let recoverCard = '';
   const isKoc = !!(col as any).is_koc;
   (col as any)._plans = plans.length;
-  const samplePlanCard = await samplePlansCard(c.env, L, col, plans, op);
+  const samplePlanCard = (await samplePlansCard(c.env, L, col, plans, op)) + await parcelHistory(c.env,L,col,op,canActAs(u,'supervisor'));
   if (['invited', 'content', 'published', 'accepted', 'closed'].includes(col.stage)) {
     const headUnpaid = payments.some((p) => p.trigger === 'signing' && p.status !== 'paid');
     const canSubmit = op && ['invited', 'content'].includes(col.stage);
     const checks = new Map<number, any>();
-    if (seesPrecheck(u)) for (const v of versions.filter((x) => x.kind === 'script')) checks.set(v.id, await latestCheck(c.env, v.id));
+    if (seesPrecheck(u) && versions.some(v=>v.kind==='script')) {
+      const latest=await DB.prepare(`SELECT * FROM kol_ai_checks WHERE id IN
+        (SELECT MAX(id) FROM kol_ai_checks WHERE collab_id=? GROUP BY version_id)`).bind(col.id).all<any>();
+      for (const ch of latest.results) checks.set(ch.version_id,ch);
+    }
+    const contentSlots = delivs.length ? delivs : await deliverablesOf(c.env,col);
     const section = (kind: 'brief' | 'script' | 'draft') => {
       const list = versions.filter((v) => v.kind === kind);
       const rounds = kind === 'script' ? col.script_rounds : kind === 'draft' ? col.draft_rounds : null;
       const locked = kind !== 'brief' && headUnpaid;
-      const form =
-        canSubmit && !locked
-          ? `<form method="post" action="/kol/c/${col.id}/version" enctype="multipart/form-data" style="margin-top:8px"><input type="hidden" name="kind" value="${kind}">
-<textarea name="body" placeholder="${esc(k(L, 'text_or_link'))}" style="min-height:70px"></textarea>
-<div class="inline" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px"><input name="link" placeholder="${esc(k(L, 'link'))}" style="min-width:280px"><input type="file" name="file"><button class="ghost">${k(L, 'submit_version')} ${k(L, kind)}</button></div></form>`
-          : '';
+      const choices:(number|null)[]=kind==='brief'?[null]:contentSlots.filter(d=>d.status==='pending').map(d=>d.seq);
+      const form=!canSubmit || locked?'':choices.map(seq=>{
+        const last=list.find(v=>v.delivery_seq===seq);
+        const label=seq?'#'+seq+' · ':'';
+        if (seq && versions.some(v=>v.status==='submitted' && (v.delivery_seq===seq || v.delivery_seq==null))) {
+          return `<p class="muted">${label}${k(L,'submitted')}</p>`;
+        }
+        return `<details><summary>${label}${k(L,'submit_version')} ${k(L,kind)}</summary>
+        <form method="post" action="/kol/c/${col.id}/version" enctype="multipart/form-data">
+          <input type="hidden" name="kind" value="${kind}"><input type="hidden" name="delivery_seq" value="${seq??''}">
+          <input type="hidden" name="previous_id" value="${last?.id??0}">
+          <label>${k(L,'text_or_link')}<textarea name="body" rows="3"></textarea></label>
+          <div class="inline"><label>${k(L,'link')}<input type="url" name="link"></label><label>${k(L,kind)}<input type="file" name="file"></label>
+          <button class="ghost">${label}${k(L,'submit_version')} ${k(L,kind)}</button></div></form></details>`;
+      }).join('');
+      const history=(v:any)=>{
+        const decisions=approvals.filter(a=>a.step===kind && a.ref_id===v.id && a.decided_by);
+        return `<div class="muted">${v.delivery_seq?'#'+v.delivery_seq+' · '+k(L,'contentRound')+' '+v.round_no:''}
+          ${v.parent_script?' · '+k(L,'script')+' v'+(versions.find(x=>x.id===v.parent_script)?.version??'—'):''}</div>
+          ${vShow(v)}${decisions.map(a=>`<div>${esc(names.get(a.decided_by)??'')} · ${ts(a.decided_at)} · ${esc(a.comment||k(L,a.status))}</div>`).join('')}
+          ${v.revision_due?`<div class="bad">${k(L,'contentDue')} · ${esc(v.revision_due)}</div>`:''}`;
+      };
       return `<div style="margin-bottom:14px"><h3 style="margin:6px 0">${k(L, kind)}${rounds != null ? ` <span class="muted" style="font-weight:400;font-size:13px">${k(L, 'rounds_left')} ${rounds}</span>` : ''}</h3>
-${list.length ? `<table>${list.map((v) => `<tr><td style="width:60px">v${v.version}</td><td>${vShow(v)}</td><td style="width:90px">${esc(k(L, v.status))}</td><td class="muted" style="width:150px">${ts(v.created_at)}</td></tr>${kind === 'script' && seesPrecheck(u) ? `<tr><td></td><td colspan="3">${precheckHtml(L, col.id, v, checks.get(v.id))}</td></tr>` : ''}`).join('')}</table>` : `<span class="muted">${k(L, 'none')}</span>`}
+${list.length ? `<table>${list.map((v) => `<tr><td style="width:60px">v${v.version}</td><td>${history(v)}</td><td style="width:90px">${esc(k(L, v.status))}</td><td class="muted" style="width:150px">${ts(v.created_at)}</td></tr>${kind === 'script' && seesPrecheck(u) ? `<tr><td></td><td colspan="3">${precheckHtml(L, col.id, v, checks.get(v.id))}</td></tr>` : ''}`).join('')}</table>` : `<span class="muted">${k(L, 'none')}</span>`}
 ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}</div>`;
     };
     // KOC 不走 brief / 脚本 / 初稿审批
     if (!isKoc) contentCard = `<div class="card"><h2>${k(L, 'content')}</h2>${section('brief')}${col.script_rounds === 0 ? '' : section('script')}${col.draft_rounds === 0 ? '' : section('draft')}</div>`;
     const ds = await deliverablesOf(c.env, col);
-    contentCard += deliverablesCard(L, col, ds, approvals, op);
+    contentCard += await deliverablesCard(c.env, L, col, ds, approvals, op, versions, c.req.query('claim'));
     if (col.kind === 'live') contentCard = (await liveCard(c.env, L, col, op)) + contentCard;
     if (ds.some((d) => d.status !== 'pending')) recoverCard = await buildRecoverCard(c.env, L, u, col, ds, op);
   }
@@ -1071,6 +1182,8 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
     inviteCard = `<div class="card"><b>${k(L, 'target_collab')}</b>：${esc(col.target_collab_id)} · ${ts(col.invited_at)}</div>`;
   }
 
+  if (isKoc) inviteCard += await kocCard(c.env,u,L,col,op);
+
   // 右栏：审批记录、进度记录做成紧凑列表（原来是整宽表格）
   const approvalHistory = approvals.length
     ? `<div class="card"><h3>${k(L, 'approvers')}</h3>${approvals
@@ -1082,6 +1195,7 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
 
   const evHtml = (e: any) => {
     let text = e.text ?? '';
+    if (String(e.kind).startsWith('settle_')) text = k(L,'adj_title')+' #'+e.id;
     if (e.kind === 'stage') text = text.replace(/^(\w+) → (\w+)/, (_m: string, a: string, b: string) => `${stageName(L, a)} → ${stageName(L, b)}`);
     return `<div class="li"><div>${esc(text)}</div><div class="muted" style="font-size:12px">${esc(names.get(e.user_id) ?? k(L, 'system'))} · ${ts(e.at)}</div></div>`;
   };
@@ -1093,37 +1207,65 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
     : '';
 
   const ended = ['accepted', 'closed', 'cancelled', 'rejected'].includes(col.stage);
+  const changePlan = (x:any) => {
+    if (!x.plan_json || x.kind!=='quote') return '';
+    const plan=JSON.parse(x.plan_json);
+    return `<div>${k(L,'gross')} ${money(x.new_gross_minor,col.currency)} · ${k(L,'paid')} ${money(plan.paid,col.currency)} · ${k(L,'change_balance')} ${money(plan.balance,col.currency)}</div>
+      ${plan.changes.map((p:any)=>`<div class="muted">#${p.id} ${esc(payments.find(r=>r.id===p.id)?.label??'')} ${money(p.old,col.currency)} → ${money(p.amount,col.currency)}</div>`).join('')}`;
+  };
+  const reopen = canActAs(u,'supervisor') && (!ended || col.stage==='accepted') ? payments.filter(p=>p.status==='approved' && !p.proof_key && !p.paid_at)
+    .map(p=>`<details class="card"><summary>${k(L,'reopen_payment')} · ${esc(p.label)} ${money(p.amount_minor,col.currency)}</summary>
+      <form method="post" action="/kol/c/${col.id}/reopen/${p.id}" class="inline"><input type="hidden" name="amount" value="${p.amount_minor}">
+      <label><input type="checkbox" name="verified" required> ${k(L,'verify_unpaid')}</label><label>${k(L,'reason')}<input name="reason" required></label>
+      <button class="ghost">${k(L,'reopen_payment')}</button></form></details>`).join('') : '';
   const changeList = changes.length
     ? `<table style="margin-bottom:10px">${changes
         .map(
-          (x) => `<tr><td>${esc(k(L, ('chg_' + x.kind) as any))}</td><td>${x.kind === 'quote' ? `${money(Number(x.old_value) || null, col.currency)} → ${money(x.new_quote_minor, col.currency)}` : x.kind === 'delivery' ? `${esc(x.old_value ?? '—')} → ${esc(x.new_delivery_date)}` : ''}</td><td>${esc(x.reason)}</td><td>${esc(k(L, x.status))}</td><td class="muted">${esc(names.get(x.created_by) ?? '')} · ${ts(x.created_at)}</td></tr>`,
+          (x) => `<tr><td>${esc(k(L, x.kind==='quote' && x.plan_json && JSON.parse(x.plan_json).repair ? 'repair_plan' : ('chg_' + x.kind) as any))}</td><td>${x.kind === 'quote' ? `${money(Number(x.old_value) || null, col.currency)} → ${money(x.new_quote_minor, col.currency)}${changePlan(x)}` : x.kind === 'delivery' ? `${esc(x.old_value ?? '—')} → ${esc(x.new_delivery_date)}` : ''}</td><td>${esc(x.reason)}</td><td>${esc(k(L, x.status))}</td><td class="muted">${esc(names.get(x.created_by) ?? '')} · ${ts(x.created_at)}</td></tr>`,
         )
         .join('')}</table>`
     : '';
-  const cancelBox =
-    op && !ended
+  // 验收后不能改合同价。只有无凭证的待付项可按原合同送审纠错，金额按最小单位原样复核。
+  const planSum = payments.reduce((sum,p)=>sum+p.amount_minor,0);
+  const repair = op && col.stage==='accepted' && !col.is_koc && col.quote_minor && col.gross_minor &&
+    planSum!==col.gross_minor && !changes.some(x=>x.status==='pending') &&
+    payments.some(p=>p.status==='waiting') && payments.every(p=>p.status==='paid'||(p.status==='waiting'&&!p.proof_key&&!p.paid_at)) &&
+    payments.reduce((sum,p)=>sum+(p.status==='paid'?p.amount_minor:0),0)<col.gross_minor
+    ? `<details class="card" open><summary>${k(L,'repair_plan')}</summary>
+      <p>${k(L,'gross')} ${money(col.gross_minor,col.currency)} · ${k(L,'plan_sum')} ${money(planSum,col.currency)}</p>
+      <p class="muted">${k(L,'repair_help')}</p>
+      <form method="post" action="/kol/c/${col.id}/change" class="inline">
+      <input type="hidden" name="kind" value="repair"><input type="hidden" name="total" value="${planSum}">
+      <input type="hidden" name="quote" value="${col.quote_minor}"><input type="hidden" name="gross" value="${col.gross_minor}">
+      <label>${k(L,'reason')}<input name="reason" maxlength="500" required autocomplete="off"></label>
+      <button class="ghost">${k(L,'submit_change')}</button></form></details>` : '';
+  const cancelBox = reopen + repair + (
+    op && !ended && col.stage!=='contract_review'
       ? DIRECT_CANCEL_STAGES.includes(col.stage)
         ? `<details class="card"><summary>${k(L, 'cancel')}</summary><form method="post" action="/kol/c/${col.id}/cancel" class="inline" style="margin-top:8px"><input name="reason" required placeholder="${esc(k(L, 'reason'))}"><button class="ghost">${k(L, 'cancel')}</button></form></details>`
         : `<details class="card" ${changes.some((x) => x.status === 'pending') ? 'open' : ''}><summary>${k(L, 'change_or_cancel')}</summary><div style="margin-top:8px">${changeList}
 <form method="post" action="/kol/c/${col.id}/change" class="inline"><label>${k(L, 'change_kind')}<select name="kind">${col.stage === 'negotiating' ? '' : `<option value="quote">${k(L, 'chg_quote')}</option><option value="delivery">${k(L, 'chg_delivery')}</option>`}<option value="cancel">${k(L, 'chg_cancel')}</option></select></label>
-${col.stage === 'negotiating' ? '' : `<label>${k(L, 'new_quote')}<input name="quote" placeholder="5jt"></label><label>${k(L, 'new_delivery')}<input type="date" name="delivery_date"></label>`}
+${col.stage === 'negotiating' ? '' : `<label>${k(L, 'new_quote')}<input name="quote" placeholder="5jt"></label><label>${k(L, 'change_gross')}<input name="gross"></label><label>${k(L, 'new_delivery')}<input type="date" name="delivery_date"></label>`}
 <label>${k(L, 'reason')}<input name="reason" required style="min-width:220px"></label><button class="ghost">${k(L, 'submit_change')}</button></form>
 <p class="muted">${k(L, 'change_hint')}</p></div></details>`
       : changeList
         ? `<div class="card"><h2>${k(L, 'change_or_cancel')}</h2>${changeList}</div>`
-        : '';
+        : '');
 
 
   // 标题行（整宽）+ 右栏概况
-  const head = `<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 16px"><h1 style="margin:0"><a href="https://www.tiktok.com/@${encodeURIComponent(cr.handle)}" target="_blank" rel="noopener" style="color:inherit">@${esc(cr.handle)} ↗</a></h1><span class="pill">${esc(stageName(L, col.stage))}</span>${cr.open_id ? `<a href="/kol/market/creator/${encodeURIComponent(cr.open_id)}?shop=${col.shop_id}" style="font-size:14px">${k(L, 'creator_detail')}</a><form method="post" action="/kol/inbox/open" style="display:inline"><input type="hidden" name="shop_id" value="${col.shop_id}"><input type="hidden" name="open_id" value="${esc(cr.open_id)}"><button class="ghost" style="min-height:32px;padding:4px 14px;font-size:13px">${k(L, 'message_creator')}</button></form>` : ''}</div>`;
+  const canMessage=cr.open_id && u.role!=='brand_manager' && !['stop','later'].includes(cr.contact_state)
+    && (u.role!=='bd' || cr.owner_user_id==null || cr.owner_user_id===u.id);
+  const messageButton=canMessage ? `<form method="post" action="/kol/inbox/open" style="display:inline"><input type="hidden" name="shop_id" value="${col.shop_id}"><input type="hidden" name="open_id" value="${esc(cr.open_id)}"><button class="ghost">${k(L, 'message_creator')}</button></form>` : '';
+  const head = `<p><a href="/kol/identities/${col.creator_id}?shop=${col.shop_id}">${k(L,'idTitle')} →</a></p><div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 16px"><h1 style="margin:0"><a href="https://www.tiktok.com/@${encodeURIComponent(cr.handle)}" target="_blank" rel="noopener" style="color:inherit">@${esc(cr.handle)} ↗</a></h1><span class="pill">${esc(stageName(L, col.stage))}</span>${cr.open_id ? `<a href="/kol/market/creator/${encodeURIComponent(cr.open_id)}?shop=${col.shop_id}" style="font-size:14px">${k(L, 'creator_detail')}</a>${messageButton}` : ''}</div>`;
   const dl = (label: string, v: string) => `<div class="kv"><span class="muted">${label}</span><span>${v}</span></div>`;
   const summary = `<div class="card"><h3>${k(L, 'summary')}</h3>${dl(k(L, 'shop'), esc(shop?.name ?? ''))}${dl(k(L, 'kind'), k(L, col.kind === 'live' ? 'kind_live' : 'kind_video'))}${dl(k(L, 'owner'), esc(names.get(col.bd_user_id ?? 0) ?? '—'))}${dl(k(L, 'followers'), cr.follower_count?.toLocaleString(numLocale()) ?? '—')}${dl(k(L, 'gmv30'), money(toIdrMinor(cr.gmv_minor, cr.gmv_currency, c.get('fx')), 'IDR'))}${dl(k(L, 'quote'), money(col.quote_minor, col.currency))}${col.delivery_date ? dl(k(L, 'delivery_date'), esc(col.delivery_date)) : ''}
 ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" style="margin-top:10px"><input type="hidden" name="ids" value="${col.id}"><button>${k(L, 'submit_list')}</button></form>` : ''}</div>`;
 
   const sc = (await latestScores(c.env, [col.creator_id])).get(col.creator_id);
-  const scoreBox = ['draft', 'list_review', 'negotiating', 'contract_review'].includes(col.stage) || sc ? scoreCard(L, sc, `/kol/c/${col.id}/score`) : '';
+  const scoreBox = await archiveCard(c.env,L,u,col) + (['draft', 'list_review', 'negotiating', 'contract_review'].includes(col.stage) || sc ? scoreCard(L, sc, `/kol/c/${col.id}/score`) : '');
   // 两栏：左边是要做的事（待审批、合同、付款、内容、回收），右边固定看概况、合同要点（只读时）、打分、审批和进度记录
-  const main = `${nextStepBanner(L, col, approvals, payments, versions)}${approveBox}${fieldsEditable ? contractCard : ''}${reviewCard}${payCard}${inviteCard}${samplePlanCard}${contentCard}${recoverCard}${cancelBox}`;
+  const main = `${nextStepBanner(L, col, approvals, payments, versions)}${approveBox}${fieldsEditable ? contractCard : ''}${reviewCard}${payCard}${await settlementCard(c.env,u,L,col,payments,changes,names)}${inviteCard}${samplePlanCard}${contentCard}${recoverCard}${cancelBox}`;
   const contactCard = contactBox(L, col.id, cr, names);
   const aside = `${summary}${contactCard}${fieldsEditable ? '' : contractCard}${scoreBox}${approvalHistory}${timeline}`;
   return c.html(page(u, L, '/kol', `@${cr.handle}`, `${subnav(L, '', await myPending(c.env, u))}${head}<div class="split"><div class="split-main">${main}</div><aside class="split-aside">${aside}</aside></div>`, flashOf(c)));
@@ -1331,10 +1473,11 @@ kol.get('/samples', async (c) => {
     where.push(`s.status IN (${t.statuses.map(() => '?').join(',')})`);
     binds.push(...t.statuses);
   }
+  const scope=seesAllCollabs(u)?'':sampleScope(await scopedSamples(c.env));
   // BD 只看自己负责达人的样品，以及还没分配给任何人的新申请
   if (!seesAllCollabs(u)) {
-    where.push(`(cr.owner_user_id = ? OR cr.owner_user_id IS NULL)`);
-    binds.push(u.id);
+    where.push(scope);
+    binds.push(u.id,u.id,u.id);
   }
   const rows = (
     await c.env.DB.prepare(
@@ -1346,8 +1489,10 @@ kol.get('/samples', async (c) => {
   ).results;
   const counts = new Map(
     (
-      await c.env.DB.prepare(`SELECT status, COUNT(*) AS n FROM kol_samples WHERE shop_id IN (${shopIds.map(() => '?').join(',')}) GROUP BY status`)
-        .bind(...shopIds)
+      await c.env.DB.prepare(`SELECT s.status,COUNT(*) n FROM kol_samples s
+         WHERE s.shop_id IN (${shopIds.map(() => '?').join(',')})
+         ${scope?'AND '+scope:''} GROUP BY s.status`)
+        .bind(...shopIds,...(seesAllCollabs(u)?[]:[u.id,u.id,u.id]))
         .all<{ status: string; n: number }>()
     ).results.map((r) => [r.status, r.n]),
   );
@@ -1369,15 +1514,23 @@ kol.get('/samples', async (c) => {
         : '—';
       const actions =
         r.source === 'tiktok' && r.status === 'PENDING' && canWrite
-          ? r.is_approvable === 0
+          ? r.review_started!=null || r.reviewed_at!=null ? `<span class="bad">${k(L,'srCheck')}</span>
+              ${r.review_started!=null?`<p>${k(L,r.review_intent==='reject'?'reject':'approve')} · ${ts(r.review_started)}</p>`:''}
+              ${r.review_started!=null && canActAs(u,'supervisor') && r.review_started<=now()-sampleQuiet?`
+              <form method="post" action="/kol/samples/${r.shop_id}/${encodeURIComponent(r.id)}/release">
+                <input type="hidden" name="attempt" value="${esc(r.review_token)}">
+                <label>${k(L,'srNote')}<input name="note" required maxlength="250"></label>
+                <label><input type="checkbox" name="confirm" value="1" required> ${k(L,'srConfirm')}</label>
+                <button class="ghost">${k(L,'srRelease')}</button></form>`:''}`
+            : r.is_approvable === 0
             ? `<span class="bad">${k(L, 'not_approvable')}</span><div class="muted">${esc(r.disapprovable ?? '')}</div>`
-            : `<form method="post" action="/kol/samples/${r.shop_id}/${encodeURIComponent(r.id)}/reject" class="inline"><select name="reason" required><option value="">${k(L, 'reject_reason')}</option>${REJECT_REASONS.map((x) => `<option value="${x}">${esc(k(L, ('rr_' + x) as any))}</option>`).join('')}</select><button class="ghost">${k(L, 'reject')}</button></form>`
+            : `<form method="post" action="/kol/samples/${r.shop_id}/${encodeURIComponent(r.id)}/reject" class="inline"><input type="hidden" name="token" value="${esc(r.review_token??'')}"><select name="reason" required><option value="">${k(L, 'reject_reason')}</option>${REJECT_REASONS.map((x) => `<option value="${x}">${esc(k(L, ('rr_' + x) as any))}</option>`).join('')}</select><button class="ghost">${k(L, 'reject')}</button></form>`
           : r.source === 'manual' && ['SHIPPED', 'CONTENT_PENDING'].includes(r.status) && canWrite
-            ? `<form method="post" action="/kol/samples/${r.shop_id}/${encodeURIComponent(r.id)}/manual" class="inline"><button class="ghost" name="status" value="${r.status === 'SHIPPED' ? 'CONTENT_PENDING' : 'COMPLETED'}">${k(L, r.status === 'SHIPPED' ? 'mark_received' : 'mark_completed')}</button></form>`
+            ? `<form method="post" action="/kol/samples/${r.shop_id}/${encodeURIComponent(r.id)}/manual" class="inline">${r.status==='SHIPPED'?receiveFields(L):''}<button class="ghost" name="status" value="${r.status === 'SHIPPED' ? 'CONTENT_PENDING' : 'COMPLETED'}">${k(L, r.status === 'SHIPPED' ? 'mark_received' : 'mark_completed')}</button></form>`
             : r.reject_reason
               ? esc(k(L, ('rr_' + r.reject_reason) as any))
               : '';
-      const pick = tab === 'pending' && canWrite ? `<td>${r.status === 'PENDING' && r.is_approvable !== 0 ? `<input class="sp" type="checkbox" name="ids" value="${r.shop_id}:${esc(r.id)}">` : ''}</td>` : '';
+      const pick = tab === 'pending' && canWrite ? `<td>${r.status === 'PENDING' && r.review_started==null && r.reviewed_at==null && r.is_approvable !== 0 ? `<input class="sp" type="checkbox" form="sampleApproval" aria-label="${esc(r.shop_name)} #${esc(r.id)}" name="ids" value="${r.shop_id}:${esc(r.id)}${r.review_token?`:${esc(r.review_token)}`:''}">` : ''}</td>` : '';
       return `<tr>${pick}<td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ` · ${k(L, 'manual_tag')}` : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div></td>
 <td>${esc(r.product_title ?? '')}${r.sku_name ? `<div class="muted">${esc(r.sku_name)}</div>` : ''}${r.tracking_number ? `<div class="muted">${esc(r.courier ?? '')} ${esc(r.tracking_number)}</div>` : ''}</td>
 <td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>
@@ -1387,8 +1540,8 @@ kol.get('/samples', async (c) => {
     .join('');
   const table = rows.length
     ? tab === 'pending' && canWrite
-      ? `<form method="post" action="/kol/samples/approve"><table>${head}${body}</table><p><label><input type="checkbox" name="confirm" value="1" required> ${k(L, 'confirm_tiktok')}</label> <button>${k(L, 'approve_samples')}</button></p></form>`
-      : `<table>${head}${body}</table>`
+      ? `<div class="tbl-scroll"><table style="min-width:840px">${head}${body}</table></div><form id="sampleApproval" method="post" action="/kol/samples/approve"><p><label><input type="checkbox" name="confirm" value="1" required> ${k(L, 'confirm_tiktok')}</label> <button>${k(L, 'approve_samples')}</button></p></form>`
+      : `<div class="tbl-scroll"><table style="min-width:840px">${head}${body}</table></div>`
     : `<p class="muted">${k(L, 'none')}</p>`;
   const shopOpts = shops.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
   const manual = canWrite
@@ -1396,7 +1549,7 @@ kol.get('/samples', async (c) => {
 <label>${k(L, 'shop')}<select name="shop_id">${shopOpts}</select></label><label>${k(L, 'handle')}<input name="handle" required placeholder="@username"></label>
 <label>${k(L, 'product')}<input name="product" required></label><label>${k(L, 'courier')}<input name="courier" placeholder="J&T / JNE / SiCepat"></label>
 <label>${k(L, 'tracking')}<input name="tracking" required></label><label>${k(L, 'collab_no')}<input name="collab_id" type="number" min="1" style="width:90px"></label>
-<label>${k(L, 'notes')}<input name="note"></label><button>${k(L, 'manual_sample')}</button></form></details>`
+${parcelFields(L,'ship')}<label>${k(L, 'notes')}<input name="note"></label><button>${k(L, 'manual_sample')}</button></form></details>`
     : '';
   const syncBtn = u.role === 'admin' || u.role === 'supervisor' ? `<form method="post" action="/kol/samples/sync" style="display:inline"><button class="ghost">${k(L, 'sync_samples')}</button></form>` : '';
   return c.html(
@@ -1413,11 +1566,11 @@ kol.post('/samples/approve', async (c) => {
   let ok = 0;
   const errs: string[] = [];
   for (const pair of ids) {
-    const [shopStr, id] = pair.split(':');
+    const [shopStr, id, token] = pair.split(':');
     const shopId = Number(shopStr);
     if (!inShopScope(u.shop_scope, shopId)) continue;
     try {
-      await reviewSample(c.env, u, shopId, id, true, null);
+      await reviewSample(c.env, u, shopId, id, true, null, token);
       ok++;
     } catch (e) {
       errs.push(`${id}：${(e as Error).message}`);
@@ -1426,13 +1579,22 @@ kol.post('/samples/approve', async (c) => {
   return back(c, '/kol/samples', `已通过 ${ok} 个${errs.length ? `；失败 ${errs.length} 个：${errs.slice(0, 3).join('；')}` : ''}`, errs.length > 0 && ok === 0);
 });
 
+kol.post('/samples/:shop/:id/release', async (c) => {
+  const f=await c.req.parseBody();
+  if(f.confirm!=='1') return back(c,'/kol/samples','请勾选确认',true);
+  try {
+    await releaseReview(c.env,c.get('user')!,Number(c.req.param('shop')),c.req.param('id'),String(f.attempt??''),String(f.note??''));
+    return back(c,'/kol/samples','已解锁，请重新核对再操作');
+  } catch(e) { return back(c,'/kol/samples',(e as Error).message,true); }
+});
+
 kol.post('/samples/:shop/:id/reject', async (c) => {
   const u = c.get('user')!;
   const shopId = Number(c.req.param('shop'));
   if (u.role === 'brand_manager' || !inShopScope(u.shop_scope, shopId)) return back(c, '/kol/samples', '没有权限', true);
   const f = await c.req.parseBody();
   try {
-    await reviewSample(c.env, u, shopId, c.req.param('id'), false, String(f.reason ?? '') as RejectReason);
+    await reviewSample(c.env, u, shopId, c.req.param('id'), false, String(f.reason ?? '') as RejectReason, String(f.token??''));
     return back(c, '/kol/samples', '已拒绝');
   } catch (e) {
     return back(c, '/kol/samples', (e as Error).message, true);
@@ -1450,7 +1612,7 @@ kol.post('/samples/manual', async (c) => {
       const col = await getCollab(c.env, collabId);
       if (!canView(u, col)) throw new KolError('没有这个合作的权限');
     }
-    await recordManualSample(c.env, u, { shop_id: shopId, handle: String(f.handle ?? ''), product: String(f.product ?? ''), courier: String(f.courier ?? ''), tracking: String(f.tracking ?? ''), collab_id: collabId, note: String(f.note ?? '') });
+    await recordManualSample(c.env, u, { ...parcelInput(f),shop_id: shopId, handle: String(f.handle ?? ''), product: String(f.product ?? ''), courier: String(f.courier ?? ''), tracking: String(f.tracking ?? ''), collab_id: collabId, note: String(f.note ?? '') });
     return back(c, '/kol/samples?tab=shipped', '已登记');
   } catch (e) {
     return back(c, '/kol/samples', (e as Error).message, true);
@@ -1463,7 +1625,7 @@ kol.post('/samples/:shop/:id/manual', async (c) => {
   if (u.role === 'brand_manager' || !inShopScope(u.shop_scope, shopId)) return back(c, '/kol/samples', '没有权限', true);
   const f = await c.req.parseBody();
   try {
-    await setManualStatus(c.env, u, shopId, c.req.param('id'), f.status === 'COMPLETED' ? 'COMPLETED' : 'CONTENT_PENDING');
+    await setManualStatus(c.env, u, shopId, c.req.param('id'), f.status === 'COMPLETED' ? 'COMPLETED' : 'CONTENT_PENDING',receiptInput(f));
     return back(c, '/kol/samples?tab=shipped', '已更新');
   } catch (e) {
     return back(c, '/kol/samples', (e as Error).message, true);
@@ -1512,61 +1674,61 @@ function renderMsg(type: string, raw: string | null) {
   }
 }
 
+async function inboxOwners(env: Env, u: SessionUser, shop: number, ids: string[]) {
+  const r = await env.DB.prepare(`SELECT cv.id AS cid,cr.id,cr.owner_user_id ${await inboxJoin(env)}
+    JOIN shops s ON s.id=cv.shop_id AND s.status='active' WHERE cv.shop_id=? AND cv.id IN (SELECT value FROM json_each(?))
+    AND (? OR cr.owner_user_id IS NULL OR cr.owner_user_id=?)`)
+    .bind(shop, JSON.stringify(ids), Number(seesAllCollabs(u)), u.id).all<{cid:string; id:number|null; owner_user_id:number|null}>();
+  return new Map(r.results.map(x => [x.cid,x.id ? x : null]));
+}
+
 async function canSeeConversation(env: Env, u: SessionUser, shopId: number, convId: string) {
-  if (!inShopScope(u.shop_scope, shopId)) return false;
-  if (seesAllCollabs(u)) return true;
-  const r = await env.DB.prepare(
-    `SELECT cr.owner_user_id FROM kol_conversations cv LEFT JOIN creators cr ON cr.id = cv.creator_id WHERE cv.shop_id = ? AND cv.id = ?`,
-  )
-    .bind(shopId, convId)
-    .first<{ owner_user_id: number | null }>();
-  return !r || r.owner_user_id == null || r.owner_user_id === u.id;
+  return canReadInbox(u) && inShopScope(u.shop_scope, shopId) && /^[\w-]{1,128}$/.test(convId)
+    && (await inboxOwners(env, u, shopId, [convId])).has(convId);
 }
 
 kol.get('/inbox', async (c) => {
   const u = c.get('user')!;
+  if (!canReadInbox(u)) return c.text('forbidden',403);
+  c.header('Cache-Control','private, no-store');
+  c.header('Referrer-Policy','no-referrer');
   const L = c.get('lang');
   const shops = await visibleShops(c.env, u);
   const shopId = Number(c.req.query('shop') ?? shops[0]?.id ?? 0);
   const status = (['UNREAD', 'UNREPLIED', 'ALL'].includes(c.req.query('status') ?? '') ? c.req.query('status') : 'UNREPLIED') as 'UNREAD' | 'UNREPLIED' | 'ALL';
   let listHtml = '';
+  let syncHtml = '';
   if (shops.some((s) => s.id === shopId)) {
+    const sync = await unreadSync(c.env, shopId);
+    syncHtml = `<p class="muted" role="status">${k(L,'inbox_sync')} · ${ts(sync?.at)}
+      ${sync?.state === 'error' ? `<span class="bad">${k(L,'inbox_failed')}</span>` : sync?.state === 'running' ? k(L,'inbox_running') : ''}</p>`;
     try {
       const r = await listConversations(c.env, shopId, status, c.req.query('page') || undefined);
-      const handles = r.list.map((x) => normHandleSafe(x.username)).filter(Boolean) as string[];
-      const lib = new Map(
-        handles.length
-          ? (await allIn<any>(c.env.DB, handles, (ph) => `SELECT handle, id, owner_user_id, open_id FROM creators WHERE handle IN (${ph})`)).map((x) => [x.handle, x])
-          : [],
-      );
+      const lib = await inboxOwners(c.env, u, shopId, r.list.map(x => x.id));
       const names = await userNames(c.env);
-      const rows = r.list.filter((x) => {
-        if (seesAllCollabs(u)) return true;
-        const cr = lib.get(normHandleSafe(x.username) ?? '');
-        return !cr || cr.owner_user_id == null || cr.owner_user_id === u.id;
-      });
+      const rows = r.list.filter(x => lib.has(x.id));
       const nextQs = new URLSearchParams({ shop: String(shopId), status, page: r.next ?? '' });
       listHtml = rows.length
         ? `<table>${rows
             .map((x) => {
-              const h = normHandleSafe(x.username);
-              const cr = h ? lib.get(h) : null;
+              const cr = lib.get(x.id);
               return `<tr><td style="width:44px">${x.avatar ? `<img src="${esc(x.avatar)}" alt="" style="width:36px;height:36px;border-radius:50%" referrerpolicy="no-referrer">` : ''}</td>
 <td><a href="/kol/inbox/${shopId}/${encodeURIComponent(x.id)}"><b>@${esc(x.username ?? '')}</b></a> <a href="https://www.tiktok.com/@${encodeURIComponent(x.username ?? '')}" target="_blank" rel="noopener" aria-label="TikTok">↗</a>
 ${cr ? `<div class="muted">${k(L, 'in_library')}${cr.owner_user_id ? ` · ${esc(names.get(cr.owner_user_id) ?? '')}` : ''}</div>` : ''}</td>
 <td>${x.unread_count ? `<span class="pill" style="background:var(--bad-bg)">${k(L, 'unread')} ${x.unread_count}</span>` : ''}</td></tr>`;
             })
-            .join('')}</table>${r.next ? `<p><a href="/kol/inbox?${nextQs}">${k(L, 'more')} →</a></p>` : ''}`
+            .join('')}</table>`
         : `<p class="muted">${k(L, 'none')}</p>`;
-    } catch (e) {
-      listHtml = `<div class="flash err">${esc((e as Error).message)}</div>`;
+      if (r.next) listHtml += `<p><a href="/kol/inbox?${esc(nextQs.toString())}">${k(L, 'more')} →</a></p>`;
+    } catch {
+      listHtml = `<div class="flash err">${k(L,'inbox_live_err')}</div>`;
     }
   }
   const tabs = (['UNREPLIED', 'UNREAD', 'ALL'] as const)
     .map((st) => `<a class="pill${st === status ? ' on' : ''}" href="/kol/inbox?shop=${shopId}&status=${st}">${k(L, st === 'UNREAD' ? 'unread' : st === 'UNREPLIED' ? 'unreplied' : 'all_conv')}</a>`)
     .join(' ');
   const shopSel = shops.length > 1 ? shops.map((s) => `<a class="pill${s.id === shopId ? ' on' : ''}" href="/kol/inbox?shop=${s.id}&status=${status}">${esc(s.name)}</a>`).join(' ') + ' · ' : '';
-  return c.html(page(u, L, '/kol', k(L, 'inbox'), `${subnav(L, 'inbox', await myPending(c.env, u))}<div class="card"><div style="line-height:2;margin-bottom:8px">${shopSel}${tabs} <a class="pill" href="/kol/inbox/triage?shop=${shopId}">${k(L, 'triage')}</a></div>${listHtml}</div>`, flashOf(c)));
+  return c.html(page(u, L, '/kol', k(L, 'inbox'), `${subnav(L, 'inbox', await myPending(c.env, u))}<div class="card"><div style="line-height:2;margin-bottom:8px">${shopSel}${tabs} <a class="pill" href="/kol/inbox/triage?shop=${shopId}">${k(L, 'triage')}</a></div>${syncHtml}${listHtml}</div>`, flashOf(c)));
 });
 
 function normHandleSafe(h: unknown) {
@@ -1606,6 +1768,9 @@ function msgPlain(type: string, raw: string | null): string {
 
 kol.get('/inbox/triage', async (c) => {
   const u = c.get('user')!;
+  if (!canReadInbox(u)) return c.text('forbidden',403);
+  c.header('Cache-Control','private, no-store');
+  c.header('Referrer-Policy','no-referrer');
   const L = c.get('lang');
   const shops = await visibleShops(c.env, u);
   const shopId = Number(c.req.query('shop') ?? shops[0]?.id ?? 0);
@@ -1614,35 +1779,31 @@ kol.get('/inbox/triage', async (c) => {
   let err = '';
   let nextPage: string | undefined;
   const convs: any[] = [];
+  let lib = new Map<string, {owner_user_id:number|null}|null>();
   try {
     // 一次处理一页（最多 50 个会话），避免请求超时；并发 8 个拉消息（GET，不标已读）
     const r = await listConversations(c.env, shopId, 'UNREPLIED', c.req.query('page') || undefined);
-    convs.push(...r.list);
+    lib = await inboxOwners(c.env, u, shopId, r.list.map(x => x.id));
+    convs.push(...r.list.filter(x => lib.has(x.id)));
     nextPage = r.next;
     const ids = convs.map((x) => String(x.id ?? x.conversation_id));
     for (let i = 0; i < ids.length; i += 8) {
       await Promise.all(ids.slice(i, i + 8).map((id) => fetchMessages(c.env, shopId, id).catch(() => null)));
     }
-  } catch (e) {
-    err = (e as Error).message;
+  } catch {
+    err = k(L,'inbox_live_err');
   }
-  const handles = convs.map((x) => normHandleSafe(x.username)).filter(Boolean) as string[];
-  const lib = new Map(
-    handles.length
-      ? (await allIn<any>(c.env.DB, handles, (ph) => `SELECT handle, owner_user_id FROM creators WHERE handle IN (${ph})`)).map((x) => [x.handle, x])
-      : [],
-  );
+  const recent = convs.length ? await c.env.DB.batch(convs.map(x => c.env.DB.prepare(
+    'SELECT type, content, from_creator, create_time FROM kol_messages WHERE shop_id=? AND conversation_id=? ORDER BY create_time DESC LIMIT 20'
+  ).bind(shopId, x.id))) : [];
   const names = await userNames(c.env);
   const nowS = now();
   const rows: Array<{ id: string; h: string; cr: any; unread: number; text: string; tags: string[]; rank: number; wait: number; n: number }> = [];
-  for (const cv of convs) {
-    const id = String(cv.id ?? cv.conversation_id);
+  for (const [index, cv] of convs.entries()) {
+    const id = cv.id;
     const h = normHandleSafe(cv.username) ?? '';
-    const cr = lib.get(h);
-    if (!seesAllCollabs(u) && cr && cr.owner_user_id != null && cr.owner_user_id !== u.id) continue;
-    const msgs = (
-      await c.env.DB.prepare('SELECT type, content, from_creator, create_time FROM kol_messages WHERE shop_id = ? AND conversation_id = ? ORDER BY IFNULL(create_time, 0) DESC LIMIT 20').bind(shopId, id).all<any>()
-    ).results.filter((m) => !isSystemMsg(m.type, m.content));
+    const cr = lib.get(id);
+    const msgs = (recent[index].results as any[]).filter(m => !isSystemMsg(m.type, m.content));
     // 我方最后一条之后、达人发来的消息
     const waiting = [];
     for (const m of msgs) {
@@ -1654,7 +1815,7 @@ kol.get('/inbox/triage', async (c) => {
     const tags = TRIAGE_TAGS.filter(([, re]) => re.test(text)).map(([t]) => t);
     if (pool.some((m) => m.type === 'FREE_SAMPLE_CARD') && !tags.includes('sample')) tags.push('sample');
     if (!tags.length) tags.push('other');
-    const firstWait = Math.min(...pool.map((m) => Number(m.create_time) || nowS));
+    const firstWait = Math.min(nowS, ...pool.map((m) => Number(m.create_time) || nowS));
     rows.push({ id, h, cr, unread: cv.unread_count ?? 0, text, tags, rank: Math.min(...tags.map((t) => TAG_ORDER.indexOf(t))), wait: nowS - firstWait, n: waiting.length });
   }
   rows.sort((a, b) => a.rank - b.rank || b.wait - a.wait);
@@ -1692,13 +1853,14 @@ kol.get('/inbox/:shop/:id', async (c) => {
   let next: string | undefined;
   let err = '';
   try {
-    // 会话还没在本地时先登记（从列表点进来一定有，直接打开链接时可能没有）
+    // 查看和翻页只同步消息，不能通过 GET 请求修改平台已读状态。
     const r = await fetchMessages(c.env, shopId, convId, c.req.query('page') || undefined);
     next = r.next;
-    if (!c.req.query('page')) await markRead(c.env, shopId, convId).catch(() => {});
-  } catch (e) {
-    err = (e as Error).message;
+  } catch {
+    err = k(L,'inbox_live_err');
   }
+  c.header('Cache-Control','private, no-store');
+  c.header('Referrer-Policy','no-referrer');
   const conv = await c.env.DB.prepare('SELECT * FROM kol_conversations WHERE shop_id = ? AND id = ?').bind(shopId, convId).first<any>();
   const msgs = (
     await c.env.DB.prepare(`SELECT * FROM kol_messages WHERE shop_id = ? AND conversation_id = ? ORDER BY IFNULL(create_time, 0) DESC LIMIT 200`).bind(shopId, convId).all<any>()
@@ -1722,12 +1884,32 @@ ${tpl.length ? `<label class="muted">${k(L, 'templates')} <select onchange="if(t
 <div style="display:flex;gap:8px;align-items:flex-start;margin-top:6px"><select name="type"><option value="TEXT">${k(L, 'msg_text')}</option><option value="PRODUCT_CARD">${k(L, 'msg_product')}</option><option value="TARGET_COLLABORATION_CARD">${k(L, 'msg_invite')}</option><option value="FREE_SAMPLE_CARD">${k(L, 'msg_sample')}</option></select>
 <textarea name="value" required maxlength="2000" style="min-height:70px;flex:1"></textarea><button>${k(L, 'send')}</button></div></form>`
     : '';
+  const read=conv?.unread_count>0 && !err && !c.req.query('page') ? `<form method="post" class="inline"
+    action="/kol/inbox/${shopId}/${encodeURIComponent(convId)}/read">
+    <input type="hidden" name="version" value="${esc(readVersion(conv))}">
+    <button name="confirm" value="1" class="ghost">${k(L,'inbox_mark')} (${esc(conv.unread_count)})</button>
+    <span class="muted">${k(L,'inbox_mark_note')}</span></form>`:'';
   const handle = conv?.username ?? '';
-  const body = `${subnav(L, 'inbox', await myPending(c.env, u))}<div class="card"><h2>@${esc(handle)} <a href="https://www.tiktok.com/@${encodeURIComponent(handle)}" target="_blank" rel="noopener" style="font-weight:400;font-size:14px">${k(L, 'open_tiktok')} ↗</a></h2>
+  const body = `${subnav(L, 'inbox', await myPending(c.env, u))}<div class="card">${read}<h2>@${esc(handle)} <a href="https://www.tiktok.com/@${encodeURIComponent(handle)}" target="_blank" rel="noopener" style="font-weight:400;font-size:14px">${k(L, 'open_tiktok')} ↗</a></h2>
 ${err ? `<div class="flash err">${esc(err)}</div>` : ''}${next ? `<p><a href="/kol/inbox/${shopId}/${encodeURIComponent(convId)}?page=${encodeURIComponent(next)}">↑ ${k(L, 'earlier')}</a></p>` : ''}
 <div style="max-height:60vh;overflow:auto" id="msgs">${bubbles || `<p class="muted">${k(L, 'none')}</p>`}</div>${form}</div>
 <script>var m=document.getElementById('msgs');m.scrollTop=m.scrollHeight</script>`;
   return c.html(page(u, L, '/kol', `@${handle}`, body, flashOf(c)));
+});
+
+kol.post('/inbox/:shop/:id/read', async (c) => {
+  const u=c.get('user')!, shopId=Number(c.req.param('shop')), id=c.req.param('id');
+  const path=`/kol/inbox/${shopId}/${encodeURIComponent(id)}`;
+  const f=await c.req.parseBody();
+  if(f.confirm!=='1') return back(c,path,'请勾选确认',true);
+  if(!await canSeeConversation(c.env,u,shopId,id)) return c.text('forbidden',403);
+  try {
+    await markRead(c.env,shopId,id,String(f.version??''));
+    await audit(c.env,{actor_type:'user',actor_id:u.id,action:'kol.inbox.read',target:id,shop_id:shopId});
+    return back(c,path,'已标记为已读');
+  } catch(e) {
+    return back(c,path,e instanceof KolError?e.message:'未能确认已读结果，请同步后核对',true);
+  }
 });
 
 kol.post('/inbox/:shop/:id/send', async (c) => {
@@ -1751,8 +1933,14 @@ kol.post('/inbox/open', async (c) => {
   const f = await c.req.parseBody();
   const shopId = Number(f.shop_id);
   if (u.role === 'brand_manager' || !inShopScope(u.shop_scope, shopId)) return back(c, '/kol/inbox', '没有权限', true);
+  const valid = await checkRecipient(c.env,shopId,String(f.open_id??'').trim(),undefined,u).then(()=>true,()=>false);
+  if (!valid) return back(c,'/kol/inbox','联系受限或身份待核实',true);
   try {
-    const id = await openConversation(c.env, shopId, String(f.open_id ?? ''));
+    const oid = String(f.open_id ?? '').trim();
+    if (!oid || (!seesAllCollabs(u) && await c.env.DB.prepare('SELECT 1 FROM creators WHERE open_id=? AND owner_user_id IS NOT NULL AND owner_user_id<>?').bind(oid,u.id).first())) {
+      return back(c, '/kol/inbox', '没有权限', true);
+    }
+    const id = await openConversation(c.env, shopId, oid);
     return c.redirect(`/kol/inbox/${shopId}/${encodeURIComponent(id)}`);
   } catch (e) {
     return back(c, '/kol/inbox', (e as Error).message, true);
@@ -1887,10 +2075,11 @@ kol.post('/c/:id/version', async (c) => {
     if (file instanceof File && file.size) {
       if (file.size > 100 * 1024 * 1024) throw new KolError('文件不能超过 100MB，视频请用链接');
       const safe = file.name.replace(/[^\w.\-]+/g, '_').slice(-80);
-      fileKey = `kol/${col.id}/${kind}-${now()}-${safe}`;
+      fileKey = `kol/${col.id}/${kind}-${crypto.randomUUID()}-${safe}`;
       await c.env.RAW.put(fileKey, file.stream(), { httpMetadata: { contentType: file.type || 'application/octet-stream' } });
     }
-    const r = await submitVersion(c.env, u, col, kind, { body: String(f.body ?? '').trim() || null, link: link || null, file_key: fileKey });
+    const r = await submitVersion(c.env, u, col, kind, {
+      delivery_seq:Number(f.delivery_seq)||null, previous_id:f.previous_id==null?undefined:Number(f.previous_id), body: String(f.body ?? '').trim() || null, link: link || null, file_key: fileKey });
     // 脚本提交后后台跑 AI 初审（KOL-13），结果给审批人参考
     if (kind === 'script') c.executionCtx.waitUntil(runScriptPrecheck(c.env, r.id, u.id).catch(() => null));
     await audit(c.env, { actor_type: 'user', actor_id: u.id, action: `kol.version.${kind}`, target: String(col.id), shop_id: col.shop_id, after: { version: r.version } });
@@ -1918,7 +2107,10 @@ kol.post('/c/:id/publish', async (c) => {
   try {
     const { u, col } = await loadForOp(c);
     const f = await c.req.parseBody();
-    await publish(c.env, u, col, { deliverable_id: Number(f.deliverable_id) || null, url: String(f.url ?? ''), ad_code: String(f.ad_code ?? ''), matches_draft: f.matches_draft === '1', product_ok: f.product_ok === '1' });
+    await publish(c.env, u, col, {
+      claim:String(f.claim??''),published_at:String(f.published_at??''),authorization_ref:String(f.authorization_ref??''),
+      product_id:String(f.product_id??''),draft_id:Number(f.draft_id)||undefined,script_id:Number(f.script_id)||undefined,
+      revision:String(f.delivery_revision??''), deliverable_id: Number(f.deliverable_id) || null, url: String(f.url ?? ''), ad_code: String(f.ad_code ?? ''), matches_draft: f.matches_draft === '1', product_ok: f.product_ok === '1' });
     const live = col.kind === 'live';
     return back(c, path, live ? '已登记发布，等审核人核对' : '已登记发布，等审核人核对；曲线追踪已开始');
   } catch (e) {
@@ -1972,15 +2164,18 @@ function streamReview(c: any, ctx: { u: SessionUser; col: Collab }, inv: number 
   const w = writable.getWriter();
   const enc = new TextEncoder();
   const go = (msg: string, err: boolean) =>
-    `<script>location.replace(${JSON.stringify(`${path}?m=${encodeURIComponent(msg)}${err ? '&err=1' : ''}#ai`)})</script></body></html>`;
+    `<script>addEventListener("pageshow",function(){
+       function done(){location.replace(${JSON.stringify(`${path}?m=${encodeURIComponent(msg)}${err ? '&err=1' : ''}#ai`)})}
+       var v=document.activeViewTransition;if(v)v.finished.then(done,done);else done();
+    },{once:true})</script></body></html>`;
   const work = (async () => {
-    await w.write(enc.encode(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head><body style="font:15px sans-serif;padding:40px;color:#333"><p>${esc(k(L, 'reviewing'))}</p>`));
+    await w.write(enc.encode(reviewProgress(L)));
     const tick = setInterval(() => w.write(enc.encode(' ')).catch(() => {}), 15000);
     try {
       await runContractReview(c.env, ctx.u, ctx.col.id, inv);
-      await w.write(enc.encode(go('已上传，AI 审核完成', false)));
+      await w.write(enc.encode(go('AI 审核完成', false)));
     } catch (e) {
-      await w.write(enc.encode(go((e as Error).message, true)));
+      await w.write(enc.encode(go(reviewNotice(e), true)));
     } finally {
       clearInterval(tick);
       await w.close().catch(() => {});
@@ -2053,6 +2248,7 @@ kol.post('/c/:id/fields', async (c) => {
   try {
     const { u, col } = await loadForOp(c);
     const f = await c.req.parseBody();
+    if (f.revision!==await contractStamp(col)) throw new KolError(staleContract);
     const quote = parseIdr(f.quote);
     if (!quote) throw new KolError('税前报价格式不对，例如 5000000 或 5jt');
     const int = (v: unknown) => (v === undefined || v === '' ? null : Math.max(0, Math.round(Number(v))));
@@ -2084,27 +2280,24 @@ kol.post('/c/:id/upload', async (c) => {
   const path = `/kol/c/${c.req.param('id')}`;
   try {
     const { u, col } = await loadForOp(c);
-    if (!['negotiating', 'contract_review'].includes(col.stage)) throw new KolError('只有谈判阶段可以上传合同和发票');
+    if (col.stage!=='negotiating' || col.is_koc) throw new KolError('只有谈判阶段可以上传合同和发票');
     const f = await c.req.parseBody();
+    if (f.revision!==await contractStamp(col)) throw new KolError(staleContract);
     const files: Array<['contract' | 'invoice', File]> = [];
     for (const which of ['contract', 'invoice'] as const) {
       const v = f[which] ?? (f.which === which ? f.file : undefined);
       if (v instanceof File && v.size) files.push([which, v]);
     }
     if (!files.length) throw new KolError('请选择合同或发票文件');
+    if (files.some(([,file])=>file.size>MAX_FILE)) throw new KolError('文件不能超过 20MB');
+    const keys: {contract?:string; invoice?:string} = {};
     for (const [which, file] of files) {
-      if (file.size > MAX_FILE) throw new KolError('文件不能超过 20MB');
       const safe = file.name.replace(/[^\w.\-]+/g, '_').slice(-80);
-      const key = `kol/${col.id}/${which}-${now()}-${safe}`;
+      const key = `kol/${col.id}/${which}-${crypto.randomUUID()}-${safe}`;
       await c.env.RAW.put(key, file.stream(), { httpMetadata: { contentType: file.type || 'application/octet-stream' } });
-      await c.env.DB.prepare(`UPDATE kol_collabs SET ${which === 'invoice' ? 'invoice_key' : 'contract_key'} = ?, updated_at = ? WHERE id = ?`)
-        .bind(key, now(), col.id)
-        .run();
-      if (which === 'invoice') col.invoice_key = key;
-      else col.contract_key = key;
-      await event(c.env, col.id, u.id, 'file', `上传${which === 'invoice' ? '发票' : '合同'}：${safe}`);
-      await audit(c.env, { actor_type: 'user', actor_id: u.id, action: `kol.upload.${which}`, target: String(col.id), shop_id: col.shop_id, after: { key } });
+      keys[which] = key;
     }
+    await attachContract(c.env,u,col,keys);
     if (col.contract_key) return streamReview(c, { u, col }, parseIdr(f.invoice_amount));
     return back(c, path, '已上传；传了合同后会自动开始 AI 审核');
   } catch (e) {
@@ -2116,23 +2309,44 @@ kol.get('/c/:id/file/:which', async (c) => {
   const u = c.get('user')!;
   const col = await getCollab(c.env, Number(c.req.param('id'))).catch(() => null);
   if (!col || !canView(u, col)) return c.text('forbidden', 403);
-  const key = c.req.param('which') === 'invoice' ? col.invoice_key : col.contract_key;
+  const version = c.req.query('version');
+  const source = version ? await c.env.DB.prepare('SELECT contract_key,invoice_key FROM kol_reviews WHERE id=? AND collab_id=? AND terms_json IS NOT NULL')
+    .bind(Number(version)||0,col.id).first<{contract_key:string; invoice_key:string|null}>() : col;
+  if (!source) return c.notFound();
+  const key = c.req.param('which') === 'invoice' ? source.invoice_key : source.contract_key;
   if (!key) return c.notFound();
   const obj = await c.env.RAW.get(key);
   if (!obj) return c.notFound();
   return new Response(obj.body, {
     headers: {
-      'content-type': obj.httpMetadata?.contentType ?? 'application/octet-stream',
-      'content-disposition': `inline; filename="${key.split('/').pop()}"`,
+      'content-type': ['application/pdf','image/png','image/jpeg'].includes(obj.httpMetadata?.contentType??'') ? obj.httpMetadata!.contentType! : 'application/octet-stream',
+      'x-content-type-options':'nosniff',
+      'content-disposition': `inline; filename="${key.split('/').pop()?.replace(/[^\w.-]/g,'_')}"`,
       'cache-control': 'private, no-store',
     },
   });
 });
 
+for (const action of ['withdraw-contract','sign-contract'] as const) {
+  kol.post(`/c/:id/${action}`,async c=>{
+    const path=`/kol/c/${c.req.param('id')}`;
+    try {
+      const {u,col}=await loadForOp(c);
+      const f=await c.req.parseBody();
+      if (f.revision!==await contractStamp(col)) throw new KolError(staleContract);
+      if (action==='withdraw-contract') await withdrawContract(c.env,u,col,String(f.reason??'').trim().slice(0,500));
+      else await recordSigning(c.env,u,col,String(f.day??''));
+      return back(c,path,action==='withdraw-contract'?'已撤回合同审批':'已登记签署日期');
+    } catch(e) { return back(c,path,(e as Error).message,true); }
+  });
+}
+
 kol.post('/c/:id/submit-contract', async (c) => {
   const path = `/kol/c/${c.req.param('id')}`;
   try {
     const { u, col } = await loadForOp(c);
+    const f=await c.req.parseBody();
+    if (f.revision!==await contractStamp(col)) throw new KolError(staleContract);
     await submitContract(c.env, u, col);
     return back(c, path, '已提交合同审批');
   } catch (e) {
@@ -2170,17 +2384,44 @@ kol.post('/c/:id/cancel', async (c) => {
   }
 });
 
+import { reopenUnpaid } from '../kol/reprice';
+kol.post('/c/:id/reopen/:payment',async c=>{
+  const path=`/kol/c/${c.req.param('id')}`;
+  try {
+    const {u,col}=await loadForOp(c);
+    const f=await c.req.parseBody();
+    await reopenUnpaid(c.env,u,col,Number(c.req.param('payment')),Number(f.amount),f.verified==='on',String(f.reason??''));
+    return back(c,path,'已撤销放行，付款前需重新审批');
+  } catch(e) { return back(c,path,(e as Error).message,true); }
+});
+
 kol.post('/c/:id/change', async (c) => {
   const path = `/kol/c/${c.req.param('id')}`;
   try {
     const { u, col } = await loadForOp(c);
     const f = await c.req.parseBody();
     const kind = f.kind === 'delivery' ? 'delivery' : f.kind === 'cancel' ? 'cancel' : 'quote';
-    await requestChange(c.env, u, col, { kind, quote_minor: kind === 'quote' ? parseIdr(f.quote) : null, delivery_date: kind === 'delivery' ? String(f.delivery_date ?? '') : null, reason: String(f.reason ?? '') });
+    if (f.kind==='repair') {
+      await requestChange(c.env,u,col,{kind:'quote',quote_minor:Number(f.quote),gross_minor:Number(f.gross),
+        repair_total:Number(f.total),reason:String(f.reason??'').slice(0,500)});
+    } else await requestChange(c.env, u, col, { kind, gross_minor: kind==='quote'?parseIdr(f.gross):null, quote_minor: kind === 'quote' ? parseIdr(f.quote) : null, delivery_date: kind === 'delivery' ? String(f.delivery_date ?? '') : null, reason: String(f.reason ?? '') });
     return back(c, path, '变更申请已提交，等审核人审批');
   } catch (e) {
     return back(c, path, (e as Error).message, true);
   }
+});
+
+kol.post('/payments/:id/resubmit',async c=>{
+  const u=c.get('user')!;
+  const id=Number(c.req.param('id'));
+  const p=await c.env.DB.prepare('SELECT collab_id FROM kol_payments WHERE id=?').bind(id).first<{collab_id:number}>();
+  if (!p) return c.notFound();
+  const path=`/kol/c/${p.collab_id}`;
+  try {
+    const f=await c.req.parseBody();
+    await resubmitPayment(c.env,u,id,Number(f.prior),String(f.note??''));
+    return back(c,path,'付款申请已重新提交');
+  } catch(e) { return back(c,path,(e as Error).message,true); }
 });
 
 kol.post('/payments/:id/paid', async (c) => {
@@ -2192,17 +2433,11 @@ kol.post('/payments/:id/paid', async (c) => {
     const col = await getCollab(c.env, p.collab_id);
     if (!canView(u, col) || !canOperate(u, col.bd_user_id)) throw new KolError('只有负责的 BD、电商主管和管理员能登记付款');
     const f = await c.req.parseBody();
-    const file = f.proof as File;
-    if (!(file instanceof File) || !file.size) throw new KolError('请上传付款凭证');
-    if (file.size > MAX_FILE) throw new KolError('凭证不能超过 20MB');
-    const key = `kol/${col.id}/payment-${c.req.param('id')}-${now()}-${file.name.replace(/[^\w.\-]+/g, '_').slice(-60)}`;
-    await c.env.RAW.put(key, file.stream(), { httpMetadata: { contentType: file.type || 'application/octet-stream' } });
-    try {
-      await submitPaymentProof(c.env, u, Number(c.req.param('id')), { proof_key: key, paid_date: String(f.paid_date ?? ''), payee_name: String(f.payee_name ?? ''), note: String(f.note ?? '') });
-    } catch (e) {
-      await c.env.RAW.delete(key);
-      throw e;
-    }
+    if (f.verified!=='1') throw new KolError('请先核对付款金额');
+    await submitPaymentProof(c.env,u,Number(c.req.param('id')),{
+      file:f.proof as File,stamp:String(f.stamp??''),transfer:String(f.transfer??''),
+      paid_date:String(f.paid_date??''),payee_name:String(f.payee_name??''),note:String(f.note??''),
+    });
     return back(c, path, '已上传凭证，等电商主管确认');
   } catch (e) {
     return back(c, path, (e as Error).message, true);
@@ -2220,7 +2455,8 @@ kol.post('/payments/:id/confirm', async (c) => {
     const col = await getCollab(c.env, p.collab_id);
     if (!canView(u, col)) throw new KolError('没有权限');
     const ok = f.decision === 'approve';
-    await confirmPayment(c.env, u, Number(c.req.param('id')), ok, String(f.comment ?? ''));
+    if (!ok && f.decision!=='reject') throw new KolError('请核对银行流水号');
+    await confirmPayment(c.env,u,Number(c.req.param('id')),ok,String(f.comment??''),String(f.stamp??''),String(f.transfer??''),f.history_checked==='1');
     return back(c, path, ok ? '付款已确认' : '已退回凭证');
   } catch (e) {
     return back(c, path, (e as Error).message, true);
@@ -2233,9 +2469,16 @@ kol.get('/payments/:id/proof', async (c) => {
   if (!p?.proof_key) return c.notFound();
   const col = await getCollab(c.env, p.collab_id).catch(() => null);
   if (!col || !canView(u, col)) return c.text('forbidden', 403);
-  const obj = await c.env.RAW.get(p.proof_key);
+  const eid=c.req.query('event');
+  const old=eid?await c.env.DB.prepare("SELECT proof_key FROM kol_events WHERE id=? AND collab_id=? AND payment_id=? AND kind='payment_proof'")
+    .bind(Number(eid)||0,p.collab_id,Number(c.req.param('id'))).first<{proof_key:string|null}>():null;
+  const key=eid?old?.proof_key:p.proof_key;
+  if (!key) return c.notFound();
+  const obj=await c.env.RAW.get(key);
   if (!obj) return c.notFound();
-  return new Response(obj.body, { headers: { 'Content-Type': obj.httpMetadata?.contentType ?? 'application/octet-stream' } });
+  const mime=obj.httpMetadata?.contentType??'';
+  return new Response(obj.body,{headers:{'Content-Type':['application/pdf','image/png','image/jpeg'].includes(mime)?mime:'application/octet-stream',
+    'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}});
 });
 
 // Lark 报价表：只读预览（主管 / 品牌经理 / 管理员）
@@ -2265,7 +2508,7 @@ kol.get('/quotes', async (c) => {
     // 列对应：表头行默认第 1 行，按表头猜账号 / 报价 / 备注列，可手动改
     const headerRow = Math.max(1, Number(c.req.query('hrow') ?? 1) || 1);
     const guess = guessMapping(rows[headerRow - 1] ?? []);
-    const num = (q: string, d: number | null) => (c.req.query(q) == null || c.req.query(q) === '' ? d : Number(c.req.query(q)));
+    const num = (q: string, d: number | null) => c.req.query(q) == null ? d : c.req.query(q) === '' ? null : Number(c.req.query(q));
     const m: Mapping = {
       mode: c.req.query('mode') === 'koc' ? 'koc' : c.req.query('mode') === 'quote' ? 'quote' : guess.mode,
       headerRow,
@@ -2277,51 +2520,73 @@ kol.get('/quotes', async (c) => {
       approvalCol: num('ac', guess.approvalCol),
       sampleCol: num('spc', guess.sampleCol),
       waCol: num('wc', guess.waCol ?? null),
+      openCol: num('oc', guess.openCol ?? null),
       emailCol: num('ec', guess.emailCol ?? null),
     };
     const shops = await visibleShops(c.env, u);
+    const shopId = Number(c.req.query('shop') || shops[0]?.id);
+    if (!shops.some(x => x.id === shopId)) return wrap(`<div class="card">${k(L,'no_kol_access')}</div>`);
+    const projects = (await listProjects(c.env,true)).filter(p => p.shop_id===null || p.shop_id===shopId);
+    const scope: QuoteScope = {
+      shopId, kind: m.mode==='quote' && c.req.query('kind')==='live' ? 'live' : 'video',
+      projectId: projects.find(x => x.id===Number(c.req.query('project')))?.id ?? null, sheet: JSON.stringify([token,tab.sheet_id]),
+    };
+    const scopeName = [shops.find(s => s.id===shopId)?.name, m.mode==='koc'?'KOC':k(L,scope.kind==='live'?'kind_live':'kind_video'),
+      projects.find(x => x.id===scope.projectId)?.name || k(L,'q_no_project')].join(' · ');
     const head = rows[headerRow - 1] ?? [];
     const colOpts = (sel: number | null, allowNone = false) =>
       `${allowNone ? `<option value="">—</option>` : ''}${Array.from({ length: width }, (_, i) => `<option value="${i}" ${sel === i ? 'selected' : ''}>${colLetter(i)} · ${esc((head[i] ?? '').slice(0, 24))}</option>`).join('')}`;
     const mapForm = `<form class="inline" method="get" action="/kol/quotes"><input type="hidden" name="s" value="${si}"><input type="hidden" name="tab" value="${esc(tab.sheet_id)}">
+<label>${k(L,'shop')}<select name="shop">${shops.map(x => `<option value="${x.id}" ${x.id===shopId?'selected':''}>${esc(x.name)}</option>`).join('')}</select></label>
+<label>${k(L,'kind')}<select name="kind"><option value="video">${k(L,'kind_video')}</option><option value="live" ${scope.kind==='live'?'selected':''}>${k(L,'kind_live')}</option></select></label>
+<label>${k(L,'project')}<select name="project"><option value="">${k(L,'q_no_project')}</option>${projects.map(p => `<option value="${p.id}" ${p.id===scope.projectId?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label>
 <label>${k(L, 'q_mode')}<select name="mode"><option value="quote" ${m.mode === 'quote' ? 'selected' : ''}>${k(L, 'q_mode_quote')}</option><option value="koc" ${m.mode === 'koc' ? 'selected' : ''}>${k(L, 'q_mode_koc')}</option></select></label>
 <label>${k(L, 'q_header_row')}<input name="hrow" value="${headerRow}" size="3" inputmode="numeric"></label>
 <label>${k(L, 'q_handle_col')}<select name="hc">${colOpts(m.handleCol)}</select></label>
 ${m.mode === 'koc' ? `<label>${k(L, 'q_approval_col')}<select name="ac">${colOpts(m.approvalCol, true)}</select></label><label>${k(L, 'q_sample_col')}<select name="spc">${colOpts(m.sampleCol, true)}</select></label>` : `<label>${k(L, 'q_quote_col')}<select name="qc">${colOpts(m.quoteCol)}</select></label>`}
 <label>${k(L, 'q_note_col')}<select name="nc">${colOpts(m.noteCol, true)}</select></label>
 <label>${k(L, 'q_bd_col')}<select name="bc">${colOpts(m.bdCol, true)}</select></label><label>${k(L, 'q_link_col')}<select name="lc">${colOpts(m.linkCol, true)}</select></label>
+<label>Open ID<select name="oc">${colOpts(m.openCol ?? null,true)}</select></label>
 <label>WhatsApp<select name="wc">${colOpts(m.waCol ?? null, true)}</select></label><label>${k(L, 'ct_email')}<select name="ec">${colOpts(m.emailCol ?? null, true)}</select></label><button class="ghost">${k(L, 'q_preview')}</button></form>`;
-    const pv = await previewImport(c.env, u, rows, m);
+    const pv = await previewImport(c.env, u, rows, m, scope);
+    const stamp = await importStamp(u,scope,m,pv);
+    const shown = pv.filter(p => !['empty','no_handle','not_approved'].includes(p.status));
+    const pg = quotePage(c.req.query(),shown.length,IMPORT_PAGE);
+    const slice = shown.slice(pg.offset,pg.offset+pg.per);
+    const navPages = quotePager(L,shown.length,pg,n => '/kol/quotes?'+new URLSearchParams({...c.req.query(),pg:String(n)}));
     const counts = new Map<string, number>();
     for (const p of pv) counts.set(p.status, (counts.get(p.status) ?? 0) + 1);
-    const IMPORTABLE = ['ok', 'change', 'new', 'new_collab', 'new_koc'];
-    const canImport = pv.some((p) => IMPORTABLE.includes(p.status));
+    const canImport = slice.some((p) => IMPORTABLE.includes(p.status));
     const pvTable = pv.length
       ? `<form method="post" action="/kol/quotes/import"><input type="hidden" name="s" value="${si}"><input type="hidden" name="tab" value="${esc(tab.sheet_id)}">
 <input type="hidden" name="hrow" value="${m.headerRow}"><input type="hidden" name="hc" value="${m.handleCol}"><input type="hidden" name="qc" value="${m.quoteCol}"><input type="hidden" name="nc" value="${m.noteCol ?? ''}">
 <input type="hidden" name="bc" value="${m.bdCol ?? ''}"><input type="hidden" name="lc" value="${m.linkCol ?? ''}">
 <input type="hidden" name="mode" value="${m.mode}"><input type="hidden" name="ac" value="${m.approvalCol ?? ''}"><input type="hidden" name="spc" value="${m.sampleCol ?? ''}">
+<input type="hidden" name="stamp" value="${stamp}"><input type="hidden" name="pg" value="${pg.pg}">
+<input type="hidden" name="shop" value="${shopId}"><input type="hidden" name="project" value="${scope.projectId ?? ''}">
+<input type="hidden" name="kind" value="${scope.kind}"><input type="hidden" name="oc" value="${m.openCol ?? ''}">
 <input type="hidden" name="wc" value="${m.waCol ?? ''}"><input type="hidden" name="ec" value="${m.emailCol ?? ''}">
 <p>${[...counts].map(([st, n]) => `<span class="pill"${['ok', 'change', 'new', 'new_collab', 'new_koc'].includes(st) ? ' style="background:var(--ok-bg)"' : ''}>${k(L, ('qs_' + st) as any)} ${n}</span>`).join(' ')}</p>
 <div style="overflow:auto;max-height:60vh"><table><tr><th></th><th>#</th><th>${k(L, 'handle')}</th><th>${m.mode === 'koc' ? 'APPROVAL' : k(L, 'quote')}</th><th>${k(L, 'q_current')}</th><th>${k(L, 'status')}</th></tr>
-${pv
-  .filter((p) => p.status !== 'empty' && p.status !== 'no_handle' && p.status !== 'not_approved')
+${slice
   .map((p) => {
-    const can = IMPORTABLE.includes(p.status);
-    return `<tr><td>${can ? `<input type="checkbox" name="row" value="${p.row}" ${p.status !== 'change' ? 'checked' : ''}>` : ''}</td><td class="muted">${p.row}</td>
-<td>${p.handle ? (p.collabId ? `<a href="/kol/c/${p.collabId}">@${esc(p.handle)}</a>` : `@${esc(p.handle)}`) : '<span class="muted">—</span>'}${p.shopName ? `<div class="muted" style="font-size:12px">${esc(p.shopName)} · ${esc(stageName(L, p.stage as any))}</div>` : ''}</td>
+    const can = IMPORTABLE.includes(p.status) && u.role!=='brand_manager';
+    const choose = p.status==='ambiguous' ? `<select aria-label="${k(L,'qs_ambiguous')} #${p.row}" name="target_${p.row}">
+      <option value="">${k(L,'qs_ambiguous')}</option>${p.candidates.map(x => `<option value="${x.id}" ${IMPORT_STAGES.includes(x.stage)&&x.quote_minor!==p.quote?'':'disabled'}>#${x.id} · ${esc(stageName(L,x.stage as any))} · ${money(x.quote_minor,'IDR')}</option>`).join('')}</select>` : '';
+    return `<tr><td>${can ? `<input type="checkbox" name="row" value="${p.row}" aria-label="${k(L,'q_import')} #${p.row}">` : ''}</td><td class="muted">${p.row}</td>
+<td>${p.handle ? (p.collabId ? `<a href="/kol/c/${p.collabId}">@${esc(p.handle)}</a>` : `@${esc(p.handle)}`) : '<span class="muted">—</span>'}<div class="muted">${esc(scopeName)}${p.stage ? ` · #${p.collabId} ${esc(stageName(L,p.stage as any))}` : ''}</div>${p.wa || p.email ? `<small>${k(L,'q_fill')} · ${[p.wa?'WhatsApp':'',p.email?k(L,'ct_email'):''].filter(Boolean).join(' / ')}</small>` : ''}</td>
 <td>${m.mode === 'koc' ? `${esc(p.rawQuote)}${p.sample ? `<div class="muted" style="font-size:12px">${k(L, 'sample_items')}：${esc(p.sample.slice(0, 60))}</div>` : ''}` : p.quote != null ? money(p.quote, 'IDR') : `<span class="bad">${esc(p.rawQuote) || '—'}</span>`}${p.bdName ? `<div class="muted" style="font-size:12px">BD：${esc(p.bdName)}</div>` : ''}${p.note ? `<div class="muted" style="font-size:12px">${esc(p.note.slice(0, 80))}</div>` : ''}</td>
-<td>${p.current != null ? money(p.current, 'IDR') : '<span class="muted">—</span>'}</td><td${p.status === 'change' ? ' class="bad"' : can ? ' class="ok"' : ' class="muted"'}>${k(L, ('qs_' + p.status) as any)}</td></tr>`;
+<td>${choose || (p.current != null ? money(p.current,'IDR') : '<span class="muted">—</span>')}</td><td${p.status === 'change' ? ' class="bad"' : can ? ' class="ok"' : ' class="muted"'}>${k(L, ('qs_' + p.status) as any)}</td></tr>`;
   })
   .join('')}</table></div>
 <p class="muted">${k(L, 'q_hidden')}。${k(L, 'q_import_hint')}</p>${
         canImport && u.role !== 'brand_manager'
-          ? `<div class="inline" style="display:flex;gap:8px;align-items:end;flex-wrap:wrap"><label>${k(L, 'q_new_shop')}<select name="shop">${shops.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label><button>${k(L, 'q_import')}</button></div>`
+          ? `<p><button>${k(L, 'q_import')}</button> · ${esc(scopeName)}</p>`
           : ''
       }</form>`
       : `<p class="muted">${k(L, 'none')}</p>`;
     return wrap(`<div class="card"><p>${sheetSel}</p><p>${esc(k(L, 'quotes_tab'))}：${tabLinks}</p><p class="muted">${esc(tab.title)} · ${Math.max(0, rows.length - headerRow)} ${esc(k(L, 'quotes_rows'))}</p>${mapForm}</div>
-<div class="card"><h2>${k(L, 'q_preview')}</h2>${pvTable}</div>`);
+<div class="card"><h2>${k(L, 'q_preview')}</h2><p>${esc(scopeName)} · ${k(L,'q_confirm_scope')}</p>${pvTable}${navPages}</div>`);
   } catch (e) {
     const msg = e instanceof LarkError ? e.message : `Lark 读取出错：${(e as Error).message}`;
     return wrap(`<div class="card"><p>${sheetSel}</p><p class="bad">${esc(msg)}</p></div>`);
@@ -2332,7 +2597,7 @@ kol.post('/quotes/import', async (c) => {
   const u = c.get('user')!;
   const f = await c.req.parseBody({ all: true });
   const one = (k2: string) => String(Array.isArray(f[k2]) ? (f[k2] as any[])[0] : f[k2] ?? '');
-  const qs = new URLSearchParams({ s: one('s'), tab: one('tab'), mode: one('mode'), hrow: one('hrow'), hc: one('hc'), qc: one('qc'), nc: one('nc'), bc: one('bc'), lc: one('lc'), ac: one('ac'), spc: one('spc') });
+  const qs = new URLSearchParams({ s: one('s'), tab: one('tab'), mode: one('mode'), hrow: one('hrow'), hc: one('hc'), qc: one('qc'), nc: one('nc'), bc: one('bc'), lc: one('lc'), ac: one('ac'), spc: one('spc'), wc: one('wc'), ec: one('ec'), oc:one('oc'), shop:one('shop'), project:one('project'), kind:one('kind'), pg:one('pg') });
   const path = `/kol/quotes?${qs}`;
   try {
     if (!seesAllCollabs(u) || u.role === 'brand_manager') throw new KolError('没有权限导入报价');
@@ -2355,14 +2620,24 @@ kol.post('/quotes/import', async (c) => {
       approvalCol: opt('ac'),
       sampleCol: opt('spc'),
       waCol: opt('wc'),
+      openCol: opt('oc'),
       emailCol: opt('ec'),
     };
     const shopId = Number(one('shop'));
     if (!(await visibleShops(c.env, u)).some((x) => x.id === shopId)) throw new KolError('请选择店铺');
-    const pv = await previewImport(c.env, u, rows, m);
+    const scope: QuoteScope = {
+      shopId, kind: m.mode==='quote' && one('kind')==='live' ? 'live' : 'video',
+      projectId: opt('project'), sheet: JSON.stringify([token,tab.sheet_id]),
+    };
+    const pv = await previewImport(c.env, u, rows, m, scope);
+    if (one('stamp')!==await importStamp(u,scope,m,pv)) throw new KolError('导入内容或目标已变化，请重新预览');
     const sel = new Set((Array.isArray(f.row) ? f.row : f.row != null ? [f.row] : []).map((x) => Number(x)));
-    const r = await applyImport(c.env, u, pv, sel, `${sheet.name}/${tab.title}`, shopId);
-    return back(c, path, `已导入：新建合作 ${r.created} 个，更新报价 ${r.updated} 个${r.contacts ? `，补了 ${r.contacts} 个达人的联系方式` : ''}${r.remaining ? `；还剩 ${r.remaining} 个，请再点一次「导入」继续` : ''}`);
+    const shown = pv.filter(p => !['empty','no_handle','not_approved'].includes(p.status));
+    const pg = quotePage({pg:one('pg')},shown.length,IMPORT_PAGE);
+    const targets = new Map([...sel].map(x => [x,Number(one('target_'+x))]));
+    const r = await applyImport(c.env, u, shown.slice(pg.offset,pg.offset+pg.per), sel, `${sheet.name===sheet.url ? 'Lark' : sheet.name}/${tab.title}`, scope,targets);
+    const L = c.get('lang');
+    return back(c, path, `${k(L,'imported')} · ${k(L,'qs_new_collab')} ${r.created} · ${k(L,'quote')} ${r.updated} · ${k(L,'q_fill')} ${r.contacts}`);
   } catch (e) {
     return back(c, path, e instanceof LarkError || e instanceof KolError ? e.message : `导入出错：${(e as Error).message}`, true);
   }
@@ -2471,7 +2746,7 @@ function roiKpis(L: Lang, r: Roi, cur: string) {
   return `<div class="grid">
 ${kp(
   money(r.cost, cur),
-  k(L, 'roi_cost'),
+  k(L, r.complete?'roi_cost':'roi_subtotal'),
   `${k(L, r.feeIsGross ? 'roi_fee_gross' : 'roi_fee')} ${money(r.fee, cur)} · ${k(L, 'roi_samples')} ${money(r.samples, cur)}${r.sampleMissing ? ` <span class="bad">(${r.sampleMissing} ${k(L, 'roi_no_cost')})</span>` : ''} · ${k(L, 'shipping')} ${r.shipping == null ? '—' : money(r.shipping, cur)} · ${k(L, 'roi_ad')} ${money(r.ad, cur)} · ${k(L, 'roi_commission')} ${money(r.commission, cur)}`,
 )}
 ${kp(money(r.gmv, cur), k(L, 'roi_gmv'), `${k(L, 'orders_n')} ${r.orders} · ${k(L, 'roi_net_gmv')} ${money(r.netGmv, cur)}`)}
@@ -2488,8 +2763,8 @@ async function roiCard(env: Env, L: Lang, col: any, canOp: boolean) {
     ? `<form method="post" action="/kol/c/${col.id}/roi" class="inline" style="margin-top:12px"><label>${k(L, 'roi_ad')}<input name="ad" value="${col.ad_spend_minor != null ? col.ad_spend_minor / 100 : ''}" placeholder="例如 500k / 1,5jt"></label>
 <label>${k(L, 'roi_views_manual_label')}<input name="views" value="${col.views_manual ?? ''}" inputmode="numeric"></label><label>${k(L, 'shipping')}<input name="shipping" value="${col.shipping_minor != null ? col.shipping_minor / 100 : ''}" placeholder="25000"></label><button class="ghost">${k(L, 'roi_edit')}</button></form>`
     : '';
-  return `<div class="card"><h2>${k(L, 'roi')}</h2>${roiKpis(L, r, col.currency)}
-<p class="muted" style="margin-top:10px">${k(L, r.scope === 'video' ? 'roi_scope_video' : 'roi_scope_creator')} · ${k(L, 'roi_paid')} ${money(r.paid, col.currency)}<br>${k(L, 'roi_note')}</p>${form}</div>`;
+  return `<div class="card"><h2>${k(L, 'roi')}</h2>${roiKpis(L, r, col.currency)}${coverageNote(L,r)}
+<p class="muted" style="margin-top:10px">${k(L, r.scope==='live'?'roi_scope_live':r.scope === 'video' ? 'roi_scope_video' : 'roi_scope_creator')} · ${k(L, 'roi_paid')} ${money(r.paid, col.currency)}<br>${k(L, 'roi_note')}</p><a href="/kol/roi?detail=${col.id}#credited">${k(L,'orders_n')} · ${r.orders} →</a>${form}</div>`;
 }
 
 kol.post('/c/:id/roi', async (c) => {
@@ -2519,60 +2794,50 @@ kol.get('/roi', async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
   const nav = subnav(L, 'roi', await myPending(c.env, u));
-  const cols = (
-    await c.env.DB.prepare(
-      `SELECT c.*, cr.handle FROM kol_collabs c JOIN creators cr ON cr.id = c.creator_id
-       WHERE c.stage IN ('invited','content','published','accepted','closed') ORDER BY IFNULL(c.published_at, c.updated_at) DESC LIMIT 200`,
-    ).all<any>()
-  ).results.filter((col) => canView(u, col));
-  const rows: Array<{ col: any; r: Roi }> = [];
-  for (const col of cols) rows.push({ col, r: await collabRoi(c.env, col) });
-  const sum = rows.reduce(
-    (a, { col, r }) => {
-      a.cost += r.cost;
-      a.gmv += r.gmv;
-      // 合计 CPM 只算有播放数据的合作，否则没播放的费用会把 CPM 抬高
-      if (r.views) {
-        a.views += r.views;
-        a.media += (r.fee ?? 0) + (r.ad ?? 0);
-      }
-      a.cur = col.currency;
-      return a;
-    },
-    { cost: 0, gmv: 0, media: 0, views: 0, cur: 'IDR' },
-  );
-  const table = rows.length
-    ? `<div style="overflow:auto"><table><tr><th>${k(L, 'handle')}</th><th>${k(L, 'roi_fee')}</th><th>${k(L, 'roi_ad')}</th><th>${k(L, 'roi_cost')}</th><th>${k(L, 'roi_gmv')}</th><th>ROI</th><th>${k(L, 'views')}</th><th>CPM</th></tr>
-${rows
-  .map(
-    ({ col, r }) => `<tr><td><a href="/kol/c/${col.id}">@${esc(col.handle)}</a><div class="muted" style="font-size:12px">${esc(stageName(L, col.stage))}</div></td>
-<td>${money(r.fee, col.currency)}</td><td>${money(r.ad, col.currency)}</td><td>${money(r.cost, col.currency)}</td><td>${money(r.gmv, col.currency)}</td>
-<td${r.roi != null && r.roi < 1 ? ' class="bad"' : ''}>${fmtRoi(r.roi)}</td><td>${r.views == null ? '-' : fmtN(r.views)}</td><td>${money(r.cpm, col.currency)}</td></tr>`,
-  )
-  .join('')}
-<tr><th>${k(L, 'total')}</th><th></th><th></th><th>${money(sum.cost, sum.cur)}</th><th>${money(sum.gmv, sum.cur)}</th><th>${sum.cost ? (sum.gmv / sum.cost).toFixed(2) : '-'}</th><th>${fmtN(sum.views)}</th><th>${sum.views && sum.media ? money(Math.round((sum.media / sum.views) * 1000), sum.cur) : '-'}</th></tr></table></div>`
-    : `<p class="muted">${k(L, 'none')}</p>`;
-  return c.html(page(u, L, '/kol', k(L, 'roi'), `${nav}<div class="card"><h2>${k(L, 'roi')}</h2><p class="muted">${k(L, 'roi_note')}</p>${table}</div>`, flashOf(c)));
+  return c.html(page(u,L,'/kol',k(L,'roi'),nav+await roiReport(c.env,u,L,c.req.query()),flashOf(c)));
 });
 
 // ---------- KOL-16 素材库 ----------
 const ASSET_MAX = 100 * 1024 * 1024; // Workers 单次请求体上限
 const fmtSize = (n: number | null) => (n == null ? '' : n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`);
 
-function canDeleteAsset(u: SessionUser, a: { uploaded_by: number | null }) {
-  return seesAllCollabs(u) || a.uploaded_by === u.id;
+function canDeleteAsset(u: SessionUser, a: { uploaded_by: number | null;archive_by?:number|null }) {
+  return !a.archive_by && (u.role==='admin'||u.role==='supervisor'||a.uploaded_by===u.id);
 }
 
 function assetRows(L: Lang, u: SessionUser, list: any[], names: Map<number, string>, withCollab: boolean) {
   return list
     .map(
       (a) => `<tr><td>${a.kind === 'file' ? `📹 <a href="/kol/assets/${a.id}">${esc(a.name)}</a>` : `🔗 <a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.name)}</a>`}
+${a.kind==='file' && ['admin','supervisor','brand_manager'].includes(u.role)?`<a href="/own/assets/kol/${a.id}#rights">${k(L,'usageRights')}</a>`:''}
 ${a.note ? `<div class="muted">${esc(a.note)}</div>` : ''}</td>
 ${withCollab ? `<td><a href="/kol/c/${a.collab_id}">@${esc(a.handle ?? '')}</a></td>` : ''}<td class="muted">${fmtSize(a.size)}</td><td class="muted">${esc(names.get(a.uploaded_by) ?? '')} · ${ts(a.created_at)}</td>
 <td>${canDeleteAsset(u, a) ? `<form method="post" action="/kol/assets/${a.id}/delete" onsubmit="return confirm('${esc(k(L, 'asset_delete_confirm'))}')"><button class="ghost">${k(L, 'delete')}</button></form>` : ''}</td></tr>`,
     )
     .join('');
 }
+
+import { archiveCard,archiveFile,issueResolution } from './kol_closure';
+import { agree,archiveDecision,resolveIssue,verifyOriginal } from '../kol/closure';
+
+kol.post('/c/:id/archive',async c=>{
+  const id=Number(c.req.param('id')),path=`/kol/c/${id}`;
+  try {
+    const {u,col}=await loadForOp(c);
+    const f=await c.req.parseBody(),key=String(f.key||''),reason=String(f.reason||'');
+    switch(f.op) {
+      case 'terms':
+        await agree(c.env,u,col,{raw:Number(f.raw),rights:['edit','post','ads'].filter(x=>f[x]==='1'),note:reason,previous:key});
+        break;
+      case 'file':
+        if (f.checked!=='1') throw new KolError('请核对原片数量、授权约定和处理依据');
+        await verifyOriginal(c.env,u,col,Number(f.asset));break;
+      case 'resolve': await resolveIssue(c.env,u,col,Number(f.issue),reason);break;
+      default: await archiveDecision(c.env,u,col,{item:String(f.op||''),reason,key,proof:String(f.proof||'')});
+    }
+    return back(c,path+(f.op==='resolve'||f.op==='file'?'#recover':'#archive'),'已记录');
+  } catch(e) { return back(c,path,(e as Error).message,true); }
+});
 
 async function assetsCard(env: Env, L: Lang, u: SessionUser, col: any) {
   const list = (await env.DB.prepare('SELECT * FROM kol_assets WHERE collab_id = ? ORDER BY id DESC').bind(col.id).all<any>()).results;
@@ -2590,7 +2855,7 @@ bigPut(file,'/kol/c/${col.id}/assets?name='+encodeURIComponent(file.name)+'&note
 .catch(function(err){document.getElementById('assetMsg').textContent=String(err);b.disabled=false})})})()</script>`
     : '';
   return `<div class="card"><h2>${k(L, 'assets')}</h2><p class="muted">${k(L, 'assets_hint')}</p>
-${list.length ? `<table>${assetRows(L, u, list, names, false)}</table>` : `<p class="muted">${k(L, 'none')}</p>`}${forms}</div>`;
+${list.length ? `<table>${assetRows(L, u, list, names, false)}</table>` : `<p class="muted">${k(L, 'none')}</p>`}${list.map(a=>archiveFile(L,u,col,a)).join('')}${forms}</div>`;
 }
 
 // 直接把请求体流进 R2（不经 multipart，省内存）
@@ -2667,8 +2932,14 @@ kol.get('/assets/:aid{[0-9]+}', async (c) => {
 kol.post('/assets/:aid{[0-9]+}/delete', async (c) => {
   const x = await loadAsset(c);
   if (!x || !canDeleteAsset(x.u, x.a)) return back(c, '/kol/assets', '没有权限删除', true);
+  // 先在 D1 的同一条语句中复核原片、授权和用料，再处理对象，防止先删文件后发现仍需留存。
+  const deleted=await c.env.DB.prepare(`DELETE FROM kol_assets WHERE id=? AND collab_id=?
+    AND NOT EXISTS(SELECT 1 FROM cut_assets WHERE source='kol' AND asset_id=?)
+    AND NOT EXISTS(SELECT 1 FROM audit_log WHERE action='media.rights.grant' AND target=?)
+    AND NOT EXISTS(SELECT 1 FROM kol_events WHERE collab_id=? AND kind='archive_file' AND json_extract(text,'$.asset')=?)`)
+    .bind(x.a.id,x.col.id,x.a.id,'kol:'+x.a.id,x.col.id,x.a.id).run();
+  if (!deleted.meta.changes) return back(c,`/kol/c/${x.col.id}`,'授权或已使用的素材需保留存档',true);
   if (x.a.r2_key) await c.env.RAW.delete(x.a.r2_key);
-  await c.env.DB.prepare('DELETE FROM kol_assets WHERE id = ?').bind(x.a.id).run();
   await event(c.env, x.col.id, x.u.id, 'file', `删除素材：${x.a.name}`);
   await audit(c.env, { actor_type: 'user', actor_id: x.u.id, action: 'kol.asset.delete', target: String(x.col.id), shop_id: x.col.shop_id, before: { name: x.a.name, key: x.a.r2_key, url: x.a.url } });
   const ref = c.req.header('referer') ?? '';
@@ -2704,49 +2975,96 @@ ${list.length ? `<table>${assetRows(L, u, list, names, true)}</table><p class="m
 });
 
 // ---------- 寄样计划卡 ----------
+import { parcelFields,parcelHistory,receiveFields,showItems } from './kol_shipments';
+import { adjustShipment } from '../kol/shipments';
+function parcelInput(f:Record<string,unknown>) {
+  return {lines:String(f.lines??''),sent:String(f.sent??''),freight:String(f.freight??'')};
+}
+function receiptInput(f:Record<string,unknown>) {
+  return {day:String(f.received??''),note:String(f.receipt??'')};
+}
+
+kol.post('/c/:id/parcels/:sample/:act',async c=>{
+  const path=`/kol/c/${Number(c.req.param('id'))}#parcels`;
+  try {
+    const {u,col}=await loadForOp(c);
+    const f=await c.req.parseBody(), id=c.req.param('sample');
+    if (c.req.param('act')==='adjust') {
+      await adjustShipment(c.env,u,col,id,{...parcelInput(f),action:String(f.action??''),reason:String(f.reason??''),revision:String(f.revision??'')});
+    } else if (c.req.param('act')==='reship') {
+      const handle=await c.env.DB.prepare('SELECT handle FROM creators WHERE id=?').bind(col.creator_id).first<string>('handle');
+      if (!String(f.note??'').trim()) throw new KolError('请填写原因');
+      await recordManualSample(c.env,u,{...parcelInput(f),shop_id:col.shop_id,collab_id:col.id,parent:id,handle:handle??'',
+        product:String(f.product??''),tracking:String(f.tracking??''),courier:String(f.courier??''),note:String(f.note)});
+    } else return c.notFound();
+    return back(c,path,'已保存');
+  } catch(e) { return back(c,path,(e as Error).message,true); }
+});
+
 async function samplePlansCard(env: Env, L: Lang, col: any, plans: any[], op: boolean) {
-  const can = ['negotiating', 'contract_review', 'contracted', 'invited', 'content'].includes(col.stage);
-  const tt = (await env.DB.prepare(`SELECT id, status, product_title, tracking_number FROM kol_samples WHERE collab_id = ? AND source = 'tiktok' ORDER BY first_seen_at DESC`).bind(col.id).all<any>()).results;
-  if (!can && !plans.length && !tt.length) return '';
+  const can = ['negotiating', 'contract_review', 'contracted', 'invited', 'content'].includes(col.stage) && !['self','waived'].includes(col.koc_mode);
+  if (!can && !plans.length) return '';
   const rows = plans
     .map((p) => {
       let act = '';
       if (op && p.status === 'approved')
-        act = `<form method="post" action="/kol/c/${col.id}/sample-plan/${p.id}/ship" class="inline"><input name="courier" placeholder="${esc(k(L, 'courier'))}" size="10" required><input name="tracking" placeholder="${esc(k(L, 'tracking_no'))}" required><button class="ghost">${k(L, 'record_ship')}</button></form>`;
-      else if (op && p.status === 'shipped') act = `<form method="post" action="/kol/c/${col.id}/sample-plan/${p.id}/receive"><button class="ghost">${k(L, 'mark_received')}</button></form>`;
-      return `<tr><td style="white-space:pre-wrap">${esc(p.items)}${p.note ? `<div class="muted">${esc(p.note)}</div>` : ''}</td><td>${esc(k(L, ('sp_' + p.status) as any))}</td><td class="muted">${ts(p.created_at)}</td><td>${act}</td></tr>`;
+        act = `<form method="post" action="/kol/c/${col.id}/sample-plan/${p.id}/ship" class="inline"><input name="courier" placeholder="${esc(k(L, 'courier'))}" size="10" required><input name="tracking" placeholder="${esc(k(L, 'tracking_no'))}" required>${parcelFields(L,'ship',p.planned_lines)}<button class="ghost">${k(L, 'record_ship')}</button></form>`;
+      else if (op && p.status === 'shipped') act = `<form method="post" action="/kol/c/${col.id}/sample-plan/${p.id}/receive">${receiveFields(L)}<button class="ghost">${k(L, 'mark_received')}</button></form>`;
+      return `<tr><td style="white-space:pre-wrap">${esc(p.items)}${showItems(L,p.planned_lines,true)}${p.ship_by?`<div>${k(L,'parcel_by')} ${esc(p.ship_by)}</div>`:''}${p.note ? `<div class="muted">${esc(p.note)}</div>` : ''}</td><td>${esc(k(L, ('sp_' + p.status) as any))}</td><td class="muted">${ts(p.created_at)}</td><td>${act}</td></tr>`;
     })
     .join('');
-  const ttRows = tt.length ? `<p class="muted" style="margin-top:10px">${k(L, 'tiktok_sample_apps')}</p><table>${tt.map((x) => `<tr><td>${esc(x.product_title ?? '')}</td><td>${esc(x.status)}</td><td class="muted">${esc(x.tracking_number ?? '')}</td></tr>`).join('')}</table>` : '';
   const form =
     op && can
-      ? `<form method="post" action="/kol/c/${col.id}/sample-plan" class="inline" style="margin-top:10px"><label>${k(L, 'sample_items')}<textarea name="items" required style="min-height:50px;width:320px" placeholder="21 Neon Sweetheart 10mL × 2"></textarea></label><label>${k(L, 'notes')}<input name="note"></label><button class="ghost">${k(L, 'submit_sample_plan')}</button></form>`
+      ? `<form method="post" action="/kol/c/${col.id}/sample-plan" class="inline" style="margin-top:10px"><label>${k(L, 'sample_items')}<textarea name="items" required style="min-height:50px;width:320px" placeholder="21 Neon Sweetheart 10mL × 2"></textarea></label>${parcelFields(L,'plan')}<label>${k(L, 'notes')}<input name="note"></label><button class="ghost">${k(L, 'submit_sample_plan')}</button></form>`
       : '';
-  return `<div class="card"><h2>${k(L, 'sample_plan')}</h2>${plans.length ? `<table>${rows}</table>` : `<p class="muted">${k(L, 'none')}</p>`}${ttRows}${form}</div>`;
+  return `<div class="card"><h2>${k(L, 'sample_plan')}</h2>${plans.length ? `<table>${rows}</table>` : `<p class="muted">${k(L, 'none')}</p>`}${form}</div>`;
 }
 
 // ---------- 交付卡：每条视频 / 直播单独贴链接、单独核对 ----------
-function deliverablesCard(L: Lang, col: any, ds: Deliverable[], approvals: any[], op: boolean) {
-  const pendingCheck = (d: Deliverable) => approvals.some((a) => a.step === 'publish' && a.status === 'pending' && a.ref_id === d.id);
-  const rows = ds
-    .map(
-      (d) => `<tr><td>#${d.seq} ${k(L, d.kind === 'live' ? 'kind_live' : 'kind_video')}</td><td>${d.publish_url ? `<a href="${esc(d.publish_url)}" target="_blank" rel="noopener">${esc(d.publish_url)}</a>` : '<span class="muted">—</span>'}</td>
-<td>${d.ad_code ? esc(d.ad_code) : d.kind === 'video' && d.status !== 'pending' && col.need_ad_code ? `<span class="bad">${k(L, 'none')}</span>` : '<span class="muted">—</span>'}</td>
-<td>${esc(k(L, ('dv_' + d.status) as any))}${d.status === 'published' && !pendingCheck(d) ? ` <span class="bad">${k(L, 'no_check_yet')}</span>` : ''}</td></tr>`,
-    )
-    .join('');
-  const next = ds.find((d) => d.status === 'pending');
-  const form =
-    op && col.stage === 'content' && next
-      ? `<form method="post" action="/kol/c/${col.id}/publish" style="margin-top:12px"><input type="hidden" name="deliverable_id" value="${next.id}"><b>${k(L, 'publish')} #${next.seq}</b>
-<div class="inline" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px"><label>${k(L, 'publish_url')}<input name="url" required placeholder="https://www.tiktok.com/@…/video/…" style="min-width:340px"></label>
-${next.kind === 'video' ? `<label>${k(L, 'ad_code')}${col.need_ad_code ? ` <span class="muted">（${k(L, 'need_ad_code')}）</span>` : ''}<input name="ad_code"></label>` : ''}</div>
-<label><input type="checkbox" name="matches_draft" value="1" required> ${k(L, col.is_koc ? 'matches_brief_koc' : 'matches_draft')}</label><br><label><input type="checkbox" name="product_ok" value="1" required> ${k(L, 'product_ok')}</label>
-<p class="muted">${k(L, 'publish_check_hint')}</p><button>${k(L, 'publish')}</button></form>`
-      : '';
-  const recheck = op && ds.some((d) => d.status === 'published' && !pendingCheck(d)) ? `<form method="post" action="/kol/c/${col.id}/request-check" style="margin-top:8px"><button class="ghost">${k(L, 'request_publish_check')}</button></form>` : '';
-  return `<div class="card"${form ? ' style="border-color:var(--accent)"' : ''}><h2>${k(L, 'deliverables')} <span class="muted" style="font-weight:400;font-size:13px">${ds.filter((d) => d.status === 'accepted').length}/${ds.length}</span></h2>
-<table><tr><th>#</th><th>${k(L, 'publish_url')}</th><th>${k(L, 'ad_code')}</th><th>${k(L, 'status')}</th></tr>${rows}</table>${form}${recheck}</div>`;
+import { claimList, eligibleVersions, type Slot } from '../kol/publication';
+async function deliverablesCard(env:Env,L: Lang, col: Collab, ds: Slot[], approvals: any[], op: boolean, versions:any[], selected?:string) {
+  const pendingCheck = (d: Slot) => approvals.some((a) => a.step === 'publish' && a.status === 'pending' && a.ref_id === d.id);
+  const rows = ds.map(d => {
+    const ref = (id?:number|null)=>id ? ' v'+(versions.find(v=>v.id===id)?.version??'—') : ' —';
+    return `<tr><td>#${d.seq} ${k(L, d.kind === 'live' ? 'kind_live' : 'kind_video')}
+      <div class="muted">${k(L,'script')}${esc(ref(d.script_ref))} · ${k(L,'draft')}${esc(ref(d.draft_ref))}</div></td>
+      <td>${d.publish_url?`<a href="${esc(d.publish_url)}" target="_blank" rel="noopener">${esc(d.platform_video_id||d.publish_url)}</a> · ${ts(d.published_at)}`:'—'}
+        <div class="muted">${esc(d.product_id??'')} ${esc(d.authorization_ref??'')}</div></td>
+      <td>${d.ad_code?esc(d.ad_code):d.kind==='video' && d.status!=='pending' && col.need_ad_code?`<span class="bad">${k(L,'none')}</span>`:'—'}</td>
+      <td>${esc(k(L, ('dv_' + d.status) as any))}${d.status==='published' && !pendingCheck(d)?` <span class="bad">${k(L, 'no_check_yet')}</span>`:''}
+        ${d.return_note?`<div class="bad">${esc(d.return_note)} · ${esc(d.revision_due||'')}</div>`:''}</td></tr>`;
+  }).join('');
+  const pending = op && col.stage==='content' ? ds.filter(d=>d.status==='pending') : [];
+  const claims = pending.length && col.kind==='video' ? await claimList(env,col,selected) : [];
+  const items = (col.products?JSON.parse(col.products):[]) as {product_id:string}[];
+  const forms=pending.map((d,i)=>{
+    const select=(kind:'script'|'draft',current?:number|null)=>{
+      const options=eligibleVersions(versions,ds,d,kind);
+      return !options.length?'':`<label>${k(L,kind)}<select name="${kind}_id"><option value="">—</option>${options.map(v=>
+        `<option value="${v.id}" ${v.id===current||options.length===1?'selected':''}>v${v.version}</option>`).join('')}</select></label>`;
+    };
+    return `<details id="delivery-${d.id}" ${i===0?'open':''}><summary>${k(L,'publish')} #${d.seq}</summary>
+      <form method="post" action="/kol/c/${col.id}/publish">
+        <input type="hidden" name="deliverable_id" value="${d.id}"><input type="hidden" name="delivery_revision" value="${esc(d.delivery_key||'')}">
+        <div class="inline">
+          ${claims.length?`<label>${k(L,'deliveryClaim')}<select name="claim"><option value="">—</option>${claims.map(v=>
+            `<option value="${esc(v.video_id)}" ${v.video_id===selected && i===0?'selected':''}>${ts(v.post_time)} · ${esc(v.video_id)} ${esc((v.title||'').slice(0,24))}</option>`).join('')}</select></label>`:''}
+          <label>${k(L,'publish_url')}<input type="url" name="url" value="${esc(i===0&&selected?'':d.publish_url||'')}" placeholder="https://www.tiktok.com/@…/${d.kind==='live'?'live':'video/…'}" ${claims.length?'':'required'}></label>
+          <label>${k(L,'deliveryAt')}<input type="datetime-local" name="published_at"></label>
+        </div>
+        <div class="inline">${select('script',d.script_ref)}${select('draft',d.draft_ref)}
+        <label>${k(L,'product')}${items.length?`<select name="product_id"><option value="">—</option>${items.map(p=>`<option ${p.product_id===d.product_id || items.length===1?'selected':''}>${esc(p.product_id)}</option>`).join('')}</select>`:'<input name="product_id" maxlength="80">'}</label>
+        <label>${k(L,'deliveryRights')}<input name="authorization_ref" maxlength="300" value="${esc(d.authorization_ref||'')}"></label>
+        ${d.kind==='video'?`<label>${k(L,'ad_code')}<input name="ad_code" maxlength="512" value="${esc(d.ad_code||'')}"></label>`:''}
+        </div>
+        <label><input type="checkbox" name="matches_draft" value="1" required> ${k(L,col.is_koc?'matches_brief_koc':'matches_draft')}</label>
+        <label><input type="checkbox" name="product_ok" value="1" required> ${k(L,'product_ok')}</label>
+        <p class="muted">${k(L,'deliveryHint')}</p><button>${k(L,'publish')} #${d.seq}</button>
+      </form></details>`;
+  }).join('');
+  const recheck=op && ds.some(d=>d.status==='published' && !d.delivery_key && !pendingCheck(d)) ? `<form method="post" action="/kol/c/${col.id}/request-check"><button class="ghost">${k(L,'request_publish_check')}</button></form>`:'';
+  return `<div class="card" id="deliverables"><h2>${k(L,'deliverables')} <span class="muted">${ds.filter(d=>d.status==='accepted').length}/${ds.length}</span></h2>
+    <table><tr><th>#</th><th>${k(L,'publish_url')}</th><th>${k(L,'ad_code')}</th><th>${k(L,'status')}</th></tr>${rows}</table>${forms}${recheck}</div>`;
 }
 
 async function purposeBox(L: Lang, col: any, op: boolean) {
@@ -2794,8 +3112,8 @@ async function buildRecoverCard(env: Env, L: Lang, u: SessionUser, col: any, ds:
   const names = await userNames(env);
   const canNote = op || seesAllCollabs(u);
   parts.push(`<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)"><h3 style="margin:0 0 8px">${k(L, 'issues')}</h3>
-${issues.length ? `<table>${issues.map((i) => `<tr><td style="width:110px"><span class="pill">${esc(k(L, ('iss_' + i.category) as any))}</span></td><td>${esc(i.text)}</td><td class="muted" style="width:170px">${esc(names.get(i.created_by) ?? '')} · ${ts(i.created_at)}</td></tr>`).join('')}</table>` : `<p class="muted">${k(L, 'none')}</p>`}
-${canNote ? `<form method="post" action="/kol/c/${col.id}/issue" class="inline"><select name="category">${ISSUE_CATEGORIES.map((x) => `<option value="${x}">${k(L, ('iss_' + x) as any)}</option>`).join('')}</select><input name="text" required placeholder="${esc(k(L, 'issue_ph'))}" style="min-width:300px"><button class="ghost">${k(L, 'add_issue')}</button></form>` : ''}</div>`);
+${issues.length ? `<table>${issues.map((i) => `<tr><td style="width:110px"><span class="pill">${esc(k(L, ('iss_' + i.category) as any))}</span></td><td>${esc(i.text)}${issueResolution(L,u,col,i)}</td><td class="muted" style="width:170px">${esc(names.get(i.created_by) ?? '')} · ${ts(i.created_at)}</td></tr>`).join('')}</table>` : `<p class="muted">${k(L, 'none')}</p>`}
+${canNote ? `<form method="post" action="/kol/c/${col.id}/issue" class="inline"><select name="category">${ISSUE_CATEGORIES.map((x) => `<option value="${x}">${k(L, ('iss_' + x) as any)}</option>`).join('')}</select><input name="text" required placeholder="${esc(k(L, 'issue_ph'))}"><label><input type="checkbox" name="serious" value="1"> ${k(L,'arSerious')}</label><button class="ghost">${k(L, 'add_issue')}</button></form>` : ''}</div>`);
   // 配合度评价
   const rs = await ratingsOf(env, col.id);
   const done = new Set(rs.map((r) => r.role));
@@ -2809,7 +3127,7 @@ ${asRole ? `<form method="post" action="/kol/c/${col.id}/rate" class="inline"><l
 <label>${k(L, 'comment')}<input name="comment" style="min-width:220px"></label><button class="ghost">${k(L, 'submit_rating')}</button></form>` : ''}</div>`);
   // 完成合作
   if (col.stage === 'accepted') {
-    const b = await closeBlockers(env, col);
+    const b = await closeBlockers(env, col, L);
     parts.push(`<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">${
       b.length ? `<p class="muted">${k(L, 'close_blocked')}：${esc(b.join('；'))}</p>` : op ? `<form method="post" action="/kol/c/${col.id}/close"><button>${k(L, 'close_collab')}</button></form>` : ''
     }</div>`);
@@ -2822,7 +3140,7 @@ kol.post('/c/:id/sample-plan', async (c) => {
   try {
     const { u, col } = await loadForOp(c);
     const f = await c.req.parseBody();
-    await createSamplePlan(c.env, u, col, String(f.items ?? ''), String(f.note ?? ''));
+    await createSamplePlan(c.env, u, col, String(f.items ?? ''), String(f.note ?? ''),String(f.lines??''),String(f.ship_by??''));
     return back(c, path, '寄样计划已提交审批');
   } catch (e) {
     return back(c, path, (e as Error).message, true);
@@ -2834,8 +3152,8 @@ for (const act of ['ship', 'receive'] as const) {
     try {
       const { u, col } = await loadForOp(c);
       const f = await c.req.parseBody();
-      if (act === 'ship') await shipSamplePlan(c.env, u, col, Number(c.req.param('pid')), String(f.courier ?? ''), String(f.tracking ?? ''));
-      else await receiveSamplePlan(c.env, u, col, Number(c.req.param('pid')));
+      if (act === 'ship') await shipSamplePlan(c.env, u, col, Number(c.req.param('pid')), String(f.courier ?? ''), String(f.tracking ?? ''),parcelInput(f));
+      else await receiveSamplePlan(c.env, u, col, Number(c.req.param('pid')),receiptInput(f));
       return back(c, path, act === 'ship' ? '已登记快递' : '已确认签收');
     } catch (e) {
       return back(c, path, (e as Error).message, true);
@@ -2850,7 +3168,7 @@ kol.post('/c/:id/issue', async (c) => {
     const col = await getCollab(c.env, Number(c.req.param('id')));
     if (!canView(u, col) || !(canOperate(u, col.bd_user_id) || seesAllCollabs(u))) throw new KolError('没有权限');
     const f = await c.req.parseBody();
-    await addIssue(c.env, u, col, String(f.category ?? ''), String(f.text ?? ''));
+    await addIssue(c.env, u, col, String(f.category ?? ''), String(f.text ?? ''),f.serious==='1');
     return back(c, path, '已记录');
   } catch (e) {
     return back(c, path, (e as Error).message, true);

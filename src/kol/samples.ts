@@ -1,48 +1,67 @@
 // 寄样（KOL-11）：同步达人在 TikTok 的样品申请；在系统里通过 / 拒绝（拒绝要选原因）；登记我们主动寄的样品
 import type { Env, SessionUser } from '../env';
 import { now, toMinor } from '../env';
-import { audit } from '../lib/db';
+import { inShopScope } from '../lib/db';
 import { loadShopCtx, ttsCall } from '../lib/tts';
-import { approverRoles } from './rules';
-import { type Collab, event, KolError, normHandle, openApprovalsExported, upsertCreator } from './service';
+import { approverRoles,canOperate } from './rules';
+import { type Collab, event, KolError, normHandle } from './service';
 
 export const ACTIVE_STATUSES = ['PENDING', 'AWAITING_SHIPMENT', 'SHIPPED', 'CONTENT_PENDING'];
-export const REJECT_REASONS = ['NOT_MATCH', 'OFFLINE', 'OUT_OF_STOCK', 'OTHER'] as const;
-export type RejectReason = (typeof REJECT_REASONS)[number];
+export { reviewSample, REJECT_REASONS, type RejectReason } from './sample_review';
+import { scopedSamples } from './sample_review';
 
-async function upsertSample(env: Env, shopId: number, a: any) {
+import { dayStamp,linesFrom,shipped } from './shipments';
+export { recordManualSample,setManualStatus,shipSamplePlan,receiveSamplePlan } from './shipments';
+
+export async function upsertSample(env: Env, shopId: number, a: any, scoped?:boolean) {
   const t = now();
   const cr = a.creator ?? {};
   const pr = a.product ?? {};
   const handle = cr.username ? normHandle(String(cr.username)) : null;
-  const creator = handle ? await env.DB.prepare('SELECT id FROM creators WHERE handle = ?').bind(handle).first<{ id: number }>() : null;
-  // 达人在这个店有进行中的合作，就把样品申请挂到合作上
-  const activeCollab = creator
-    ? await env.DB.prepare(`SELECT id FROM kol_collabs WHERE creator_id = ? AND shop_id = ? AND stage NOT IN ('closed','cancelled','rejected') ORDER BY id DESC LIMIT 1`)
-        .bind(creator.id, shopId)
-        .first<{ id: number }>()
-    : null;
+  // 同店存在多笔在办合作或平台身份冲突时不抢绑，交给经办人核对。
+  const accounts=scoped??await scopedSamples(env);
+  const creator=handle?await env.DB.prepare(accounts?`SELECT c.id FROM creators c
+    LEFT JOIN kol_creator_accounts a ON a.shop_id=?4 AND a.creator_id=c.id
+    WHERE c.handle=?1 AND ((a.handle=c.handle AND a.open_id=?2) OR (a.open_id IS NULL
+      AND NOT EXISTS(SELECT 1 FROM kol_creator_accounts x WHERE x.creator_id=c.id OR (x.shop_id=?4 AND x.open_id=?2))
+      AND (?2 IS NULL OR c.open_id IS NULL OR c.open_id=?3)))`:
+    'SELECT id FROM creators WHERE handle=? AND (? IS NULL OR open_id IS NULL OR open_id=?)')
+    .bind(handle,cr.creator_open_id??null,cr.creator_open_id??null,...(accounts?[shopId]:[])).first<{id:number}>():null;
+  const activeCollab=creator?await env.DB.prepare(`SELECT MIN(id) id FROM kol_collabs WHERE creator_id=? AND shop_id=?
+      AND stage NOT IN ('closed','cancelled','rejected','draft') HAVING COUNT(*)=1`).bind(creator.id,shopId).first<{id:number}>():null;
+  const observed=shipped.includes(a.status)?t:null;
+  const sku=pr.sku_id?String(pr.sku_id):null;
+  const qty=Number.isSafeInteger(Number(pr.quantity)) && Number(pr.quantity)>0 && Number(pr.quantity)<=9999?Number(pr.quantity):1;
+  // 平台首次报告出库时固定成本。仅记观测时刻，不把同步时间充当真实签收或寄出日。
   await env.DB.prepare(
     `INSERT INTO kol_samples (shop_id, id, source, status, fulfillment_status, creator_username, creator_open_id, creator_id, follower_count, gmv_minor, gmv_currency,
         fulfillment_pct, content_count, product_id, product_title, sku_id, sku_name, order_id, tracking_number, commission_bp, is_approvable, disapprovable,
-        approve_deadline, ship_deadline, first_seen_at, status_changed_at, updated_at, collab_id)
-     VALUES (?, ?, 'tiktok', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        approve_deadline, ship_deadline, first_seen_at, status_changed_at, updated_at, collab_id, shipped_seen_at, shipment_lines)
+     VALUES (?, ?, 'tiktok', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+        CASE WHEN ? IS NOT NULL THEN json_array(json_object('sku',?,'spec',?,'qty',?,'unit',
+          (SELECT cost_minor FROM sku_costs WHERE shop_id=? AND sku_id=? AND currency='IDR'))) END)
      ON CONFLICT(shop_id, id) DO UPDATE SET
+        shipped_seen_at=CASE WHEN kol_samples.status IN ('PENDING','AWAITING_SHIPMENT')
+          THEN COALESCE(kol_samples.shipped_seen_at,excluded.shipped_seen_at) ELSE kol_samples.shipped_seen_at END,
+        shipment_lines=CASE WHEN kol_samples.status IN ('PENDING','AWAITING_SHIPMENT')
+          THEN COALESCE(kol_samples.shipment_lines,excluded.shipment_lines) ELSE kol_samples.shipment_lines END,
+        sku_id=COALESCE(kol_samples.sku_id,excluded.sku_id),sku_name=COALESCE(kol_samples.sku_name,excluded.sku_name),
         status_changed_at = CASE WHEN kol_samples.status != excluded.status THEN excluded.updated_at ELSE kol_samples.status_changed_at END,
         status = excluded.status, fulfillment_status = excluded.fulfillment_status, creator_id = COALESCE(kol_samples.creator_id, excluded.creator_id),
         collab_id = COALESCE(kol_samples.collab_id, excluded.collab_id),
         follower_count = excluded.follower_count, gmv_minor = excluded.gmv_minor, gmv_currency = excluded.gmv_currency, fulfillment_pct = excluded.fulfillment_pct,
-        content_count = excluded.content_count, order_id = excluded.order_id, tracking_number = excluded.tracking_number, is_approvable = excluded.is_approvable,
+        content_count = excluded.content_count, order_id = COALESCE(excluded.order_id,kol_samples.order_id), tracking_number = COALESCE(excluded.tracking_number,kol_samples.tracking_number), is_approvable = excluded.is_approvable,
         disapprovable = excluded.disapprovable, approve_deadline = excluded.approve_deadline, ship_deadline = excluded.ship_deadline, updated_at = excluded.updated_at
      -- 没变就不写（每小时全量拉一遍，原来每条都重写）
-     WHERE kol_samples.status IS NOT excluded.status OR kol_samples.fulfillment_status IS NOT excluded.fulfillment_status
+     WHERE NOT (excluded.status='PENDING' AND kol_samples.reviewed_at IS NOT NULL AND kol_samples.status<>'PENDING')
+       AND (kol_samples.status IS NOT excluded.status OR kol_samples.fulfillment_status IS NOT excluded.fulfillment_status
         OR (kol_samples.creator_id IS NULL AND excluded.creator_id IS NOT NULL) OR (kol_samples.collab_id IS NULL AND excluded.collab_id IS NOT NULL)
         OR kol_samples.follower_count IS NOT excluded.follower_count OR kol_samples.gmv_minor IS NOT excluded.gmv_minor
         OR kol_samples.gmv_currency IS NOT excluded.gmv_currency OR kol_samples.fulfillment_pct IS NOT excluded.fulfillment_pct
-        OR kol_samples.content_count IS NOT excluded.content_count OR kol_samples.order_id IS NOT excluded.order_id
-        OR kol_samples.tracking_number IS NOT excluded.tracking_number OR kol_samples.is_approvable IS NOT excluded.is_approvable
+        OR kol_samples.content_count IS NOT excluded.content_count OR kol_samples.order_id IS NOT COALESCE(excluded.order_id,kol_samples.order_id)
+        OR kol_samples.tracking_number IS NOT COALESCE(excluded.tracking_number,kol_samples.tracking_number) OR kol_samples.is_approvable IS NOT excluded.is_approvable
         OR kol_samples.disapprovable IS NOT excluded.disapprovable OR kol_samples.approve_deadline IS NOT excluded.approve_deadline
-        OR kol_samples.ship_deadline IS NOT excluded.ship_deadline`,
+        OR kol_samples.ship_deadline IS NOT excluded.ship_deadline)`,
   )
     .bind(
       shopId,
@@ -71,7 +90,7 @@ async function upsertSample(env: Env, shopId: number, a: any) {
       t,
       t,
       t,
-      activeCollab?.id ?? null,
+      activeCollab?.id ?? null, observed,observed,sku,String(pr.sku_name??pr.title??""),qty,shopId,sku,
     )
     .run();
 }
@@ -80,6 +99,7 @@ async function upsertSample(env: Env, shopId: number, a: any) {
 export async function syncSamples(env: Env, shopId: number, statuses: string[] | null, maxPages = 40, budgetMs = 120_000) {
   const deadline = Date.now() + budgetMs;
   const ctx = await loadShopCtx(env, shopId);
+  const accounts=await scopedSamples(env);
   let n = 0;
   for (const status of statuses ?? [null]) {
     let pageToken: string | undefined;
@@ -90,7 +110,7 @@ export async function syncSamples(env: Env, shopId: number, statuses: string[] |
         body: status ? { status } : {},
       });
       for (const a of d.sample_applications ?? []) {
-        await upsertSample(env, shopId, a);
+        await upsertSample(env, shopId, a, accounts);
         n++;
       }
       pageToken = d.next_page_token || undefined;
@@ -112,87 +132,28 @@ export async function syncAllSamples(env: Env, full: boolean) {
 }
 
 /** 通过或拒绝一条样品申请：写入 TikTok，不自动重试；通过的达人自动进达人库（来源：达人主动来） */
-export async function reviewSample(env: Env, user: SessionUser, shopId: number, id: string, approve: boolean, reason: RejectReason | null) {
-  const s = await env.DB.prepare('SELECT * FROM kol_samples WHERE shop_id = ? AND id = ?').bind(shopId, id).first<any>();
-  if (!s) throw new KolError('样品申请不存在');
-  if (s.source !== 'tiktok' || s.status !== 'PENDING') throw new KolError('只有待审核的申请可以处理');
-  if (approve && s.is_approvable === 0) throw new KolError(`TikTok 不允许通过：${s.disapprovable ?? '原因未说明'}`);
-  if (!approve && (!reason || !REJECT_REASONS.includes(reason))) throw new KolError('拒绝必须选择原因');
-  const ctx = await loadShopCtx(env, shopId);
-  await ttsCall(env, ctx, `/affiliate_seller/202507/sample_applications/${id}/review`, {
-    method: 'POST',
-    body: approve ? { review_result: 'APPROVE' } : { review_result: 'REJECT', reject_reason: reason },
-    retries: 0,
-  });
-  let creatorId = s.creator_id as number | null;
-  if (approve && s.creator_username && !creatorId) {
-    creatorId = (await upsertCreator(env, user, { handle: s.creator_username, source: 'inbound' })).id;
-  }
-  await env.DB.prepare(
-    `UPDATE kol_samples SET status = ?, reject_reason = ?, reviewed_by = ?, reviewed_at = ?, creator_id = COALESCE(creator_id, ?), status_changed_at = ?, updated_at = ? WHERE shop_id = ? AND id = ?`,
-  )
-    .bind(approve ? 'AWAITING_SHIPMENT' : 'REJECT_CANCELLED', approve ? null : reason, user.id, now(), creatorId, now(), now(), shopId, id)
-    .run();
-  await audit(env, { actor_type: 'user', actor_id: user.id, action: approve ? 'kol.sample.approve' : 'kol.sample.reject', target: id, shop_id: shopId, after: { reason, creator: s.creator_username } });
-}
-
-/** 我们主动寄样：登记商品和快递单号，挂到达人（和合作）名下 */
-export async function recordManualSample(
-  env: Env,
-  user: SessionUser,
-  f: { shop_id: number; handle: string; product: string; courier: string; tracking: string; collab_id?: number | null; note?: string },
-) {
-  if (!f.tracking.trim()) throw new KolError('请填写快递单号');
-  const { id: creatorId } = await upsertCreator(env, user, { handle: f.handle, source: 'bd' });
-  const t = now();
-  const seq = await env.DB.prepare(`SELECT COUNT(*) AS n FROM kol_samples WHERE source = 'manual'`).first<{ n: number }>();
-  const id = `M-${(seq?.n ?? 0) + 1}-${t}`;
-  await env.DB.prepare(
-    `INSERT INTO kol_samples (shop_id, id, source, status, creator_username, creator_id, collab_id, product_title, courier, tracking_number, note, reviewed_by, reviewed_at,
-        first_seen_at, status_changed_at, updated_at)
-     VALUES (?, ?, 'manual', 'SHIPPED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(f.shop_id, id, normHandle(f.handle), creatorId, f.collab_id ?? null, f.product.trim() || null, f.courier.trim() || null, f.tracking.trim(), f.note?.trim() || null, user.id, t, t, t, t)
-    .run();
-  if (f.collab_id) await event(env, f.collab_id, user.id, 'sample', `主动寄样：${f.product}，${f.courier} ${f.tracking}`);
-  await audit(env, { actor_type: 'user', actor_id: user.id, action: 'kol.sample.manual', target: id, shop_id: f.shop_id, after: { handle: f.handle, tracking: f.tracking } });
-  return id;
-}
-
-export async function setManualStatus(env: Env, user: SessionUser, shopId: number, id: string, status: 'CONTENT_PENDING' | 'COMPLETED') {
-  const s = await env.DB.prepare('SELECT source FROM kol_samples WHERE shop_id = ? AND id = ?').bind(shopId, id).first<{ source: string }>();
-  if (s?.source !== 'manual') throw new KolError('只有主动寄样可以手动改状态');
-  await env.DB.prepare('UPDATE kol_samples SET status = ?, status_changed_at = ?, updated_at = ? WHERE shop_id = ? AND id = ?').bind(status, now(), now(), shopId, id).run();
-  await audit(env, { actor_type: 'user', actor_id: user.id, action: 'kol.sample.status', target: id, shop_id: shopId, after: { status } });
-}
-
 // ---------- 寄样计划（挂在合作上，按金额分档审批，通过后登记快递） ----------
-export async function createSamplePlan(env: Env, user: SessionUser, c: Collab, items: string, note: string) {
+export async function createSamplePlan(env: Env, user: SessionUser, c: Collab, items: string, note: string, lines='',shipBy='') {
+  if (!inShopScope(user.shop_scope,c.shop_id) || !canOperate(user,c.bd_user_id)) throw new KolError('没有权限');
+  const planned=linesFrom(lines).map(l=>({...l,unit:null}));
+  if (shipBy) dayStamp(shipBy);
   if (!['negotiating', 'contract_review', 'contracted', 'invited', 'content'].includes(c.stage)) throw new KolError('当前阶段不能提寄样计划');
   if (!items.trim()) throw new KolError('请写寄什么（商品、规格、数量）');
-  const t = now();
-  const r = await env.DB.prepare('INSERT INTO kol_sample_plans (collab_id, items, note, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .bind(c.id, items.trim().slice(0, 1000), note.trim() || null, user.id, t, t)
-    .run();
-  const id = r.meta.last_row_id as number;
-  await openApprovalsExported(env, c, 'sample', id, (c as any).is_koc || !c.quote_minor ? ['supervisor'] : approverRoles('publish', c.quote_minor));
-  await event(env, c.id, user.id, 'sample', `寄样计划：${items.trim().slice(0, 200)}`);
-  return id;
-}
-
-export async function shipSamplePlan(env: Env, user: SessionUser, c: Collab, planId: number, courier: string, tracking: string) {
-  const p = await env.DB.prepare('SELECT * FROM kol_sample_plans WHERE id = ? AND collab_id = ?').bind(planId, c.id).first<any>();
-  if (!p) throw new KolError('寄样计划不存在');
-  if (p.status !== 'approved') throw new KolError('寄样计划审批通过后才能登记快递');
-  const cr = await env.DB.prepare('SELECT handle FROM creators WHERE id = ?').bind(c.creator_id).first<{ handle: string }>();
-  const sid = await recordManualSample(env, user, { shop_id: c.shop_id, handle: cr?.handle ?? '', product: p.items, courier, tracking, collab_id: c.id, note: p.note ?? undefined });
-  await env.DB.prepare(`UPDATE kol_sample_plans SET status = 'shipped', sample_id = ?, updated_at = ? WHERE id = ?`).bind(sid, now(), p.id).run();
-}
-
-export async function receiveSamplePlan(env: Env, user: SessionUser, c: Collab, planId: number) {
-  const p = await env.DB.prepare('SELECT * FROM kol_sample_plans WHERE id = ? AND collab_id = ?').bind(planId, c.id).first<any>();
-  if (!p || p.status !== 'shipped') throw new KolError('只有已寄出的样品能确认签收');
-  await env.DB.prepare(`UPDATE kol_sample_plans SET status = 'received', updated_at = ? WHERE id = ?`).bind(now(), p.id).run();
-  if (p.sample_id) await env.DB.prepare(`UPDATE kol_samples SET status = 'CONTENT_PENDING', status_changed_at = ?, updated_at = ? WHERE id = ?`).bind(now(), now(), p.sample_id).run();
-  await event(env, c.id, user.id, 'sample', '达人已收到样品');
+  if (['self','waived'].includes((c as Collab & {koc_mode?:string}).koc_mode??'')) throw new KolError('当前阶段不能提寄样计划');
+  const t=now(),title=items.trim().slice(0,1000);
+  const roles=c.is_koc || !c.quote_minor?['supervisor']:approverRoles('publish',c.quote_minor);
+  try {
+    const [plan]=await env.DB.batch([
+      env.DB.prepare(`INSERT INTO kol_sample_plans(collab_id,items,note,created_by,created_at,updated_at,planned_lines,ship_by)
+        VALUES((SELECT c.id FROM kol_collabs c WHERE c.id=? AND c.shop_id=? AND c.stage=? AND c.bd_user_id IS ?
+          AND c.quote_minor IS ? AND NOT EXISTS(SELECT 1 FROM kol_sample_plans p WHERE p.collab_id=c.id AND p.items=? AND p.status='pending')),
+          ?,?,?,?,?,?,?)`).bind(c.id,c.shop_id,c.stage,c.bd_user_id,c.quote_minor,title,title,note.trim()||null,user.id,t,t,
+            planned.length?JSON.stringify(planned):null,shipBy||null),
+      ...roles.map(role=>env.DB.prepare(`INSERT INTO kol_approvals(collab_id,step,ref_id,role,created_at)
+        VALUES(?,'sample',(SELECT MAX(id) FROM kol_sample_plans WHERE collab_id=?),?,?)`).bind(c.id,c.id,role,t)),
+      env.DB.prepare("INSERT INTO kol_events(collab_id,at,user_id,kind,text) VALUES(?,?,?,'sample',?)")
+        .bind(c.id,t,user.id,`寄样计划：${title.slice(0,200)}`),
+    ]);
+    return plan.meta.last_row_id;
+  } catch { throw new KolError('包裹或计划已变化，请核对店铺、达人、运单和审批状态'); }
 }

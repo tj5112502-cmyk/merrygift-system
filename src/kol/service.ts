@@ -186,16 +186,8 @@ export { saveContractFields, submitContract } from './contract_rounds';
 import { inShopScope } from '../lib/db';
 
 // 某个付款节点的触发条件达成：进入待审批
-export async function triggerPayments(env: Env, c: Collab, trigger: Trigger) {
-  const rows = await env.DB.prepare(`SELECT id FROM kol_payments WHERE collab_id = ? AND trigger = ? AND status = 'waiting'`)
-    .bind(c.id, trigger)
-    .all<{ id: number }>();
-  for (const p of rows.results) {
-    await env.DB.prepare(`UPDATE kol_payments SET status = 'pending_approval', updated_at = ? WHERE id = ?`).bind(now(), p.id).run();
-    await openApprovals(env, c, 'payment', p.id, approverRoles('payment', null));
-    await event(env, c.id, null, 'payment', `付款节点 #${p.id} 待电商主管审批`);
-  }
-}
+import { triggerPayments, decidePayment } from './payment_ledger';
+export { triggerPayments, submitPaymentProof, confirmPayment } from './payment_ledger';
 
 /**
  * 处理一条审批。全部通过才推进；任何一条退回就退回上一步。
@@ -204,6 +196,7 @@ export async function triggerPayments(env: Env, c: Collab, trigger: Trigger) {
 export async function decide(env: Env, user: SessionUser, approvalId: number, approve: boolean, comment: string) {
   const a = await env.DB.prepare('SELECT * FROM kol_approvals WHERE id = ?').bind(approvalId).first<any>();
   if (!a || a.status !== 'pending') throw new KolError('这条审批已处理或不存在');
+  if (a.step==='payment') return decidePayment(env,user,a.ref_id,a.id,approve,comment);
   if (!(user.role === 'admin' || user.role === a.role)) throw new KolError('没有这一步的审批权限');
   if (!approve && !comment.trim()) throw new KolError('退回必须填写意见');
   const c = await getCollab(env, a.collab_id);
@@ -267,42 +260,6 @@ export async function decide(env: Env, user: SessionUser, approvalId: number, ap
       break;
   }
   return c.stage;
-}
-
-/** 付款第 1 步：负责 BD（或主管 / 管理员）上传付款凭证、打款日期、收款人 → 等电商主管确认 */
-export async function submitPaymentProof(env: Env, user: SessionUser, paymentId: number, f: { proof_key: string; paid_date: string; payee_name: string; note?: string }) {
-  const p = await env.DB.prepare('SELECT * FROM kol_payments WHERE id = ?').bind(paymentId).first<any>();
-  if (!p) throw new KolError('付款节点不存在');
-  if (p.status !== 'approved') throw new KolError('付款节点审批通过后才能登记付款');
-  const c = await getCollab(env, p.collab_id);
-  if (p.trigger === 'published' && !c.accepted_at) throw new KolError('尾款只能在发布核对通过后支付');
-  if (!f.proof_key) throw new KolError('请上传付款凭证');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(f.paid_date)) throw new KolError('请填写打款日期');
-  if (!f.payee_name.trim()) throw new KolError('请填写收款人全名');
-  await env.DB.prepare(
-    `UPDATE kol_payments SET status = 'proof_submitted', paid_note = ?, proof_key = ?, paid_date = ?, payee_name = ?, paid_by = ?, reject_note = NULL, updated_at = ? WHERE id = ?`,
-  )
-    .bind(f.note?.trim() || null, f.proof_key, f.paid_date, f.payee_name.trim(), user.id, now(), p.id)
-    .run();
-  await event(env, c.id, user.id, 'payment', `${p.label} 已上传付款凭证 ${p.amount_minor / 100}（${f.paid_date}，收款人 ${f.payee_name.trim()}），等电商主管确认`);
-  await audit(env, { actor_type: 'user', actor_id: user.id, action: 'kol.payment.proof', target: String(p.id), shop_id: c.shop_id, after: { amount_minor: p.amount_minor, paid_date: f.paid_date, proof: f.proof_key } });
-}
-
-/** 付款第 2 步：电商主管确认（→ 已付）或退回（→ 重新上传，必须写原因） */
-export async function confirmPayment(env: Env, user: SessionUser, paymentId: number, ok: boolean, comment: string) {
-  if (user.role !== 'admin' && user.role !== 'supervisor') throw new KolError('只有电商主管和管理员能确认付款');
-  const p = await env.DB.prepare('SELECT * FROM kol_payments WHERE id = ?').bind(paymentId).first<any>();
-  if (!p || p.status !== 'proof_submitted') throw new KolError('这笔付款不在待确认状态');
-  if (!ok && !comment.trim()) throw new KolError('退回必须填写原因');
-  const c = await getCollab(env, p.collab_id);
-  if (ok) {
-    await env.DB.prepare(`UPDATE kol_payments SET status = 'paid', paid_at = ?, confirmed_by = ?, confirmed_at = ?, updated_at = ? WHERE id = ?`).bind(now(), user.id, now(), now(), p.id).run();
-    await event(env, c.id, user.id, 'payment', `${p.label} 付款已确认`);
-  } else {
-    await env.DB.prepare(`UPDATE kol_payments SET status = 'approved', reject_note = ?, updated_at = ? WHERE id = ?`).bind(comment.trim(), now(), p.id).run();
-    await event(env, c.id, user.id, 'payment', `${p.label} 付款凭证被退回：${comment.trim()}`);
-  }
-  await audit(env, { actor_type: 'user', actor_id: user.id, action: ok ? 'kol.payment.confirm' : 'kol.payment.reject', target: String(p.id), shop_id: c.shop_id, after: { comment } });
 }
 
 export async function cancelCollab(env: Env, user: SessionUser, c: Collab, reason: string) {

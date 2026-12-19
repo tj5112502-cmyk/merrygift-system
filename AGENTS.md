@@ -61,6 +61,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 达人 TikTok 接口 / 寄样 / 私信 / 合同审核 / 打分 / 每日提醒 | src/kol/tiktok.ts、samples.ts、messages.ts、review.ts、scoring.ts、reminders.ts |
 | 脚本 AI 初审（KOL-13）：提交脚本后台自动跑，对照 brief 卖点、挂车商品、违规说法（规则 setting `kol_script_rules`）；只给审批人看、不拦流程；任务 `script_precheck`（DeepSeek，Gemini 备用）；初稿视频初审未做（等 Gemini 密钥） | src/kol/precheck.ts；显示在 kol.ts `precheckHtml`（合作页脚本版本下、待我审批列表）；本地测试可 `--var AI_API_BASE:` 指到假模型 |
 | TikTok 签名调用、令牌；管理员只读探查 `/admin/probe?shop=&path=/analytics/...` | src/lib/tts.ts |
+| 付款凭证（0068）：申请退回后由经办人补件重提；凭证退回只重传。金额确认、流水和文件指纹去重、异人复核，旧版原件保存在 kol_events.proof_key。付款审批通过、交凭证、确认付款和结案都在事务内复核含税额与计划，异常仍可退回。0068 起已付差额也不能结案，0070 后可核对已批的补付、收回，0078 起再叠加归档要求。按内容核对无指纹的旧原件，缺件须异人核银行流水并留依据，读取故障须重试，不回填历史。 | src/kol/legacy_proofs.ts、src/kol/payment_balance.ts、src/kol/closure_balance.ts、src/kol/closure_checks.ts、src/kol/wrapup.ts、src/kol/payment_ledger.ts、src/kol/service.ts、src/app/kol.ts |
 | 设置读写（加密）、审计 | src/lib/db.ts、crypto.ts |
 | 订单 / 物流同步 | src/hub/sync.ts；Webhook：hub/webhooks.ts |
 | AI 调用与路由 | src/brain/brain.ts（表 ai_routes）；做 AI 功能时参考 .claude/skills 里的上下文工程合集（提示词、工具描述、上下文压缩、多模型协作、评估、防提示注入，见 SOURCES.md） |

@@ -179,6 +179,10 @@ function seedOtherModules({ db, files }: ReturnType<typeof setup>) {
       collab_id,verified_by,verified_at,comparison)
       VALUES(1,1,'REF-1','2025-01-01','demo','video',100,0,100,1,1,1,1,1,2,'{"deal":1}')`);
   }
+  db.exec(`INSERT INTO kol_sample_records(id,shop_id,sample_id,kind,at,user_id,status,summary)
+    VALUES(1,1,'a','note',2,1,'SHIPPED','demo');
+    INSERT INTO kol_sample_records(id,shop_id,sample_id,kind,at,user_id,status,summary,target_id)
+    VALUES(2,1,'a','retract',3,1,'SHIPPED','correct',1)`);
   for (const key of otherFiles) files.set(key, Buffer.from('demo'));
 }
 
@@ -197,7 +201,7 @@ test('每张迁移表都有明确备份或排除策略，恢复顺序满足外�
   for (const [i, table] of names.entries()) {
     for (const fk of db.prepare(`PRAGMA foreign_key_list(${table})`).all()) {
       // 同表引用也必须按备份的 rowid 升序可恢复。只允许有向前约束的指定父记录。
-      if (fk.table===table && ['kol_versions.parent_script','kol_deliverables.makeup_for'].includes(table+'.'+fk.from)) {
+      if (fk.table===table && ['kol_versions.parent_script','kol_deliverables.makeup_for','kol_sample_records.target_id'].includes(table+'.'+fk.from)) {
         assert.equal(fk.to,'id');
         const ddl=db.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?").get(table).sql.toLowerCase().replace(/\s/g,'');
         assert.ok(ddl.includes('idintegerprimarykey'));
@@ -635,4 +639,44 @@ test('独立巡检从当日分片复核原件，发现备份后丢件或同大�
   files.delete(k);
   await checkBackup(env,at);
   assert.equal(send.mock.callCount(),3);
+});
+
+test('缺寄样跟进表、视图或状态触发器均告警，保留之前清单',async t=>{
+  t.mock.method(console,'error',()=>{});
+  const send=t.mock.method(globalThis,'fetch',async()=>Response.json({code:0}));
+  for(const broken of ['DROP TRIGGER kol_sample_record_state','DROP VIEW kol_sample_progress','DROP VIEW kol_sample_assignment',
+      'ALTER TABLE kol_sample_records RENAME TO hidden']) {
+    const {db,env,files}=setup();
+    db.exec("INSERT INTO settings VALUES ('lark_webhook','https://example.invalid/backup',0,0)");
+    await dailyBackup(env,at);
+    const last=files.get(manifest);
+    assert.equal(JSON.parse(last!.toString()).tables.at(-1).table,'kol_sample_records');
+    db.exec(broken);
+    await assert.rejects(dailyBackup(env,at),/读取各表记录数失败/);
+    assert.deepEqual(files.get(manifest),last);
+  }
+  assert.equal(send.mock.callCount(),4);
+});
+
+test('原申请在备份中变化时不发布混合清单，跟进档案被篡改时巡检告警',async t=>{
+  const f=setup();seed(f,false);
+  const {env,db,files}=f;
+  db.exec(`INSERT INTO settings VALUES ('lark_webhook','https://example.invalid/backup',0,0);
+    INSERT INTO kol_sample_records(shop_id,sample_id,kind,status,at,user_id,summary)
+    VALUES(1,'a','note','SHIPPED',1,1,'private-record')`);
+  t.mock.method(console,'error',()=>{});
+  const send=t.mock.method(globalThis,'fetch',async()=>Response.json({code:0}));
+  await dailyBackup(env,at);
+  const good=files.get(manifest),put=env.RAW.put;
+  env.RAW.put=async(key:string,...args:unknown[])=>{
+    if(key.endsWith('/users.000.ndjson')) db.exec("UPDATE kol_samples SET status='CONTENT_PENDING' WHERE id='a'");
+    return put(key,...args);
+  };
+  await assert.rejects(dailyBackup(env,at),/寄样状态/);
+  assert.deepEqual(files.get(manifest),good);
+  const part=JSON.parse(good!.toString()).tables.at(-1).parts[0];
+  files.set(part.key,Buffer.alloc(part.bytes,0));
+  await checkBackup(env,at+32*60);
+  assert.equal(send.mock.callCount(),2);
+  assert.doesNotMatch(JSON.stringify(send.mock.calls.map(c=>c.arguments[1]!.body)),/private-record/);
 });

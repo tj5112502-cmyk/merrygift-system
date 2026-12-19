@@ -7,7 +7,7 @@ export interface ShipLine { sku:string|null; spec:string; qty:number; unit:numbe
 export interface Parcel { lines?:string; freight?:string; sent?:string; parent?:string }
 interface Manual extends Parcel {
   shop_id:number; handle:string; product:string; courier:string; tracking:string;
-  collab_id?:number|null; note?:string; plan?:number;
+  collab_id?:number|null; note?:string; plan?:number; standalone?:boolean;
 }
 const old='包裹或计划已变化，请核对店铺、达人、运单和审批状态';
 const invalid='请核对 SKU、规格、正整数数量和单件成本';
@@ -67,8 +67,20 @@ export async function recordManualSample(env:Env,u:SessionUser,f:Manual) {
   const key=tracking.replace(/\s+/g,'').toUpperCase();
   const parent=f.parent?.trim()||null;
   const id=`M-${crypto.randomUUID()}`;
-  let creator:number, owner:number|null=null;
-  if (f.collab_id) {
+  let creator:number|null, owner:number|null=null;
+  const prepare:D1PreparedStatement[]=[];
+  if (f.standalone) {
+    // 独立包裹只登记已寄事实。新账号与快递单在同一事务，输错单号或并发冲突不会留下空档案。
+    if (f.plan || f.collab_id || parent || !/^@?[a-z0-9._]{2,40}$/i.test(f.handle.trim()) ||
+      !f.sent || !f.courier.trim() || !lines.length) throw new KolError(invalid);
+    creator=null;
+    prepare.push(
+      env.DB.prepare(`INSERT INTO creators(handle,source,owner_user_id,created_at,updated_at)
+        SELECT ?,'bd',?,?,? WHERE NOT EXISTS(SELECT 1 FROM creators WHERE handle=?)`)
+        .bind(handle,u.role==='bd'?u.id:null,t,t,handle),
+      env.DB.prepare(`INSERT INTO audit_log(at,actor_type,actor_id,action,target,shop_id)
+        SELECT ?,'user',?,'kol.creator.create',?,? WHERE changes()=1`).bind(t,String(u.id),handle,shop));
+  } else if (f.collab_id) {
     const c=await env.DB.prepare(`SELECT c.creator_id,c.bd_user_id FROM kol_collabs c JOIN creators r ON r.id=c.creator_id
       WHERE c.id=? AND c.shop_id=? AND r.handle=? AND ${allowed}`).bind(f.collab_id,shop,handle)
       .first<{creator_id:number;bd_user_id:number|null}>();
@@ -94,7 +106,18 @@ export async function recordManualSample(env:Env,u:SessionUser,f:Manual) {
   }
   if (!lines.length) lines=[{sku:null,spec:f.product.trim().slice(0,200),qty:1,unit:null}];
   const items=await price(env,shop,lines);
+  const independent=f.standalone?` AND EXISTS(SELECT 1 FROM creators r
+      WHERE r.handle=? AND (?=1 OR r.owner_user_id=?)
+      AND NOT EXISTS(SELECT 1 FROM kol_creator_names n WHERE n.handle=r.handle AND n.creator_id<>r.id)
+      AND NOT EXISTS(SELECT 1 FROM kol_creator_accounts a WHERE a.shop_id=? AND
+        ((a.handle=r.handle AND a.creator_id<>r.id) OR (a.creator_id=r.id AND a.handle<>r.handle)))
+      AND NOT EXISTS(SELECT 1 FROM kol_collabs c WHERE c.creator_id=r.id AND c.shop_id=? AND c.is_koc=1
+        AND c.stage NOT IN ('accepted','closed','cancelled','rejected')))
+    AND EXISTS(SELECT 1 FROM shops WHERE id=? AND status='active')
+    AND NOT EXISTS(SELECT 1 FROM kol_samples WHERE shop_id=? AND source='tiktok'
+      AND UPPER(REPLACE(tracking_number,' ',''))=?)`:'';
   const stmts=[
+    ...prepare,
     env.DB.prepare(`INSERT INTO kol_samples(shop_id,id,source,status,creator_username,creator_id,collab_id,product_title,courier,
       tracking_number,note,reviewed_by,reviewed_at,first_seen_at,status_changed_at,updated_at,shipment_lines,freight_minor,
       dispatched_at,shipped_seen_at,parent_sample,package_key,sample_revision,sku_id,sku_name)
@@ -104,10 +127,12 @@ export async function recordManualSample(env:Env,u:SessionUser,f:Manual) {
         AND (? IS NULL OR EXISTS(SELECT 1 FROM kol_sample_plans WHERE id=? AND collab_id=? AND status='approved'))
         AND (? IS NULL OR EXISTS(SELECT 1 FROM kol_samples WHERE shop_id=? AND id=? AND collab_id=? AND incident IN ('damaged','returned','lost')))
         AND NOT EXISTS(SELECT 1 FROM kol_samples WHERE shop_id=? AND source='manual' AND package_key IS NULL
-            AND UPPER(REPLACE(tracking_number,' ',''))=?)),?,'manual','SHIPPED',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+            AND UPPER(REPLACE(tracking_number,' ',''))=?)${independent}),?,'manual','SHIPPED',?,
+        ${f.standalone?'(SELECT id FROM creators WHERE handle=?)':'?'},?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .bind(shop,f.collab_id??null,f.collab_id??null,shop,creator,owner,
-        f.collab_id??null,+(u.role!=='bd'),creator,handle,u.id,f.plan??null,f.plan??null,f.collab_id??null,
-        parent,shop,parent,f.collab_id??null,shop,key,id,handle,creator,f.collab_id??null,f.product.trim(),f.courier.trim()||null,tracking,
+        f.collab_id??null,+(u.role!=='bd'||!!f.standalone),creator,handle,u.id,f.plan??null,f.plan??null,f.collab_id??null,
+        parent,shop,parent,f.collab_id??null,shop,key,...(f.standalone?[handle,+(u.role!=='bd'),u.id,shop,shop,shop,shop,key]:[]),
+        id,handle,f.standalone?handle:creator,f.collab_id??null,f.product.trim(),f.courier.trim()||null,tracking,
         f.note?.trim()||null,u.id,t,t,t,t,JSON.stringify(items),freight,sent,t,parent,key,crypto.randomUUID(),
         items.length===1?items[0].sku:null,items.length===1?items[0].spec:null),
     trail(env,u,shop,id,'manual',null,{items,freight,sent,parent,plan:f.plan??null}),
@@ -141,9 +166,10 @@ async function load(env:Env,u:SessionUser,shop:number,id:string) {
 }
 
 export async function setManualStatus(env:Env,u:SessionUser,shop:number,id:string,status:'CONTENT_PENDING'|'COMPLETED',
-  receipt:{day?:string;note?:string}={}) {
+  receipt:{day?:string;note?:string;revision?:string|null}={}) {
   const s=await load(env,u,shop,id);
   if (s.source!=='manual') throw new KolError('只有主动寄样可以手动改状态');
+  if (receipt.revision!==undefined && receipt.revision!==s.sample_revision) throw new KolError(old);
   const signing=status==='CONTENT_PENDING', t=now(), at=receipt.day?dayStamp(receipt.day):t;
   if ((signing?s.status!=='SHIPPED':s.status!=='CONTENT_PENDING') || s.incident) throw new KolError(old);
   if (signing && (at>t || at<=0 || (s.dispatched_at && jakartaDay(at)! < jakartaDay(s.dispatched_at)!))) throw new KolError(wrongDate);

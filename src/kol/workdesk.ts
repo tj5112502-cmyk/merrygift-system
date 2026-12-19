@@ -1,6 +1,7 @@
 // 队列由当前业务状态推导，不复制一份能被手动误关的审批、应付、交付或跟进状态。
 import type {Env,SessionUser} from '../env';
 import {canActAs,canSeeKol} from './rules';
+import {sampleCreatorIds,sampleScope} from './sample_review';
 
 export type Work={
   area:string;task:string;shop_id:number;owner_id:number|null;deal:number|null;handle:string|null;
@@ -12,13 +13,16 @@ const roleDue='a.created_at+172800';
 const returned=`(SELECT a.comment FROM kol_approvals a WHERE a.collab_id=k.id AND a.status='rejected'
   AND a.step IN ('list','contract') AND a.id=(SELECT MAX(x.id) FROM kol_approvals x WHERE x.collab_id=k.id AND x.step=a.step)
   ORDER BY a.id DESC LIMIT 1)`;
-export const deskFilters=['all','approval','overdue','soon','free','returned','follow','delivery','samples','payment','risk','review'] as const;
+export const deskFilters=['priority','later','signals','all','kocTasks','applications','expired','verifySample','dispatch','sampleVisit',
+  'leadChat','leadSample','leadBoth','approval','overdue','soon','free','returned','follow','delivery','samples','payment','risk','review'] as const;
+export type DeskSummary={priority:number;later:number;signals:number;koc:number};
+export const deskSize=50;
 
 async function features(env:Env) {
   // 分支可独立审核。只从静态清单选已启用的业务来源，不把缺失的字段当成金额或日期。
   const items=(await env.DB.prepare(`SELECT name,sql FROM sqlite_schema WHERE name IN (
     'kol_events','kol_collabs','kol_deliverables','kol_versions','kol_samples','kol_sample_plans','kol_issues',
-    'kol_intake','kol_follow_queue','kol_koc_gate','kol_usage_rights','kol_review_due','kol_contact_rules','outreach_items')`)
+    'kol_intake','kol_follow_queue','kol_koc_gate','kol_usage_rights','kol_review_due','kol_contact_rules','outreach_items','kol_sample_assignment')`)
     .all<{name:string;sql:string}>()).results;
   const found=new Map(items.map(x=>[x.name,x.sql]));
   return (name:string,key='')=>!!found.get(name)?.includes(key);
@@ -105,22 +109,34 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser) {
     'p.id',has('kol_sample_plans','ship_by')?`CASE WHEN p.status='approved' THEN ${end('p.ship_by')} END`:'NULL','NULL',
     `(SELECT a.comment FROM kol_approvals a WHERE a.collab_id=k.id AND a.step='sample' AND a.ref_id=p.id AND a.status='rejected' ORDER BY a.id DESC LIMIT 1)`);
   const held=has('kol_samples','review_started')?'(s.review_started IS NOT NULL OR s.reviewed_at IS NOT NULL)':'0';
-  const known=has('kol_contact_rules')?`SELECT creator_id FROM kol_creator_names WHERE handle=s.creator_username
-    UNION ALL SELECT creator_id FROM kol_creator_accounts WHERE shop_id=s.shop_id AND open_id=s.creator_open_id`:
-    'SELECT id FROM creators WHERE handle=s.creator_username';
+  // 只展示经办人明确安排且已到日期的回访。跟随合作或达人交接，无负责人时归安排人，不进入升级通知。
+  if(has('kol_sample_assignment')) {
+    const scope=sampleScope(has('kol_contact_rules')).replaceAll('?','w.uid');
+    add('samples','sampleVisit',`kol_sample_assignment p JOIN allowed b ON b.id=p.shop_id
+      JOIN kol_samples s ON s.shop_id=p.shop_id AND s.id=p.sample_id
+      CROSS JOIN who w WHERE p.kind='remind' AND p.next_on<=date('now','+7 hours')
+        AND NOT EXISTS(SELECT 1 FROM kol_sample_records newer WHERE newer.shop_id=p.shop_id AND newer.sample_id=p.sample_id
+          AND newer.kind IN ('remind','clear') AND newer.id>p.id)
+        AND (w.manager OR (p.owner_id=w.uid AND ${scope}))`,
+      's.id',end('p.next_on'),'s.product_title','NULL','s.shop_id,p.owner_id,s.collab_id,s.creator_username');
+  }
   add('samples',`CASE WHEN s.status<>'PENDING' THEN 'dispatch' WHEN ${held} THEN 'verifySample' ELSE 'application' END`,`kol_samples s
     JOIN allowed b ON b.id=s.shop_id LEFT JOIN deals k ON k.id=s.collab_id AND k.shop_id=s.shop_id
     LEFT JOIN creators c ON c.id=COALESCE(s.creator_id,(SELECT id FROM creators WHERE handle=s.creator_username)) CROSS JOIN who w
     WHERE s.source='tiktok' AND s.status IN ('PENDING','AWAITING_SHIPMENT')
     AND (w.manager OR (k.bd_user_id=w.uid AND (s.creator_id IS NULL OR s.creator_id=k.creator_id))
       OR (s.collab_id IS NULL AND NOT EXISTS(SELECT 1 FROM creators r WHERE r.owner_user_id<>w.uid AND r.id IN (
-         SELECT s.creator_id UNION ALL ${known} UNION ALL SELECT id FROM creators WHERE open_id=s.creator_open_id))))`,'s.id',
+         ${sampleCreatorIds(has('kol_contact_rules'))}))))`,'s.id',
     "CASE WHEN s.status='PENDING' THEN s.approve_deadline ELSE s.ship_deadline END",'s.product_title','NULL',
     's.shop_id,COALESCE(k.bd_user_id,c.owner_user_id),k.id,COALESCE(c.handle,s.creator_username)');
-  if(has('kol_follow_queue')) add('follow',`CASE WHEN f.state='revisit' THEN 'revisit' WHEN f.state='creator' THEN 'creator'
+  // 无负责人、没登记跟进、没有实际入站回复的自动信号待核实。未读同步时间不能充当回复时间。
+  const lead='f.owner_id IS NULL AND f.followup_id IS NULL AND f.reply_key IS NULL';
+  if(has('kol_follow_queue')) add('follow',`CASE WHEN ${lead} THEN
+      CASE WHEN f.sample_key IS NULL THEN 'leadChat' WHEN f.unread_key IS NULL THEN 'leadSample' ELSE 'leadBoth' END
+    WHEN f.state='revisit' THEN 'revisit' WHEN f.state='creator' THEN 'creator'
     WHEN f.state='team' THEN 'team' ELSE 'follow' END`,`kol_follow_queue f JOIN allowed a ON a.id=f.shop_id CROSS JOIN who w
     WHERE f.state NOT IN ('done','stop') AND (w.manager OR f.owner_id=w.uid OR f.owner_id IS NULL)`,'f.followup_id',
-    'CASE WHEN f.fresh=1 THEN f.last_at+172800 ELSE f.due END','f.next_step','NULL','f.shop_id,f.owner_id,NULL,f.handle');
+    `CASE WHEN ${lead} THEN NULL WHEN f.fresh=1 THEN f.last_at+172800 ELSE f.due END`,'f.next_step','NULL','f.shop_id,f.owner_id,NULL,f.handle');
   if(has('kol_review_due')) add('review','review',`kol_review_due r JOIN allowed a ON a.id=r.shop_id CROSS JOIN who w
     WHERE (w.manager OR r.bd_user_id=w.uid)`,'r.window_days','r.due_at','NULL','NULL','r.shop_id,r.bd_user_id,r.collab_id,r.handle');
   if(has('kol_issues','serious')) add('risk','issue',`work k JOIN kol_issues i ON i.collab_id=k.id
@@ -142,16 +158,23 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser) {
 }
 
 const filters:Record<string,string>={
-  escalate:`(q.area IN ('follow','samples','review') OR q.task IN ('fixDelivery','fixContent','verify','adjustment','issue'))
+  priority:"q.bucket='priority'",later:"q.bucket='later'",signals:"q.bucket='signals'",
+  leadChat:"q.task='leadChat'",leadSample:"q.task='leadSample'",leadBoth:"q.task='leadBoth'",
+  kocTasks:'q.koc=1',applications:"q.task IN ('application','verifySample')",
+  expired:"q.task='application' AND q.due<unixepoch()",verifySample:"q.task='verifySample'",dispatch:"q.task='dispatch'",
+  sampleVisit:"q.task='sampleVisit'",
+  escalate:`q.bucket='priority' AND q.task<>'sampleVisit' AND ((q.area IN ('follow','samples','review') OR q.task IN ('fixDelivery','fixContent','verify','adjustment','issue'))
       AND q.due<unixepoch() OR q.owner_id IS NULL AND q.area IN ('follow','samples','delivery')
-      OR q.task IN ('resubmit','fixProof','fixSample','verifySample')`,
-  all:'1',free:'q.owner_id IS NULL',overdue:'q.due<unixepoch()',
+      OR q.task IN ('resubmit','fixProof','fixSample','verifySample'))`,
+  all:"q.bucket<>'signals'",free:"q.bucket<>'signals' AND q.owner_id IS NULL",overdue:'q.due<unixepoch()',
+  follow:"q.area='follow' AND q.bucket<>'signals'",
   soon:'q.due BETWEEN unixepoch() AND unixepoch()+172800',
   returned:"q.task IN ('fixProof','resubmit','fixSample','fixContent','fixDelivery') OR (q.task IN ('list','terms') AND q.note IS NOT NULL)",
 };
 export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;filter?:string;shop?:number;page?:number}={}) {
-  if(!canSeeKol(u)) return {total:0,items:[] as Work[],links:{follow:false,handover:false}};
-  const filter=opts.filter==='escalate' && u.role==='admin'?'escalate':deskFilters.find(x=>x===opts.filter)??'all';
+  const empty:DeskSummary={priority:0,later:0,signals:0,koc:0};
+  if(!canSeeKol(u)) return {total:0,summary:empty,items:[] as Work[],links:{follow:false,handover:false}};
+  const filter=opts.filter==='escalate' && u.role==='admin'?'escalate':deskFilters.find(x=>x===opts.filter)??'priority';
   const match=filters[filter]??`q.area='${filter}'`;
   const has=await features(env);
   const arms=sources(has,u);
@@ -169,25 +192,41 @@ export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;filter?:st
     level=next;
   } while(level.length>5);
   const union=level.join(' UNION ALL ');
+  // 先按权限分组。每个申请独立审核，只有未进入人工处理的远期申样推迟展示。
+  // 统计和当前页共用一次查询，空筛选也保留三个分组的数量。
+  const order='q.due IS NULL,q.due,q.area,q.shop_id,q.deal,q.task,q.ref,q.handle';
   const query=`WITH who AS (SELECT ? uid,? role,? manager),allowed AS (
       SELECT id,name FROM shops WHERE status='active' AND (? OR id IN (SELECT value FROM json_each(?))) AND (?=0 OR id=?)),
     all_deals AS (SELECT k.*,c.handle FROM kol_collabs k JOIN creators c ON c.id=k.creator_id JOIN allowed sh ON sh.id=k.shop_id),
     deals AS (SELECT * FROM all_deals k WHERE k.stage NOT IN ('closed','cancelled','rejected')),
     work AS (SELECT k.* FROM deals k CROSS JOIN who w WHERE w.manager OR k.bd_user_id=w.uid),
     ${groups.join(',')},
-    queue(area,task,shop_id,owner_id,deal,handle,ref,due,detail,note) AS (${union})
-    SELECT ${opts.count?'COUNT(*) total':'q.*,sh.name shop,us.display_name owner,COUNT(*) OVER() total'}
-    FROM queue q JOIN allowed sh ON sh.id=q.shop_id LEFT JOIN users us ON us.id=q.owner_id WHERE (${match})
-    ${opts.count?'':'ORDER BY q.due IS NULL,q.due,q.area,q.shop_id,q.deal,q.task,q.ref,q.handle LIMIT 50 OFFSET ?'}`;
+    queue(area,task,shop_id,owner_id,deal,handle,ref,due,detail,note) AS (${union}),
+    scoped AS (
+      SELECT q.*,COALESCE(k.is_koc,0) koc,
+        CASE WHEN q.task IN ('leadChat','leadSample','leadBoth') THEN 'signals'
+        WHEN q.task='application' AND q.due>unixepoch()+172800 THEN 'later' ELSE 'priority' END bucket
+      FROM queue q JOIN allowed sh ON sh.id=q.shop_id LEFT JOIN kol_collabs k ON k.id=q.deal AND k.shop_id=q.shop_id)
+    ${opts.count?`SELECT COUNT(*) total FROM scoped q WHERE ${match}`:`,
+    totals AS (SELECT COUNT(*) FILTER(WHERE ${match}) total,COUNT(*) FILTER(WHERE bucket='priority') priority,
+      COUNT(*) FILTER(WHERE bucket='later') later,COUNT(*) FILTER(WHERE bucket='signals') signals,
+      COUNT(*) FILTER(WHERE koc=1) koc_count FROM scoped q),
+    current_page AS (SELECT * FROM scoped q WHERE ${match} ORDER BY ${order} LIMIT ${deskSize}
+      OFFSET MIN(?,(SELECT MAX(0,total-1)/${deskSize}*${deskSize} FROM totals)))
+    SELECT q.*,t.*,sh.name shop,us.display_name owner FROM totals t LEFT JOIN current_page q ON 1
+      LEFT JOIN allowed sh ON sh.id=q.shop_id LEFT JOIN users us ON us.id=q.owner_id ORDER BY ${order}`}`;
   const rows=await env.DB.prepare(query).bind(u.id,u.role,Number(canActAs(u,'supervisor')),Number(u.shop_scope==='*'),
     JSON.stringify(u.shop_scope.split(',').map(Number).filter(Number.isSafeInteger)),opts.shop||0,opts.shop||0,
-    ...(opts.count?[]:[Math.max(0,(opts.page??1)-1)*50])).all<Work>();
-  return {links,total:rows.results[0]?.total??0,items:opts.count?[]:rows.results};
+    ...(opts.count?[]:[Math.max(0,(opts.page??1)-1)*deskSize])).all<Work & DeskSummary & {koc_count:number}>();
+  const first=rows.results[0];
+  const summary=opts.count||!first?empty:{priority:first.priority,later:first.later,signals:first.signals,koc:first.koc_count};
+  return {links,summary,total:first?.total??0,items:opts.count?[]:rows.results.filter(t=>t.area)};
 }
 
 export function taskUrl(t:Work){
   if(t.area==='follow') return `/kol/follow/${t.shop_id}/${encodeURIComponent(t.handle??'')}`;
   if(t.task==='intake') return `/kol/intake/${Number(t.ref)}`;
+  if(t.task==='sampleVisit') return `/kol/koc/${t.shop_id}/${encodeURIComponent(String(t.ref))}#tracking`;
   if(t.task==='batch') return `/kol/outreach/${Number(t.ref)}`;
   if(t.task==='conflict') return `/kol/identities/${Number(t.ref)}?shop=${t.shop_id}`;
   if(t.area==='review') return `/kol/reviews/${t.deal}?day=${Number(t.ref)}`;

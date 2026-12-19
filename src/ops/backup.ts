@@ -23,8 +23,9 @@ export const BACKUP_TABLES = [
 // 独立 PR 可以按不同次序审核。启用标记与新表必须成组出现；不能因缺表就悄悄缩小备份。
 // 不使用数据库返回的名字拼 SQL，防止把临时表或任意新表带进备份。
 export async function backupTables(db: D1Database) {
-  const schema = (await db.prepare(`SELECT name, sql FROM sqlite_schema WHERE type IN ('table','view') AND name IN
-    ('creators','kol_conversations','kol_creator_accounts','kol_followups','kol_touchpoints','kol_intake','kol_intake_totals')`)
+  const schema = (await db.prepare(`SELECT name, sql FROM sqlite_schema WHERE type IN ('table','view','trigger') AND name IN
+    ('creators','kol_conversations','kol_creator_accounts','kol_followups','kol_touchpoints','kol_intake','kol_intake_totals',
+     'kol_sample_records','kol_sample_record_state','kol_sample_progress','kol_sample_assignment')`)
     .all<{ name:string; sql:string }>()).results;
   const ddl = new Map(schema.map(r => [r.name, r.sql.toLowerCase()]));
   const names = [...BACKUP_TABLES];
@@ -38,6 +39,10 @@ export async function backupTables(db: D1Database) {
     if (!installed || tables.some(t => !ddl.has(t))) throw new Error('达人归档表不完整');
     names.push(...tables);
   }
+  if (!ddl.has('kol_sample_records') || !ddl.has('kol_sample_assignment') ||
+    !/\binsert\s+into\s+kol_sample_records\s*\(/.test(ddl.get('kol_sample_record_state')??'')
+    || !/\bfrom\s+kol_sample_records\b/.test(ddl.get('kol_sample_progress')??'')) throw new Error('寄样跟进档案不完整');
+  names.push('kol_sample_records');
   return names;
 }
 
@@ -45,7 +50,7 @@ export async function backupTables(db: D1Database) {
 const pageSizes: Record<string, number> = {
   kb_items: 50, kb_versions: 50, kb_drafts: 50, product_changes: 250, fin_transactions: 2000,
   kol_collabs: 250, kol_versions: 250, kol_reviews: 250, kol_ai_checks: 250, kol_messages: 250, audit_log: 250,
-  kol_creator_accounts: 250, kol_followups: 500, kol_touchpoints: 250, kol_intake: 250, video_samples: 10000,
+  kol_creator_accounts: 250, kol_followups: 500, kol_touchpoints: 250, kol_intake: 250, kol_sample_records: 500, video_samples: 10000,
 };
 
 const fileFields: Record<string, string[]> = {
@@ -298,6 +303,12 @@ export async function dailyBackup(env: Env, started = now()) {
     await verifyTables(env.RAW, day, tables, names);
     stage = '合同、审批、付款与事件一致性校验失败，请重跑备份';
     await verifyCollabs(env.DB, tables, bounds);
+    // 旧申请若在读取上界后发生状态变化，本次可能导出新状态和旧时间线，不能发布这份清单。
+    stage = '寄样状态与跟进档案一致性校验失败，请重跑备份';
+    const last = (name:string) => bounds[names.indexOf(name)].results[0].last ?? 0;
+    if (await env.DB.prepare(`SELECT 1 FROM kol_sample_records r CROSS JOIN kol_samples s
+        WHERE r.id>? AND r.kind='state' AND s.shop_id=r.shop_id AND s.id=r.sample_id AND s.rowid<=? LIMIT 1`)
+      .bind(last('kol_sample_records'),last('kol_samples')).first()) throw new Error(stage);
     stage = '发布清单失败';
     const manifest = { version: 1, day, started, finished: now(), attachments, attachmentDigest: fp.hash, tables };
     await putVerified(env.RAW, `${root}/manifest.json`, JSON.stringify(manifest), true);

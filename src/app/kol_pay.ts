@@ -5,11 +5,12 @@ import type { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { allIn, audit, inShopScope } from '../lib/db';
+import { APPROVED_AT_SQL, SHOP_FILTER, scopeArgs } from '../kol/approved_budget';
 import { JT, seesAllCollabs, STAGES } from '../kol/rules';
 import { dueOf, listProjects, signedAtMap, type Project } from '../kol/payplan';
 import { stageName } from './kol_i18n';
 import type { Lang } from './i18n';
-import { esc, money, page, subnav as segNav } from './layout';
+import { esc, money, pageOf, pager, page, subnav as segNav } from './layout';
 
 const T = {
   title: ['付款看板', 'Payments', 'Pembayaran'],
@@ -31,9 +32,9 @@ const T = {
   edit: ['编辑项目', 'Edit project', 'Ubah proyek'],
   pay_link: ['看这个项目的付款日程 →', 'Payment schedule for this project →', 'Jadwal pembayaran proyek ini →'],
   board_note: [
-    '每个项目一个总预算，可以跨月。已占用 = 合同审批通过的合作的含税总额（没填含税用税前报价；签约后取消的仍计入，和达人数据看板一致）；合同审批中的单独列出，通过后才占用。头款 = 每个合作的第 1 笔款。达人进度按合作当前阶段计数，只统计已选了项目的合作。全团队月预算仍在达人数据看板里单独填。',
-    'Each project has one total budget and may span months. Committed = tax-inclusive total of collabs with an approved contract (pre-tax quote if gross missing; cancelled after signing still counts, as on the data board). Contracts in approval are listed separately. First payment = milestone #1. Progress counts collabs by current stage, only those assigned to a project. The whole-team monthly budget stays on the data board.',
-    'Setiap proyek punya satu anggaran total, bisa lintas bulan. Terpakai = total termasuk pajak dari kolaborasi dengan kontrak disetujui. Kontrak dalam persetujuan dicatat terpisah. DP = termin #1. Anggaran bulanan tim tetap di papan data.',
+    '只计本轮全部通过的合同，优先用含税金额。审批中单列，退回和取消释放占用，已付流水保留。跨店项目只在完整权限下显示总预算。',
+    'Only fully approved contracts count, using gross when available. Pending is separate. Returned or cancelled commitments are released. Payments stay recorded. Shared budgets need full access.',
+    'Hanya kontrak disetujui penuh yang dihitung, utamakan bruto. Pengajuan dicatat terpisah. Penolakan dan pembatalan melepas anggaran. Pembayaran tetap tercatat. Anggaran bersama memerlukan akses penuh.',
   ],
   project: ['项目', 'Project', 'Proyek'],
   no_project: ['未归项目', 'No project', 'Tanpa proyek'],
@@ -67,10 +68,11 @@ const T = {
   gross_missing: ['个合作没填含税总额，按税前报价算', 'collabs have no gross total; pre-tax quote used', 'kolaborasi tanpa total; pakai harga sebelum pajak'],
   tax_unverified: ['个合作的税金是估算（历史导入），未核对发票', 'collabs have estimated tax (imported), not checked', 'kolaborasi pajak estimasi (impor)'],
   note: [
-    '统计合同已提交审批及之后的合作（不含未通过、已取消）。头款 = 每个合作的第 1 笔款，其余算尾款 / 中款。应付日期按 BD 录的合同约定：固定日期，或签约（合同审批通过）/ 发布后 N 天；事件还没发生时显示「日期待定」。已付 = 主管确认过凭证的款。',
-    'Collabs from contract submission onward (excluding rejected / cancelled). First payment = milestone #1. Due dates follow the contract terms entered by BD; “TBD” until signing / posting happens. Paid = proof confirmed by supervisor.',
-    'Kolaborasi sejak kontrak diajukan (tanpa ditolak / batal). DP = termin #1. Jatuh tempo sesuai kontrak yang diisi BD; “belum pasti” sampai tanda tangan / posting. Dibayar = bukti dikonfirmasi supervisor.',
+    '日程仅含本轮完整批准的有效合同。头款为第 1 笔，日期按合同约定计算，事件未发生时待定。取消单实付单列。',
+    'Only fully approved active contracts enter the schedule. The first milestone is the down payment. Dates depend on agreed events. Paid amounts on cancelled deals are separate.',
+    'Hanya kontrak aktif yang disetujui penuh masuk jadwal. Termin pertama adalah DP. Tanggal mengikuti perjanjian. Pembayaran kontrak batal terpisah.',
   ],
+  paid_cancel: ['取消单历史实付','Paid before cancellation','Dibayar sebelum batal'],
   p_name: ['项目名称', 'Name', 'Nama'],
   p_shop: ['店铺（空 = 不限）', 'Shop (blank = any)', 'Toko (kosong = semua)'],
   p_start: ['开始月份', 'Start month', 'Bulan mulai'],
@@ -134,7 +136,8 @@ export function registerPayBoard(kol: Hono<{ Bindings: Env; Variables: any }>, d
     const L: Lang = c.get('lang');
     const q = c.req.query();
     const env = c.env as Env;
-    const projects = await listProjects(env);
+    const projects = (await listProjects(env)).filter(p=>p.shop_id==null || inShopScope(u.shop_scope,p.shop_id))
+      .map(p=>!p.shop_id && u.shop_scope!=='*' ? {...p,budget_minor:null} : p);
     const users = (await env.DB.prepare(`SELECT id, display_name FROM users`).all<{ id: number; display_name: string }>()).results;
     const shops = (await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
     const pSel = q.project ?? '';
@@ -142,32 +145,28 @@ export function registerPayBoard(kol: Hono<{ Bindings: Env; Variables: any }>, d
     const shopSel = q.shop ?? '';
     const bSel = (['overdue', 'soon', 'later', 'tbd'] as const).includes(q.b as Bucket) ? (q.b as Bucket) : '';
 
-    // 合作：合同已提交审批及之后
-    const where = [`k.stage NOT IN ('draft','list_review','negotiating','rejected','cancelled')`, `IFNULL(k.is_koc, 0) = 0`];
-    const args: unknown[] = [];
+    // 按权限和筛选取全集。审批中、取消单历史实付独立展示，不进入付款日程。
+    const where = [SHOP_FILTER, `k.stage NOT IN ('draft','list_review','negotiating','rejected')`, `k.is_koc=0`];
+    const args: unknown[] = [...scopeArgs(u.shop_scope)];
     if (pSel === 'none') where.push('k.project_id IS NULL');
     else if (pSel) (where.push('k.project_id = ?'), args.push(Number(pSel)));
     if (bdSel) (where.push('k.bd_user_id = ?'), args.push(Number(bdSel)));
     if (shopSel) (where.push('k.shop_id = ?'), args.push(Number(shopSel)));
     const cols = (
       await env.DB.prepare(
-        `SELECT k.id, k.shop_id, k.project_id, k.bd_user_id, k.quote_minor, k.gross_minor, k.tax_unverified, k.published_at, k.currency, cr.handle
-           FROM kol_collabs k JOIN creators cr ON cr.id = k.creator_id WHERE ${where.join(' AND ')} ORDER BY k.id DESC LIMIT 3000`,
+        `SELECT k.id,k.stage,(${APPROVED_AT_SQL}) approved_at, k.shop_id, k.project_id, k.bd_user_id, k.quote_minor, k.gross_minor, k.tax_unverified, k.published_at, k.currency, cr.handle
+           FROM kol_collabs k JOIN creators cr ON cr.id = k.creator_id WHERE ${where.join(' AND ')} ORDER BY k.id DESC`,
       )
         .bind(...args)
         .all<any>()
     ).results.filter((r) => inShopScope(u.shop_scope, r.shop_id));
     const ids = cols.map((x) => x.id);
-    const pays: any[] = [];
-    for (let i = 0; i < ids.length; i += 90) {
-      const part = ids.slice(i, i + 90);
-      pays.push(
-        ...(await env.DB.prepare(`SELECT collab_id, seq, label, amount_minor, status, trigger, due_mode, due_days, due_date FROM kol_payments WHERE collab_id IN (${part.map(() => '?').join(',')}) ORDER BY collab_id, seq`)
-          .bind(...part)
-          .all<any>()).results,
-      );
-    }
-    const signed = await signedAtMap(env, ids);
+    const [pays, signed] = await Promise.all([
+      allIn<any>(env.DB, ids, ph=>`SELECT collab_id,seq,label,amount_minor,status,trigger,due_mode,due_days,due_date
+        FROM kol_payments WHERE collab_id IN (${ph}) ORDER BY collab_id,seq`),
+      signedAtMap(env,ids),
+    ]);
+    let review=0, cancelledPaid=0;
     const today = jakToday();
     const soonEnd = addDays(today, 7);
     const byCollab = new Map<number, any[]>();
@@ -182,6 +181,11 @@ export function registerPayBoard(kol: Hono<{ Bindings: Env; Variables: any }>, d
     const ruleText = (p: any) =>
       p.due_mode === 'date' ? '' : p.due_mode === 'signing' ? (L === 'zh' ? `签约后 ${p.due_days} 天` : L === 'id' ? `${p.due_days} hari setelah TTD` : `${p.due_days}d after signing`) : p.due_mode === 'published' ? (L === 'zh' ? `发布后 ${p.due_days} 天` : L === 'id' ? `${p.due_days} hari setelah posting` : `${p.due_days}d after posting`) : '';
     for (const col of cols) {
+      if (!col.approved_at) {
+        if (col.stage==='contract_review') review+=Number(col.gross_minor??col.quote_minor??0);
+        if (col.stage==='cancelled') cancelledPaid+=(byCollab.get(col.id)??[]).reduce((v,p)=>v+(p.status==='paid'?p.amount_minor:0),0);
+        continue;
+      }
       const key = col.project_id ? String(col.project_id) : 'none';
       const a = agg.get(key) ?? agg.set(key, blank()).get(key)!;
       const gross = Number(col.gross_minor ?? col.quote_minor ?? 0);
@@ -229,6 +233,7 @@ export function registerPayBoard(kol: Hono<{ Bindings: Env; Variables: any }>, d
     const summary = `<div class="card"><h2>${esc(t(L, 'title'))}</h2><div style="overflow-x:auto"><table><thead><tr><th>${t(L, 'project')}</th><th>${t(L, 'collabs')}</th><th>${t(L, 'gross')}</th><th>${t(L, 'paid')}</th><th>${t(L, 'unpaid')}</th><th>${t(L, 'overdue')}</th><th>${t(L, 'soon')}</th><th>${t(L, 'later')}</th><th>${t(L, 'tbd')}</th></tr></thead><tbody>
 ${keys.map((key) => row(pName(key), agg.get(key)!, `/kol/payments${qs({ project: key })}`)).join('')}${keys.length > 1 ? row(t(L, 'total'), total, null, true) : ''}</tbody></table></div>
 ${total.grossMissing ? `<p class="bad" style="font-size:13px">${total.grossMissing} ${esc(t(L, 'gross_missing'))}</p>` : ''}${total.taxUnv ? `<p class="muted" style="font-size:13px">${total.taxUnv} ${esc(t(L, 'tax_unverified'))}</p>` : ''}
+<p>${t(L,'in_review')} · ${money(review,cur)}　${t(L,'paid_cancel')} · ${money(cancelledPaid,cur)}</p>
 <p class="note">${esc(t(L, 'note'))}</p></div>`;
 
     // 付款日程
@@ -237,10 +242,11 @@ ${total.grossMissing ? `<p class="bad" style="font-size:13px">${total.grossMissi
     const tabs = `<p>${(['', ...order] as Array<Bucket | ''>)
       .map((b) => `<a class="pill${b === bSel ? ' on' : ''}" href="/kol/payments${qs({ b })}">${esc(b ? t(L, b) : t(L, 'all'))} ${b ? sched.filter((x) => x.bucket === b).length : sched.length}</a>`)
       .join(' ')}</p>`;
+    const pg=pageOf(q,list.length);
     const schedule = `<div class="card"><h2>${esc(t(L, 'schedule'))}</h2>${tabs}${
       list.length
         ? `<div style="overflow-x:auto"><table><thead><tr><th>${t(L, 'due')}</th><th>${t(L, 'creator')}</th><th>${t(L, 'project')}</th><th>${t(L, 'item')}</th><th>${t(L, 'amount')}</th><th>${t(L, 'status')}</th><th>${t(L, 'bd')}</th></tr></thead><tbody>${list
-            .slice(0, 500)
+            .slice(pg.offset,pg.offset+pg.per)
             .map(
               (x) => `<tr><td class="${x.bucket === 'overdue' ? 'bad' : ''}">${x.due ? esc(x.due) : `<span class="muted">${esc(t(L, 'tbd'))}</span>`}${x.rule ? sub(esc(x.rule)) : ''}</td>
 <td><a href="/kol/c/${x.collab_id}">@${esc(x.col.handle)}</a></td><td>${esc(x.col.project_id ? pName(String(x.col.project_id)) : t(L, 'no_project'))}</td><td>${esc(x.label)}</td><td>${money(x.amount, cur)}</td>
@@ -248,7 +254,7 @@ ${total.grossMissing ? `<p class="bad" style="font-size:13px">${total.grossMissi
             )
             .join('')}</tbody></table></div>`
         : `<p class="empty">${esc(t(L, 'none'))}</p>`
-    }</div>`;
+    }${pager(L,list.length,pg,n=>'/kol/payments'+qs({pg:String(n)}))}</div>`;
 
     const opt = (v: string, cur2: string, label: string) => `<option value="${esc(v)}" ${v === cur2 ? 'selected' : ''}>${esc(label)}</option>`;
     const filter = `<div class="card"><form class="fgrid">
@@ -265,14 +271,17 @@ ${shops.length > 1 ? `<label>${t(L, 'shop')}<select name="shop">${opt('', shopSe
     const L: Lang = c.get('lang');
     const env = c.env as Env;
     if (!isLead(u)) return c.html(page(u, L, '/kol', t(L, 'board'), `${await deps.nav(c, 'projects')}<div class="card">${esc(t(L, 'no_perm'))}</div>`));
-    const projects = await listProjects(env);
-    const shops = (await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results;
+    const projects = (await listProjects(env)).filter(p=>p.shop_id==null || inShopScope(u.shop_scope,p.shop_id))
+      .map(p=>!p.shop_id && u.shop_scope!=='*' ? {...p,budget_minor:null} : p);
+    const shops = (await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter(s=>inShopScope(u.shop_scope,s.id));
     const cols = (
-      await env.DB.prepare(`SELECT id, project_id, stage, shop_id, quote_minor, gross_minor, published_at FROM kol_collabs WHERE project_id IS NOT NULL AND IFNULL(is_koc, 0) = 0`).all<any>()
+      await env.DB.prepare(`SELECT id, project_id, stage, shop_id, quote_minor, gross_minor, published_at, (${APPROVED_AT_SQL}) approved_at FROM kol_collabs k WHERE project_id IS NOT NULL AND k.is_koc=0 AND ${SHOP_FILTER}`).bind(...scopeArgs(u.shop_scope)).all<any>()
     ).results.filter((r) => inShopScope(u.shop_scope, r.shop_id));
     const ids = cols.map((x) => x.id);
-    const signed = await signedAtMap(env, ids);
-    const pays = await allIn<any>(env.DB, ids, (ph) => `SELECT collab_id, seq, amount_minor, status, due_mode, due_days, due_date FROM kol_payments WHERE collab_id IN (${ph}) ORDER BY collab_id, seq`);
+    const [signed, pays] = await Promise.all([
+      signedAtMap(env, ids),
+      allIn<any>(env.DB, ids, (ph) => `SELECT collab_id, seq, amount_minor, status, due_mode, due_days, due_date FROM kol_payments WHERE collab_id IN (${ph}) ORDER BY collab_id, seq`),
+    ]);
     const byCollab = new Map<number, any[]>();
     for (const p of pays) (byCollab.get(p.collab_id) ?? byCollab.set(p.collab_id, []).get(p.collab_id)!).push(p);
     const today = jakToday();
@@ -287,12 +296,12 @@ ${shops.length > 1 ? `<label>${t(L, 'shop')}<select name="shop">${opt('', shopSe
       a.n++;
       a.stages.set(col.stage, (a.stages.get(col.stage) ?? 0) + 1);
       const gross = Number(col.gross_minor ?? col.quote_minor ?? 0);
-      if (signed.has(col.id)) {
+      if (col.approved_at) {
         a.used += gross;
         if (col.gross_minor == null) a.grossMissing++;
       } else if (col.stage === 'contract_review') a.review += gross;
       const ps = byCollab.get(col.id) ?? [];
-      if (signed.has(col.id) && !ps.length) a.noPlan += gross;
+      if (col.approved_at && !ps.length) a.noPlan += gross;
       const headSeq = ps.length ? Math.min(...ps.map((x) => x.seq)) : 0;
       for (const p of ps) {
         const b = p.seq === headSeq ? a.head : a.tail;
@@ -301,7 +310,7 @@ ${shops.length > 1 ? `<label>${t(L, 'shop')}<select name="shop">${opt('', shopSe
           b.paid += amt;
           continue;
         }
-        if (!signed.has(col.id) || ['rejected', 'cancelled'].includes(col.stage)) continue; // 合同没批的还不算欠款；取消的合作没付的款不再算待付
+        if (!col.approved_at || ['rejected', 'cancelled'].includes(col.stage)) continue; // 合同没批的还不算欠款；取消的合作没付的款不再算待付
         b.unpaid += amt;
         const due = dueOf(p, signed.get(col.id), col.published_at);
         if (due && due < today) b.overdue += amt;
@@ -337,7 +346,7 @@ ${shops.length > 1 ? `<label>${t(L, 'shop')}<select name="shop">${opt('', shopSe
       : '';
 
     // 每个项目一块
-    const shopOpts = (cur2: number | null) => `<option value="">—</option>${shops.map((s) => `<option value="${s.id}" ${s.id === cur2 ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}`;
+    const shopOpts = (cur2: number | null) => `${u.shop_scope==='*'?'<option value="">—</option>':''}${shops.map((s) => `<option value="${s.id}" ${s.id === cur2 ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}`;
     const jtVal = (m: number | null) => (m == null ? '' : String(Math.round((m / JT) * 100) / 100));
     const form = (p: Project | null) =>
       `<form method="post" action="/kol/projects${p ? `/${p.id}` : ''}" class="fgrid">
@@ -376,15 +385,14 @@ ${kpi(t(L, 'in_review'), money(a.review, cur), sub(esc(t(L, 'in_review_hint'))))
 ${payRow(t(L, 'head'), a.head)}${payRow(t(L, 'tail'), a.tail)}<tr style="font-weight:600">${payRow(t(L, 'total'), tot).slice(4)}</tbody></table></div>
 ${a.noPlan ? `<p class="bad" style="font-size:13px">${esc(t(L, 'no_plan'))} ${money(a.noPlan, cur)}</p>` : ''}
 <p><a href="/kol/payments?project=${p.id}">${esc(t(L, 'pay_link'))}</a></p>
-<details><summary class="muted">${esc(t(L, 'edit'))}</summary>${form(p)}</details></div>`;
+${p.shop_id||u.shop_scope==='*'?`<details><summary class="muted">${esc(t(L, 'edit'))}</summary>${form(p)}</details>`:''}</div>`;
     };
     const unassigned = (
       await env.DB.prepare(
-        `SELECT strftime('%Y-%m', MAX(a.decided_at) + 7 * 3600, 'unixepoch') AS m, COUNT(DISTINCT k.id) AS n FROM kol_collabs k
-           LEFT JOIN kol_approvals a ON a.collab_id = k.id AND a.step = 'contract' AND a.status = 'approved'
-          WHERE k.project_id IS NULL AND k.stage NOT IN ('rejected','cancelled') GROUP BY k.id`,
-      ).all<{ m: string | null; n: number }>()
-    ).results.reduce((m, r) => m.set(r.m ?? '—', (m.get(r.m ?? '—') ?? 0) + 1), new Map<string, number>());
+        `WITH unassigned AS MATERIALIZED (SELECT (${APPROVED_AT_SQL}) at FROM kol_collabs k WHERE k.project_id IS NULL AND ${SHOP_FILTER})
+         SELECT strftime('%Y-%m',at+7*3600,'unixepoch') m,COUNT(*) n FROM unassigned WHERE at IS NOT NULL GROUP BY m`,
+      ).bind(...scopeArgs(u.shop_scope)).all<{m:string;n:number}>()
+    ).results.reduce((m,r)=>m.set(r.m,r.n),new Map<string,number>());
     const assign = unassigned.size
       ? `<div class="card"><h3>${esc(t(L, 'p_assign'))}</h3><p class="muted" style="font-size:13px">${esc(t(L, 'p_unassigned'))}：${[...unassigned.entries()].sort().map(([m, n]) => `${esc(m)} · ${n}`).join('　')}</p>
 <form method="post" action="/kol/projects/assign" class="fgrid"><label>${t(L, 'p_assign_month')}<select name="month">${[...unassigned.keys()].filter((m) => m !== '—').sort().map((m) => `<option>${esc(m)}</option>`).join('')}</select></label>
@@ -420,6 +428,7 @@ ${a.noPlan ? `<p class="bad" style="font-size:13px">${esc(t(L, 'no_plan'))} ${mo
     if (!isLead(u)) return go(c, t(L, 'no_perm'), true);
     const p = parseProject(await c.req.parseBody());
     if (!p.name || p.bad) return go(c, t(L, 'bad'), true);
+    if (p.shop_id ? !inShopScope(u.shop_scope,p.shop_id) : u.shop_scope!=='*') return go(c,t(L,'no_perm'),true);
     const r = await (c.env as Env).DB.prepare(`INSERT INTO kol_projects (name, shop_id, start_month, end_month, status, note, budget_minor, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)`)
       .bind(p.name, p.shop_id, p.start_month, p.end_month, p.note, p.budget_minor, u.id, now(), now())
       .run();
@@ -435,10 +444,11 @@ ${a.noPlan ? `<p class="bad" style="font-size:13px">${esc(t(L, 'no_plan'))} ${mo
     const pid = Number(b.project_id);
     if (!/^\d{4}-\d{2}$/.test(month) || !pid) return go(c, t(L, 'bad'), true);
     const r = await (c.env as Env).DB.prepare(
-      `UPDATE kol_collabs SET project_id = ?, updated_at = ? WHERE project_id IS NULL AND stage NOT IN ('rejected','cancelled')
-         AND id IN (SELECT collab_id FROM kol_approvals WHERE step = 'contract' AND status = 'approved' GROUP BY collab_id HAVING strftime('%Y-%m', MAX(decided_at) + 7 * 3600, 'unixepoch') = ?)`,
+      `UPDATE kol_collabs AS k SET project_id=?,updated_at=? WHERE k.project_id IS NULL AND ${SHOP_FILTER}
+        AND EXISTS(SELECT 1 FROM kol_projects p WHERE p.id=? AND p.status='active' AND (p.shop_id IS NULL OR p.shop_id=k.shop_id))
+        AND strftime('%Y-%m',(${APPROVED_AT_SQL})+7*3600,'unixepoch')=?`,
     )
-      .bind(pid, now(), month)
+      .bind(pid,now(),...scopeArgs(u.shop_scope),pid,month)
       .run();
     await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'kol.project.assign', target: String(pid), after: { month, n: r.meta.changes } });
     return go(c, t(L, 'assigned').replace('{n}', String(r.meta.changes)));
@@ -449,7 +459,11 @@ ${a.noPlan ? `<p class="bad" style="font-size:13px">${esc(t(L, 'no_plan'))} ${mo
     if (!isLead(u)) return go(c, t(L, 'no_perm'), true);
     const p = parseProject(await c.req.parseBody());
     if (!p.name || p.bad) return go(c, t(L, 'bad'), true);
+    if (p.shop_id ? !inShopScope(u.shop_scope,p.shop_id) : u.shop_scope!=='*') return go(c,t(L,'no_perm'),true);
     const id = Number(c.req.param('id'));
+    const old=await (c.env as Env).DB.prepare('SELECT shop_id FROM kol_projects WHERE id=?').bind(id).first<{shop_id:number|null}>();
+    if (!old || (old.shop_id ? !inShopScope(u.shop_scope,old.shop_id) : u.shop_scope!=='*')) return go(c,t(L,'no_perm'),true);
+    if (p.shop_id && await (c.env as Env).DB.prepare('SELECT 1 FROM kol_collabs WHERE project_id=? AND shop_id<>? LIMIT 1').bind(id,p.shop_id).first()) return go(c,t(L,'bad'),true);
     await (c.env as Env).DB.prepare(`UPDATE kol_projects SET name = ?, shop_id = ?, start_month = ?, end_month = ?, status = ?, note = ?, budget_minor = ?, updated_at = ? WHERE id = ?`)
       .bind(p.name, p.shop_id, p.start_month, p.end_month, p.status, p.note, p.budget_minor, now(), id)
       .run();

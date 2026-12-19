@@ -2,51 +2,13 @@
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit } from '../lib/db';
+import { checkRecipient } from './identity';
 import { loadShopCtx, ttsCall } from '../lib/tts';
-import { KolError, normHandle } from './service';
+import { readVersion, type Seen, rememberConversation as upsertConversation } from './inbox_sync';
+export { listConversations, refreshUnread } from './inbox_sync';
+import { KolError } from './service';
 
 export type MsgType = 'TEXT' | 'PRODUCT_CARD' | 'TARGET_COLLABORATION_CARD' | 'FREE_SAMPLE_CARD';
-
-async function upsertConversation(env: Env, shopId: number, cv: any) {
-  const handle = cv.username ? normHandle(String(cv.username)) : null;
-  const cr = handle ? await env.DB.prepare('SELECT id FROM creators WHERE handle = ?').bind(handle).first<{ id: number }>() : null;
-  await env.DB.prepare(
-    `INSERT INTO kol_conversations (shop_id, id, username, creator_id, creator_im_id, avatar, unread_count, synced_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(shop_id, id) DO UPDATE SET username = COALESCE(excluded.username, kol_conversations.username), creator_id = COALESCE(kol_conversations.creator_id, excluded.creator_id),
-        creator_im_id = COALESCE(excluded.creator_im_id, kol_conversations.creator_im_id), avatar = COALESCE(excluded.avatar, kol_conversations.avatar),
-        unread_count = excluded.unread_count, synced_at = excluded.synced_at
-     WHERE kol_conversations.unread_count IS NOT excluded.unread_count
-        OR kol_conversations.username IS NOT COALESCE(excluded.username, kol_conversations.username)
-        OR (kol_conversations.creator_id IS NULL AND excluded.creator_id IS NOT NULL)
-        OR kol_conversations.creator_im_id IS NOT COALESCE(excluded.creator_im_id, kol_conversations.creator_im_id)
-        OR kol_conversations.avatar IS NOT COALESCE(excluded.avatar, kol_conversations.avatar)`,
-  )
-    .bind(shopId, String(cv.id ?? cv.conversation_id), handle, cr?.id ?? null, cv.creator_im_id ?? null, cv.avatar ?? null, cv.unread_count ?? 0, now())
-    .run();
-}
-
-/** 拉会话列表（UNREAD / UNREPLIED / ALL），写入本地 */
-export async function listConversations(env: Env, shopId: number, status: 'UNREAD' | 'UNREPLIED' | 'ALL', pageToken?: string) {
-  const ctx = await loadShopCtx(env, shopId);
-  const d = await ttsCall<{ conversations?: any[]; has_more?: boolean; next_page_token?: string }>(env, ctx, '/affiliate_seller/202412/conversations', {
-    query: { page_size: 50, page_token: pageToken, conversation_status: status, only_need_conversation_id: 'false' },
-  });
-  for (const cv of d.conversations ?? []) await upsertConversation(env, shopId, cv);
-  return { list: d.conversations ?? [], next: d.has_more ? d.next_page_token : undefined };
-}
-
-// 每 10 分钟：刷新各店未读会话（新消息提醒）
-export async function refreshUnread(env: Env) {
-  const shops = (await env.DB.prepare(`SELECT id FROM shops WHERE status = 'active'`).all<{ id: number }>()).results;
-  for (const s of shops) {
-    try {
-      await env.DB.prepare('UPDATE kol_conversations SET unread_count = 0 WHERE shop_id = ? AND unread_count > 0').bind(s.id).run(); // 只清有未读的，原来每 10 分钟重写全部会话
-      await listConversations(env, s.id, 'UNREAD');
-    } catch (e) {
-      console.error('unread refresh', s.id, e);
-    }
-  }
-}
 
 function storeMessage(env: Env, shopId: number, convId: string, m: any, creatorImId: string | null) {
   const b = m.message_body ?? m;
@@ -78,23 +40,35 @@ export async function fetchMessages(env: Env, shopId: number, convId: string, pa
   return { next: d.has_more ? d.next_page_token : undefined };
 }
 
-export async function markRead(env: Env, shopId: number, convId: string) {
+// 只有确认按钮才调用此函数。页面展示之后出现新未读，旧确认不能清掉新消息。
+export async function markRead(env: Env, shopId: number, convId: string, version: string) {
   const ctx = await loadShopCtx(env, shopId);
-  await ttsCall(env, ctx, '/affiliate_seller/202412/conversatons/read', { method: 'POST', body: { conversation_ids: [convId] } });
-  await env.DB.prepare('UPDATE kol_conversations SET unread_count = 0 WHERE shop_id = ? AND id = ?').bind(shopId, convId).run();
+  const seen=await env.DB.prepare(`SELECT unread_count,last_msg_at,synced_at FROM kol_conversations
+    WHERE shop_id=? AND id=? AND unread_count>0`).bind(shopId,convId).first<Seen>();
+  if(!seen || !version || readVersion(seen)!==version) throw new KolError('消息已变化，请刷新核对');
+  await ttsCall(env, ctx, '/affiliate_seller/202412/conversatons/read', { method: 'POST', retries: 0, body: { conversation_ids: [convId] } });
+  const result=await env.DB.prepare(`UPDATE kol_conversations SET unread_count=0,synced_at=?
+    WHERE shop_id=? AND id=? AND synced_at=? AND unread_count=? AND last_msg_at IS ? RETURNING id`)
+    .bind(now(),shopId,convId,seen.synced_at,seen.unread_count,seen.last_msg_at).first();
+  if(!result) throw new KolError('消息已变化，请刷新核对');
 }
 
 /** 用 Open ID 找到或新建和达人的会话（从达人详情、合作页发起） */
-export async function openConversation(env: Env, shopId: number, openId: string) {
+export async function openConversation(env: Env, shopId: number, openId: string, user?:SessionUser) {
+  await checkRecipient(env,shopId,openId,undefined,user);
   const ctx = await loadShopCtx(env, shopId);
-  const d = await ttsCall<any>(env, ctx, '/affiliate_seller/202508/conversations', { method: 'POST', body: { creator_open_id: openId, only_need_conversation_id: false } });
+  const d = await ttsCall<any>(env, ctx, '/affiliate_seller/202508/conversations', { method: 'POST', retries: 0, body: { creator_open_id: openId, only_need_conversation_id: false } });
   if (!d.conversation_id) throw new KolError('TikTok 没有返回会话');
   await upsertConversation(env, shopId, { ...d, id: d.conversation_id });
+  await checkRecipient(env,shopId,openId,String(d.conversation_id),user);
+  await env.DB.prepare(`UPDATE kol_conversations SET scoped_open_id=? WHERE shop_id=? AND id=? AND scoped_open_id IS NULL`)
+    .bind(openId,shopId,String(d.conversation_id)).run();
   return String(d.conversation_id);
 }
 
 /** 发消息：由用户在页面上点发送触发，不自动重试，避免重复发出 */
 export async function sendMessage(env: Env, user: SessionUser, shopId: number, convId: string, type: MsgType, value: string) {
+  await checkRecipient(env,shopId,null,convId,user);
   const v = value.trim();
   if (!v) throw new KolError('内容不能为空');
   let content: Record<string, string>;

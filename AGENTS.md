@@ -64,6 +64,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | TikTok 签名调用、令牌；管理员只读探查 `/admin/probe?shop=&path=/analytics/...` | src/lib/tts.ts |
 | 付款凭证（0068）：申请退回后由经办人补件重提；凭证退回只重传。金额确认、流水和文件指纹去重、异人复核，旧版原件保存在 kol_events.proof_key。付款审批通过、交凭证、确认付款和结案都在事务内复核含税额与计划，异常仍可退回。0068 起已付差额也不能结案，0070 后可核对已批的补付、收回，0078 起再叠加归档要求。按内容核对无指纹的旧原件，缺件须异人核银行流水并留依据，读取故障须重试，不回填历史。 | src/kol/legacy_proofs.ts、src/kol/payment_balance.ts、src/kol/closure_balance.ts、src/kol/closure_checks.ts、src/kol/wrapup.ts、src/kol/payment_ledger.ts、src/kol/service.ts、src/app/kol.ts |
 | 设置读写（加密）、审计 | src/lib/db.ts、crypto.ts |
+| 合作结算调整：已收到退款、已付解约费/违约金与合同计划分列，扣款关联已通过的降价单，不重复抵扣。独立凭证、双人核验，无打款动作。已验收且计划全部实付的旧差额，只登记与差额完全一致的真实补付或收回，多笔、方向不符和复用旧凭证均拦截。保留原始差额、实付与核账依据。 | src/kol/legacy_proofs.ts、src/kol/settlement.ts、src/app/kol_settlements.ts；迁移 0070 |
 | 订单 / 物流同步 | src/hub/sync.ts；Webhook：hub/webhooks.ts |
 | AI 调用与路由 | src/brain/brain.ts（表 ai_routes）；做 AI 功能时参考 .claude/skills 里的上下文工程合集（提示词、工具描述、上下文压缩、多模型协作、评估、防提示注入，见 SOURCES.md） |
 | Lark 报价导入（0065）：按店、形式、项目与身份匹配。歧义选择具体合作，重新读取后校验全表预览摘要，仅勾选行同批保存和补空白联系方式，来源指纹防重 | src/kol/quotes.ts、src/app/kol.ts 的 /kol/quotes |

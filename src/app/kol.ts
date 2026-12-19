@@ -84,6 +84,9 @@ const back = (c: any, path: string, msg: string, err = false) => {
 };
 const flashOf = (c: any) => (c.req.query('m') ? { msg: c.req.query('m') as string, err: c.req.query('err') === '1' } : undefined);
 
+import { settlementCard,registerSettlements } from './kol_settlements';
+registerSettlements(kol,{loadForOp,back,parseIdr});
+
 async function visibleShops(env: Env, u: SessionUser) {
   const r = await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>();
   return r.results.filter((s) => inShopScope(u.shop_scope, s.id));
@@ -1114,6 +1117,7 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
 
   const evHtml = (e: any) => {
     let text = e.text ?? '';
+    if (String(e.kind).startsWith('settle_')) text = k(L,'adj_title')+' #'+e.id;
     if (e.kind === 'stage') text = text.replace(/^(\w+) → (\w+)/, (_m: string, a: string, b: string) => `${stageName(L, a)} → ${stageName(L, b)}`);
     return `<div class="li"><div>${esc(text)}</div><div class="muted" style="font-size:12px">${esc(names.get(e.user_id) ?? k(L, 'system'))} · ${ts(e.at)}</div></div>`;
   };
@@ -1180,7 +1184,7 @@ ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" s
   const sc = (await latestScores(c.env, [col.creator_id])).get(col.creator_id);
   const scoreBox = ['draft', 'list_review', 'negotiating', 'contract_review'].includes(col.stage) || sc ? scoreCard(L, sc, `/kol/c/${col.id}/score`) : '';
   // 两栏：左边是要做的事（待审批、合同、付款、内容、回收），右边固定看概况、合同要点（只读时）、打分、审批和进度记录
-  const main = `${nextStepBanner(L, col, approvals, payments, versions)}${approveBox}${fieldsEditable ? contractCard : ''}${reviewCard}${payCard}${inviteCard}${samplePlanCard}${contentCard}${recoverCard}${cancelBox}`;
+  const main = `${nextStepBanner(L, col, approvals, payments, versions)}${approveBox}${fieldsEditable ? contractCard : ''}${reviewCard}${payCard}${await settlementCard(c.env,u,L,col,payments,changes,names)}${inviteCard}${samplePlanCard}${contentCard}${recoverCard}${cancelBox}`;
   const contactCard = contactBox(L, col.id, cr, names);
   const aside = `${summary}${contactCard}${fieldsEditable ? '' : contractCard}${scoreBox}${approvalHistory}${timeline}`;
   return c.html(page(u, L, '/kol', `@${cr.handle}`, `${subnav(L, '', await myPending(c.env, u))}${head}<div class="split"><div class="split-main">${main}</div><aside class="split-aside">${aside}</aside></div>`, flashOf(c)));

@@ -61,6 +61,8 @@ import { curveSvg, getTrack, lastHourGain, markPotential, samplesOf, setPaused, 
 import { roleNames, type Lang } from './i18n';
 import { registerOutreach } from './outreach';
 import { registerBoard } from './kol_board';
+import { registerFollowups } from './kol_followups';
+import { canFollow } from '../kol/followups';
 import { registerRadar } from './kol_radar';
 import { liveCardFor, registerLives } from './kol_lives';
 import { watchCard } from './video_monitor';
@@ -217,6 +219,8 @@ const subnav = (L: Lang, on: string, counts: NavCounts) => {
   );
   return `${main}${sub}`;
 };
+
+registerFollowups(kol,visibleShops,async c=>subnav(c.get('lang'),'creators',await myPending(c.env,c.get('user')!)),back,flashOf);
 
 // 批量触达（筛选 → 批量邀约 / 私信）页面在 outreach.ts
 registerOutreach(kol, async (c) => subnav(c.get('lang'), 'outreach', await myPending(c.env, c.get('user')!)));
@@ -585,6 +589,7 @@ ${r.whatsapp || r.email ? `<div class="meta">${r.whatsapp ? `<a href="${waLink(r
     : `<p class="empty">${esc(k(L, 'none'))}</p>`;
   const unscored = rows.filter((r) => !scores.has(r.id));
   const body = `${subnav(L, 'creators', await myPending(c.env, u))}
+${canFollow(u)&&shops.length?`<p><a href="/kol/follow">${k(L,'fu_title')} →</a></p>`:''}
 <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap"><div><h2 style="margin:0">${k(L, 'creators')}</h2><div class="meta">${esc(k(L, 'market_hint'))}</div></div>
 <a href="/kol/outreach/search"><b>${k(L, 'market_search')} →</b></a></div>
 <details class="more"><summary>${k(L, 'add_creator')}</summary><form method="post" action="/kol/creators" class="fgrid" style="margin-top:10px">
@@ -1259,7 +1264,7 @@ ${col.stage === 'negotiating' ? '' : `<label>${k(L, 'new_quote')}<input name="qu
   const messageButton=canMessage ? `<form method="post" action="/kol/inbox/open" style="display:inline"><input type="hidden" name="shop_id" value="${col.shop_id}"><input type="hidden" name="open_id" value="${esc(cr.open_id)}"><button class="ghost">${k(L, 'message_creator')}</button></form>` : '';
   const head = `<p><a href="/kol/identities/${col.creator_id}?shop=${col.shop_id}">${k(L,'idTitle')} →</a></p><div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 16px"><h1 style="margin:0"><a href="https://www.tiktok.com/@${encodeURIComponent(cr.handle)}" target="_blank" rel="noopener" style="color:inherit">@${esc(cr.handle)} ↗</a></h1><span class="pill">${esc(stageName(L, col.stage))}</span>${cr.open_id ? `<a href="/kol/market/creator/${encodeURIComponent(cr.open_id)}?shop=${col.shop_id}" style="font-size:14px">${k(L, 'creator_detail')}</a>${messageButton}` : ''}</div>`;
   const dl = (label: string, v: string) => `<div class="kv"><span class="muted">${label}</span><span>${v}</span></div>`;
-  const summary = `<div class="card"><h3>${k(L, 'summary')}</h3>${dl(k(L, 'shop'), esc(shop?.name ?? ''))}${dl(k(L, 'kind'), k(L, col.kind === 'live' ? 'kind_live' : 'kind_video'))}${dl(k(L, 'owner'), esc(names.get(col.bd_user_id ?? 0) ?? '—'))}${dl(k(L, 'followers'), cr.follower_count?.toLocaleString(numLocale()) ?? '—')}${dl(k(L, 'gmv30'), money(toIdrMinor(cr.gmv_minor, cr.gmv_currency, c.get('fx')), 'IDR'))}${dl(k(L, 'quote'), money(col.quote_minor, col.currency))}${col.delivery_date ? dl(k(L, 'delivery_date'), esc(col.delivery_date)) : ''}
+  const summary = `<div class="card"><h3>${k(L, 'summary')}</h3>${canFollow(u) && (!cr.owner_user_id || cr.owner_user_id===u.id || u.role!=='bd')?`<p><a href="/kol/follow/${col.shop_id}/${encodeURIComponent(cr.handle)}">${k(L,'fu_title')} →</a></p>`:''}${dl(k(L, 'shop'), esc(shop?.name ?? ''))}${dl(k(L, 'kind'), k(L, col.kind === 'live' ? 'kind_live' : 'kind_video'))}${dl(k(L, 'owner'), esc(names.get(col.bd_user_id ?? 0) ?? '—'))}${dl(k(L, 'followers'), cr.follower_count?.toLocaleString(numLocale()) ?? '—')}${dl(k(L, 'gmv30'), money(toIdrMinor(cr.gmv_minor, cr.gmv_currency, c.get('fx')), 'IDR'))}${dl(k(L, 'quote'), money(col.quote_minor, col.currency))}${col.delivery_date ? dl(k(L, 'delivery_date'), esc(col.delivery_date)) : ''}
 ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" style="margin-top:10px"><input type="hidden" name="ids" value="${col.id}"><button>${k(L, 'submit_list')}</button></form>` : ''}</div>`;
 
   const sc = (await latestScores(c.env, [col.creator_id])).get(col.creator_id);
@@ -1510,7 +1515,7 @@ kol.get('/samples', async (c) => {
   const body = rows
     .map((r) => {
       const handleCell = r.creator_username
-        ? `<b>@${esc(r.creator_username)}</b> <a href="https://www.tiktok.com/@${encodeURIComponent(r.creator_username)}" target="_blank" rel="noopener" aria-label="TikTok">↗</a>${r.creator_open_id ? ` <a href="/kol/market/creator/${encodeURIComponent(r.creator_open_id)}?shop=${r.shop_id}">${k(L, 'creator_detail')}</a>` : ''}`
+        ? `<b>@${esc(r.creator_username)}</b> ${canFollow(u)?`<a href="/kol/follow/${r.shop_id}/${encodeURIComponent(r.creator_username)}">${k(L,'fu_title')}</a>`:''} <a href="https://www.tiktok.com/@${encodeURIComponent(r.creator_username)}" target="_blank" rel="noopener" aria-label="TikTok">↗</a>${r.creator_open_id ? ` <a href="/kol/market/creator/${encodeURIComponent(r.creator_open_id)}?shop=${r.shop_id}">${k(L, 'creator_detail')}</a>` : ''}`
         : '—';
       const actions =
         r.source === 'tiktok' && r.status === 'PENDING' && canWrite
@@ -1892,6 +1897,7 @@ ${tpl.length ? `<label class="muted">${k(L, 'templates')} <select onchange="if(t
   const handle = conv?.username ?? '';
   const body = `${subnav(L, 'inbox', await myPending(c.env, u))}<div class="card">${read}<h2>@${esc(handle)} <a href="https://www.tiktok.com/@${encodeURIComponent(handle)}" target="_blank" rel="noopener" style="font-weight:400;font-size:14px">${k(L, 'open_tiktok')} ↗</a></h2>
 ${err ? `<div class="flash err">${esc(err)}</div>` : ''}${next ? `<p><a href="/kol/inbox/${shopId}/${encodeURIComponent(convId)}?page=${encodeURIComponent(next)}">↑ ${k(L, 'earlier')}</a></p>` : ''}
+${canFollow(u)&&handle?`<p><a href="/kol/follow/${shopId}/${encodeURIComponent(handle)}">${k(L,'fu_title')} →</a></p>`:''}
 <div style="max-height:60vh;overflow:auto" id="msgs">${bubbles || `<p class="muted">${k(L, 'none')}</p>`}</div>${form}</div>
 <script>var m=document.getElementById('msgs');m.scrollTop=m.scrollHeight</script>`;
   return c.html(page(u, L, '/kol', `@${handle}`, body, flashOf(c)));

@@ -76,6 +76,8 @@ const EXACT: Record<string, Pair> = {
   尾款只能在发布后支付: ['The final payment can be paid only after publication', 'Pelunasan hanya setelah dipublikasikan'],
   已上传: ['Uploaded', 'Terunggah'],
   已保存: ['Saved', 'Tersimpan'],
+  "请核对本次摘要、金额、合作及回访安排": ["Check the summary, quote, deal and next steps.","Periksa ringkasan, harga, kerja sama dan tindak lanjut."],
+  "跟进已变化，请刷新后核对新进展": ["Follow-up changed. Refresh and check the latest activity.","Tindak lanjut berubah. Muat ulang untuk memeriksa aktivitas terbaru."],
   '已保存，下一步点「去授权」': ['Saved — next, click "Authorize"', 'Tersimpan — selanjutnya klik "Otorisasi"'],
   已修改: ['Updated', 'Diperbarui'],
   已取消: ['Cancelled', 'Dibatalkan'],

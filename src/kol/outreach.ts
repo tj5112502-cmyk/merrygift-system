@@ -563,8 +563,11 @@ export async function autoInvite(
   const id = await addToBatch(env, u, { shopId: o.shopId, kind: 'invite', filters: o.filters, creators });
   const d = new Date((now() + 7 * 3600) * 1000).toISOString().slice(5, 16).replace('T', ' ');
   const base = (o.name ?? '').replace(/(\s*\d{2}-\d{2} \d{2}:\d{2})+$/, '').trim();
-  await env.DB.prepare('UPDATE outreach_batches SET name = ?, params_json = ?, auto_tpl = ?, followup_dm = ? WHERE id = ?')
-    .bind(`${o.autoTpl ? '[自动] ' : ''}${base || '批量邀约'} ${d}`.slice(0, 80), JSON.stringify(o.params), o.autoTpl ?? null, o.followupDm?.trim() || null, id)
+  // 手动跑模板也要保留模板 ID；auto_tpl 只供自动邀约配额与暂停判断。
+  const template='templateId' in o ? Number(o.templateId) : null;
+  await env.DB.prepare("UPDATE outreach_batches SET name = ?, params_json = ?, auto_tpl = ?, followup_dm = ?, origin_kind=?,origin_tpl=? WHERE id = ? AND status='draft'")
+    .bind(`${o.autoTpl ? '[自动] ' : ''}${base || '批量邀约'} ${d}`.slice(0, 80), JSON.stringify(o.params), o.autoTpl ?? null, o.followupDm?.trim() || null,
+      o.autoTpl?'auto':template?'template':'direct',o.autoTpl??template,id)
     .run();
   const { conflicts } = await precheck(env, id); // 出错就抛出，批次停在草稿，不发
   const kept = await trimPending(env, id, want);

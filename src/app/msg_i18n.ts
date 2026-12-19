@@ -12,6 +12,7 @@ const EXACT: Record<string, Pair> = {
   "请写明修改意见或代审依据": ["Enter revision notes or the reason for proxy review.","Tuliskan revisi atau alasan persetujuan pengganti."],
   "退稿请注明下次提交日期": ["Set a resubmission date for the returned version.","Tentukan tanggal kirim ulang untuk versi yang dikembalikan."],
   上一版还在审批中: ['The previous version is still in review', 'Versi sebelumnya masih ditinjau'],
+  "批次已变化，请重新确认": ["Batch changed. Confirm again.","Batch berubah. Konfirmasi ulang."],
   不支持的消息类型: ['Unsupported message type', 'Jenis pesan tidak didukung'],
   '付款状态或金额已变化，请刷新核对': ['Payment changed. Refresh and verify.', 'Pembayaran berubah. Muat ulang dan periksa.'],
   '流水号或凭证已在其他付款使用，请核对': ['Transaction or proof already used for another payment', 'Nomor atau bukti telah dipakai untuk pembayaran lain'],

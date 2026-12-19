@@ -3,23 +3,28 @@ import type { Env } from '../env';
 import { now } from '../env';
 import { getSetting, setSetting } from '../lib/db';
 
+// 备份任务不写 settings，由独立巡检补报。普通业务告警仍由 alert 做一小时去重。
+export async function sendLark(env: Env, text: string) {
+  const hook = await getSetting(env, 'lark_webhook');
+  if (!hook) return false;
+  const res = await fetch(hook, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ msg_type: 'text', content: { text } }),
+  });
+  if (!res.ok) return false;
+  const body = await res.json<{ code?: number; StatusCode?: number }>();
+  return (body.code ?? body.StatusCode) === 0;
+}
+
 export async function alert(env: Env, dedupeKey: string, text: string) {
   try {
     const lastKey = `alert_last.${dedupeKey}`;
     const last = Number((await getSetting(env, lastKey)) ?? 0);
     if (now() - last < 3600) return;
     await setSetting(env, lastKey, String(now()));
-    const hook = await getSetting(env, 'lark_webhook');
-    if (!hook) {
-      console.warn('[alert:no-webhook]', text);
-      return;
-    }
-    await fetch(hook, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ msg_type: 'text', content: { text } }),
-    });
-  } catch (e) {
-    console.error('[alert:failed]', e);
+    if (!(await sendLark(env, text))) console.warn('[alert:undelivered]', dedupeKey);
+  } catch {
+    console.error('[alert:failed]', dedupeKey);
   }
 }

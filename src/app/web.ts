@@ -39,6 +39,7 @@ import { adminNav, withToc } from './admin_nav';
 import { videoHub } from './video_hub';
 import { registerAds } from './ads_admin';
 import { registerAdsUpload } from './ads_upload';
+import { registerExportReview } from './export_review';
 import { readR2Usage, usageCard } from '../ops/r2usage';
 import { saveWeekly, weeklyPage, weeklyTitle } from './weekly';
 import { fulfillmentSection, sortScript } from './fulfillment';
@@ -258,6 +259,7 @@ registerKolImport(web, (c, title, body) => c.html(page(c.get('user')!, c.get('la
 const flashQ = (c: any) => (c.req.query('m') ? { msg: String(c.req.query('m')), err: c.req.query('err') === '1' } : undefined);
 registerAds(web, { page, requireAdmin, flashQ }); // 广告 API 连接 /admin/ads
 registerAdsUpload(web, { page, requireUser, flashQ }); // 投放 /ads：广告表格导入（API 审核前的过渡）
+registerExportReview(web, { requireUser }); // 复盘底表导出 /admin/export/review.json（管理员 / 主管，只读）
 // 经营分析的一块（骨架屏单独取）
 web.get('/orders/insights/frag', requireUser, async (c) => {
   const u = c.get('user')!;

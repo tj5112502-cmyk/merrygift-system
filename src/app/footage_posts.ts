@@ -6,6 +6,7 @@ import type { Hono } from 'hono';
 import { numLocale } from '../lib/fmt';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
+import { rightsBatch,rightsGuard,RightsError } from '../kol/rights';
 import { audit, inShopScope } from '../lib/db';
 import type { Lang } from './i18n';
 import { esc, ts } from './layout';
@@ -126,25 +127,36 @@ const accOf = (url: string) => url.match(/tiktok\.com\/@([\w.]+)/)?.[1] ?? null;
 export async function upsertPost(env: Env, u: SessionUser, cut: { id: number; shop_id: number }, o: { url: string; traffic?: string; account?: string | null; postedAt?: number | null }) {
   const url = o.url.trim();
   const videoId = vidOf(url);
-  if (!videoId) return { error: 'bad_link' as const };
+  if (!videoId || !/^https:\/\/(?:(?:www|m)\.)?tiktok\.com\/@[\w.]+\/video\/\d{8,25}\/?(?:[?#].*)?$/.test(url)) return { error: 'bad_link' as const };
   const traffic = ['organic', 'paid', 'unknown'].includes(o.traffic ?? '') ? o.traffic! : 'unknown';
   const ov = await env.DB.prepare('SELECT username, post_time FROM own_videos WHERE shop_id = ? AND video_id = ?').bind(cut.shop_id, videoId).first<{ username: string | null; post_time: number | null }>();
-  const ex = await env.DB.prepare(`SELECT id, cut_id FROM cut_posts WHERE platform = 'tiktok' AND video_id = ?`).bind(videoId).first<{ id: number; cut_id: number }>();
-  if (ex && ex.cut_id !== cut.id) return { error: 'dup' as const, cut: ex.cut_id };
-  const account = (o.account || ov?.username || accOf(url) || '').replace(/^@/, '') || null;
-  const postedAt = ov?.post_time ?? o.postedAt ?? null;
-  const t = now();
-  let id: number;
-  if (ex) {
-    await env.DB.prepare(
-      `UPDATE cut_posts SET url = ?, account = COALESCE(?, account), posted_at = COALESCE(?, posted_at), traffic = CASE WHEN ? = 'unknown' THEN traffic ELSE ? END, deleted_at = NULL, updated_at = ? WHERE id = ?`,
-    ).bind(url, account, postedAt, traffic, traffic, t, ex.id).run();
-    id = ex.id;
-  } else {
-    const r = await env.DB.prepare(
-      `INSERT INTO cut_posts (cut_id, platform, shop_id, account, video_id, url, posted_at, traffic, created_by, created_at, updated_at) VALUES (?, 'tiktok', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(cut.id, cut.shop_id, account, videoId, url, postedAt ?? t, traffic, u.id, t, t).run();
-    id = Number(r.meta.last_row_id);
+  if (!inShopScope(u.shop_scope,cut.shop_id)) return {error:'rights' as const};
+  const ex=await env.DB.prepare("SELECT * FROM cut_posts WHERE platform='tiktok' AND video_id=?").bind(videoId).first<Post & {deleted_at:number|null;usage_token:string|null}>();
+  if (ex && ex.cut_id!==cut.id) return {error:'dup' as const,cut:ex.shop_id && inShopScope(u.shop_scope,ex.shop_id)?ex.cut_id:undefined};
+  const accounts=new Set([accOf(url),o.account,ov?.username].filter(Boolean).map(x=>x!.trim().replace(/^@/,'').toLowerCase()));
+  if (accounts.size!==1) return {error:'rights' as const};
+  const account=[...accounts][0],postedAt=ov?.post_time??o.postedAt??null,t=now(),key=crypto.randomUUID();
+  const next=traffic==='unknown' && ex ? ex.traffic : traffic;
+  // 旧发布同账号、同用途的指标补录不扩大授权；重新启用、换号、转投放均须重新核对。
+  if (ex && !ex.deleted_at && ex.account?.toLowerCase()===account && ex.traffic===next && (!o.postedAt || ex.posted_at===postedAt)) {
+    return {id:ex.id,videoId};
+  }
+  let id:number;
+  try {
+    const [,saved]=await rightsBatch(env,u,[
+      rightsGuard(env,u,{cut:cut.id,shop:cut.shop_id,purpose:next==='paid'?'ads':'post',account,key,
+        posted:ex && !ex.deleted_at?t:postedAt,postId:ex?.id}),
+      ex ? env.DB.prepare(`UPDATE cut_posts SET url=?,account=?,posted_at=COALESCE(?,posted_at),traffic=?,deleted_at=NULL,updated_at=?,usage_token=?
+        WHERE id=? AND usage_token IS ? AND traffic=? AND deleted_at IS ?`)
+        .bind(url,account,postedAt,next,t,key,ex.id,ex.usage_token,ex.traffic,ex.deleted_at)
+      : env.DB.prepare(`INSERT INTO cut_posts(cut_id,platform,shop_id,account,video_id,url,posted_at,traffic,created_by,created_at,updated_at,usage_token)
+        VALUES(?,'tiktok',?,?,?,?,?,?,?,?,?,?)`).bind(cut.id,cut.shop_id,account,videoId,url,postedAt??t,traffic,u.id,t,t,key),
+    ]);
+    if (!saved.meta.changes) return {error:'rights' as const};
+    id=ex?.id??Number(saved.meta.last_row_id);
+  } catch (e) {
+    if (e instanceof RightsError) return {error:'rights' as const};
+    throw e;
   }
   await audit(env, { actor_type: 'user', actor_id: u.id, action: 'media.post.upsert', target: String(id), shop_id: cut.shop_id, after: { cut: cut.id, videoId, account, traffic } });
   return { id, videoId };
@@ -225,7 +237,7 @@ export function registerPosts(app: Hono<{ Bindings: Env; Variables: { user: Sess
     if (!cut || !canPost(u, cut) || !['approved', 'published'].includes(cut.status)) return back(c, path, pt(L, 'no_perm'), true);
     const b = await c.req.parseBody();
     const r = await upsertPost(c.env, u, cut, { url: String(b.url ?? ''), traffic: String(b.traffic ?? '') });
-    if ('error' in r) return back(c, path, r.error === 'dup' ? pt(L, 'dup', { id: r.cut ?? '' }) : pt(L, 'bad_link'), true);
+    if ('error' in r) return back(c, path, r.error==='rights'?new RightsError(u).message:r.error === 'dup' ? pt(L, 'dup', { id: r.cut ?? '' }) : pt(L, 'bad_link'), true);
     if (deps.onFirstPost) await deps.onFirstPost(c.env, u, cut, String(b.url), r.videoId);
     await refreshPostMetrics(c.env).catch(() => {});
     return back(c, path, pt(L, 'saved'));
@@ -239,7 +251,11 @@ export function registerPosts(app: Hono<{ Bindings: Env; Variables: { user: Sess
     if (!p || !cut || !canPost(u, cut)) return back(c, '/own/cuts', pt(L, 'no_perm'), true);
     const b = await c.req.parseBody();
     const traffic = ['organic', 'paid', 'unknown'].includes(String(b.traffic)) ? String(b.traffic) : p.traffic;
-    await c.env.DB.prepare('UPDATE cut_posts SET traffic = ?, updated_at = ? WHERE id = ?').bind(traffic, now(), p.id).run();
+    if (traffic!==p.traffic) {
+      if (!p.url) return back(c,`/own/cuts/${p.cut_id}`,pt(L,'bad_link'),true);
+      const saved=await upsertPost(c.env,u,cut,{url:p.url,account:p.account,traffic});
+      if ('error' in saved) return back(c,`/own/cuts/${p.cut_id}`,new RightsError(u).message,true);
+    }
     const win = String(b.win) as Win;
     const v = { views: numOrNull(b.views), clicks: numOrNull(b.clicks), orders: numOrNull(b.orders), gmv: numOrNull(b.gmv) };
     if (win in WINS && Object.values(v).some((x) => x !== null)) await putMetrics(c.env, p.id, win, v, 'manual');

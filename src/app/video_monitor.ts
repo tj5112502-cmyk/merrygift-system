@@ -9,7 +9,7 @@ import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import { ingest, pullSource, type VerifyItem } from '../hub/video_monitor';
-import { BASE_DAYS, cycleEnd, dayOf, extendTrack, isActive, MAX_DAYS, resolveUrl, stopTrack, videoProjects, watchVideo, type Kind, type WatchTrack } from '../hub/video_watch';
+import { BASE_DAYS, cycleEnd, dayOf, extendTrack, isActive, MAX_DAYS, resolveUrl, stopTrack, videoProjects, watchVideo, TrackConflict, type Kind, type WatchTrack } from '../hub/video_watch';
 import { canSeeKol, seesAllCollabs } from '../kol/rules';
 import { chartBlock, lineChart } from './charts';
 import { registerVideoLark } from './video_lark';
@@ -694,7 +694,12 @@ videos.post('/add', async (c) => {
     }
     let account = r.handle;
     if (!account && kind === 'own') account = (await c.env.DB.prepare('SELECT LOWER(username) AS a FROM own_videos WHERE video_id = ?').bind(r.videoId).first<{ a: string | null }>())?.a ?? null;
-    const w = await watchVideo(c.env, { url: r.url, kind, origin: 'manual', shopId, account, userId: u.id });
+    let w;
+    try { w=await watchVideo(c.env,{url:r.url,kind,origin:'manual',shopId,account,userId:u.id}); }
+    catch (err) {
+      if (err instanceof TrackConflict) { bad.push(raw); continue; }
+      throw err;
+    }
     // 手动加入时选的店铺和项目以这次为准（已在清单里的也改过来）
     if (shopId || project || product)
       await c.env.DB.prepare('UPDATE video_tracks SET shop_id = COALESCE(?, shop_id), project = COALESCE(?, project), product_id = COALESCE(?, product_id) WHERE id = ?').bind(shopId, project, product, w.id).run();

@@ -11,7 +11,7 @@ jobs:
       github.event.repository.private == true &&
       github.actor == 'tj5112502-cmyk' && github.triggering_actor == github.actor &&
       github.ref == 'refs/heads/codex/koc-queue-audit' &&
-      github.event.before == 'be6bf03954534d060dfa0a8c335de9d416f5f814' && github.run_attempt == 1
+      github.event.before == 'b9d94c931006ac0c0fc1c3d7dc99d0b645461fd4' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

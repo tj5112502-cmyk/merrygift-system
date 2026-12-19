@@ -4,7 +4,7 @@ from pathlib import Path
 
 def run():
     source=Path('scripts/desk-aggregate.json').read_bytes()
-    assert hashlib.sha256(source).hexdigest()=='d91a9bf4b9e5eb83cb170f28944215dcaca49bac088c7527fcff13a2fd4477f9'
+    assert hashlib.sha256(source).hexdigest()=='661599bf7860e3fa49c5d3fb03b039d2121201a0f8d688ac58117a679c2d339c'
     cfg=tomllib.loads(Path('wrangler.toml').read_text())
     acc=cfg['account_id']
     db=cfg['d1_databases'][0]
@@ -14,11 +14,12 @@ def run():
     token=os.environ.pop('CLOUDFLARE_API_TOKEN','').strip()
     assert token and token.isascii() and token.isprintable()
     labels={'area':set('approval payment delivery samples risk review follow'.split()),
-            'task':set('vote fixProof pay resubmit verify adjustment list terms close checkInvite sign invite fixDelivery fixContent live koc received content accept kocPlan fixSample ship receipt dispatch verifySample application revisit creator team follow review issue intake renew conflict batch'.split()),
-            'bucket':set('PENDING AWAITING_SHIPMENT SHIPPED CONTENT_PENDING COMPLETED REJECTED CANCELLED EXPIRED OTHER'.split())}
+            'task':set('vote fixProof pay resubmit verify adjustment list terms close checkInvite sign invite fixDelivery fixContent live koc received content accept kocPlan fixSample ship receipt dispatch verifySample application revisit creator team follow review issue intake renew conflict batch sampleVisit leadSample leadChat leadBoth'.split()),
+            'bucket':set('priority later signals'.split()),'origin':{'manual','tiktok'},
+            'lane':set('soon later undated verify expired blocked dispatch transit delayed incident content overdue signed reported done rejected closed other'.split())}
     failed=False
     for name,sql in json.loads(source).items():
-        assert name in ('desk','koc','inbox','follow','samples','overlap')
+        assert name in ('desk','samples','registry')
         assert re.match(r'(SELECT|WITH) ',sql) and not re.search(r'(?i)\b(ALTER|UPDATE|INSERT|DELETE|REPLACE|PRAGMA|DROP|CREATE|ATTACH|VACUUM|REINDEX|ANALYZE)\b|;|--|/\*',sql)
         conn=http.client.HTTPSConnection('api.cloudflare.com',timeout=35)
         try:

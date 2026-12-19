@@ -244,6 +244,20 @@ registerPayBoard(kol, { nav: async (c, on) => subnav(c.get('lang'), on, await my
 registerRadar(kol, { nav: async (c, on) => subnav(c.get('lang'), on, await myPending(c.env, c.get('user')!)) });
 registerBoard(kol, { nav: async (c, on) => subnav(c.get('lang'), on, await myPending(c.env, c.get('user')!)), nextStep: (L, col, a, p, v) => nextStep(L, col, a, p, v) });
 registerLives(kol, { header: async (c) => subnav(c.get('lang'), 'lives', await myPending(c.env, c.get('user')!)), loadForOp: (c) => loadForOp(c), back: (c, p, m, e) => back(c, p, m, e) });
+import { conversionPanel } from './kol_conversions';
+import { canReport } from '../kol/conversions';
+kol.get('/week',async c=>{
+  const u=c.get('user')!,L=c.get('lang');
+  if(!canReport(u)) return c.notFound();
+  try {
+    const content=await conversionPanel(c.env,u,L,await visibleShops(c.env,u),c.req.query());
+    return c.html(page(u,L,'/kol',k(L,'cw_title'),subnav(L,'analytics',await myPending(c.env,u))+content));
+  } catch(e) {
+    if(e instanceof KolError) return back(c,'/kol/analytics',k(L,'cw_badDate'),true);
+    throw e;
+  }
+});
+
 // 视频监测搬到 /videos（自营 + 达人）；旧地址跳过去
 kol.get('/videos/monitor', (c) => c.redirect('/videos?kind=kol'));
 

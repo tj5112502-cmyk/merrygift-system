@@ -48,6 +48,7 @@ import { contractHistory, reviewProgress } from './contract_history';
 import { trMsg } from './msg_i18n';
 import { reviewNotice } from '../kol/review';
 import { latestReview, runContractReview, type ReviewResult } from '../kol/review';
+import { canReconcile,inviteReview,reconcileInvite,type InviteDeal } from '../kol/contract_invite';
 import { enrichCreator, enrichOrQueue, getMarketCreator, getQuota, inviteEndTime, searchMarketplace, sendTargetInvite } from '../kol/tiktok';
 import { getSetting } from '../lib/db';
 import { LarkError, listTabs, quoteSheets, readTab, resolveSheet } from '../lark/sheets';
@@ -1150,7 +1151,17 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
   // 合同通过、还没发邀约时就可以先排直播
   if (col.kind === 'live' && col.stage === 'contracted') contentCard += await liveCard(c.env, L, col, op);
   let inviteCard = '';
-  if (col.stage === 'contracted' && op) {
+  const ticket:InviteDeal=col;
+  if (col.stage==='contracted' && op && ['sending','unknown'].includes(ticket.invite_state??'')) {
+    const review=canActAs(u,'supervisor') && canReconcile(ticket);
+    inviteCard=`<div class="card"><h2>${k(L,'ivCheck')}</h2><p>${k(L,'ivHold')} · ${ts(ticket.invite_started??0)}</p>
+    ${review?`<form method="post" action="/kol/c/${col.id}/invite-record" class="inline">
+    <input type="hidden" name="attempt" value="${esc(ticket.invite_attempt??'')}">
+    <label>${k(L,'ivProof')}<input name="reason" maxlength="250" required></label>
+    <label>${k(L,'target_collab')}<input name="target_collab_id" pattern="[0-9]{6,30}"></label>
+    <button name="decision" value="sent">${k(L,'record_invite')}</button>
+    <button class="ghost" name="decision" value="release">${k(L,'ivRelease')}</button></form>`:''}</div>`;
+  } else if (col.stage === 'contracted' && op) {
     let quotaText: string = k(L, 'quota_unknown');
     try {
       const q = await getQuota(c.env, col.shop_id);
@@ -1164,9 +1175,9 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
 <tr><th>${k(L, 'products')}</th><td>${products.map((p) => `${esc(p.product_id)} · ${p.commission_bp / 100}%`).join('<br>') || '<span class="bad">—</span>'}</td></tr>
 <tr><th>${k(L, 'invite_end')}</th><td>${endDay}</td></tr><tr><th>${k(L, 'quota_left')}</th><td>${esc(quotaText)}</td></tr></table>
 <form method="post" action="/kol/c/${col.id}/invite" style="margin-top:10px"><label>${k(L, 'invite_message')}<textarea name="message" style="min-height:60px" maxlength="500"></textarea></label>
-<label><input type="checkbox" name="confirm" value="1" required> ${k(L, 'confirm_invite')}</label> <button>${k(L, 'invite_send')}</button></form>
+<input type="hidden" name="reviewed" value="${await inviteReview(col,cr.open_id)}"><label><input type="checkbox" name="confirm" value="1" required> ${k(L, 'confirm_invite')}</label> <button>${k(L, 'invite_send')}</button></form>
 <details style="margin-top:12px"><summary class="muted">${k(L, 'manual_record')}</summary><form method="post" action="/kol/c/${col.id}/invite-record" class="inline" style="margin-top:8px">
-<label>${k(L, 'target_collab')}<input name="target_collab_id" required pattern="[0-9]{6,30}"></label><button class="ghost">${k(L, 'record_invite')}</button></form></details></div>`;
+<input type="hidden" name="attempt" value="${esc(ticket.invite_attempt??'')}"><label>${k(L, 'target_collab')}<input name="target_collab_id" required pattern="[0-9]{6,30}"></label><button class="ghost">${k(L, 'record_invite')}</button></form></details></div>`;
   } else if (col.target_collab_id) {
     inviteCard = `<div class="card"><b>${k(L, 'target_collab')}</b>：${esc(col.target_collab_id)} · ${ts(col.invited_at)}</div>`;
   }
@@ -2032,7 +2043,7 @@ kol.post('/c/:id/invite', async (c) => {
     const { u, col } = await loadForOp(c);
     const f = await c.req.parseBody();
     if (f.confirm !== '1') throw new KolError('请勾选确认');
-    const r = await sendTargetInvite(c.env, u, col.id, String(f.message ?? '').trim().slice(0, 500));
+    const r = await sendTargetInvite(c.env, u, col.id, String(f.message ?? '').trim().slice(0, 500),String(f.reviewed??''));
     return back(c, path, `已发出定向邀约 ${r.id}${r.conflicts ? `，${r.conflicts} 个商品有冲突` : ''}`);
   } catch (e) {
     return back(c, path, (e as Error).message, true);
@@ -2350,12 +2361,7 @@ kol.post('/c/:id/invite-record', async (c) => {
     if (col.stage !== 'contracted') throw new KolError('合同审批通过后才能登记邀约');
     const f = await c.req.parseBody();
     const id = String(f.target_collab_id ?? '').trim();
-    if (!/^\d{6,30}$/.test(id)) throw new KolError('邀约 ID 格式不对');
-    await c.env.DB.prepare(`UPDATE kol_collabs SET target_collab_id = ?, invited_at = ?, stage = 'invited', updated_at = ? WHERE id = ?`)
-      .bind(id, now(), now(), col.id)
-      .run();
-    await event(c.env, col.id, u.id, 'stage', `contracted → invited：${id}`);
-    await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'kol.invite.record', target: String(col.id), shop_id: col.shop_id, after: { target_collab_id: id } });
+    await reconcileInvite(c.env,u,col.id,String(f.attempt??''),id,String(f.reason??''),f.decision==='release');
     return back(c, path, '已登记');
   } catch (e) {
     return back(c, path, (e as Error).message, true);

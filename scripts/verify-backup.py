@@ -41,7 +41,9 @@ class Reader:
                 and conf['name'] == 'merrygift', '配置不匹配')
         self.root = '/client/v4/accounts/' + account
         self.db = '/d1/database/' + db['database_id'] + '/query'
-        self.headers = {'Authorization': 'Bearer ' + os.environ.pop('CLOUDFLARE_API_TOKEN'),
+        token = os.environ.pop('CLOUDFLARE_API_TOKEN', '').strip()
+        require(token and token.isascii() and token.isprintable(), '未配置可用的请求凭据')
+        self.headers = {'Authorization': 'Bearer ' + token,
                         'Content-Type': 'application/json'}
 
     def _call(self, path, payload=None, cap=8 << 20, optional=False):

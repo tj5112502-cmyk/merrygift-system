@@ -13,7 +13,7 @@ jobs:
       github.event.repository.private == true &&
       github.actor == 'tj5112502-cmyk' && github.triggering_actor == github.actor &&
       github.ref == 'refs/heads/codex/backup-restore-check' &&
-      github.event.before == '0000000000000000000000000000000000000000' && github.run_attempt == 1
+      github.event.before == '53a5191b1d30d5b8c73eb697871e2196316cc16b' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

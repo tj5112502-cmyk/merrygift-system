@@ -1,0 +1,37 @@
+name: 备份告警演练
+# 只在独立核验分支运行一次，不合入 main，不发布 Worker。
+on:
+  push:
+    branches: [codex/backup-alert-drill]
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'tj5112502-cmyk/merrygift-system' &&
+      github.event.repository.private == true &&
+      github.actor == 'tj5112502-cmyk' && github.triggering_actor == github.actor &&
+      github.ref == 'refs/heads/codex/backup-alert-drill' &&
+      github.event.before == '0000000000000000000000000000000000000000' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: 无凭据构建预览
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node_modules/.bin/esbuild scripts/drill-preview.mjs --bundle --format=esm --platform=browser --target=es2022 --inject:./scripts/drill-guard.mjs --outfile=preview-bundle.mjs
+      - name: 只读确认演练环境
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          umask 077
+          ulimit -c 0
+          python3 -I -B scripts/drill-once.py preflight

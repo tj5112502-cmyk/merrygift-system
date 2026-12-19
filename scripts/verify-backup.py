@@ -123,28 +123,31 @@ class Reader:
         data, _ = self.query(self.logs, body)
         matched = []
         results = {}
-        unclassified = 0
+        known = tomllib.loads(Path('wrangler.toml').read_text())['triggers']['crons']
+        histogram, timings = {}, []
         for e in data['events']['events']:
             w, meta = e.get('$workers', {}), e.get('$metadata', {})
             event = w.get('event', {}) or {}
-            cron = event.get('cron') or meta.get('trigger') or ''
-            if not cron:
-                unclassified += 1
-            if str(cron).strip() != target:
+            trigger = ' '.join(str(x) for x in (event.get('cron'), meta.get('trigger'), meta.get('message')))
+            cron = next((c for c in known if c in trigger), 'other')
+            histogram[cron] = histogram.get(cron, 0)+1
+            if cron != target:
                 continue
-            outcome = w.get('outcome') or 'absent'
-            key = outcome if re.fullmatch('[a-zA-Z]{1,45}', outcome) else 'unknown'
+            outcome = w.get('outcome')
+            key = 'absent' if not outcome else ('ok' if outcome=='ok' else 'non-ok')
             results[key] = results.get(key, 0)+1
+            if outcome == 'ok':
+                timings.append(int(e['timestamp']))
             if w.get('requestId') and w.get('requestId') not in matched:
                 matched.append(w['requestId'])
         show('scheduled-window', at=begin, job=label, requests=len(matched), outcomes=results,
-             events=len(data['events']['events']), without_cron=unclassified)
+             events=len(data['events']['events']), observed=histogram, last=max(timings, default=None))
         return bool(results.get('ok')) and set(results) <= {'ok', 'absent'}
 
     def verify_window(self, day):
         base = int(dt.datetime.fromisoformat(day + 'T20:35:00+00:00').timestamp())
-        backup = self.window(base-15, 240, '35 20 * * *', 'backup')
-        check = self.window(base+32*60-15, 175, '7 * * * *', 'inspection')
+        backup = self.window(base-90, 18*60, '35 20 * * *', 'backup')
+        check = self.window(base+32*60-90, 18*60, '7 * * * *', 'inspection')
         require(backup and check, '两次触发记录需复核')
 
     def previous_sample(self):
@@ -572,8 +575,15 @@ def main():
     if sys.argv[1:] == ['windows']:
         remote.current()
         remote.previous_sample()
-        remote.window(int(dt.datetime.fromisoformat('2026-12-18T19:59:45+00:00').timestamp()), 240, '0 20 * * *', 'prior')
-        remote.window(int(dt.datetime.fromisoformat('2026-12-19T08:06:45+00:00').timestamp()), 175, '7 * * * *', 'hourly')
+        remote.window(int(dt.datetime.fromisoformat('2026-12-18T19:58:00+00:00').timestamp()), 1200, '0 20 * * *', 'prior')
+        remote.window(int(dt.datetime.fromisoformat('2026-12-18T20:57:00+00:00').timestamp()), 1500, '7 * * * *', 'old-hourly')
+        remote.window(int(dt.datetime.fromisoformat('2026-12-19T07:55:00+00:00').timestamp()), 1500, '7 * * * *', 'hourly')
+        remote.window(int(dt.datetime.fromisoformat('2026-12-19T02:30:00+00:00').timestamp()), 21600, '7 * * * *', 'hourly-sample')
+        count = 0
+        for k, meta in remote.listing('img/'):
+            count += 1
+            if count == 1001: break
+        show('page-probe', metadata=count)
         remote.cron_events()
         remote.telemetry()
         return

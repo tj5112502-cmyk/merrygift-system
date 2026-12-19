@@ -13,14 +13,14 @@ jobs:
       github.event.repository.private == true &&
       github.actor == 'tj5112502-cmyk' && github.triggering_actor == github.actor &&
       github.ref == 'refs/heads/codex/backup-restore-check' &&
-      github.event.before == 'e7f3111ab41ac87ad5720ce85e9acf4533287202' && github.run_attempt == 1
+      github.event.before == '167a499368c4b11baed11f3f6e926784f002fc1b' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - name: 只读复核定时任务日志的时间和执行状态
+      - name: 按任务时长核实备份和巡检窗口以及对象元数据分页
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |

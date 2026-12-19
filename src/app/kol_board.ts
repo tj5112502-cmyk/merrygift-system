@@ -16,7 +16,8 @@ import { seesAllCollabs, STAGES } from '../kol/rules';
 import type { Collab } from '../kol/service';
 import { roleNames, type Lang } from './i18n';
 import { k, stageName, stepLabel } from './kol_i18n';
-import { esc, money, page } from './layout';
+import { esc, money, page, pageOf, pager } from './layout';
+import { listLink } from './kol_lists';
 import { categoryNames } from './video_monitor';
 import { ratingSummary } from './kol_rating_summary';
 
@@ -361,9 +362,9 @@ ${seesAllCollabs(u) ? `<label>BD<select name="bd"><option value="">${esc(bt(L, '
       .join('')}</table></div></div>`;
 
     const payTxt = (p: any) => (p ? `${esc(p.label)} ${esc(k(L, p.status))}` : '—');
-    const LIMIT = 120;
+    const paging=pageOf(q,visible.length,40);
     const cards = visible
-      .slice(0, LIMIT)
+      .slice(paging.offset,paging.offset+paging.per)
       .map((p) => {
         const col = p.col;
         const deadline = col.delivery_date ? ` · ${esc(col.delivery_date)}` : '';
@@ -381,8 +382,8 @@ ${p.tasks.length ? `<div style="font-size:13px;margin-top:8px;border-top:1px sol
       .join('');
     const list = `<div class="card"><h2>${esc(bt(L, 'details'))} <span class="muted" style="font-weight:400">${visible.length}</span>${focus ? ` <a class="pill" href="${qs({})}">${esc(bt(L, 'clear'))} ×</a>` : ''}</h2>
 ${focus ? `<p class="muted">${esc(bt(L, 'selected'))} · ${esc(focusLabel)}</p>` : ''}
-${visible.length ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px">${cards}</div>` : `<p class="muted">${esc(bt(L, 'empty'))}</p>`}
-${visible.length > LIMIT ? `<p class="muted">${esc(bt(L, 'more', { n: LIMIT }))}</p>` : ''}</div>`;
+${visible.length ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:12px">${cards}</div>` : `<p class="muted">${esc(bt(L, 'empty'))}</p>`}
+${pager(L,visible.length,paging,pg=>qs({focus,pg:String(pg)}))}</div>`;
 
     return c.html(page(u, L, '/kol', bt(L, 'overview'), `${await deps.nav(c, 'overview')}${form}${kpis}${stageCard}${parallel}${list}`, flashOf(c)));
   });
@@ -646,11 +647,13 @@ ${
       if (it.paid.value != null && it.net.value != null && it.paid.value > it.net.value) out.push(bt(L, 'e_refund'));
       return out.map((x) => `<div class="muted" style="font-size:12px">${esc(x)}</div>`).join('');
     };
+    const paging=pageOf(q,items.length,50);
+    const nav=pager(L,items.length,paging,n=>listLink('/kol/analytics',q,n,['start','end','dir','tier','cat','win','seg','bm']));
     const detail = `<div class="card"><h2>${esc(bt(L, 'list'))} <span class="muted" style="font-weight:400">${items.length}</span></h2>${
       items.length
         ? `<div style="overflow:auto"><table><tr><th>@</th><th>${esc(bt(L, 'bd'))}</th><th>${esc(bt(L, 'direction'))}</th><th>${esc(bt(L, 'tier'))}</th><th>${esc(bt(L, 'type'))}</th><th>${esc(bt(L, 'confirmed_on'))}</th><th>${esc(bt(L, 'fee'))}</th><th>${esc(bt(L, 'videos_n'))}</th><th>${esc(bt(L, 'views'))}</th><th>${esc(bt(L, 'paid_gmv'))}</th><th>${esc(bt(L, 'net_gmv'))}</th><th>${esc(bt(L, 'roi'))}</th><th>${esc(bt(L, 'evidence'))}</th></tr>
 ${items
-  .slice(0, 300)
+  .slice(paging.offset,paging.offset+paging.per)
   .map((it) => {
     const m = it.m;
     const roi = m.fee && it.net.value != null ? it.net.value / m.fee : null;
@@ -661,7 +664,7 @@ ${items
   })
   .join('')}</table></div>`
         : `<p class="muted">${esc(bt(L, 'no_content'))}</p>`
-    }</div>`;
+    }${nav}</div>`;
 
     // 全量漏斗（不按日期）
     const funnel = `<details class="card"><summary><b>${esc(bt(L, 'funnel'))}</b></summary><table style="margin-top:8px">${STAGES.map((s) => `<tr><td>${esc(stageName(L, s))}</td><td style="text-align:right">${eligible.filter((m) => m.col.stage === s).length}</td></tr>`).join('')}</table></details>`;

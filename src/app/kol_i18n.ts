@@ -557,6 +557,7 @@ const d = {
   assets_hint: { zh: '达人原片、可二剪的素材。单个文件最大 100MB；更大的放网盘后贴链接。', en: 'Raw footage from creators. Max 100 MB per file; for larger files paste a drive link.', id: 'Footage mentah dari kreator. Maks 100 MB per file; file lebih besar tempel link drive.' },
   asset_upload: { zh: '上传原片', en: 'Upload footage', id: 'Unggah footage' },
   asset_link: { zh: '或贴网盘链接', en: 'Or paste a drive link', id: 'Atau tempel link drive' },
+  asset_failed: { zh: '原片没有登记成功，请重新选择文件上传。', en: 'The footage was not saved. Select the file and upload it again.', id: 'Video asli belum tersimpan. Pilih file lalu unggah kembali.' },
   asset_note: { zh: '备注', en: 'Note', id: 'Catatan' },
   asset_add_link: { zh: '添加链接', en: 'Add link', id: 'Tambah link' },
   asset_delete_confirm: { zh: '确定删除这个素材？删除后文件无法恢复。', en: 'Delete this asset? The file cannot be recovered.', id: 'Hapus aset ini? File tidak bisa dipulihkan.' },

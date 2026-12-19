@@ -1,14 +1,14 @@
-# 推到 main 自动部署：类型检查 → 单元测试 → 应用新的数据库迁移 → 部署 Worker
-# 需要在 GitHub 仓库 Settings → Secrets and variables → Actions 里加 CLOUDFLARE_API_TOKEN（用户自己加，密钥不经过任何人）
-# 没加密钥时只做类型检查，跳过部署，不会报红
-# 上线闸门（2026-12-14 机主定）：推到 main 的提交必须来自一个已合并、且 PR 检查（check）通过的 PR 才部署；
-# 直接推 main 的提交不会上线（这一轮标红提示）。紧急时可在 Actions 页面手动运行本流程（workflow_dispatch）绕过闸门。
 name: deploy
 
 on:
   push:
     branches: [main]
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 已审查 main 全部改动，输入 DEPLOY 确认手动上线
+        required: true
+        type: string
 
 concurrency:
   group: deploy-production
@@ -17,35 +17,105 @@ concurrency:
 permissions:
   contents: read
   pull-requests: read
-  checks: read
+  actions: read
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
     steps:
-      - name: 上线闸门：只部署经过 PR 且检查通过的改动
-        if: github.event_name == 'push'
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 上线闸门：逐个验证上次实际部署后的主线提交
+        id: gate
+        shell: python
         env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ github.sha }}
+          CONFIRM: ${{ inputs.confirm }}
+          TRIGGER: ${{ github.triggering_actor }}
         run: |
-          pr=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '[.[] | select(.merged_at != null and .base.ref == "main" and .merge_commit_sha == env.SHA)][0]')
-          if [ -z "$pr" ] || [ "$pr" = "null" ]; then
-            echo "::error::这个提交不是从 PR 合并来的（直接推了 main），不部署。请开 PR、检查通过后合并；紧急情况可在 Actions 里手动运行 deploy。"
-            exit 1
-          fi
-          num=$(echo "$pr" | jq -r .number); head=$(echo "$pr" | jq -r .head.sha)
-          ok=$(gh api "repos/$REPO/commits/$head/check-runs?check_name=check" --jq '[.check_runs[] | select(.conclusion == "success")] | length')
-          if [ "$ok" -lt 1 ]; then
-            echo "::error::PR #$num 的检查（check）没有通过，不部署。"
-            exit 1
-          fi
-          echo "PR #$num 已合并且检查通过，继续部署"
-      - uses: actions/checkout@v5
+          import os, json, subprocess
+          from urllib.parse import urlencode
+
+          env = os.environ
+          repo, tip = env['GITHUB_REPOSITORY'], env['GITHUB_SHA']
+          owner = 'tj5112502-cmyk'
+          manual = env['GITHUB_EVENT_NAME'] == 'workflow_dispatch'
+
+          def require(ok, reason):
+              if not ok:
+                  raise SystemExit('::error::' + reason)
+
+          def api(path):
+              return json.loads(subprocess.check_output(['gh', 'api', f'repos/{repo}/{path}']))
+
+          def git(*args):
+              return subprocess.check_output(['git', *args], text=True).strip()
+
+          require(env['GITHUB_REF'] == 'refs/heads/main', '仅允许 main 部署')
+          if manual:
+              require(env['GITHUB_ACTOR'] == env['TRIGGER'] == owner and env['CONFIRM'] == 'DEPLOY',
+                      '手动部署和重跑须由机主确认 DEPLOY')
+          require(api('git/ref/heads/main')['object']['sha'] == tip, '拒绝部署过期提交')
+
+          # 跳过未配置密钥的成功运行，不能把未部署的提交当作基线。
+          runs = api('actions/workflows/deploy.yml/runs?branch=main&status=success&per_page=100')
+          base = None
+          for run in runs['workflow_runs']:
+              if run['event'] not in ('push', 'workflow_dispatch') or run['head_branch'] != 'main':
+                  continue
+              jobs = api(f"actions/runs/{run['id']}/jobs")['jobs']
+              done = {s['name'] for j in jobs if j['name'] == 'deploy' and j['conclusion'] == 'success'
+                      for s in j['steps'] if s['conclusion'] == 'success'}
+              if {'部署', '健康检查'} <= done:
+                  base = run['head_sha']
+                  break
+          # 历史记录过期后仅机主可恢复，仍以已核实上线的 #2 为迁移检查起点。
+          if manual and not base:
+              base = '1e1dfb7193087187e64a0624be09fa8ca5f3e6ca'
+          require(base, '找不到可信部署基线，请机主核查后手动部署')
+          history = git('rev-list', '--first-parent', tip).splitlines()
+          require(base in history, '部署基线不在 main 主线上，请检查历史')
+          print(f'部署基线 {base}，目标 {tip}')
+          with open(env['GITHUB_OUTPUT'], 'a') as out:
+              print(f'base={base}', file=out)
+
+          def verify(sha):
+              matches = [p for p in api(f'commits/{sha}/pulls') if p['merged_at']
+                         and p['base']['ref'] == 'main' and p['merge_commit_sha'] == sha]
+              require(len(matches) == 1, f'{sha} 无唯一对应的已合并 PR，可能直接推送了 main')
+              num = matches[0]['number']
+              pr = api(f'pulls/{num}')
+              require(pr['merged_by']['login'] == owner, f'PR #{num} 未由机主合并')
+              head = pr['head']
+              query = urlencode(dict(event='pull_request', head_sha=head['sha'], per_page=100))
+              # 按工作流文件限定来源，不接受其他工作流的同名任务。
+              result = api(f'actions/workflows/check.yml/runs?{query}')
+              runs = [r for r in result['workflow_runs'] if r['head_branch'] == head['ref']
+                      and r['head_repository']['id'] == head['repo']['id']
+                      and pr['created_at'] <= r['created_at'] <= pr['merged_at']]
+              require(runs and result['total_count'] <= 100, f'PR #{num} 无法确认最新检查')
+              latest = max(runs, key=lambda r: r['id'])
+              links = latest['pull_requests']
+              if links:
+                  require(any(p['number'] == num and p['base']['ref'] == 'main' for p in links),
+                          f'检查与 PR #{num} 不匹配')
+              else:
+                  # 合并后 GitHub 可能返回空关联。仅接受运行时唯一匹配的来源分支和 PR。
+                  filters = urlencode(dict(state='all', base='main', head=head['label'], per_page=100))
+                  others = api(f'pulls?{filters}')
+                  when = latest['created_at']
+                  active = [p['number'] for p in others if p['created_at'] <= when
+                            and (not p['closed_at'] or when <= p['closed_at'])]
+                  require(len(others) < 100 and active == [num], f'无法唯一关联 PR #{num}')
+              require(latest['conclusion'] == 'success', f'PR #{num} 最新检查未通过')
+              print(f'{sha} PR #{num} 检查通过')
+
+          if not manual:
+              for sha in reversed(history[:history.index(base)]):
+                  verify(sha)
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -55,14 +125,22 @@ jobs:
         run: npx tsc --noEmit -p .
       - name: 单元测试（口径对拍、属性测试、回归，tests/unit）
         run: npm test
+      - name: 迁移检查
+        run: node scripts/check-migrations.mjs "${{ steps.gate.outputs.base }}"
       - name: 检查密钥
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         id: token
         run: |
           if [ -n "$CLOUDFLARE_API_TOKEN" ]; then echo "ok=1" >> "$GITHUB_OUTPUT"; else echo "::notice::没有配置 CLOUDFLARE_API_TOKEN，跳过部署"; fi
       - name: 应用数据库迁移（只会执行还没跑过的新迁移）
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         if: steps.token.outputs.ok == '1'
         run: npx wrangler d1 migrations apply merrygift-hub-apac --remote
       - name: 部署
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         if: steps.token.outputs.ok == '1'
         run: npx wrangler deploy
       - name: 健康检查

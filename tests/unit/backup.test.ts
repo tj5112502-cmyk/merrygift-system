@@ -124,6 +124,7 @@ function seedOtherModules({ db, files }: ReturnType<typeof setup>) {
     INSERT INTO product_perf_days(shop_id,product_id,day,visitors,updated_at) VALUES (1,'P','2026-12-16',32,0);
     INSERT INTO after_sale_items(shop_id,kind,id,line_id,refund_minor) VALUES (1,'return','demo','a',12345);
     INSERT INTO tickets(shop_id,kind,order_id,assignee,note,created_at,updated_at) VALUES (1,'after_sale','1',1,'待核实',0,0);
+    INSERT INTO order_risk(shop_id,order_id,buyer_hash,flags,detail,created_at) VALUES (1,'1','h','refused','历史拒收',0);
     INSERT INTO fin_statements(shop_id,statement_id,statement_time,day,settlement_minor,synced_at)
       VALUES (1,'s',0,'2026-12-16',-12345,0);
     INSERT INTO fin_transactions(shop_id,tx_id,statement_id,order_id,settlement_minor,amounts_json,synced_at)
@@ -191,6 +192,7 @@ test('每张迁移表都有明确备份或排除策略，恢复顺序满足外�
     'translations', 'api_cache', 'tts_usage', // 缓存与短期用量
     'sync_cursors', 'sync_runs', 'webhook_events', 'video_monitor_runs', 'video_monitor_conflicts', // 运行状态及日志
     'raw_objects', // 原始响应的索引随原件走独立的 180 天保留策略
+    'after_sale_alerted', // 售后 Lark 提醒的去重记录
   ];
   assert.deepEqual(names.slice(0, original.length), original);
   assert.deepEqual([...names, ...excluded].sort(), tables.map((t: any) => t.name).sort());

@@ -38,6 +38,10 @@ import { DIMENSIONS, latestScores, scoreCreator, type ScoreDetail } from '../kol
 import { canReadInbox, readVersion, inboxJoin, unreadSync, visibleUnread } from '../kol/inbox_sync';
 import { fetchMessages, listConversations, markRead, openConversation, sendMessage, type MsgType } from '../kol/messages';
 import { recordManualSample, REJECT_REASONS, reviewSample, setManualStatus, syncSamples, ACTIVE_STATUSES, type RejectReason, createSamplePlan, shipSamplePlan, receiveSamplePlan } from '../kol/samples';
+import { attachContract, contractStamp, recordSigning, staleContract, withdrawContract } from '../kol/contract_rounds';
+import { contractHistory, reviewProgress } from './contract_history';
+import { trMsg } from './msg_i18n';
+import { reviewNotice } from '../kol/review';
 import { latestReview, runContractReview, type ReviewResult } from '../kol/review';
 import { enrichCreator, enrichOrQueue, getMarketCreator, getQuota, inviteEndTime, searchMarketplace, sendTargetInvite } from '../kol/tiktok';
 import { getSetting } from '../lib/db';
@@ -154,9 +158,9 @@ function parsePayRows(f: Record<string, unknown>) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(dv)) throw new KolError(`「${label}」的付款日期格式是 2026-12-20`);
       due_mode = 'date';
       due_date = dv;
-    } else if (mode === 'signing' || mode === 'published') {
+    } else if (mode === 'signing' || mode === 'published' || mode === 'accepted') {
       const n = Number(dv);
-      if (!Number.isInteger(n) || n < 0 || n > 365) throw new KolError(`「${label}」请填几天（0–365）`);
+      if (!/^\d{1,3}$/.test(dv) || !Number.isInteger(n) || n < 0 || n > 365) throw new KolError(`「${label}」请填几天（0–365）`);
       due_mode = mode;
       due_days = n;
     } else if (dv) throw new KolError(`「${label}」先选付款时间的方式`);
@@ -346,6 +350,7 @@ function nextStep(L: Lang, col: Collab, approvals: any[], payments: any[], versi
   if (proofPay && live) return { text: `${k(L, 'ns_confirm_paid')}：${proofPay.label}`, who: 'payer' };
   const approvedPay = payments.find((p) => p.status === 'approved');
   if (approvedPay && live) return { text: `${k(L, 'ns_upload_proof')}：${approvedPay.label}${approvedPay.reject_note ? `（${k(L, 'proof_returned')}）` : ''}`, who: 'bd' };
+  if (col.contract_nonce && !col.contract_signed_at && ['contracted','invited','content','published','accepted'].includes(col.stage)) return {text:k(L,'contract_sign'),who:'bd'};
   const paidHead = !payments.some((p) => p.trigger === 'signing' && p.status !== 'paid');
   const latest = (kind: string) => versions.find((v) => v.kind === kind);
   const bd = (key: string) => ({ text: k(L, key as any), who: 'bd' as const });
@@ -822,7 +827,8 @@ kol.get('/c/:id', async (c) => {
   const op = canOperate(u, col.bd_user_id);
 
   // 我能处理的待审批
-  const mine = approvals.filter((a) => a.status === 'pending' && canActAs(u, a.role));
+  const mine = approvals.filter(a => a.status==='pending' && canActAs(u,a.role) &&
+    (a.step!=='contract' || (a.ref_id && !approvals.some(x=>x.step==='contract' && x.ref_id===a.ref_id && x.decided_by===u.id))));
   // 合同审批时给审批人看项目预算：已占用 + 本单 → 通过后剩余
   const pb = mine.some((a) => a.step === 'contract') && col.project_id ? await projectBudget(c.env, col.project_id, u.shop_scope) : null;
   const budgetLine = pb
@@ -849,7 +855,7 @@ kol.get('/c/:id', async (c) => {
                 : a.step === 'change'
                 ? `<div class="card" style="background:var(--hover)">${k(L, 'see_change_below')}</div>`
                 : a.step === 'contract'
-                ? budgetLine
+                ? `${budgetLine}<p>${k(L,'contract_version')} #${a.ref_id} · ${k(L,'contract_proxy')}</p>`
                 : '';
           return `${ver ? `<div class="card" style="background:var(--hover)">${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" class="inline" style="margin-bottom:8px"><b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
 <span class="muted">（${esc(roleNames[a.role]?.[L] ?? a.role)}）</span><input name="comment" placeholder="${esc(k(L, 'comment'))}" style="min-width:260px">
@@ -859,17 +865,22 @@ kol.get('/c/:id', async (c) => {
     : '';
 
   const products: Array<{ product_id: string; commission_bp: number }> = col.products ? JSON.parse(col.products) : [];
-  const review = await latestReview(c.env, col.id);
+  const [review, contractVersions, revision] = await Promise.all([
+    latestReview(c.env, col.id),
+    DB.prepare('SELECT id,created_at,created_by,terms_json,creator_snapshot FROM kol_reviews WHERE collab_id=? AND terms_json IS NOT NULL ORDER BY id DESC').bind(col.id).all<any>(),
+    contractStamp(col),
+  ]);
+  const revisionField = `<input type="hidden" name="revision" value="${revision}">`;
   const rf: ReviewResult['fields'] | undefined = review?.parsed?.fields;
   // 系统里还没填合同要点时，用 AI 提取的值预填表单（BD 核对后保存）
   const prefill = !col.quote_minor && rf ? rf : null;
   const pv = <T,>(own: T | null | undefined, ai: T | null | undefined) => (own != null && own !== ('' as any) ? own : prefill ? ai ?? null : null);
-  const fieldsEditable = op && ['negotiating', 'contract_review'].includes(col.stage);
+  const fieldsEditable = op && col.stage==='negotiating';
   const fileLink = (which: 'contract' | 'invoice', key: string | null) =>
     key ? `<a href="/kol/c/${col.id}/file/${which}">${esc(key.split('/').pop())}</a>` : `<span class="muted">${k(L, 'none')}</span>`;
   const ACC = '.pdf,.doc,.docx,.jpg,.jpeg,.png';
   const uploadBoth = fieldsEditable
-    ? `<form method="post" action="/kol/c/${col.id}/upload" enctype="multipart/form-data" class="inline" style="margin-top:10px">
+    ? `<form method="post" action="/kol/c/${col.id}/upload" enctype="multipart/form-data" class="inline" style="margin-top:10px">${revisionField}
 <label>${k(L, 'contract')}<input type="file" name="contract" accept="${ACC}"></label><label>${k(L, 'invoice')}<input type="file" name="invoice" accept="${ACC}"></label>
 <label>${k(L, 'invoice_amount')}<input name="invoice_amount" placeholder="5000000" size="12"></label><button>${k(L, 'upload_and_review')}</button></form>`
     : '';
@@ -897,9 +908,10 @@ kol.get('/c/:id', async (c) => {
       : `<div class="card"><h2>${k(L, 'contract_fields')}</h2>
 <div class="grid"><div><div class="muted">${k(L, 'contract')}</div>${fileLink('contract', col.contract_key)}</div>
 <div><div class="muted">${k(L, 'invoice')}</div>${fileLink('invoice', col.invoice_key)}</div></div>${uploadBoth}
+${contractHistory(L,col,contractVersions.results,approvals,op,revision,names)}
 ${
   fieldsEditable
-    ? `<form method="post" action="/kol/c/${col.id}/fields" style="margin-top:14px"><div class="grid">
+    ? `<form method="post" action="/kol/c/${col.id}/fields" style="margin-top:14px">${revisionField}<div class="grid">
 ${prefill ? `<p class="flash" style="grid-column:1/-1">${k(L, 'ai_prefilled')}</p>` : ''}
 <label>${k(L, 'quote')} (IDR)<br><input name="quote" value="${col.quote_minor ? col.quote_minor / 100 : prefill?.quote_idr ?? ''}" placeholder="5000000 / 5jt" required></label>
 <label>${k(L, 'quote_note')}<br><input name="quote_note" value="${esc(col.quote_note ?? '')}"></label>
@@ -925,7 +937,7 @@ ${
 <div style="margin-top:12px"><div class="muted" style="margin-bottom:6px">${k(L, 'payments')}</div><div style="overflow-x:auto"><table><thead><tr><th>${k(L, 'pay_name')}</th><th>${k(L, 'pay_pct')}</th><th>${k(L, 'pay_trigger')}</th><th>${k(L, 'pay_due')}</th><th>${k(L, 'due_value')}</th></tr></thead><tbody>${payRows()}</tbody></table></div>
 <span class="muted" style="font-size:12px">${k(L, 'pay_rows_hint')}</span></div>
 <p><button>${k(L, 'save_fields')}</button></p></form>
-${col.stage === 'negotiating' ? `<form method="post" action="/kol/c/${col.id}/submit-contract"><button>${k(L, 'submit_contract')}</button></form>` : ''}`
+${col.stage === 'negotiating' ? `<form method="post" action="/kol/c/${col.id}/submit-contract">${revisionField}<button>${k(L, 'submit_contract')}</button></form>` : ''}`
     : `<table style="margin-top:10px"><tr><th>${k(L, 'quote')}</th><td>${money(col.quote_minor, col.currency)}${col.quote_note ? ` · ${esc(col.quote_note)}` : ''}</td></tr>
 <tr><th>${k(L, 'delivery_date')}</th><td>${esc(col.delivery_date ?? '—')}</td></tr>
 <tr><th>${k(L, 'script_rounds')} / ${k(L, 'draft_rounds')}</th><td>${col.script_rounds ?? '—'} / ${col.draft_rounds ?? '—'}</td></tr>
@@ -936,8 +948,8 @@ ${col.kind === 'live' ? `<tr><th>${k(L, 'live_sessions')}</th><td>${col.live_ses
 
   const signedAt = payments.length ? (await signedAtMap(c.env, [col.id])).get(col.id) ?? null : null;
   const dueCell = (p: any) => {
-    const d = dueOf(p, signedAt, col.published_at);
-    const rule = p.due_mode === 'signing' || p.due_mode === 'published' ? `<div class="muted" style="font-size:12px">${k(L, `due_${p.due_mode}` as any).replace('N', String(p.due_days))}</div>` : '';
+    const d = dueOf(p, signedAt, col.published_at,col.accepted_at);
+    const rule = ['signing','published','accepted'].includes(p.due_mode) ? `<div class="muted" style="font-size:12px">${k(L, `due_${p.due_mode}` as any).replace('N', String(p.due_days))}</div>` : '';
     const today = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
     return d ? `<span class="${p.status !== 'paid' && d < today ? 'bad' : ''}">${esc(d)}</span>${rule}` : p.due_mode ? `<span class="muted">${k(L, 'due_pending')}</span>${rule}` : '—';
   };
@@ -995,7 +1007,7 @@ ${
 }
 <p class="muted">${esc(review.provider ?? '')}/${esc(review.model ?? '')} · ${ts(review.finished_at)} · <a href="/kol/c/${col.id}/review/${review.id}/print" target="_blank">${k(L, 'print_report')}</a></p>`;
     } else if (review?.status === 'error') {
-      result = `<p class="bad">${k(L, 'review_failed')}：${esc(review.error ?? '')}</p>`;
+      result = `<p class="bad">${k(L, 'review_failed')}：${esc(trMsg(L,reviewNotice(review.error)))}</p>`;
     } else if (review?.status === 'running') {
       result = `<p class="muted">${k(L, 'reviewing')}</p>`;
     }
@@ -1987,15 +1999,18 @@ function streamReview(c: any, ctx: { u: SessionUser; col: Collab }, inv: number 
   const w = writable.getWriter();
   const enc = new TextEncoder();
   const go = (msg: string, err: boolean) =>
-    `<script>location.replace(${JSON.stringify(`${path}?m=${encodeURIComponent(msg)}${err ? '&err=1' : ''}#ai`)})</script></body></html>`;
+    `<script>addEventListener("pageshow",function(){
+       function done(){location.replace(${JSON.stringify(`${path}?m=${encodeURIComponent(msg)}${err ? '&err=1' : ''}#ai`)})}
+       var v=document.activeViewTransition;if(v)v.finished.then(done,done);else done();
+    },{once:true})</script></body></html>`;
   const work = (async () => {
-    await w.write(enc.encode(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head><body style="font:15px sans-serif;padding:40px;color:#333"><p>${esc(k(L, 'reviewing'))}</p>`));
+    await w.write(enc.encode(reviewProgress(L)));
     const tick = setInterval(() => w.write(enc.encode(' ')).catch(() => {}), 15000);
     try {
       await runContractReview(c.env, ctx.u, ctx.col.id, inv);
-      await w.write(enc.encode(go('已上传，AI 审核完成', false)));
+      await w.write(enc.encode(go('AI 审核完成', false)));
     } catch (e) {
-      await w.write(enc.encode(go((e as Error).message, true)));
+      await w.write(enc.encode(go(reviewNotice(e), true)));
     } finally {
       clearInterval(tick);
       await w.close().catch(() => {});
@@ -2068,6 +2083,7 @@ kol.post('/c/:id/fields', async (c) => {
   try {
     const { u, col } = await loadForOp(c);
     const f = await c.req.parseBody();
+    if (f.revision!==await contractStamp(col)) throw new KolError(staleContract);
     const quote = parseIdr(f.quote);
     if (!quote) throw new KolError('税前报价格式不对，例如 5000000 或 5jt');
     const int = (v: unknown) => (v === undefined || v === '' ? null : Math.max(0, Math.round(Number(v))));
@@ -2099,27 +2115,24 @@ kol.post('/c/:id/upload', async (c) => {
   const path = `/kol/c/${c.req.param('id')}`;
   try {
     const { u, col } = await loadForOp(c);
-    if (!['negotiating', 'contract_review'].includes(col.stage)) throw new KolError('只有谈判阶段可以上传合同和发票');
+    if (col.stage!=='negotiating' || col.is_koc) throw new KolError('只有谈判阶段可以上传合同和发票');
     const f = await c.req.parseBody();
+    if (f.revision!==await contractStamp(col)) throw new KolError(staleContract);
     const files: Array<['contract' | 'invoice', File]> = [];
     for (const which of ['contract', 'invoice'] as const) {
       const v = f[which] ?? (f.which === which ? f.file : undefined);
       if (v instanceof File && v.size) files.push([which, v]);
     }
     if (!files.length) throw new KolError('请选择合同或发票文件');
+    if (files.some(([,file])=>file.size>MAX_FILE)) throw new KolError('文件不能超过 20MB');
+    const keys: {contract?:string; invoice?:string} = {};
     for (const [which, file] of files) {
-      if (file.size > MAX_FILE) throw new KolError('文件不能超过 20MB');
       const safe = file.name.replace(/[^\w.\-]+/g, '_').slice(-80);
-      const key = `kol/${col.id}/${which}-${now()}-${safe}`;
+      const key = `kol/${col.id}/${which}-${crypto.randomUUID()}-${safe}`;
       await c.env.RAW.put(key, file.stream(), { httpMetadata: { contentType: file.type || 'application/octet-stream' } });
-      await c.env.DB.prepare(`UPDATE kol_collabs SET ${which === 'invoice' ? 'invoice_key' : 'contract_key'} = ?, updated_at = ? WHERE id = ?`)
-        .bind(key, now(), col.id)
-        .run();
-      if (which === 'invoice') col.invoice_key = key;
-      else col.contract_key = key;
-      await event(c.env, col.id, u.id, 'file', `上传${which === 'invoice' ? '发票' : '合同'}：${safe}`);
-      await audit(c.env, { actor_type: 'user', actor_id: u.id, action: `kol.upload.${which}`, target: String(col.id), shop_id: col.shop_id, after: { key } });
+      keys[which] = key;
     }
+    await attachContract(c.env,u,col,keys);
     if (col.contract_key) return streamReview(c, { u, col }, parseIdr(f.invoice_amount));
     return back(c, path, '已上传；传了合同后会自动开始 AI 审核');
   } catch (e) {
@@ -2131,23 +2144,44 @@ kol.get('/c/:id/file/:which', async (c) => {
   const u = c.get('user')!;
   const col = await getCollab(c.env, Number(c.req.param('id'))).catch(() => null);
   if (!col || !canView(u, col)) return c.text('forbidden', 403);
-  const key = c.req.param('which') === 'invoice' ? col.invoice_key : col.contract_key;
+  const version = c.req.query('version');
+  const source = version ? await c.env.DB.prepare('SELECT contract_key,invoice_key FROM kol_reviews WHERE id=? AND collab_id=? AND terms_json IS NOT NULL')
+    .bind(Number(version)||0,col.id).first<{contract_key:string; invoice_key:string|null}>() : col;
+  if (!source) return c.notFound();
+  const key = c.req.param('which') === 'invoice' ? source.invoice_key : source.contract_key;
   if (!key) return c.notFound();
   const obj = await c.env.RAW.get(key);
   if (!obj) return c.notFound();
   return new Response(obj.body, {
     headers: {
-      'content-type': obj.httpMetadata?.contentType ?? 'application/octet-stream',
-      'content-disposition': `inline; filename="${key.split('/').pop()}"`,
+      'content-type': ['application/pdf','image/png','image/jpeg'].includes(obj.httpMetadata?.contentType??'') ? obj.httpMetadata!.contentType! : 'application/octet-stream',
+      'x-content-type-options':'nosniff',
+      'content-disposition': `inline; filename="${key.split('/').pop()?.replace(/[^\w.-]/g,'_')}"`,
       'cache-control': 'private, no-store',
     },
   });
 });
 
+for (const action of ['withdraw-contract','sign-contract'] as const) {
+  kol.post(`/c/:id/${action}`,async c=>{
+    const path=`/kol/c/${c.req.param('id')}`;
+    try {
+      const {u,col}=await loadForOp(c);
+      const f=await c.req.parseBody();
+      if (f.revision!==await contractStamp(col)) throw new KolError(staleContract);
+      if (action==='withdraw-contract') await withdrawContract(c.env,u,col,String(f.reason??'').trim().slice(0,500));
+      else await recordSigning(c.env,u,col,String(f.day??''));
+      return back(c,path,action==='withdraw-contract'?'已撤回合同审批':'已登记签署日期');
+    } catch(e) { return back(c,path,(e as Error).message,true); }
+  });
+}
+
 kol.post('/c/:id/submit-contract', async (c) => {
   const path = `/kol/c/${c.req.param('id')}`;
   try {
     const { u, col } = await loadForOp(c);
+    const f=await c.req.parseBody();
+    if (f.revision!==await contractStamp(col)) throw new KolError(staleContract);
     await submitContract(c.env, u, col);
     return back(c, path, '已提交合同审批');
   } catch (e) {

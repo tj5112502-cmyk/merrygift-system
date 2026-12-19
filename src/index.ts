@@ -33,6 +33,7 @@ import { processEnrichQueue } from './kol/tiktok';
 import { runAutoInvites, runBatches } from './kol/outreach';
 import { liveReminders } from './kol/lives';
 import { scanTickets } from './hub/tickets';
+import { scanOrderAlerts } from './hub/order_risk';
 import { kolDailyReminders } from './kol/reminders';
 import { syncAllSamples } from './kol/samples';
 import { refreshUnread } from './kol/messages';
@@ -126,6 +127,7 @@ export default {
             await syncAllAfterSales(env); // 退货退款、取消申请（增量）
             await cycleMaintenance(env); // 视频监测：到期停采写快照、补自营账号
             await scanTickets(env); // 售后工单：建新单、关掉已解决的（放在售后和物流同步之后）
+            await scanOrderAlerts(env).catch((e) => console.warn('[order_alerts]', String(e))); // 订单预警：疑似恶意下单 + 新售后单发 Lark
             if (!(await ttsCooling(env))) {
               if (daily) {
                 await syncAllProducts(env); // 商品和 SKU（价格、库存、状态）

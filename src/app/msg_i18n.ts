@@ -4,6 +4,8 @@ import type { Lang } from './i18n';
 type Pair = [en: string, id: string];
 
 const EXACT: Record<string, Pair> = {
+  '批次已变化、存在重复触达或已到上限，请重新检查': ['Batch changed, duplicate contact or quota reached. Check again.', 'Batch berubah, kontak duplikat atau kuota habis. Periksa lagi.'],
+  '请核对发送结果': ['Verify the send result.', 'Periksa hasil pengiriman.'],
   'TikTok 没有返回会话': ['TikTok did not return a conversation', 'TikTok tidak mengembalikan percakapan'],
   '上一次审核还在进行中，请稍后刷新': ['The previous review is still running — refresh in a moment', 'Tinjauan sebelumnya masih berjalan — muat ulang sebentar lagi'],
   上一版还在审批中: ['The previous version is still in review', 'Versi sebelumnya masih ditinjau'],

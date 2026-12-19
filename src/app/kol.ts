@@ -47,7 +47,6 @@ import { collabRoi, type Roi } from '../kol/roi';
 import { addIssue, closeBlockers, closeCollab, ISSUE_CATEGORIES, rate, rateAs, raterRoles, ratingsOf } from '../kol/wrapup';
 import { curveSvg, getTrack, lastHourGain, markPotential, samplesOf, setPaused, trackForCollab, type Track } from '../kol/tracking';
 import { roleNames, type Lang } from './i18n';
-import { outreachPaused } from '../kol/outreach_cutover';
 import { registerOutreach } from './outreach';
 import { registerBoard } from './kol_board';
 import { registerRadar } from './kol_radar';
@@ -203,23 +202,6 @@ const subnav = (L: Lang, on: string, counts: NavCounts) => {
   );
   return `${main}${sub}`;
 };
-
-// 0064 切换期间只挡发信和邀约，沿用上方登录及角色检查，保留收件、停止和保存草稿。
-for (const path of [
-  '/outreach/:id{[0-9]+}/confirm', '/outreach/:id{[0-9]+}/followup', '/outreach/templates/:tid{[0-9]+}/run',
-  '/outreach/direct', '/inbox/open', '/inbox/:shop/:id/send', '/c/:id/invite',
-]) {
-  kol.post(path, async (c, next) => {
-    if (!outreachPaused()) return next();
-    if (path === '/outreach/direct' && (await c.req.parseBody({ all: true })).save_only === '1') return next();
-    const messages = {
-      zh: '升级期间暂停邀约和私信，本次未发送。请稍后核实发送记录再操作。',
-      en: 'Invites and messages are paused for an upgrade. Nothing was sent. Check the history before trying again.',
-      id: 'Undangan dan pesan dijeda selama pembaruan. Tidak ada yang dikirim. Periksa riwayat sebelum mencoba lagi.',
-    };
-    return c.text(messages[c.get('lang')], 503, { 'Cache-Control': 'no-store' });
-  });
-}
 
 // 批量触达（筛选 → 批量邀约 / 私信）页面在 outreach.ts
 registerOutreach(kol, async (c) => subnav(c.get('lang'), 'outreach', await myPending(c.env, c.get('user')!)));

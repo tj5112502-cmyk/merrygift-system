@@ -29,7 +29,6 @@ import { scanR2Usage } from './ops/r2usage';
 import { syncAllOwn } from './hub/own';
 import { translatePending } from './brain/translate';
 import { processEnrichQueue } from './kol/tiktok';
-import { outreachPaused, outreachSignal } from './kol/outreach_cutover';
 import { runAutoInvites, runBatches } from './kol/outreach';
 import { liveReminders } from './kol/lives';
 import { scanTickets } from './hub/tickets';
@@ -42,10 +41,6 @@ import { esc } from './app/layout';
 const hub = new Hono<{ Bindings: Env }>();
 hub.get('/health', async (c) => {
   const r = await c.env.DB.prepare('SELECT COUNT(*) AS shops FROM shops').first<{ shops: number }>();
-  if (c.req.method === 'HEAD' && outreachPaused()) {
-    c.header('Cache-Control', 'no-store');
-    c.header('X-Outreach-Cutover', await outreachSignal(c.env));
-  }
   return c.json({ ok: true, time: now(), shops: r?.shops ?? 0 });
 });
 hub.get('/oauth/callback', async (c) => {
@@ -99,7 +94,7 @@ export default {
             if (await ttsCooling(env)) return;
             await refreshUnread(env);
             if (!(await ttsCooling(env, 'mkt'))) await processEnrichQueue(env, 5); // 达人广场补全：每 10 分钟补 5 个（原来每小时一次补 30 个，集中调用容易撞限流）
-            if (!outreachPaused()) await runBatches(env, 240_000); // 批量邀约 / 私信排队发送（定时任务可以跑几分钟，私信按 1.2 秒间隔发）
+            await runBatches(env, 240_000); // 批量邀约 / 私信排队发送（定时任务可以跑几分钟，私信按 1.2 秒间隔发）
           })(),
         );
         break;
@@ -139,7 +134,7 @@ export default {
               await fillAllRegions(env); // 历史拒收单补省份（物流轨迹里的城市 → 省，每店每小时最多 150 单，补完就不再调用）
             }
             // 批量邀约全自动（机主 2026-12-15 定）：到点的模板按条件找达人直接发，每店每天有上限
-            if (!outreachPaused() && !(await ttsCooling(env))) await runAutoInvites(env).catch((e) => console.warn('[outreach_auto]', String(e)));
+            if (!(await ttsCooling(env))) await runAutoInvites(env).catch((e) => console.warn('[outreach_auto]', String(e)));
             // 商品起量 / 掉量：每天雅加达 10 点发 Lark（只读库，不调 TikTok）
             if (jh === 10) await notifyProductTrends(env).catch((e) => console.warn('[product_trends]', String(e)));
             // 达人雷达：每天雅加达 02 点拉一次类目达人榜快照（避开 03 点大回看、04 点商品同步）

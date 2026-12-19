@@ -41,7 +41,7 @@ export const JT = 1_000_000 * 100;
  * 1. 名单审核：电商主管
  * 2. 合同、脚本、初稿按税前报价分级：≤1jt 电商主管；1jt–5jt 品牌经理；≥5jt 品牌经理 + 电商主管
  * 3. 付款节点：只有电商主管
- * 4. 合作变更 / 取消、发布核对：同合同，按税前报价分级（变更按变更前的金额）
+ * 4. 合作变更 / 取消、发布核对：同合同，按税前报价分级（变更保留原分档，涨价另核对新分档）
  */
 export function approverRoles(step: Step, quoteMinor: number | null): Role[] {
   if (step === 'list' || step === 'payment') return ['supervisor'];

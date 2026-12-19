@@ -25,7 +25,8 @@ export const BACKUP_TABLES = [
 export async function backupTables(db: D1Database) {
   const schema = (await db.prepare(`SELECT name, sql FROM sqlite_schema WHERE type IN ('table','view','trigger') AND name IN
     ('creators','kol_conversations','kol_creator_accounts','kol_followups','kol_touchpoints','kol_intake','kol_intake_totals',
-     'kol_sample_records','kol_sample_record_state','kol_sample_progress','kol_sample_assignment')`)
+     'kol_sample_records','kol_sample_record_state','kol_sample_progress','kol_sample_assignment',
+     'kol_sample_progress_cache','kol_sample_progress_refresh')`)
     .all<{ name:string; sql:string }>()).results;
   const ddl = new Map(schema.map(r => [r.name, r.sql.toLowerCase()]));
   const names = [...BACKUP_TABLES];
@@ -42,7 +43,11 @@ export async function backupTables(db: D1Database) {
   if (!ddl.has('kol_sample_records') || !ddl.has('kol_sample_assignment') ||
     !/\binsert\s+into\s+kol_sample_records\s*\(/.test(ddl.get('kol_sample_record_state')??'')
     || !/\bfrom\s+kol_sample_records\b/.test(ddl.get('kol_sample_progress')??'')) throw new Error('寄样跟进档案不完整');
-  names.push('kol_sample_records');
+  if (!ddl.has('kol_sample_progress_cache') ||
+    !/\binsert\s+into\s+kol_sample_progress_cache\s*\(/.test(ddl.get('kol_sample_progress_refresh')??''))
+    throw new Error('寄样进度表不完整');
+  // 恢复时先放入进度，再顺序插入原始档案。逐笔触发器会重算并更新同一行，不产生重复主键。
+  names.push('kol_sample_progress_cache','kol_sample_records');
   return names;
 }
 
@@ -50,7 +55,8 @@ export async function backupTables(db: D1Database) {
 const pageSizes: Record<string, number> = {
   kb_items: 50, kb_versions: 50, kb_drafts: 50, product_changes: 250, fin_transactions: 2000,
   kol_collabs: 250, kol_versions: 250, kol_reviews: 250, kol_ai_checks: 250, kol_messages: 250, audit_log: 250,
-  kol_creator_accounts: 250, kol_followups: 500, kol_touchpoints: 250, kol_intake: 250, kol_sample_records: 500, video_samples: 10000,
+  kol_creator_accounts: 250, kol_followups: 500, kol_touchpoints: 250, kol_intake: 250,
+  kol_sample_progress_cache: 1000, kol_sample_records: 500, video_samples: 10000,
 };
 
 const fileFields: Record<string, string[]> = {
@@ -307,6 +313,10 @@ export async function dailyBackup(env: Env, started = now()) {
     if (await env.DB.prepare(`SELECT 1 FROM kol_sample_records r CROSS JOIN kol_samples s
         WHERE r.id>? AND r.kind='state' AND s.shop_id=r.shop_id AND s.id=r.sample_id AND s.rowid<=? LIMIT 1`)
       .bind(last('kol_sample_records'),last('kol_samples')).first()) throw new Error(stage);
+    // 回访或撤回也会原位更新已有进度，不能把更新后的进度和上界内的旧档案混在同一轮。
+    if (await env.DB.prepare(`SELECT 1 FROM kol_sample_records r CROSS JOIN kol_sample_progress_cache p
+        WHERE r.id>? AND p.shop_id=r.shop_id AND p.sample_id=r.sample_id AND p.rowid<=? LIMIT 1`)
+      .bind(last('kol_sample_records'),last('kol_sample_progress_cache')).first()) throw new Error(stage);
     stage = '发布清单失败';
     const manifest = { version: 1, day, started, finished: now(), attachments, attachmentDigest: fp.hash, tables };
     await putVerified(env.RAW, `${root}/manifest.json`, JSON.stringify(manifest), true);

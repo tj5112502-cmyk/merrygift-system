@@ -40,7 +40,7 @@ outreach_items live_slots own_lives own_videos own_video_days media_assets foota
 clips cuts cut_versions cut_assets cut_clips cut_posts post_metrics
 video_tracks video_project_products creator_videos video_hot video_samples video_stats video_stat_days
 kb_items kb_versions kb_files kb_drafts kol_creator_accounts kol_followups kol_touchpoints
-kol_intake kol_sample_records
+kol_intake kol_sample_progress_cache kol_sample_records
 '''.split()
 PREFIXES = ['kol/', 'assets/', 'thumbs/', 'media/', 'cuts/', 'kb/', 'img/']
 
@@ -94,15 +94,19 @@ class Reader:
         return result['result'], result.get('result_info', {})
 
     def config(self):
-        # 用单条主键查询取得布尔值。密文和真实值均不会离开 D1。
+        # 只核对开关和结构，不读线上业务行。密文和真实值均不会离开 D1。
         result, _ = self.query(self.db, {'sql': """
           SELECT EXISTS(SELECT 1 FROM settings WHERE key='lark_webhook' AND length(value)>0) configured,
                  EXISTS(SELECT 1 FROM settings WHERE key='lark_webhook' AND encrypted=1 AND length(value)>0) protected,
-                 (SELECT COUNT(*) FROM d1_migrations) migrations"""})
+                 (SELECT COUNT(*) FROM d1_migrations) migrations,
+                 (SELECT COUNT(*) FROM sqlite_schema WHERE
+                   (type='table' AND name='kol_sample_progress_cache') OR
+                   (type='trigger' AND name='kol_sample_progress_refresh') OR
+                   (type='index' AND name='kol_sample_progress_visit')) progress_schema"""})
         r = result[0]['results'][0]
         show('settings', configured=r['configured'] == 1, encrypted=r['protected'] == 1,
-             migrations=int(r['migrations']))
-        require(r['configured'] == r['protected'] == 1 and int(r['migrations']) == 89, '设置或版本不匹配')
+             migrations=int(r['migrations']), progress_schema=r['progress_schema'] == 3)
+        require(r['configured'] == r['protected'] == 1 and int(r['migrations']) == 90 and r['progress_schema'] == 3, '设置或版本不匹配')
 
     deploys = '/workers/scripts/merrygift/deployments'
 
@@ -470,7 +474,7 @@ def schema(up_to):
     db.execute('PRAGMA temp_store=MEMORY')
     files = sorted(Path('migrations').glob('*.sql'))[:up_to]
     require(len(files) == up_to and all(f.name.startswith(f'{i:04d}_') for i, f in enumerate(files, 1)), '迁移目录未对齐')
-    expected = '99d5915f4c3f113bbb64cddb3587cc902a9a7ccd8095ae014b82aa7ec36e5372'
+    expected = '0c10924350c4065c952bb092e4b6fd6ca6bee9272000decd1bca9f3c542f2d6c'
     require(digest(b''.join(f.read_bytes() for f in files)) == expected, '迁移内容未对齐')
     for f in files:
         db.executescript(f.read_text())
@@ -499,9 +503,13 @@ def offline(stream):
     files = {}
     names = FULL
     require([t['table'] for t in plan['tables']] == names, '表顺序不匹配')
-    migration_count = 89
+    migration_count = 90
     db = schema(migration_count)
     totals = []
+    # 只在断网内存库中比较。必须保留回放之前的值，避免触发器恰好修复了损坏的归档进度。
+    def cached():
+        return db.execute('SELECT * FROM kol_sample_progress_cache ORDER BY shop_id,sample_id').fetchall()
+    archived_progress = None
     with db:
         for t, item in zip(names, plan['tables'], strict=True):
             # 标识符取自本地迁移与固定清单，绝不拼接归档里的字段名。
@@ -529,6 +537,14 @@ def offline(stream):
             count = db.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]
             require(n == count == item.get('rows', n), '恢复后的表行数不符')
             totals.append(dict(name=t, rows=n, parts=len(item['parts']), size=length))
+            if t == 'kol_sample_progress_cache':
+                archived_progress = cached()
+    require(archived_progress == cached(), '回放后进度与清单中的进度不一致')
+    expected = db.execute("""SELECT v.shop_id,v.sample_id,v.revision,v.first_record,v.schedule,
+           v.signed_on,v.videos,v.next_on,r.user_id
+          FROM kol_sample_progress v JOIN kol_sample_records r ON r.id=COALESCE(v.schedule,v.first_record,v.revision)
+          ORDER BY v.shop_id,v.sample_id""").fetchall()
+    require(archived_progress == expected, '进度与原始档案聚合结果不一致')
     verified = verify_refs(files, plan, stream)
     require(stream.read(1) == b'', '发现多余分片')
     require(not db.execute('PRAGMA foreign_key_check').fetchone(), '外键校验失败')
@@ -538,7 +554,7 @@ def offline(stream):
     payment = payments_ok(db)
     db.close()
     return dict(tables=totals, migrations=migration_count, fk=True, integrity=True, matched_orders=not missing,
-                attachments=verified, attachment_digest=True, payment_consistent=payment)
+                attachments=verified, attachment_digest=True, payment_consistent=payment, progress_verified=True)
 
 
 def isolated(plan, source):

@@ -35,6 +35,18 @@ function day(s:string|undefined) {
   return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===s?s:'';
 }
 
+// 先按请求页取，统计与列表共享一次 D1 事务。只有越界且结果非空时才再取真实末页。
+async function batchPage<R,T extends {total:number}>(db:D1Database,q:Query,stats:D1PreparedStatement,
+  select:(limit:number,offset:number)=>D1PreparedStatement,summarize:(rows:R[])=>T) {
+  const requested=pageOf(q,Number.MAX_SAFE_INTEGER,50);
+  const [summary,page]=await db.batch([stats,select(requested.per,requested.offset)]);
+  const info=summarize(summary.results as R[]);
+  const paging=pageOf(q,info.total,requested.per);
+  const rows=info.total&&paging.pg<requested.pg
+    ? (await select(paging.per,paging.offset).all<any>()).results : page.results as any[];
+  return {...info,paging,rows};
+}
+
 export async function dealPage(env:Env,u:SessionUser,L:Lang,q:Query) {
   const stage=['active','all',...STAGES].find(v=>v===q.stage)??'active';
   const text=q.q?.trim().slice(0,100)??'';
@@ -64,18 +76,19 @@ export async function dealPage(env:Env,u:SessionUser,L:Lang,q:Query) {
   const from=`FROM kol_collabs k JOIN creators cr ON cr.id=k.creator_id JOIN shops s ON s.id=k.shop_id
     LEFT JOIN kol_projects p ON p.id=k.project_id AND (p.shop_id IS NULL OR p.shop_id=k.shop_id)
     LEFT JOIN users b ON b.id=k.bd_user_id WHERE ${where.join(' AND ')}`;
-  const counts=(await env.DB.prepare(`SELECT k.stage,COUNT(*) n ${from} GROUP BY k.stage`)
-    .bind(...args).all<{stage:string;n:number}>()).results;
-  const cnt=new Map(counts.map(x=>[x.stage,x.n]));
-  cnt.set('all',counts.reduce((a,x)=>a+x.n,0));
-  cnt.set('active',counts.reduce((a,x)=>a+(closed.includes(x.stage)?0:x.n),0));
-  const total=cnt.get(stage)??0;
-  const paging=pageOf(q,total,50);
   const condition=stage==='active'?"AND k.stage NOT IN ('accepted','closed','rejected','cancelled')":stage==='all'?'':'AND k.stage=?';
-  const rows=total?(await env.DB.prepare(`SELECT k.id,k.shop_id,k.kind,k.stage,k.bd_user_id,k.quote_minor,k.currency,
+  const {cnt,total,paging,rows}=await batchPage(env.DB,q,
+    env.DB.prepare(`SELECT k.stage,COUNT(*) n ${from} GROUP BY k.stage`).bind(...args),
+    (limit,offset)=>env.DB.prepare(`SELECT k.id,k.shop_id,k.kind,k.stage,k.bd_user_id,k.quote_minor,k.currency,
       cr.handle,cr.nickname,s.name shop_name,p.name project_name ${from} ${condition}
       ORDER BY k.updated_at DESC,k.id DESC LIMIT ? OFFSET ?`)
-    .bind(...args,...(stage==='active'||stage==='all'?[]:[stage]),paging.per,paging.offset).all<any>()).results:[];
+      .bind(...args,...(stage==='active'||stage==='all'?[]:[stage]),limit,offset),
+    (counts:{stage:string;n:number}[])=>{
+      const cnt=new Map(counts.map(x=>[x.stage,x.n]));
+      cnt.set('all',counts.reduce((a,x)=>a+x.n,0));
+      cnt.set('active',counts.reduce((a,x)=>a+(closed.includes(x.stage)?0:x.n),0));
+      return {cnt,total:cnt.get(stage)??0};
+    });
   return {stage,form,cnt,rows,link,nav:pager(L,total,paging,n=>link(n))};
 }
 
@@ -85,11 +98,10 @@ export async function assetPage(env:Env,u:SessionUser,L:Lang,q:Query) {
   const from=`FROM kol_assets a JOIN kol_collabs k ON k.id=a.collab_id
     JOIN creators cr ON cr.id=a.creator_id WHERE ${clause} ${text?'AND instr(cr.handle,?)>0':''}`;
   if(text) args.push(text);
-  const size=await env.DB.prepare(`SELECT COUNT(*) n,COALESCE(SUM(a.size),0) bytes ${from}`)
-    .bind(...args).first<{n:number;bytes:number}>();
-  const n=size?.n??0;
-  const p=pageOf(q,n,50);
-  const list=n?(await env.DB.prepare(`SELECT a.*,cr.handle,k.shop_id,k.bd_user_id ${from}
-    ORDER BY a.id DESC LIMIT ? OFFSET ?`).bind(...args,p.per,p.offset).all<any>()).results:[];
-  return {list,text,n,bytes:size?.bytes??0,nav:pager(L,n,p,num=>listLink('/kol/assets',{q:text},num,['q']))};
+  const {rows:list,total:n,bytes,paging}=await batchPage(env.DB,q,
+    env.DB.prepare(`SELECT COUNT(*) n,COALESCE(SUM(a.size),0) bytes ${from}`).bind(...args),
+    (limit,offset)=>env.DB.prepare(`SELECT a.*,cr.handle,k.shop_id,k.bd_user_id ${from}
+      ORDER BY a.id DESC LIMIT ? OFFSET ?`).bind(...args,limit,offset),
+    ([size]:{n:number;bytes:number}[])=>({total:size.n,bytes:size.bytes}));
+  return {list,text,n,bytes,nav:pager(L,n,paging,num=>listLink('/kol/assets',{q:text},num,['q']))};
 }

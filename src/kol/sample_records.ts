@@ -2,7 +2,7 @@ import {jakartaDay,now,type Env,type SessionUser} from '../env';
 import {canActAs} from './rules';
 import {KolError} from './service';
 import {dayStamp} from './shipments';
-import {peerScope,sampleAccess,type Sample} from './koc_samples';
+import {peerScope,progress,progressKey,progressOwner,sampleAccess,visibleProgress,type Sample} from './koc_samples';
 
 const invalid='请核对日期、凭据和操作权限';
 const stale='记录已变化，请刷新核对';
@@ -28,7 +28,7 @@ export async function recordSampleEvent(env:Env,u:SessionUser,s:Sample,f:Input) 
   if(!s.can_track||!kind||(!summary&&kind!=='video')||(summary&&summary.length>500)||!s.shop_id) throw new KolError(invalid);
   const {conditions,args}=await sampleAccess(env,u,s.shop_id);
   if(u.role==='bd') {
-    conditions.push('NOT EXISTS(SELECT 1 FROM kol_sample_progress p WHERE p.shop_id=s.shop_id AND p.sample_id=s.id AND p.owner_id<>?)');
+    conditions.push(`NOT EXISTS(SELECT 1 FROM kol_sample_progress_cache p WHERE ${progressKey} AND ${progressOwner}<>?)`);
     args.push(u.id);
   }
   const day=f.date?.trim()??'',today=jakartaDay(now())!;
@@ -87,8 +87,7 @@ function creatorStats(env:Env,u:SessionUser,anchor:Sample,{conditions,args}:Awai
   return env.DB.prepare(`SELECT COUNT(*) total,COUNT(*) FILTER(WHERE source='tiktok') requests,
     COUNT(*) FILTER(WHERE source='manual') manual,COUNT(*) FILTER(WHERE status='REJECT_CANCELLED') rejected,
     COUNT(*) FILTER(WHERE status IN ('COMPLETED','OPS_COMPLETED')) done,COUNT(*) FILTER(WHERE p.videos>0) with_video
-    FROM kol_samples s LEFT JOIN kol_sample_progress p ON p.shop_id=s.shop_id AND p.sample_id=s.id
-      AND (? OR p.owner_id IS NULL OR p.owner_id=?)
+    FROM kol_samples s ${progress} AND p.videos>0 AND ${visibleProgress}
     WHERE s.shop_id=? AND ${conditions.join(' AND ')} AND ${match.sql}
     HAVING COUNT(*) FILTER(WHERE s.id=?)=1`).bind(+(u.role!=='bd'),u.id,anchor.shop_id,...args,...match.args,anchor.id);
 }
@@ -103,14 +102,14 @@ export async function sampleArchive(env:Env,u:SessionUser,s:Sample,q:Record<stri
   const offset=(Math.max(1,Math.min(1000000,Math.floor(Number(q.pg))||1))-1)*historySize;
   // 旧审计只读经办、动作和时间。严禁把 before/after、审核令牌或私信带回明细。
   const timeline=env.DB.prepare(`WITH visible AS MATERIALIZED (
-    SELECT s.shop_id,s.id FROM kol_samples s LEFT JOIN kol_sample_progress p ON p.shop_id=s.shop_id AND p.sample_id=s.id
-    WHERE s.shop_id=? AND s.id=? AND (? OR p.owner_id IS NULL OR p.owner_id=?) AND ${conditions.join(' AND ')}
+    SELECT s.shop_id,s.id FROM kol_samples s ${progress}
+    WHERE s.shop_id=? AND s.id=? AND (p.revision IS NULL OR ${visibleProgress}) AND ${conditions.join(' AND ')}
   ), history AS MATERIALIZED (
     SELECT r.id,r.at,r.kind,r.user_id,r.status,r.from_status,r.summary,r.actual_on,r.next_on,r.video_id,r.target_id,x.id voided
-      FROM visible v JOIN kol_sample_records r ON v.shop_id=r.shop_id AND v.id=r.sample_id
+      FROM visible v CROSS JOIN kol_sample_records r ON v.shop_id=r.shop_id AND v.id=r.sample_id
       LEFT JOIN kol_sample_records x ON x.target_id=r.id
     UNION ALL SELECT -a.id,a.at,substr(a.action,12),CASE WHEN a.actor_type='user' THEN a.actor_id END,
-      NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM visible v JOIN audit_log a ON a.shop_id=v.shop_id AND a.target=v.id
+      NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM visible v CROSS JOIN audit_log a ON a.shop_id=v.shop_id AND a.target=v.id
       WHERE a.action IN ('kol.sample.review','kol.sample.approve','kol.sample.reject','kol.sample.release',
         'kol.sample.manual','kol.sample.status','kol.sample.adjust')
   ), total AS (SELECT COUNT(*) n FROM history),

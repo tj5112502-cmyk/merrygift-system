@@ -1,0 +1,29 @@
+name: 私有备份核验
+# 独立核验分支的一次受限运行，最终版只保留机主手动触发。
+on:
+  push:
+    branches: [codex/backup-restore-check]
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'tj5112502-cmyk/merrygift-system' &&
+      github.event.repository.private == true &&
+      github.actor == 'tj5112502-cmyk' && github.triggering_actor == github.actor &&
+      github.ref == 'refs/heads/codex/backup-restore-check' &&
+      github.event.before == '0000000000000000000000000000000000000000' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: 只读核对备份范围、定时配置和告警状态
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          umask 077
+          ulimit -c 0
+          python3 -I -B scripts/verify-backup.py inspect

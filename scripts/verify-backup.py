@@ -57,7 +57,7 @@ class Reader:
 
     def _call(self, path, payload=None, cap=8 << 20, optional=False):
         if payload is None:
-            require(path == self.triggers or path.startswith(self.objects + '?') or
+            require(path in (self.triggers, self.deploys) or path.startswith(self.objects + '?') or
                     path.startswith(self.objects + '/backup/'), '只允许备份或定时查询')
         else:
             require(path in (self.logs, self.db), '只允许日志和配置查询')
@@ -92,6 +92,72 @@ class Reader:
         r = result[0]['results'][0]
         show('settings', configured=r['configured'] == 1, encrypted=r['protected'] == 1,
              migrations=int(r['migrations']))
+
+    deploys = '/workers/scripts/merrygift/deployments'
+
+    def current(self):
+        data, _ = self.query(self.deploys)
+        live = max(data['deployments'], key=lambda d: d['created_on'])
+        versions = live['versions']
+        require(all(re.fullmatch('[a-f0-9-]{36}', v['version_id']) for v in versions), '部署信息不完整')
+        show('live', versions=[(v['version_id'], int(v['percentage'])) for v in versions],
+             at=dt.datetime.fromisoformat(live['created_on'].replace('Z', '+00:00')).isoformat())
+
+    def cron_events(self):
+        end = int(time.time() * 1000)
+        body = {'view': 'events', 'limit': 100, 'queryId': 'merrygift-schedule-outcome',
+                'timeframe': {'from': end - 48 * 3600_000, 'to': end},
+                'parameters': {'datasets': ['cloudflare-workers'], 'filterCombination': 'and', 'filters': [
+                    {'key': '$workers.scriptName', 'type': 'string', 'operation': 'eq', 'value': 'merrygift'},
+                    {'key': '$workers.eventType', 'type': 'string', 'operation': 'eq', 'value': 'scheduled'},
+                    {'key': '$workers.outcome', 'type': 'string', 'operation': 'neq', 'value': 'ok'}]}}
+        data, _ = self.query(self.logs, body)
+        crons = tomllib.loads(Path('wrangler.toml').read_text())['triggers']['crons']
+        events = data['events']['events']
+        seen = set()
+        results = []
+        for e in events:
+            w = e.get('$workers', {})
+            req = w.get('requestId', e.get('timestamp'))
+            if req in seen:
+                continue
+            seen.add(req)
+            event = w.get('event') or {}
+            cron = event.get('cron')
+            if cron not in crons:
+                cron = next((c for c in crons if c in str(e.get('$metadata', {}).get('trigger', ''))), 'other')
+            stamp = int(e['timestamp'])
+            when = dt.datetime.fromtimestamp(stamp / 1000, dt.timezone.utc)
+            state = w.get('outcome', '')
+            results.append(dict(utc=when.isoformat(), cron=cron, state=state if re.fullmatch('[a-zA-Z]{1,45}',state) else 'other'))
+        show('scheduled-non-ok', events=len(events), requests=len(seen))
+        for row in results[:10]:
+            show('scheduled-status', **row)
+
+    def past(self):
+        for d in ['2026-11-25', '2026-11-26', '2026-11-27', '2026-12-18']:
+            root = 'backup/' + d + '/'
+            files = dict(self.listing(root))
+            missing = [t for t in LEGACY if root + t + '.000.ndjson' not in files]
+            plan = legacy(d, files)
+            show('legacy-index', day=d, missing=missing, contiguous=True, objects=len(files))
+        # 两个小表的最早现存记录日期，仅作旧版空表旁证，不取用户标识。
+        result, _ = self.query(self.db, {'sql': """SELECT
+             (SELECT MIN(created_at) FROM api_clients) AS client,
+             (SELECT MIN(at) FROM ai_calls) AS ai,
+             (SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name IN
+              ('kol_creator_accounts','kol_followups','kol_touchpoints','kol_intake')) AS extra"""})
+        r = result[0]['results'][0]
+        show('dates', extra=int(r['extra']), **{f: dt.datetime.fromtimestamp(int(r[f]), dt.timezone.utc)
+                                                .date().isoformat() if r[f] else None for f in ['client', 'ai']})
+
+    def metadata(self):
+        for prefix in ('backup/2026-12-18/', 'img/'):
+            data, info = self.query(self.objects + '?' + urlencode({'prefix':prefix,'per_page':1000}))
+            m = data[0] if data else {}
+            show('metadata', category=prefix.split('/')[0], page=len(data), pagination=bool(info.get('cursor')),
+                 truncated=info.get('is_truncated') is True, etag=bool(m.get('etag')), checksums=bool(m.get('checksums')),
+                 uploaded=bool(m.get('uploaded')), key=bool(m.get('key')))
 
     def schedule(self):
         result, _ = self.query(self.triggers)
@@ -331,13 +397,14 @@ def legacy_run(reader, days):
 
 def main():
     remote = Reader()
-    for method in (remote.schedule, remote.config, remote.telemetry):
+    failed = False
+    for method in (remote.current, remote.schedule, remote.config, remote.telemetry, remote.cron_events, remote.past, remote.metadata):
         try:
             method()
         except Exception as error:
             show(method.__name__, failure=error_code(error))
-    days = archive_days(remote)
-    legacy_run(remote, days)
+            failed = True
+    require(not failed, '部分只读证据不足')
 
 
 def error_code(error):

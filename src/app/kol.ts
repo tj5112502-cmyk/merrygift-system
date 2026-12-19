@@ -69,6 +69,8 @@ import { registerOutreach } from './outreach';
 import { registerHandover } from './kol_handover';
 import { registerBoard } from './kol_board';
 import { registerFollowups } from './kol_followups';
+import { registerKocSamples } from './kol_koc_samples';
+import { kocText } from './koc_i18n';
 import { canFollow } from '../kol/followups';
 import { registerRadar } from './kol_radar';
 import { liveCardFor, registerLives } from './kol_lives';
@@ -215,6 +217,7 @@ const subnav = (L: Lang, on: string, counts: NavCounts) => {
   const tab = (href: string, key: string, label: string, badge = 0): NavItem => ({ href, label, on: isOn(key), badge });
   const main = segNav([
     tab('/kol/approvals', 'approvals', k(L, 'todo'), pendingCount),
+    ...(unread==null?[]:[tab('/kol/koc', 'koc', 'KOC')]),
     tab('/kol', 'collabs', k(L, 'collabs')),
     tab('/kol/overview', 'overview', k(L, 'board_overview')),
     tab('/kol/analytics', 'analytics', k(L, 'board_analytics')),
@@ -240,6 +243,7 @@ const subnav = (L: Lang, on: string, counts: NavCounts) => {
 };
 
 registerFollowups(kol,visibleShops,async c=>subnav(c.get('lang'),'creators',await myPending(c.env,c.get('user')!)),back,flashOf);
+registerKocSamples(kol,visibleShops,async c=>subnav(c.get('lang'),'koc',await myPending(c.env,c.get('user')!)),back,flashOf);
 
 // 批量触达（筛选 → 批量邀约 / 私信）页面在 outreach.ts
 registerOutreach(kol, async (c) => subnav(c.get('lang'), 'outreach', await myPending(c.env, c.get('user')!)));
@@ -279,11 +283,11 @@ kol.get('/performance',async c=>{
   }
 });
 
-// 导航上的待办数：待我审批 + 待我登记付款（主管 / 管理员）+ 我负责、轮到我做的合作
-async function myPending(env: Env, u: SessionUser) {
+// 待办页未限定店铺时复用同一条查询的汇总，和导航保持一致。
+async function myPending(env: Env, u: SessionUser, priority?:number) {
   const unread = canReadInbox(u)?await visibleUnread(env,u):null;
   const roles = u.role === 'admin' ? ['supervisor', 'brand_manager'] : [u.role];
-  const n=roles.some(r=>['supervisor','brand_manager','bd'].includes(r))?(await desk(env,u,{count:true})).total:0;
+  const n=roles.some(r=>['supervisor','brand_manager','bd'].includes(r))?priority??(await desk(env,u,{count:true,filter:'priority'})).total:0;
   return { pending: n, unread };
 }
 
@@ -758,7 +762,7 @@ ${r.profile_synced_at ? '' : `<div class="bad" style="font-size:12px">${k(L, 'no
     const n = issueCount(JSON.parse(chk.result_json));
     aiPill.set(chk.version_id, ` <span class="pill ${n ? 'bad' : 'ok'}">AI ${n ? `${n} ⚠` : '✓'}</span>`);
   }
-  const otherTable = (await kocWork(c.env,u,L))+(otherRows.length
+  const otherTable = (await kocWork(c.env,{...u,shop_scope:(selected?[selected.id]:shops.map(s=>s.id)).join(',')},L))+(otherRows.length
     ? `<div class="card"><h2>${esc(k(L, 'pending'))}（${otherRows.length}）</h2><table><tr><th>${k(L, 'step')}</th><th>${k(L, 'handle')}</th><th>${k(L, 'shop')}</th><th>${k(L, 'amount')}</th><th></th></tr>
 ${otherRows
   .map(
@@ -787,7 +791,7 @@ ${otherRows
         .join('')}</table></div>`
     : '';
   const extra=listTable+otherTable+payTable;
-  const body=`${subnav(L,'approvals',await myPending(c.env,u))}${panel}
+  const body=`${subnav(L,'approvals',await myPending(c.env,u,panel.priority))}${panel.html}
     ${extra?`<details class="card"><summary>${k(L,'wd_detail')}</summary>${extra}</details>`:''}`;
   return c.html(page(u, L, '/kol', k(L, 'todo'), body, flashOf(c)));
 });
@@ -1562,7 +1566,8 @@ kol.get('/samples', async (c) => {
               ? esc(k(L, ('rr_' + r.reject_reason) as any))
               : '';
       const pick = tab === 'pending' && canWrite ? `<td>${r.status === 'PENDING' && r.review_started==null && r.reviewed_at==null && r.is_approvable !== 0 ? `<input class="sp" type="checkbox" form="sampleApproval" aria-label="${esc(r.shop_name)} #${esc(r.id)}" name="ids" value="${r.shop_id}:${esc(r.id)}${r.review_token?`:${esc(r.review_token)}`:''}">` : ''}</td>` : '';
-      return `<tr>${pick}<td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ` · ${k(L, 'manual_tag')}` : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div></td>
+      const kocLink=canFollow(u)?`<a href="/kol/koc/${r.shop_id}/${encodeURIComponent(r.id)}">${kocText(L,'title')} →</a>`:'';
+      return `<tr>${pick}<td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ` · ${k(L, 'manual_tag')}` : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div>${kocLink}</td>
 <td>${esc(r.product_title ?? '')}${r.sku_name ? `<div class="muted">${esc(r.sku_name)}</div>` : ''}${r.tracking_number ? `<div class="muted">${esc(r.courier ?? '')} ${esc(r.tracking_number)}</div>` : ''}</td>
 <td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>
 <td><span class="pill">${esc(r.status)}</span>${r.fulfillment_status ? `<div class="muted">${esc(r.fulfillment_status)}</div>` : ''}</td>
@@ -3059,7 +3064,7 @@ async function samplePlansCard(env: Env, L: Lang, col: any, plans: any[], op: bo
     op && can
       ? `<form method="post" action="/kol/c/${col.id}/sample-plan" class="inline" style="margin-top:10px"><label>${k(L, 'sample_items')}<textarea name="items" required style="min-height:50px;width:320px" placeholder="21 Neon Sweetheart 10mL × 2"></textarea></label>${parcelFields(L,'plan')}<label>${k(L, 'notes')}<input name="note"></label><button class="ghost">${k(L, 'submit_sample_plan')}</button></form>`
       : '';
-  return `<div class="card"><h2>${k(L, 'sample_plan')}</h2>${plans.length ? `<table>${rows}</table>` : `<p class="muted">${k(L, 'none')}</p>`}${form}</div>`;
+  return `<div class="card" id="sample-plan"><h2>${k(L, 'sample_plan')}</h2>${plans.length ? `<table>${rows}</table>` : `<p class="muted">${k(L, 'none')}</p>`}${form}</div>`;
 }
 
 // ---------- 交付卡：每条视频 / 直播单独贴链接、单独核对 ----------

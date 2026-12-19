@@ -15,16 +15,22 @@ export async function scopedSamples(env: Env) {
   return !!await env.DB.prepare("SELECT 1 FROM sqlite_schema WHERE name='kol_creator_names' AND type='view'").first();
 }
 
+// 同 kol_creator_names 的现名和旧名规则。关联子查询直接走现名唯一索引，只展开有旧名的行。
+export function sampleCreatorIds(scoped:boolean) {
+  return `${scoped?`WITH prior AS MATERIALIZED (
+    SELECT c.id,j.value handle FROM creators c,json_each(c.prior_handles) j WHERE c.prior_handles IS NOT NULL)`:''}
+    SELECT s.creator_id UNION ALL SELECT id FROM creators WHERE handle=s.creator_username
+    ${scoped?`UNION ALL SELECT id FROM prior WHERE handle=s.creator_username
+      UNION ALL SELECT creator_id FROM kol_creator_accounts WHERE shop_id=s.shop_id AND open_id=s.creator_open_id`:''}
+    UNION ALL SELECT id FROM creators WHERE open_id=s.creator_open_id`;
+}
+
 // 用同一个条件过滤列表、合计和写入。旧申请可能只有账号或平台 ID，不能把其他人的申请误当作公海。
 export function sampleScope(scoped: boolean) {
-  const known = scoped ? `SELECT creator_id FROM kol_creator_names WHERE handle=s.creator_username
-    UNION ALL SELECT creator_id FROM kol_creator_accounts WHERE shop_id=s.shop_id AND open_id=s.creator_open_id`
-    : 'SELECT id FROM creators WHERE handle=s.creator_username';
   return `((s.collab_id IS NULL AND (s.source<>'manual' OR COALESCE(
     (SELECT owner_user_id FROM creators WHERE id=COALESCE(s.creator_id,
       (SELECT id FROM creators WHERE handle=s.creator_username))),s.reviewed_by)=?) AND NOT EXISTS(
-    SELECT 1 FROM creators r WHERE r.owner_user_id<>? AND r.id IN (
-      SELECT s.creator_id UNION ALL ${known} UNION ALL SELECT id FROM creators WHERE open_id=s.creator_open_id)))
+    SELECT 1 FROM creators r WHERE r.owner_user_id<>? AND r.id IN (${sampleCreatorIds(scoped)})))
     OR EXISTS(SELECT 1 FROM kol_collabs c WHERE c.id=s.collab_id AND c.shop_id=s.shop_id AND c.bd_user_id=?
       AND (s.creator_id IS NULL OR s.creator_id=c.creator_id)))`;
 }
@@ -55,8 +61,12 @@ type Application = {
   review_started:number|null;review_token:string|null;reviewed_at:number|null;
 };
 
+// KOC 单笔确认的快照。旧批量入口仍按原领取规则，两个入口共享同一把锁。
+const facts=['product_id','product_title','sku_id','sku_name','creator_id','collab_id','creator_open_id',
+  'creator_username','is_approvable','approve_deadline'] as const;
+type Confirmed=Record<typeof facts[number],string|number|null>;
 export async function reviewSample(env: Env, u: SessionUser, shop: number, id: string, approve: boolean,
-  reason: RejectReason|null, token='') {
+  reason: RejectReason|null, token='', confirmed?:Confirmed) {
   if (!inShopScope(u.shop_scope,shop) || !canOperate(u,u.id)) throw new KolError(denied);
   if (typeof id!=='string' || !/^[\w-]{1,64}$/.test(id)) throw new KolError('样品申请 ID 格式不对');
   const scoped=await scopedSamples(env);
@@ -72,13 +82,17 @@ export async function reviewSample(env: Env, u: SessionUser, shop: number, id: s
   if (!approve && (!reason || !REJECT_REASONS.includes(reason))) throw new KolError('拒绝必须选择原因');
   const ctx=await loadShopCtx(env,shop);
   const attempt=crypto.randomUUID(),intent=approve?'approve':'reject',t=now();
+  const checkFacts=confirmed?` AND (approve_deadline IS NULL OR approve_deadline>unixepoch())
+    AND is_approvable IS NOT 0 AND EXISTS(SELECT 1 FROM shops WHERE id=s.shop_id AND status='active')
+    AND ${facts.map(f=>'s.'+f+' IS ?').join(' AND ')}`:'';
   try {
     await env.DB.batch([
       env.DB.prepare(`UPDATE kol_samples AS s SET review_token=?,review_started=?,review_intent=?,updated_at=?
         WHERE shop_id=? AND id=? AND source='tiktok' AND status='PENDING' AND review_started IS NULL
         AND reviewed_at IS NULL AND review_token IS ? AND creator_id IS ? AND collab_id IS ?
-        AND creator_open_id IS ? AND creator_username IS ? AND (?=0 OR is_approvable IS NOT 0)${scope}`)
-        .bind(attempt,t,intent,t,shop,id,s.review_token,s.creator_id,s.collab_id,s.creator_open_id,s.creator_username,+approve,...args),
+        AND creator_open_id IS ? AND creator_username IS ? AND (?=0 OR is_approvable IS NOT 0)${scope}${checkFacts}`)
+        .bind(attempt,t,intent,t,shop,id,s.review_token,s.creator_id,s.collab_id,s.creator_open_id,s.creator_username,+approve,...args,
+          ...(confirmed?facts.map(f=>confirmed[f]):[])),
       log(env,u,shop,id,'review',{attempt,intent,reason}),
     ]);
   } catch { throw new KolError(invalid); }

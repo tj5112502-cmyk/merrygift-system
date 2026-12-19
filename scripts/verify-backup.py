@@ -40,7 +40,7 @@ outreach_items live_slots own_lives own_videos own_video_days media_assets foota
 clips cuts cut_versions cut_assets cut_clips cut_posts post_metrics
 video_tracks video_project_products creator_videos video_hot video_samples video_stats video_stat_days
 kb_items kb_versions kb_files kb_drafts kol_creator_accounts kol_followups kol_touchpoints
-kol_intake
+kol_intake kol_sample_records
 '''.split()
 PREFIXES = ['kol/', 'assets/', 'thumbs/', 'media/', 'cuts/', 'kb/', 'img/']
 
@@ -102,7 +102,7 @@ class Reader:
         r = result[0]['results'][0]
         show('settings', configured=r['configured'] == 1, encrypted=r['protected'] == 1,
              migrations=int(r['migrations']))
-        require(r['configured'] == r['protected'] == 1 and int(r['migrations']) == 88, '设置或版本不匹配')
+        require(r['configured'] == r['protected'] == 1 and int(r['migrations']) == 89, '设置或版本不匹配')
 
     deploys = '/workers/scripts/merrygift/deployments'
 
@@ -470,7 +470,7 @@ def schema(up_to):
     db.execute('PRAGMA temp_store=MEMORY')
     files = sorted(Path('migrations').glob('*.sql'))[:up_to]
     require(len(files) == up_to and all(f.name.startswith(f'{i:04d}_') for i, f in enumerate(files, 1)), '迁移目录未对齐')
-    expected = '105640df311e4fa6265cc2dc7658becba42b45267a52763963b7ec815ac4396f'
+    expected = '99d5915f4c3f113bbb64cddb3587cc902a9a7ccd8095ae014b82aa7ec36e5372'
     require(digest(b''.join(f.read_bytes() for f in files)) == expected, '迁移内容未对齐')
     for f in files:
         db.executescript(f.read_text())
@@ -499,7 +499,7 @@ def offline(stream):
     files = {}
     names = FULL
     require([t['table'] for t in plan['tables']] == names, '表顺序不匹配')
-    migration_count = 88
+    migration_count = 89
     db = schema(migration_count)
     totals = []
     with db:

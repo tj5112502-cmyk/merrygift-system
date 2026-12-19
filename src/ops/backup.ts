@@ -264,7 +264,9 @@ async function report(env: Env, day: string, stage: string) {
   // 不转发原始异常、对象名、人员信息或 webhook 地址。
   const text = `【MerryGift】备份异常（UTC ${day}）${stage}。请核查 Worker 日志和私有 R2 当日清单。`;
   console.error('[backup:error]', text);
-  if (!(await sendLark(env, text).catch(() => false))) console.error('[backup:alert-failed]', day);
+  // 只记录机器人接口接受了请求，不代表群成员已读。
+  if (await sendLark(env, text).catch(() => false)) console.log('[backup:alert-accepted]', day);
+  else console.error('[backup:alert-failed]', day);
 }
 
 export async function dailyBackup(env: Env, started = now()) {
@@ -320,6 +322,7 @@ export async function checkBackup(env: Env, scheduled: number) {
       if (obj.size === data.byteLength && toHex(obj.checksums.sha256) === (await sha(data)) && m.version === 1 && m.day === day) {
         await verifyTables(env.RAW, day, m.tables, await backupTables(env.DB));
         await verifyArchivedFiles(env.RAW, m);
+        console.log('[backup:check-ok]', day);
         return;
       }
     }

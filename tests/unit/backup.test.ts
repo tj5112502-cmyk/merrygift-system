@@ -434,6 +434,39 @@ test('独立巡检补报漏跑、损坏或缺片。告警 HTTP/业务失败要�
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM settings WHERE key LIKE 'alert_last.%'").get().n, 0);
 });
 
+test('巡检通过与 Lark 接收分开留痕，拒收或无回执不记成功，日志不带敏感内容', async t => {
+  const { env, files, db } = setup();
+  const log = t.mock.method(console, 'log', () => {});
+  const errors = t.mock.method(console, 'error', () => {});
+  const send = t.mock.method(globalThis, 'fetch', async () => Response.json({ code: 0, msg: 'private' }));
+  const check = () => checkBackup(env, at + 32 * 60);
+  const day = '2026-12-17';
+  await check(); // 未配置机器人，不能算接收成功
+  assert.equal(send.mock.callCount(), 0);
+  db.exec("INSERT INTO settings VALUES ('lark_webhook','https://example.invalid/private',0,0)");
+  send.mock.mockImplementationOnce(async () => new Response(null, { status: 503 }), 0);
+  send.mock.mockImplementationOnce(async () => Response.json({ code: 123, StatusCode: 0 }), 1);
+  send.mock.mockImplementationOnce(async () => new Response('private'), 2);
+  send.mock.mockImplementationOnce(async () => { throw new Error('private'); }, 3);
+  for (let i = 0; i < 4; i++) await check();
+  assert.equal(log.mock.callCount(), 0);
+  assert.equal(errors.mock.calls.filter(c => c.arguments[0] === '[backup:alert-failed]').length, 5);
+  await check(); // 告警已被 Lark 接受，巡检本身仍然失败
+  assert.deepEqual(log.mock.calls.map(c => c.arguments), [['[backup:alert-accepted]', day]]);
+  await dailyBackup(env, at);
+  log.mock.resetCalls();
+  await check();
+  assert.deepEqual(log.mock.calls.map(c => c.arguments), [['[backup:check-ok]', day]]);
+  assert.equal(send.mock.callCount(), 5);
+  files.delete(manifest);
+  send.mock.mockImplementationOnce(async () => Response.json({ StatusCode: 0 }), 5);
+  await check();
+  assert.deepEqual(log.mock.calls.map(c => c.arguments), [
+    ['[backup:check-ok]', day], ['[backup:alert-accepted]', day],
+  ]);
+  assert.doesNotMatch(JSON.stringify(errors.mock.calls.map(c => c.arguments)), /private|example\.invalid/);
+});
+
 test('导出期间新增的达人和合作一起留到下一轮，避免先导完父表再写入孤立的子记录', async () => {
   const fixture = setup();
   seed(fixture, false);

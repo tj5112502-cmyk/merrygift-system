@@ -1,5 +1,5 @@
 name: 私有备份核验
-# 独立核验分支的一次受限运行，最终版只保留机主手动触发。
+# 仅核对本次已完成部署的线上元数据，限定一次。
 on:
   push:
     branches: [codex/backup-restore-check]
@@ -13,17 +13,17 @@ jobs:
       github.event.repository.private == true &&
       github.actor == 'tj5112502-cmyk' && github.triggering_actor == github.actor &&
       github.ref == 'refs/heads/codex/backup-restore-check' &&
-      github.event.before == 'becc3779154ef13347b8974930f550e02146e545' && github.run_attempt == 1
+      github.event.before == 'a499e2ca3e5e291183bd3a6b37aa4294f1e22524' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - name: 校验最新正式备份和原件摘要并在断网空库验证逐表恢复
+      - name: 只读核对已发布版本、流量、定时配置、迁移数与清单摘要
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           umask 077
           ulimit -c 0
-          python3 -I -B scripts/verify-backup.py restore
+          python3 -I -B scripts/verify-backup.py

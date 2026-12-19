@@ -5,6 +5,7 @@ import { reportNewKolVideos, runCreatorVideos } from './hub/creator_videos';
 import { handleLarkEvent } from './lark/bot';
 import { ttsCooling } from './lib/tts';
 import { pullSource } from './hub/video_monitor';
+import { scheduledReviews } from './kol/result_windows';
 import { cycleMaintenance } from './hub/video_watch';
 import { Hono } from 'hono';
 import type { Env } from './env';
@@ -99,6 +100,7 @@ export default {
         );
         break;
       case '*/15 * * * *': // 每 15 分钟：TikTok 视频监测——从 Vultr 采集器（Cloudflare Tunnel + Access）拉 history.csv 入库
+        if (jm===15) ctx.waitUntil(scheduledReviews(env)); // 独立读取已同步数据；不重试外部写入
         ctx.waitUntil(
           (async () => {
             await pullSource(env, 'cron');

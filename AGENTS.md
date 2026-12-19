@@ -59,6 +59,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 达人联系方式按需查看 /kol/contacts/:id，按关系或已通过名单的在办合作和店铺复核权限；同名会话、申样和草稿不新增跨店权限。联系方式查看、修改和文件读取留痕，不复制联系方式到审计。 | src/kol/contact_access.ts、src/kol/contact.ts、src/app/kol.ts、src/app/media.ts、migrations/0084_kol_contact_access.sql |
 | 品牌知识库：商品资料卡、话术与脚本、爆款视频库、附件（R2 `kb/`）、版本历史、搜索 | src/app/kb.ts（路由挂在 /kb） |
 | KOC 寄样与出片：新建合作确认自备或约定寄样，退回补提，按签收日和约定天数算期限，豁免、催交和停止复投留痕，历史无约定不补填 | src/kol/koc.ts、src/app/kol_koc.ts；迁移 0073 |
+| KOC 工作台 /kol/koc 按店铺及负责人逐笔核对申样、发货、签收与出片，14 天提示不替代正式约定。单笔同意和拒绝复用寄样页的审批锁，物流仍走平台。正式 KOC 走原寄样计划，独立包裹仅登记实际寄出，运单与建档同批防重。 | src/kol/koc_samples.ts、src/app/kol_koc_samples.ts、src/app/koc_i18n.ts、src/kol/sample_review.ts、src/kol/shipments.ts |
 | 达人联盟所有页面和路由 | src/app/kol.ts（大文件，用 grep 定位 `kol.get('/xxx'`） |
 | 合同变更：改价时税前、含税分开核对，保留原审批分档，涨价跨档加审；已付锁定，余款重分，有审批/凭证先对账，主管可撤销未实际打款的放行。已验收有差额时，只能按原合同重算无凭证待付项，异人按原分档审批，已付、合同及旧审批保持原样，付款仍单独送审。 | src/kol/reprice.ts、src/app/kol.ts、迁移 0069 |
 | 达人看板（短视频 KOL，口径沿用旧版 v50）：合作进度总览 /kol/overview（阶段、交付率、逾期、并行待办、下一步角色）；达人数据看板 /kol/analytics（合同审批通过月份记预算占用、月预算 setting `kol_budget:YYYY-MM`、播放取 video_stats、支付 GMV = 归因视频订单买家实付、净 GMV 扣取消和已完成退款、主类型取 category_ids 第一个、分组和数据覆盖；合作评价待开发） | src/app/kol_board.ts（registerBoard 挂在 kol.ts） |

@@ -5,6 +5,7 @@ import { numLocale } from '../lib/fmt';
 import { roleNames,type Lang } from './i18n';
 import { esc,pageOf,pager,panelHead,subnav,ts } from './layout';
 import { k,stepLabel } from './kol_i18n';
+import { kocText } from './koc_i18n';
 
 export async function taskPanel(env:Env,u:SessionUser,L:Lang,shops:{id:number;name:string}[],query:Record<string,string>) {
   const label=(key:string)=>k(L,('wd_'+key) as Parameters<typeof k>[1]);
@@ -32,6 +33,7 @@ export async function taskPanel(env:Env,u:SessionUser,L:Lang,shops:{id:number;na
       ${t.note && !vote?`<div class="bad">${esc(t.note)}</div>`:''}</div>`;
   };
   const actions=[
+    u.role!=='brand_manager'?`<a href="/kol/koc?store=${shop}">${kocText(L,'title')} →</a>`:'',
     result.links.follow && u.role!=='brand_manager'?`<a href="/kol/follow${shop?'?shop='+shop:''}">${esc(label('follow'))} →</a>`:'',
     result.links.handover && canActAs(u,'supervisor')?`<a href="/kol/handover">${esc(label('handover'))} →</a>`:'',
   ].join('');

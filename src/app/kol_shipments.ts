@@ -6,10 +6,10 @@ import type { Lang } from './i18n';
 import { k } from './kol_i18n';
 import { esc,money } from './layout';
 
-export function parcelFields(L:Lang,mode:'plan'|'ship'|'cost',lines?:string|null) {
+export function parcelFields(L:Lang,mode:'plan'|'ship'|'cost',lines?:string|null,requireLines=false) {
   const values=lines?(JSON.parse(lines) as ShipLine[]).map(x=>[x.sku??'',x.spec,x.qty,x.unit===null?'':x.unit/100].join('|')).join('\n'):'';
   return `<label>${k(L,mode==='plan'?'parcel_plan':'parcel_lines')}
-    <textarea name="lines" rows="2" placeholder="SKU01|10 mL|2${mode==='plan'?'':'|12000'}">${esc(values)}</textarea></label>
+    <textarea name="lines" rows="2"${requireLines?' required maxlength="12000"':''} placeholder="SKU01|10 mL|2${mode==='plan'?'':'|12000'}">${esc(values)}</textarea></label>
     ${mode==='plan'?`<label>${k(L,'parcel_by')}<input type="date" name="ship_by"></label>`:
       `<label>${k(L,'shipping')} (IDR)<input name="freight" inputmode="numeric" pattern="[0-9]+"></label>`}
     ${mode==='ship'?`<label>${k(L,'parcel_sent')}<input type="date" name="sent" value="${jakartaDay(now())}" max="${jakartaDay(now())}" required></label>`:''}`;
@@ -21,7 +21,7 @@ export function receiveFields(L:Lang) {
 
 export function showItems(L:Lang,lines?:string|null,planned=false) {
   if (!lines) return '';
-  return (JSON.parse(lines) as ShipLine[]).map(l=>`<div>${esc(l.sku??'—')} · ${esc(l.spec)} × ${l.qty}
+  return (JSON.parse(lines) as ShipLine[]).map(l=>`<div>${esc(l.sku??'—')} · ${esc(l.spec)} × ${esc(l.qty)}
     ${planned?'':l.unit===null?`<span class="bad">${k(L,'roi_no_cost')}</span>`:money(l.unit,'IDR')}</div>`).join('');
 }
 

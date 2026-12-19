@@ -259,12 +259,36 @@ button.link{background:none;border:none;box-shadow:none;padding:4px 2px;min-heig
 .kol-desk .seg.sub a,.kol-desk .ph-act a{display:inline-flex;align-items:center;min-height:44px}
 .kol-desk form select{max-width:100%}
 .kol-desk form{padding-bottom:14px;border-bottom:1px solid var(--hairline)}
+.koc-panel{overflow-wrap:anywhere}
+.koc-panel summary,.koc-panel .koc-check{display:flex;align-items:center;gap:8px;min-height:44px}
+.koc-panel a:not(.li>a){display:inline-flex;align-items:center;min-height:44px}
+.koc-panel .ph{margin-bottom:0}
+.koc-panel .ph-act{column-gap:16px}
+.koc-panel #manual{margin:0 0 8px}
+.koc-panel form+h3{margin-top:16px}
+.koc-panel .koc-check{margin:8px 0;cursor:pointer}
+.koc-panel .koc-check input{flex:none}
+.koc-panel form{margin-top:12px}
+.koc-panel .fgrid>label:has(textarea){grid-column:1/-1}
+.koc-panel .fgrid>label,.koc-panel :is(input,textarea,select){min-width:0;max-width:100%}
+.koc-panel .seg.sub{flex-wrap:wrap;border-radius:var(--r-chip)}
+.koc-panel .seg.sub a{white-space:pre-line;text-align:center;border-radius:var(--r-thumb);min-width:92px;justify-content:center}
+.koc-panel .seg.sub a.on{color:var(--accent-link)}
 @media(max-width:680px){
   .kol-desk .li>a{display:block}
   .kol-desk .li .meta{display:block;max-width:100%;text-align:left;margin-top:4px}
   .kol-desk .seg.sub{width:100%}
   .kol-desk .seg.sub a{flex:1 1 0;min-width:0;justify-content:center;white-space:pre-line;overflow-wrap:anywhere;text-align:center;padding:6px 2px;border-radius:var(--r-chip)}
   .kol-desk .pager a{min-height:44px;min-width:44px}
+  .kol-desk.koc-panel .seg.sub a{flex:1 1 40%;padding:6px}
+  .koc-panel form.inline label,.koc-panel form.inline button{width:100%}
+  .koc-panel .fgrid{grid-template-columns:minmax(0,1fr)}
+  .koc-panel form.koc-filters{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  .koc-panel .koc-filters label:nth-child(n+3){grid-column:1/-1}
+  .koc-panel .koc-filters button{grid-column:1/-1}
+  body:has(.koc-panel) header{position:static;row-gap:0}
+  body:has(.koc-panel) header nav{flex:1 0 100%;flex-wrap:nowrap;overflow-x:auto}
+  body:has(.koc-panel) header nav a{white-space:nowrap;display:flex;align-items:center;min-height:44px}
   main form[action^="/kol/"] button:is(.sm,.link){min-width:44px;min-height:44px}
 }
 @media(max-width:680px){button,input,select{min-height:44px}main label{min-width:0;max-width:100%}main .card>table,.split-aside table{display:block;overflow-x:auto}.seg{flex-wrap:nowrap;overflow-x:auto;max-width:100%;scrollbar-width:none;-webkit-overflow-scrolling:touch}.seg::-webkit-scrollbar{display:none}.seg a{min-height:40px}.seg.sub a,a.chip,a.pill{min-height:36px;display:inline-flex;align-items:center}.fgrid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}main{padding:16px 14px 40px}header{padding:0 14px}th,td{padding:7px 6px;font-size:13px}.right{width:100%;padding-bottom:6px}}

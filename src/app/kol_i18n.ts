@@ -395,6 +395,7 @@ const d = {
   bio: { zh: '简介', en: 'Bio', id: 'Bio' },
   not_shared: { zh: '达人未公开', en: 'Not shared', id: 'Tidak dibagikan' },
   samples: { zh: '寄样', en: 'Samples', id: 'Sampel' },
+  usageRights: { zh: "使用授权", en: "Usage rights", id: "Hak pakai" },
   assets: { zh: '素材库', en: 'Assets', id: 'Aset' },
   assets_hint: { zh: '达人原片、可二剪的素材。单个文件最大 100MB；更大的放网盘后贴链接。', en: 'Raw footage from creators. Max 100 MB per file; for larger files paste a drive link.', id: 'Footage mentah dari kreator. Maks 100 MB per file; file lebih besar tempel link drive.' },
   asset_upload: { zh: '上传原片', en: 'Upload footage', id: 'Unggah footage' },

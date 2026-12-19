@@ -2786,6 +2786,7 @@ function assetRows(L: Lang, u: SessionUser, list: any[], names: Map<number, stri
   return list
     .map(
       (a) => `<tr><td>${a.kind === 'file' ? `📹 <a href="/kol/assets/${a.id}">${esc(a.name)}</a>` : `🔗 <a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.name)}</a>`}
+${a.kind==='file' && ['admin','supervisor','brand_manager'].includes(u.role)?`<a href="/own/assets/kol/${a.id}#rights">${k(L,'usageRights')}</a>`:''}
 ${a.note ? `<div class="muted">${esc(a.note)}</div>` : ''}</td>
 ${withCollab ? `<td><a href="/kol/c/${a.collab_id}">@${esc(a.handle ?? '')}</a></td>` : ''}<td class="muted">${fmtSize(a.size)}</td><td class="muted">${esc(names.get(a.uploaded_by) ?? '')} · ${ts(a.created_at)}</td>
 <td>${canDeleteAsset(u, a) ? `<form method="post" action="/kol/assets/${a.id}/delete" onsubmit="return confirm('${esc(k(L, 'asset_delete_confirm'))}')"><button class="ghost">${k(L, 'delete')}</button></form>` : ''}</td></tr>`,
@@ -2886,8 +2887,14 @@ kol.get('/assets/:aid{[0-9]+}', async (c) => {
 kol.post('/assets/:aid{[0-9]+}/delete', async (c) => {
   const x = await loadAsset(c);
   if (!x || !canDeleteAsset(x.u, x.a)) return back(c, '/kol/assets', '没有权限删除', true);
+  // 先在 D1 的同一条语句中复核原片、授权和用料，再处理对象，防止先删文件后发现仍需留存。
+  const deleted=await c.env.DB.prepare(`DELETE FROM kol_assets WHERE id=? AND collab_id=?
+    AND NOT EXISTS(SELECT 1 FROM cut_assets WHERE source='kol' AND asset_id=?)
+    AND NOT EXISTS(SELECT 1 FROM audit_log WHERE action='media.rights.grant' AND target=?)
+    AND NOT EXISTS(SELECT 1 FROM kol_events WHERE collab_id=? AND kind='archive_file' AND json_extract(text,'$.asset')=?)`)
+    .bind(x.a.id,x.col.id,x.a.id,'kol:'+x.a.id,x.col.id,x.a.id).run();
+  if (!deleted.meta.changes) return back(c,`/kol/c/${x.col.id}`,'授权或已使用的素材需保留存档',true);
   if (x.a.r2_key) await c.env.RAW.delete(x.a.r2_key);
-  await c.env.DB.prepare('DELETE FROM kol_assets WHERE id = ?').bind(x.a.id).run();
   await event(c.env, x.col.id, x.u.id, 'file', `删除素材：${x.a.name}`);
   await audit(c.env, { actor_type: 'user', actor_id: x.u.id, action: 'kol.asset.delete', target: String(x.col.id), shop_id: x.col.shop_id, before: { name: x.a.name, key: x.a.r2_key, url: x.a.url } });
   const ref = c.req.header('referer') ?? '';

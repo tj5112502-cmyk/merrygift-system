@@ -111,6 +111,7 @@ const EXACT: Record<string, Pair> = {
   样品申请不存在: ['Sample request not found', 'Pengajuan sampel tidak ditemukan'],
   '模板读不出文字，请上传 Word 或可复制文字的 PDF': ['No text could be read from the template — upload Word or a text PDF', 'Teks template tidak terbaca — unggah Word atau PDF berteks'],
   没有可用店铺: ['No shop available', 'Tidak ada toko'],
+  "授权或已使用的素材需保留存档": ["Keep licensed or used footage on file","Simpan arsip materi berizin atau terpakai"],
   没有权限: ['Not allowed', 'Tidak diizinkan'],
   没有权限操作这个合作: ['You cannot change this collaboration', 'Anda tidak bisa mengubah kolaborasi ini'],
   没有权限验收: ['You cannot accept this collaboration', 'Anda tidak bisa menerima kolaborasi ini'],

@@ -7,7 +7,7 @@ import { numLocale } from '../lib/fmt';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
-import { DEFAULT_PROJECT, POST_FROM_ID, dayOf, deleteTrack, intervalOf, isActive, monitorPaused, resumeTrack, stopTrack, videoProjects, type WatchTrack } from '../hub/video_watch';
+import { DEFAULT_PROJECT, POST_FROM_ID, dayOf, deleteTrack, TrackConflict, intervalOf, isActive, monitorPaused, resumeTrack, stopTrack, videoProjects, type WatchTrack } from '../hub/video_watch';
 import { seesAllCollabs } from '../kol/rules';
 import type { Lang } from './i18n';
 import { esc, MENU_JS, page, pageOf, pager, ts } from './layout';
@@ -124,6 +124,7 @@ const C = {
   sw_off: ['采集已暂停，采集器下一轮起不再采', 'Collecting paused from the next round', 'Dijeda mulai putaran berikutnya'],
   done_stop: ['已停止采集这条视频', 'Stopped', 'Dihentikan'],
   done_resume: ['已恢复采集', 'Resumed', 'Dilanjutkan'],
+  protected: ['已关联合作的采集保留历史，请使用停采', 'Linked records must be retained. Stop tracking instead.', 'Simpan riwayat terhubung. Hentikan pengumpulan.'],
   cant_resume: ['原周期已过，不能恢复；要重新采请删除后再加入（新的 7 天）', 'Cycle is over; delete and re-add to collect a new 7 days', 'Siklus berakhir; hapus lalu tambah lagi'],
   done_del: ['已删除', 'Deleted', 'Dihapus'],
   more: ['只显示最近 {n} 条', 'Showing latest {n}', 'Menampilkan {n} terbaru'],
@@ -465,7 +466,11 @@ ${pager(L, total, pgi, (n) => `/videos/collector?${qs({ pg: String(n) })}`)}</di
       } else if (op === 'resume') {
         if (!(await resumeTrack(c.env, tr))) return backTo(c, ct(L, 'cant_resume'), true, f);
       } else {
-        await deleteTrack(c.env, tr);
+        try { await deleteTrack(c.env,tr); }
+        catch(e) {
+          if (e instanceof TrackConflict) return backTo(c,ct(L,'protected'),true,f);
+          throw e;
+        }
       }
       await audit(c.env, {
         actor_type: 'user',

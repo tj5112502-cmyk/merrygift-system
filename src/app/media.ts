@@ -15,7 +15,8 @@ import { readR2Usage, usageCard } from '../ops/r2usage';
 import { esc, money, page, ts, subnav } from './layout';
 import { assetsNav, videoHead } from './video_nav';
 import { postsCard, registerPosts, upsertPost, pt } from './footage_posts';
-import { clipPicker, cutClipsHtml, ensureFootage, footageTodos, ft, registerFootage, saveCutClips, scentList, tagChecks, tagDict, tagGroups, thumbImg, validClips } from './footage';
+import { rightsBatch, rightsGuard, RightsError } from '../kol/rights';
+import { bindClips, clipPicker, cutClipsHtml, ensureFootage, footageTodos, ft, registerFootage, saveCutClips, scentList, tagChecks, tagDict, tagGroups, thumbImg, validClips } from './footage';
 import { t } from './i18n';
 
 const M = {
@@ -170,13 +171,13 @@ async function listAssets(env: Env, u: SessionUser, f: { shopId?: number; source
     for (const r of rows)
       out.push({ source: 'own', id: r.id, name: r.name, shop_id: r.shop_id, shop_name: r.shop_name, duration: r.duration, size: r.size, mime: r.mime, kind: 'file', url: null, products: JSON.parse(r.product_ids ?? '[]'), creator: null, note: [r.tags, r.note].filter(Boolean).join(' · ') || null, uploader: r.uploader, uploaded_by: r.uploaded_by, created_at: r.created_at });
   }
-  if (f.source !== 'own') {
+  if (f.source !== 'own' && (canUploadMedia(u) || u.role==='bd')) {
     const rows = (
       await env.DB.prepare(
         `SELECT a.*, k.shop_id, k.products, s.name AS shop_name, cr.handle, us.display_name AS uploader FROM kol_assets a JOIN kol_collabs k ON k.id = a.collab_id JOIN shops s ON s.id = k.shop_id
-           JOIN creators cr ON cr.id = a.creator_id LEFT JOIN users us ON us.id = a.uploaded_by WHERE k.shop_id IN (${ph}) ORDER BY a.id DESC LIMIT 500`,
+           JOIN creators cr ON cr.id = a.creator_id LEFT JOIN users us ON us.id = a.uploaded_by WHERE k.shop_id IN (${ph}) AND (? IS NULL OR k.bd_user_id=?) ORDER BY a.id DESC LIMIT 500`,
       )
-        .bind(...ids)
+        .bind(...ids,u.role==='bd'?u.id:null,u.role==='bd'?u.id:null)
         .all<any>()
     ).results;
     for (const r of rows) {
@@ -341,6 +342,9 @@ media.post('/assets/own/:id{[0-9]+}/delete', async (c) => {
   const L = c.get('lang');
   const a = await c.env.DB.prepare('SELECT * FROM media_assets WHERE id = ? AND deleted_at IS NULL').bind(Number(c.req.param('id'))).first<any>();
   if (!a || !(a.uploaded_by === u.id || canReviewCut(u)) || (a.shop_id && !inShopScope(u.shop_scope, a.shop_id))) return back(c, '/own/assets', mt(L, 'no_perm'), true);
+  if (await c.env.DB.prepare(`SELECT 1 FROM footage_meta m WHERE m.source='own' AND m.asset_id=? AND m.origin='creator'
+    AND (m.grant_version IS NOT NULL OR EXISTS(SELECT 1 FROM cut_assets x WHERE x.asset_id=m.asset_id AND x.source='own'))`).bind(a.id).first())
+    return back(c,'/own/assets',ft(L,'grantKeep'),true);
   // 被成片引用过的只做软删除，统计还在；文件删掉省空间
   await c.env.RAW.delete(a.r2_key);
   await c.env.DB.prepare('UPDATE media_assets SET deleted_at = ? WHERE id = ?').bind(now(), a.id).run();
@@ -371,6 +375,15 @@ async function serve(c: any, key: string, mime: string | null, name: string) {
   return new Response(obj.body, { headers });
 }
 
+media.use('/assets/kol/:id{[0-9]+}/file',async (c,next)=>{
+  await next();
+  if(c.req.method==='GET' && [200,206].includes(c.res.status)){
+    await audit(c.env,{actor_type:'user',actor_id:c.get('user')!.id,action:'kol.file.read',target:'assets/'+Number(c.req.param('id'))});
+    c.header('Cache-Control','private, no-store');
+    c.header('X-Content-Type-Options','nosniff');
+  }
+});
+
 media.get('/assets/:src{own|kol}/:id{[0-9]+}/file', async (c) => {
   const u = c.get('user')!;
   const id = Number(c.req.param('id'));
@@ -379,8 +392,8 @@ media.get('/assets/:src{own|kol}/:id{[0-9]+}/file', async (c) => {
     if (!a || (a.shop_id && !inShopScope(u.shop_scope, a.shop_id))) return c.notFound();
     return serve(c, a.r2_key, a.mime, a.name);
   }
-  const a = await c.env.DB.prepare(`SELECT a.*, k.shop_id FROM kol_assets a JOIN kol_collabs k ON k.id = a.collab_id WHERE a.id = ? AND a.kind = 'file'`).bind(id).first<any>();
-  if (!a || !inShopScope(u.shop_scope, a.shop_id)) return c.notFound();
+  const a = await c.env.DB.prepare(`SELECT a.*, k.shop_id,k.bd_user_id FROM kol_assets a JOIN kol_collabs k ON k.id = a.collab_id WHERE a.id = ? AND a.kind = 'file'`).bind(id).first<any>();
+  if (!a || !inShopScope(u.shop_scope,a.shop_id) || (!canUploadMedia(u) && !(u.role==='bd' && u.id===a.bd_user_id))) return c.notFound();
   return serve(c, a.r2_key, a.mime, a.name);
 });
 
@@ -499,10 +512,11 @@ media.put('/cuts/upload', async (c) => {
     if (cutId) {
       // 驳回后重新上传新版本：只有剪辑本人
       const cut = await c.env.DB.prepare('SELECT * FROM cuts WHERE id = ?').bind(cutId).first<any>();
-      if (!cut || cut.editor_id !== u.id || cut.status !== 'rejected') throw new Error(mt(L, 'no_perm'));
+      if (!cut || !inShopScope(u.shop_scope,cut.shop_id) || cut.editor_id !== u.id || cut.status !== 'rejected') throw new Error(mt(L, 'no_perm'));
       const key = staged?.key ?? `cuts/${cut.shop_id}/${cutId}-v${cut.version + 1}-${crypto.randomUUID().slice(0, 8)}`;
       if (!staged) await c.env.RAW.put(key, c.req.raw.body!, { httpMetadata: { contentType: mime } });
-      await c.env.DB.batch([
+      await rightsBatch(c.env,u,[
+        rightsGuard(c.env,u,{cut:cutId,shop:cut.shop_id,purpose:'edit'}),
         c.env.DB.prepare('INSERT INTO cut_versions (cut_id, version, r2_key, duration, created_at) VALUES (?, ?, ?, ?, ?)').bind(cutId, cut.version + 1, key, duration, t0),
         c.env.DB.prepare(`UPDATE cuts SET version = version + 1, r2_key = ?, mime = ?, size = ?, duration = ?, creator_audio = ?, status = 'pending', updated_at = ? WHERE id = ?`).bind(key, mime, len, duration, audio, t0, cutId),
       ]);
@@ -517,16 +531,15 @@ media.put('/cuts/upload', async (c) => {
     const clips = await validClips(c.env, u, c.req.query('clips'));
     const key = staged?.key ?? `cuts/${shopId}/${t0}-${crypto.randomUUID().slice(0, 8)}`;
     if (!staged) await c.env.RAW.put(key, c.req.raw.body!, { httpMetadata: { contentType: mime } });
-    const r = await c.env.DB.prepare(
-      `INSERT INTO cuts (shop_id, title, kind, product_ids, editor_id, r2_key, mime, size, duration, creator_audio, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-      .bind(shopId, title, kind, JSON.stringify(products), u.id, key, mime, len, duration, audio, t0, t0)
-      .run();
-    const id = Number(r.meta.last_row_id);
-    await c.env.DB.batch([
-      c.env.DB.prepare('INSERT INTO cut_versions (cut_id, version, r2_key, duration, created_at) VALUES (?, 1, ?, ?, ?)').bind(id, key, duration, t0),
+    const upload=crypto.randomUUID();
+    const [r]=await rightsBatch(c.env,u,[
+      c.env.DB.prepare(`INSERT INTO cuts(shop_id,title,kind,product_ids,editor_id,r2_key,mime,size,duration,creator_audio,created_at,updated_at,upload_token)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(shopId,title,kind,JSON.stringify(products),u.id,key,mime,len,duration,audio,t0,t0,upload),
+      c.env.DB.prepare(`INSERT INTO cut_versions(cut_id,version,r2_key,duration,created_at) SELECT id,1,?,?,? FROM cuts WHERE upload_token=?`)
+        .bind(key,duration,t0,upload),
+      ...bindClips(c.env,u,upload,shopId,clips.map(x=>x.id)),
     ]);
-    if (clips.length) await saveCutClips(c.env, u, id, clips);
+    const id=Number(r.meta.last_row_id);
     await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'media.cut.upload', target: String(id), shop_id: shopId, after: { title, duration, audio, clips: clips.length } });
     return c.json({ ok: true, id });
   } catch (e) {
@@ -572,7 +585,7 @@ media.get('/cuts/:id{[0-9]+}', async (c) => {
   const perf = await perfOf(c.env, cut.shop_id, cut.video_id);
   void mats;
   const clipsHtml = await cutClipsHtml(c.env, L, cut.id);
-  const canReg = cut.editor_id === u.id || canReviewCut(u);
+  const canReg = canUploadMedia(u) && (cut.editor_id === u.id || canReviewCut(u));
   const sel = (await c.env.DB.prepare('SELECT clip_id FROM cut_clips WHERE cut_id = ?').bind(cut.id).all<{ clip_id: number }>()).results.map((r) => r.clip_id);
   const reg = canReg
     ? `<details class="card" ${clipsHtml ? '' : 'open'}><summary>${esc(ft(L, 'reg_clips'))}</summary><form method="post" action="/own/cuts/${cut.id}/clips" id="regC">${await clipPicker(c.env, u, L, sel, 'regC')}<button>${esc(ft(L, 'reg_save'))}</button></form></details>`
@@ -616,10 +629,16 @@ media.post('/cuts/:id{[0-9]+}/review', async (c) => {
   const note = String(f.note ?? '').trim().slice(0, 1000);
   if (!approve && !note) return back(c, path, mt(L, 'reject_note'), true);
   const t0 = now();
-  await c.env.DB.batch([
-    c.env.DB.prepare(`UPDATE cuts SET status = ?, review_note = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ? WHERE id = ? AND status = 'pending'`).bind(approve ? 'approved' : 'rejected', note || null, u.id, t0, t0, cut.id),
-    c.env.DB.prepare('UPDATE cut_versions SET review_note = ? WHERE cut_id = ? AND version = ?').bind(`${approve ? '✓' : '✗'} ${note}`.trim(), cut.id, cut.version),
-  ]);
+  try {
+    await rightsBatch(c.env,u,[
+      ...(approve?[rightsGuard(c.env,u,{cut:cut.id,shop:cut.shop_id,purpose:'edit'})]:[]),
+      c.env.DB.prepare(`UPDATE cuts SET status = ?, review_note = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ? WHERE id = ? AND status = 'pending'`).bind(approve ? 'approved' : 'rejected', note || null, u.id, t0, t0, cut.id),
+      c.env.DB.prepare('UPDATE cut_versions SET review_note = ? WHERE cut_id = ? AND version = ?').bind(`${approve ? '✓' : '✗'} ${note}`.trim(), cut.id, cut.version),
+    ]);
+  } catch(e) {
+    if (e instanceof RightsError) return back(c,path,e.message,true);
+    throw e;
+  }
   await audit(c.env, { actor_type: 'user', actor_id: u.id, action: approve ? 'media.cut.approve' : 'media.cut.reject', target: String(cut.id), shop_id: cut.shop_id, after: { note } });
   return back(c, path, mt(L, 'saved'));
 });
@@ -640,10 +659,10 @@ media.post('/cuts/:id{[0-9]+}/publish', async (c) => {
   const L = c.get('lang');
   const cut = await loadCut(c);
   const path = `/own/cuts/${c.req.param('id')}`;
-  if (!cut || !(cut.editor_id === u.id || canReviewCut(u)) || !['approved', 'published'].includes(cut.status)) return back(c, path, mt(L, 'no_perm'), true);
+  if (!canUploadMedia(u) || !cut || !(cut.editor_id === u.id || canReviewCut(u)) || !['approved', 'published'].includes(cut.status)) return back(c, path, mt(L, 'no_perm'), true);
   const f = await c.req.parseBody();
   const r = await upsertPost(c.env, u, cut, { url: String(f.url ?? ''), traffic: String(f.traffic ?? '') });
-  if ('error' in r) return back(c, path, r.error === 'dup' ? pt(L, 'dup', { id: r.cut ?? '' }) : mt(L, 'bad_link'), true);
+  if ('error' in r) return back(c, path, r.error === 'rights' ? new RightsError(u).message : r.error === 'dup' ? pt(L, 'dup', { id: r.cut ?? '' }) : mt(L, 'bad_link'), true);
   const claimed = await afterPost(c.env, u, cut, String(f.url), r.videoId);
   return back(c, path, claimed ? `${mt(L, 'saved')} · ${mt(L, 'claimed')}` : mt(L, 'saved'));
 });
@@ -653,9 +672,13 @@ media.post('/cuts/:id{[0-9]+}/clips', async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
   const cut = await loadCut(c);
-  if (!cut || !(cut.editor_id === u.id || canReviewCut(u))) return back(c, '/own/cuts', mt(L, 'no_perm'), true);
+  if (!canUploadMedia(u) || !cut || !(cut.editor_id === u.id || canReviewCut(u))) return back(c, '/own/cuts', mt(L, 'no_perm'), true);
   const b = await c.req.parseBody();
-  await saveCutClips(c.env, u, cut.id, await validClips(c.env, u, String(b.clips ?? '')));
+  try { await saveCutClips(c.env,u,cut.id,await validClips(c.env,u,String(b.clips??''))); }
+  catch(e) {
+    if (e instanceof RightsError) return back(c,`/own/cuts/${cut.id}`,e.message,true);
+    throw e;
+  }
   return back(c, `/own/cuts/${cut.id}`, mt(L, 'saved'));
 });
 

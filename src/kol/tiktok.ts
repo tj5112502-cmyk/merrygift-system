@@ -2,10 +2,12 @@
 // 会动店铺的操作（定向邀约）只在用户在页面上确认后调用，且不自动重试，避免重复发出
 import type { Env, SessionUser } from '../env';
 import { now, toMinor } from '../env';
-import { audit, getSetting } from '../lib/db';
+import { getSetting } from '../lib/db';
 import { loadShopCtx, TtsError, ttsCall } from '../lib/tts';
+import { bindAccount, invitationIdentity } from './identity';
 import { toIdrMinor, usdIdr } from '../lib/fx';
-import { event, getCollab, KolError } from './service';
+import { getCollab, KolError } from './service';
+import { claimInvite,finishInvite,flagInvite,uncertainInvite } from './contract_invite';
 
 export interface MarketCreator {
   username: string;
@@ -49,21 +51,21 @@ export async function searchMarketplace(env: Env, shopId: number, f: MarketFilte
 }
 
 // 把达人广场的一条结果写进达人档案（只更新数据字段，不动来源和负责人）
-export async function saveMarketProfile(env: Env, creatorId: number, m: MarketCreator) {
+export async function saveMarketProfile(env: Env, creatorId: number, m: MarketCreator, shopId: number) {
+  if (m.creator_open_id) await bindAccount(env,creatorId,shopId,m.creator_open_id,m.username);
   const p = m.creator_profile ?? {};
   // 达人广场给的是美元，存成印尼盾，和我们自己的订单数据同一个币种
   const fx = await usdIdr(env);
   const cur = m.gmv?.currency ?? m.video_gmv?.currency ?? null;
   const idr = (o?: { currency?: string; amount?: string }) => toIdrMinor(toMinor(o?.amount), o?.currency ?? cur, fx);
   await env.DB.prepare(
-    `UPDATE creators SET nickname = COALESCE(?, nickname), open_id = COALESCE(?, open_id), avatar_url = ?, follower_count = ?,
+    `UPDATE creators SET nickname = COALESCE(?, nickname), avatar_url = ?, follower_count = ?,
         gmv_minor = ?, video_gmv_minor = ?, live_gmv_minor = ?, gmv_currency = ?, units_sold_range = ?, avg_video_views = ?, avg_live_uv = ?,
         category_ids = ?, demographics = ?, creator_level = ?, pps_score = ?, mcn_name = ?, has_collaborated = ?, profile_synced_at = ?, updated_at = ?
       WHERE id = ?`,
   )
     .bind(
       m.nickname ?? null,
-      m.creator_open_id ?? null,
       m.avatar?.url ?? null,
       m.follower_count ?? null,
       idr(m.gmv),
@@ -91,9 +93,9 @@ export async function enrichCreator(env: Env, shopId: number, creatorId: number)
   const cr = await env.DB.prepare('SELECT handle FROM creators WHERE id = ?').bind(creatorId).first<{ handle: string }>();
   if (!cr) throw new KolError('达人不存在');
   const r = await searchMarketplace(env, shopId, { keyword: cr.handle });
-  const hit = r.creators.find((x) => x.username?.toLowerCase() === cr.handle);
-  if (!hit) return false;
-  await saveMarketProfile(env, creatorId, hit);
+  const hits = r.creators.filter((x) => x.username?.toLowerCase() === cr.handle);
+  if (hits.length !== 1) return false;
+  await saveMarketProfile(env, creatorId, hits[0], shopId);
   return true;
 }
 
@@ -101,11 +103,11 @@ export async function enrichCreator(env: Env, shopId: number, creatorId: number)
 export async function enrichOrQueue(env: Env, shopId: number, creatorId: number): Promise<'found' | 'missing' | 'queued'> {
   try {
     const ok = await enrichCreator(env, shopId, creatorId);
-    await env.DB.prepare('UPDATE creators SET enrich_pending = NULL WHERE id = ? AND enrich_pending IS NOT NULL').bind(creatorId).run();
+    await env.DB.prepare('UPDATE creators SET enrich_pending = NULL,enrich_shop=NULL WHERE id = ? AND enrich_pending IS NOT NULL AND (enrich_shop IS NULL OR enrich_shop=?)').bind(creatorId,shopId).run();
     return ok ? 'found' : 'missing';
   } catch (e) {
     if (e instanceof TtsError && e.isRateLimited) {
-      await env.DB.prepare('UPDATE creators SET enrich_pending = COALESCE(enrich_pending, ?) WHERE id = ?').bind(now(), creatorId).run();
+      await env.DB.prepare('UPDATE creators SET enrich_pending = COALESCE(enrich_pending, ?),enrich_shop=COALESCE(enrich_shop,?) WHERE id = ?').bind(now(),shopId,creatorId).run();
       return 'queued';
     }
     throw e;
@@ -116,12 +118,12 @@ export async function enrichOrQueue(env: Env, shopId: number, creatorId: number)
 export async function processEnrichQueue(env: Env, max = 30) {
   const shop = await env.DB.prepare(`SELECT id FROM shops WHERE status = 'active' ORDER BY id LIMIT 1`).first<{ id: number }>();
   if (!shop) return;
-  const ids = (await env.DB.prepare('SELECT id FROM creators WHERE enrich_pending IS NOT NULL ORDER BY enrich_pending LIMIT ?').bind(max).all<{ id: number }>()).results.map((r) => r.id);
-  for (const id of ids) {
+  const ids = (await env.DB.prepare('SELECT id,enrich_shop FROM creators WHERE enrich_pending IS NOT NULL ORDER BY enrich_pending LIMIT ?').bind(max).all<{ id: number;enrich_shop:number|null }>()).results;
+  for (const {id,enrich_shop} of ids) {
     try {
-      if ((await enrichOrQueue(env, shop.id, id)) === 'queued') return;
+      if ((await enrichOrQueue(env, enrich_shop??shop.id, id)) === 'queued') return;
     } catch {
-      await env.DB.prepare('UPDATE creators SET enrich_pending = NULL WHERE id = ?').bind(id).run();
+      await env.DB.prepare('UPDATE creators SET enrich_pending = NULL,enrich_shop=NULL WHERE id = ?').bind(id).run();
     }
     await new Promise((r) => setTimeout(r, 2000));
   }
@@ -151,11 +153,10 @@ export function inviteEndTime(deliveryDate: string | null) {
 }
 
 /** 发出定向邀约（KOL-09）：佣金和商品从合同带出；先查配额，配额不足直接报错，不重试 */
-export async function sendTargetInvite(env: Env, user: SessionUser, collabId: number, message: string) {
+export async function sendTargetInvite(env: Env, user: SessionUser, collabId: number, message: string, reviewed:string) {
   const c = await getCollab(env, collabId);
   if (c.stage !== 'contracted') throw new KolError('合同审批通过后才能发邀约');
-  const cr = await env.DB.prepare('SELECT handle, open_id FROM creators WHERE id = ?').bind(c.creator_id).first<{ handle: string; open_id: string | null }>();
-  if (!cr?.open_id) throw new KolError('还没有这个达人的 TikTok Open ID，请先在达人档案点「从达人广场补全」');
+  const cr = await invitationIdentity(env,c.creator_id,c.shop_id);
   const products: Array<{ product_id: string; commission_bp: number }> = c.products ? JSON.parse(c.products) : [];
   if (!products.length) throw new KolError('合同要点里还没有填合作商品和佣金');
   const contact = await getSetting(env, 'kol_contact');
@@ -176,25 +177,18 @@ export async function sendTargetInvite(env: Env, user: SessionUser, collabId: nu
     // 已签约的达人：免审直接发样
     free_sample_rule: { has_free_sample: true, is_sample_approval_exempt: true },
   };
-  const data = await ttsCall<any>(env, ctx, '/affiliate_seller/202508/target_collaborations', { method: 'POST', body, retries: 0 });
-  const conflicts = data.target_collaboration_conflicts ?? [];
-  const id = data.target_collaboration?.id;
-  if (!id) {
-    const why = [
-      conflicts.length ? `商品冲突 ${conflicts.map((x: any) => x.product_id).join(',')}` : '',
-      data.invalid_product_id_list?.length ? `无效商品 ${data.invalid_product_id_list.join(',')}` : '',
-      data.invalid_open_id_list?.length ? '达人 ID 无效' : '',
-    ]
-      .filter(Boolean)
-      .join('；');
-    throw new KolError(`TikTok 没有创建邀约${why ? `：${why}` : ''}`);
+  const token=await claimInvite(env,user,c,cr.open_id,reviewed);
+  try {
+    const data = await ttsCall<any>(env, ctx, '/affiliate_seller/202508/target_collaborations', { method: 'POST', body, retries: 0 });
+    const id=String(data?.target_collaboration?.id??'');
+    const conflicts=data?.target_collaboration_conflicts?.length??0;
+    await finishInvite(env,user,c,token,id,conflicts);
+    return { id, conflicts };
+  } catch {
+    // 网络断开、缺 ID 或外部成功后本地落账失败，均不能自动重发。标记失败时保留 sending。
+    await flagInvite(env,user,c.id,token).catch(()=>{});
+    throw new KolError(uncertainInvite);
   }
-  await env.DB.prepare(`UPDATE kol_collabs SET target_collab_id = ?, invited_at = ?, stage = 'invited', updated_at = ? WHERE id = ?`)
-    .bind(String(id), now(), now(), c.id)
-    .run();
-  await event(env, c.id, user.id, 'stage', `contracted → invited：定向邀约 ${id}${conflicts.length ? `（${conflicts.length} 个商品冲突）` : ''}`);
-  await audit(env, { actor_type: 'user', actor_id: user.id, action: 'kol.invite.send', target: String(c.id), shop_id: c.shop_id, after: { target_collab_id: id, products } });
-  return { id: String(id), conflicts: conflicts.length };
 }
 
 // 达人广场达人详情（近 30 天表现、粉丝画像、品类分布）

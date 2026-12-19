@@ -33,6 +33,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 商品起量预警 /orders/trends（2026-12-09，全自动）：系统订单（含取消）按商品去重订单，近 3 天（截到所选日，默认昨天）日均 vs 前 7 天日均；起量 = 近 3 天 ≥ 6 单且 ≥ 1.8 倍（前 7 天 0 单 = 新起量），掉量 = 前 7 天 ≥ 14 单且 ≤ 0.4 倍（`classify()`）；起量商品归因：联盟订单的达人 + 内容（affiliate_orders，po MATERIALIZED CROSS JOIN）、挂了该商品的自营视频（creator_videos kind=own + own_video_days）、TikTok 渠道拆分（product_perf_days）；`reasonText()` 一句话原因；页面缓存 10 分钟；每天雅加达 10 点 Lark（`product_trend_notify=0` 关） | src/hub/product_trends.ts、src/app/product_trends.ts |
 | 达人触达周报（/kol/week，按店铺和首触账户去重，30 天或下周再次触达前的线索，同批合作跟至签约验收） | `src/kol/conversions.ts`、`src/app/kol_conversions.ts`、`0085_kol_conversions.sql` |
 | 周报 /orders/weekly（2026-12-07，按机主周报表格）：目标手填（setting `weekly_report:{shop}:{YYYY-MM}`，管理员/主管）、动态达成率、整月、W1–W5（有的月份到 W6；周一起，W1 从含 1 号那周的周一开始，最后一周截到月底）；GMV 分渠道和达人视频用 TikTok 数据分析接口（达人 = AFFILIATE_ACCOUNTS 视频），直播场次/官号视频/取消率/KOL 花费用库；ROAS、ROI_GMVmax 手填；可复制成表格粘到周报 | src/app/weekly.ts |
+| 达人履约表现（/kol/performance，短视频按约定日验收，KOC 签收到期后出片，直播按场计时、按证据计净成交）。短视频看板按合同审批期统计分角色评分、版本退回和平均审结小时。 | `src/app/kol_rating_summary.ts`、 `src/kol/fulfilment_report.ts`、`src/app/kol_performance.ts` |
 | 履约看板（拒收口径、SKU/省份解析） | src/app/fulfillment.ts |
 | 补省份：TikTok 对取消单不给地址；已发货缺省份的（多是 11-25 首次导入的历史拒收单）每小时从物流轨迹里派送失败城市推省份，orders.region_src（NULL=TikTok 地址 / tracking / none），城市→省表 src/lib/id_regions.ts（BPS 数据，ODbL，注明出处）；管理员诊断 /admin/diag/region | src/hub/region_fill.ts |
 | 售后工单（ORD-04）：售后待处理 / 快超时未发货 / 物流停滞 / 派送失败，每小时建单、自动关闭，派给仓库角色 | 页面 src/app/tickets.ts（/tickets）；扫描 src/hub/tickets.ts |

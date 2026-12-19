@@ -18,6 +18,7 @@ import { roleNames, type Lang } from './i18n';
 import { k, stageName, stepLabel } from './kol_i18n';
 import { esc, money, page } from './layout';
 import { categoryNames } from './video_monitor';
+import { ratingSummary } from './kol_rating_summary';
 
 type Next = { text: string; who: 'approver' | 'payer' | 'bd' } | null;
 type Deps = {
@@ -151,8 +152,6 @@ const B = {
   e_refund: ['有取消或退款差额', 'Cancellations or refunds reduce GMV', 'Ada pembatalan atau refund'],
   e_window: ['还没到这个窗口', 'Window not reached yet', 'Belum sampai jendela ini'],
   rating: ['合作评价', 'Collaboration rating', 'Penilaian kerja sama'],
-  todo_dev: ['待开发', 'Coming soon', 'Segera hadir'],
-  rating_note: ['BD 与审核人的配合度评分、故事线 / 初稿效率分析，后续接入。', 'Cooperation scores and storyline/draft efficiency will be added later.', 'Skor kerja sama dan efisiensi storyline/draf akan ditambahkan.'],
   bd_only: ['BD 只看到自己负责的合作；预算只给主管和管理员看。', 'BDs see only their own collaborations; budget is visible to supervisors and admins.', 'BD hanya melihat kerja samanya sendiri; anggaran hanya untuk supervisor & admin.'],
   saved: ['已保存', 'Saved', 'Tersimpan'],
 } as const;
@@ -329,7 +328,7 @@ export function registerBoard(kol: Hono<{ Bindings: Env; Variables: any }>, deps
     const focusLink = (v: string) => qs({ focus: focus === v ? '' : v });
 
     const bds = [...new Set(D.rows.map((r) => r.bd_user_id).filter((x): x is number => x != null))];
-    const form = `<div class="card"><h2>${esc(bt(L, 'overview'))}</h2><p class="muted" style="margin-top:0">${esc(bt(L, 'scope_note'))} · WIB</p>
+    const form = `<div class="card"><h2>${esc(bt(L, 'overview'))}</h2>${u.role==='brand_manager'?'':`<p><a href="/kol/performance">${k(L,'df_title')} →</a></p>`}<p class="muted" style="margin-top:0">${esc(bt(L, 'scope_note'))} · WIB</p>
 <form class="inline" method="get" action="/kol/overview"><label>${esc(bt(L, 'search'))}<input name="q" value="${esc(q.q ?? '')}"></label>
 ${seesAllCollabs(u) ? `<label>BD<select name="bd"><option value="">${esc(bt(L, 'all_bd'))}</option>${bds.map((id) => opt(String(id), bdSel, names.get(id) ?? `#${id}`)).join('')}</select></label>` : ''}
 <label>&nbsp;<select name="only">${['active', 'all', 'changes', 'overdue'].map((o) => opt(o, only, bt(L, o as BKey))).join('')}</select></label><button>${esc(bt(L, 'apply'))}</button></form>
@@ -666,7 +665,7 @@ ${items
 
     // 全量漏斗（不按日期）
     const funnel = `<details class="card"><summary><b>${esc(bt(L, 'funnel'))}</b></summary><table style="margin-top:8px">${STAGES.map((s) => `<tr><td>${esc(stageName(L, s))}</td><td style="text-align:right">${eligible.filter((m) => m.col.stage === s).length}</td></tr>`).join('')}</table></details>`;
-    const rating = `<div class="card"><h2>${esc(bt(L, 'rating'))} <span class="pill">${esc(bt(L, 'todo_dev'))}</span></h2><p class="muted" style="margin:0">${esc(bt(L, 'rating_note'))}</p></div>`;
+    const rating = `<div class="card"><h2>${esc(bt(L,'rating'))}</h2>${await ratingSummary(c.env,u,L,coop.map(m=>m.col.id))}</div>`;
 
     return c.html(page(u, L, '/kol', bt(L, 'analytics'), `${await deps.nav(c, 'analytics')}${form}${kpis}${budget}${segCard}${detail}${rating}${funnel}`, flashOf(c)));
   });

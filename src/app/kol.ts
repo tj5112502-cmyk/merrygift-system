@@ -261,6 +261,19 @@ kol.get('/week',async c=>{
 // 视频监测搬到 /videos（自营 + 达人）；旧地址跳过去
 kol.get('/videos/monitor', (c) => c.redirect('/videos?kind=kol'));
 
+import { performancePanel } from './kol_performance';
+kol.get('/performance',async c=>{
+  const u=c.get('user')!,L=c.get('lang');
+  if(!['admin','supervisor','bd'].includes(u.role)) return c.notFound();
+  try {
+    const report=await performancePanel(c.env,u,L,await visibleShops(c.env,u),c.req.query());
+    return c.html(page(u,L,'/kol',k(L,'df_title'),subnav(L,'overview',await myPending(c.env,u))+report));
+  } catch(e) {
+    if(e instanceof KolError) return back(c,'/kol/overview',k(L,'df_bad'),true);
+    throw e;
+  }
+});
+
 // 导航上的待办数：待我审批 + 待我登记付款（主管 / 管理员）+ 我负责、轮到我做的合作
 async function myPending(env: Env, u: SessionUser) {
   const unread = canReadInbox(u)?await visibleUnread(env,u):null;

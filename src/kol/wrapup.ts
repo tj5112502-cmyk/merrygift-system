@@ -1,4 +1,5 @@
 // 回收收尾：合作过程中的问题记录、配合度评价、完成合作
+import { noteIssue } from './closure';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { inShopScope } from '../lib/db';
@@ -10,11 +11,10 @@ import { type Collab, event, KolError } from './service';
 
 export const ISSUE_CATEGORIES = ['delay', 'content', 'communication', 'sample', 'payment', 'other'] as const;
 
-export async function addIssue(env: Env, user: SessionUser, c: Collab, category: string, text: string) {
+export async function addIssue(env: Env, user: SessionUser, c: Collab, category: string, text: string, serious=false) {
   if (!ISSUE_CATEGORIES.includes(category as any)) throw new KolError('请选择问题类型');
   if (!text.trim()) throw new KolError('请写清楚是什么问题');
-  await env.DB.prepare('INSERT INTO kol_issues (collab_id, category, text, created_by, created_at) VALUES (?, ?, ?, ?, ?)').bind(c.id, category, text.trim().slice(0, 1000), user.id, now()).run();
-  await event(env, c.id, user.id, 'issue', `记录问题（${category}）：${text.trim().slice(0, 200)}`);
+  await noteIssue(env,user,c,category,text,serious);
 }
 
 /** 谁要评价：负责 BD + 当档审核人（≤1jt 只有主管；1–5jt 品牌经理；≥5jt 品牌经理 + 主管）。KOC 没有报价，归主管 */

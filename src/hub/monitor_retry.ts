@@ -4,7 +4,7 @@ export const failureStreakSql = `(CASE WHEN t.last_sample_at IS NULL THEN 0 ELSE
   SELECT COALESCE(MIN(seq) FILTER (WHERE good),COUNT(*)+1)-1
   FROM (
     SELECT ROW_NUMBER() OVER (ORDER BY at DESC) seq,good FROM (
-      SELECT v.at,CASE WHEN v.origin='monitor' THEN
+      SELECT v.at,CASE WHEN v.origin IN ('monitor','public') THEN
         v.status='ok' AND v.views IS NOT NULL AND v.likes IS NOT NULL AND v.comments IS NOT NULL AND v.shares IS NOT NULL
         ELSE (v.status IS NULL OR v.status='ok') AND (v.views IS NOT NULL OR v.likes IS NOT NULL) END AS good
       FROM video_samples v WHERE v.track_id=t.id AND v.at>=COALESCE(t.cycle_start,t.started_at)

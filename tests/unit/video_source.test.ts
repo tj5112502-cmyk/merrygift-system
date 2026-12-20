@@ -1,0 +1,152 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { schemaDb } from './schema';
+import { d1 } from './d1shim';
+import { getSetting, setSetting } from '../../src/lib/db';
+import { now } from '../../src/env';
+import { readVideo, recoverVideos } from '../../src/hub/video_recovery';
+import { activeTargets } from '../../src/hub/video_watch';
+
+const id = '7712345678987654321';
+const two = '7712345678987654322';
+function page(video=id, user='alpha', stats:any={playCount:11,diggCount:0,commentCount:0,shareCount:1},extra={}) {
+  const itemStruct={id:video,author:{uniqueId:user},stats,...extra};
+  const payload={__DEFAULT_SCOPE__:{'webapp.video-detail':{statusCode:0,itemInfo:{itemStruct}}}};
+  return new Response(`<script type="application/json" id="__UNIVERSAL_DATA_FOR_REHYDRATION__">${JSON.stringify(payload)}</script>`,
+    {headers:{'Content-Type':'text/html'}});
+}
+function mock(f:(u:string)=>Response) {
+  return (async (u:string,opts:RequestInit)=>{
+    assert.equal(opts.redirect,'manual');
+    assert.ok(!opts.headers || !new Headers(opts.headers).has('authorization'));
+    return f(u);
+  }) as typeof fetch;
+}
+async function fixture(){
+  const db=schemaDb();
+  const env={DB:d1(db)} as any;
+  const t=now(),slot=Math.floor(t/900)*900;
+  db.exec(`INSERT INTO apps VALUES(1,'a','a','unused','a',1,1),(2,'b','b','unused','b',1,1);
+    INSERT INTO shops(id,app_id,name,status,created_at,updated_at) VALUES(1,1,'A','active',1,1),(2,2,'B','active',1,1)`);
+  const video=(vid=id,account:string|null=null,post=t-86000,shop=1)=>db.prepare(`INSERT INTO creator_videos(shop_id,video_id,kind,source,username,first_seen,post_time,updated_at)
+    VALUES(?,?,'kol','analytics',?,?,?,1)`).run(shop,vid,account,t-35000,post);
+  const failed=()=>{
+    video(id,'alpha');
+    const url='https://www.tiktok.com/@alpha/video/'+id;
+    db.prepare(`INSERT INTO video_tracks(id,shop_id,url,video_id,collect_url,kind,account,origin,started_at,track_until,cycle_start,last_sample_at,last_error,created_at)
+      VALUES(1,1,?,?,?,'kol','alpha','auto',?,?,?,?,'fetch_failed',1)`).run(url,id,url,t-86400,t+86400,t-86400,slot-1800);
+    db.exec("UPDATE creator_videos SET track_id=1");
+    for(let i=2;i<=7;i++) db.prepare("INSERT INTO video_samples(track_id,at,status,origin,slot_unix) VALUES(1,?,'fetch_failed','monitor',?)").run(slot-900*i,slot-900*i);
+  };
+  await setSetting(env,'monitor_heartbeat',JSON.stringify({at:t,paused:false,n:100,capacity:100}));
+  return {db,env,t,slot,video,failed};
+}
+test('只读 TikTok 公开页面，按字符串核对视频、作者和指标，拒绝跳转、私密、伪造与超大内容',async()=>{
+  let url='';
+  const data=await readVideo(id,mock(u=>{url=u;return page(id,'Alpha');}));
+  assert.equal(url,'https://www.tiktok.com/@/video/'+id+'/');
+  assert.deepEqual(data,{account:'alpha',metrics:[11,0,0,1]});
+  for (const f of [()=>page(two),()=>page(id,'bad/user'),()=>page(id,'alpha',undefined,{privateItem:true}),
+                   ()=>new Response('x'.repeat(2_000_000),{headers:{'Content-Type':'text/html'}}),
+                   ()=>new Response('',{status:302,headers:{location:'https://other.invalid/'}})]) {
+    assert.equal((await readVideo(id,mock(f))).account,undefined);
+  }
+  assert.equal((await readVideo(id,mock(()=>page(id,'alpha',{playCount:80})))).metrics,undefined);
+  assert.equal((await readVideo(id,mock(()=>page(id,'alpha',{playCount:-1,diggCount:0,commentCount:0,shareCount:0})))).metrics,undefined);
+  let fetched=false;
+  await readVideo('1234?test',mock(()=>{fetched=true;return page();}));
+  assert.equal(fetched,false);
+});
+
+test('补全缺失账号后按原流程入队，竞态只核验一次，不认领合作和主档',async()=>{
+  const {db,env,video}=await fixture();
+  video();
+  let count=0;
+  const remote=mock(()=>{count++;return page();});
+  await Promise.all([recoverVideos(env,remote),recoverVideos(env,remote)]);
+  const row=db.prepare("SELECT * FROM creator_videos").get();
+  assert.equal(row.username,'alpha');
+  assert.ok(row.track_id);
+  assert.equal(row.collab_id,null);
+  assert.equal(row.creator_id,null);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM video_tracks").get().n,1);
+  assert.equal(count,1);
+  assert.equal(db.prepare("SELECT status FROM video_recovery").get().status,'verified');
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM video_samples").get().n,0);
+  db.close();
+});
+
+test('连续失败补采真实四项，当前时段只写一次，过去六次失败原样保留，实际播放统计恢复',async()=>{
+  const {db,env,slot,failed}=await fixture();
+  failed();
+  assert.equal((await activeTargets(env)).length,0);
+  const before=db.prepare("SELECT * FROM video_samples ORDER BY at").all();
+  await recoverVideos(env,mock(()=>page()));
+  await recoverVideos(env,mock(()=>page()));
+  assert.deepEqual(db.prepare("SELECT * FROM video_samples WHERE origin='monitor' ORDER BY at").all(),before);
+  const rows=db.prepare("SELECT * FROM video_samples WHERE origin='public'").all();
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].slot_unix,slot);
+  assert.equal(rows[0].likes,0);
+  assert.equal(db.prepare("SELECT plays FROM video_stats").get().plays,11);
+  // 低播放量且发布超过一天，即使成功也不提前抢采。
+  assert.equal((await activeTargets(env)).length,0);
+  assert.equal(db.prepare("SELECT last_error FROM video_tracks").get().last_error,null);
+  db.close();
+});
+
+test('同店同视频的唯一联盟证据可补，跨店、混合账号、开关关闭和旧视频不会误加入',async()=>{
+  const {db,env,t,video}=await fixture();
+  video();video(two);video('7712345678987654323',null,t-9*86400);
+  const insert=db.prepare(`INSERT INTO affiliate_orders(shop_id,order_id,sku_id,creator_username,content_id,content_type,synced_at)
+    VALUES(?,'order',?,?,?,'VIDEO',1)`);
+  insert.run(1,'sku1','@Alpha',id);
+  insert.run(2,'sku2','foreign',id);
+  insert.run(1,'sku3','alpha',two);
+  insert.run(1,'sku4','beta',two);
+  let network=0;
+  const net=mock(()=>{network++;return page();});
+  for(const [key,off,on] of [['monitor_paused','1','0'],['creator_videos_autotrack','0','1']]){
+    await setSetting(env,key,off);
+    await recoverVideos(env,net);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM video_recovery').get().n,0);
+    await setSetting(env,key,on);
+  }
+  await recoverVideos(env,net);
+  assert.equal(network,0);
+  assert.equal(db.prepare('SELECT account FROM video_tracks').get().account,'alpha');
+  assert.equal(db.prepare('SELECT status FROM video_recovery WHERE video_id=?').get(two).status,'conflict');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM video_tracks').get().n,1);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM creator_videos WHERE username IS NULL').get().n,2);
+  db.close();
+});
+
+test('平台限流立即停止，公开页不存档，下轮不重复发请求',async()=>{
+  const {db,env,t,video}=await fixture();
+  video();video(two);
+  let network=0;
+  const net=mock(()=>{network++;return new Response('do not log',{status:429,headers:{'Retry-After':'20000'}});});
+  await recoverVideos(env,net);
+  await recoverVideos(env,net);
+  assert.equal(network,1);
+  assert.ok(Number(await getSetting(env,'video_recovery_cooldown'))>=t+20000);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM video_tracks').get().n,0);
+  assert.equal(db.prepare('SELECT status FROM video_recovery').get().status,'limited');
+  db.close();
+});
+
+test('补采不能覆盖后来的同时间段结果、暂停、账号冲突或不完整指标', async()=>{
+  for(const action of ['late','pause','mismatch','partial','scope']){
+    const {db,env,t,slot,failed}=await fixture();
+    failed();
+    await recoverVideos(env,mock(()=>{
+      if(action==='pause')db.exec('UPDATE video_tracks SET paused=1');
+      if(action==='scope')db.exec("UPDATE video_tracks SET shop_id=2");
+      if(action==='late')db.prepare("INSERT INTO video_samples(track_id,at,slot_unix,origin,status) VALUES(1,?,?,'monitor','fetch_failed')").run(t,slot);
+      return action==='mismatch'?page(id,'beta'):action==='partial'?page(id,'alpha',{playCount:42}):page();
+    }));
+    assert.equal(db.prepare("SELECT COUNT(*) n FROM video_samples WHERE origin='public'").get().n,0);
+    assert.equal(db.prepare("SELECT last_error FROM video_tracks").get().last_error,'fetch_failed');
+    db.close();
+  }
+});

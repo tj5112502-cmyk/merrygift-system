@@ -71,3 +71,41 @@ test('视频与其他店铺自营和其他 BD 的合作同号时仍选自己的�
     assert.equal((await read('/v/'+id)).status,404);
   }
 });
+test('只有平台快照时详情沿用新发页的权限，无曲线不冒充零播放，拒绝无权和缺失的店铺',async()=>{
+  const {env,db,read}=fixture();
+  db.exec(`INSERT INTO creator_videos(shop_id,video_id,kind,creator_id,username,title,source,updated_at,first_seen)
+    VALUES(1,'99810012','kol',1,'mine','<unsafe>','analytics',10,10),
+          (1,'99810013','kol',2,'other','other','analytics',10,10)`);
+  const res=await read('/v/99810012?sid=1&origin=kol&via=new');
+  assert.equal(res.status,200);
+  const text=await res.text();
+  assert.match(text,/暂无可见的逐日曲线/);
+  assert.match(text,/&lt;unsafe&gt;/);
+  assert.doesNotMatch(text,/<unsafe>|class="v">0</);
+  assert.equal((await read('/v/99810012')).status,404);
+  assert.equal((await read('/v/99810012?sid=2')).status,404);
+  assert.equal((await read('/v/99810013?sid=1')).status,404);
+  env.actor={...user,role:'admin'};
+  assert.equal((await read('/v/99810013?sid=1')).status,200);
+  for(const url of ['/new','/curves','/summary','/hot']){
+    assert.equal((await read(url)).status,200,url);
+    assert.equal((await read(url+'/track')).status,404);
+  }
+});
+test('自营和达人重合时合计不叠加，列表 300 条后仍能分页和下钻',async()=>{
+  const {db,read}=fixture();
+  db.exec(`INSERT INTO own_videos(shop_id,video_id,account_type,username,first_seen,updated_at)
+      VALUES (1,'${id}','OFFICIAL_ACCOUNTS','mine',1,1);
+    INSERT INTO own_video_days(shop_id,video_id,day,views,gmv_minor) VALUES(1,'${id}','${yesterday}',5,3500);
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<301)
+       INSERT INTO own_videos(shop_id,video_id,account_type,username,first_seen,updated_at)
+         SELECT 1,'p'||i,'OFFICIAL_ACCOUNTS','test',0,0 FROM n;
+    INSERT INTO own_video_days(shop_id,video_id,day,views,gmv_minor)
+       SELECT 1,video_id,'${yesterday}',1,1 FROM own_videos WHERE video_id LIKE 'p%'`);
+  const first=await (await read('?shop=1')).text();
+  assert.match(first,/data-v="3500"/);
+  assert.doesNotMatch(first,/data-v="12400"/);
+  assert.match(first,/shop=1&amp;pg=2/);
+  const last=await (await read('?shop=1&pg=2')).text();
+  assert.equal((last.match(/href="\/video\/v\//g)??[]).length,2);
+});

@@ -1,3 +1,4 @@
+import type { Context } from 'hono';
 import { findTrack,visibleTrack,type TrackRef } from './video_access';
 import {t as archiveT} from './i18n';
 import {fullCurve} from '../ops/video_archive';
@@ -398,10 +399,10 @@ videos.use('*', async (c, next) => {
 });
 registerVideoLark(videos);
 // 采集器管理页 /videos/collector（总开关、状态、加减视频、单条曲线）
-registerSummary(videos, { seesOwn: (u) => seesOwn(u), seesKol: (u) => seesKol(u) });
-registerHot(videos, { seesOwn: (u) => seesOwn(u), seesKol: (u) => seesKol(u) });
+export const showSummary=registerSummary(videos, { seesOwn: (u) => seesOwn(u), seesKol: (u) => seesKol(u) });
+export const showHot=registerHot(videos, { seesOwn: (u) => seesOwn(u), seesKol: (u) => seesKol(u) });
 registerVideoProjects(videos, { seesAny: (u) => seesOwn(u) || seesKol(u) });
-registerCreatorVideos(videos, { seesOwn: (u) => seesOwn(u), seesKol: (u) => seesKol(u) });
+export const showNew=registerCreatorVideos(videos, { seesOwn: (u) => seesOwn(u), seesKol: (u) => seesKol(u) });
 registerCollector(videos, { canOp: (u, tr, bd) => canOp(u, tr, bd), seesOwn: (u) => seesOwn(u), seesKol: (u) => seesKol(u), watchCard: (env, L, u, tr, o) => watchCard(env, L, u, tr, o) });
 const safeBack = (v: string | undefined, d = '/videos') => (v && /^\/[\w/?=&%.\-#]*$/.test(v) && !v.startsWith('//') ? v : d);
 function back(c: any, path: string, msg: string, err = false) {
@@ -409,7 +410,7 @@ function back(c: any, path: string, msg: string, err = false) {
   return c.redirect(`${p}${p.includes('?') ? '&' : '?'}m=${encodeURIComponent(msg)}${err ? '&err=1' : ''}${hash ? `#${hash}` : ''}`);
 }
 
-videos.get('/', async (c) => {
+export const showCurves=async(c:Context<{Bindings:Env;Variables:any}>)=>{
   const u = c.get('user') as SessionUser;
   const L = c.get('lang') as Lang;
   const q = c.req.query() as Record<string, string>;
@@ -636,7 +637,8 @@ ${['admin', 'supervisor'].includes(u.role) && seesKol(u) ? `<p style="margin-bot
   const refresh = `<script>setInterval(function(){var u=new URL(location.href);u.searchParams.set('frag','1');u.hash='';fetch(u).then(function(r){return r.ok?r.text():null}).then(function(h){if(h)document.getElementById('vm-live').outerHTML=h})},60000)</script>`;
   const adminBox = u.role === 'admin' ? await adminPanel(c.env, L) : '';
   return c.html(page(u, L, '/video', wt(L, 'title'), `${videoHead(L, 'all')}${allVideosNav(L, 'curves')}${form}${live}${addBox}${adminBox}${refresh}`, q.m ? { msg: q.m, err: q.err === '1' } : undefined));
-});
+};
+videos.get('/',showCurves);
 
 async function loadOp(c: any) {
   const u = c.get('user') as SessionUser;

@@ -1,3 +1,4 @@
+import {discovery} from './video_discovery';
 import {creatorTrack,trackShop,visibleTracks} from './video_access';
 import {videoKey,videoSales} from './video_sales';
 // 视频工作台 · 全部视频（/video）和单条视频（/video/v/:vid），2026-12-07 合并
@@ -16,13 +17,15 @@ import { jakDay } from '../hub/own';
 import { canSeeKol, seesAllCollabs } from '../kol/rules';
 import { sortScript } from './fulfillment';
 import type { Lang } from './i18n';
-import { chips, esc, money, page, ts } from './layout';
+import { chips, esc, money, page, ts, pageOf, pager } from './layout';
 import { canClaim, canManageOwn, claimers, scopeShops } from './own';
 import { allVideosNav, videoHead } from './video_nav';
-import { watchCard } from './video_monitor';
+import {showHot,showSummary,showNew,showCurves,watchCard} from './video_monitor';
 import { tagDict, tagsLabel } from './footage';
 
 const H = {
+  snapshot:['平台最近一次同步，暂无可见的逐日曲线。','Last platform sync. No daily curve is available.','Sinkronisasi platform terakhir. Kurva harian belum tersedia.'],
+  captured:['同步时间','Synced','Sinkronisasi'],
   shop: ['店铺', 'Shop', 'Toko'],
   all_shops: ['全部店铺', 'All shops', 'Semua toko'],
   range: ['时间', 'Period', 'Periode'],
@@ -62,7 +65,6 @@ const H = {
   k_unclaimed: ['自营未认领', 'Own unclaimed', 'Belum diklaim'],
   k_nocut: ['自营未登记成片', 'Own without cut', 'Tanpa video final'],
   none: ['这段时间没有视频数据。', 'No video data in this period.', 'Tidak ada data video di periode ini.'],
-  more_n: ['只显示前 {n} 条（按 GMV）。缩小时间或加条件看更多。', 'Showing the top {n} by GMV. Narrow the filters to see more.', 'Menampilkan {n} teratas menurut GMV.'],
   note: [
     '自营播放和 GMV 来自 TikTok 店铺数据分析（按天，约晚 1 天）；达人播放来自采集器（期间内每天新增相加），达人 GMV 是归因到该视频的订单买家实付（含取消单）。点视频看单条详情。',
     'Own views and GMV come from TikTok shop analytics (daily, ~1 day lag). Creator views come from the collector (daily gains in the period); creator GMV is buyer-paid on orders attributed to the video (incl. cancelled). Open a video for details.',
@@ -236,6 +238,10 @@ async function kolRows(env: Env, u: SessionUser, shopIds: number[], from: string
   );
 }
 
+videoHub.get('/new',showNew);
+videoHub.get('/summary',showSummary);
+videoHub.get('/hot',showHot);
+videoHub.get('/curves',showCurves);
 videoHub.get('/', async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
@@ -260,6 +266,13 @@ videoHub.get('/', async (c) => {
   let rows: Row[] = [];
   if (canOwn && src !== 'kol') rows.push(...(await ownRows(c.env, ids, from, to, src)));
   if (canKol && (src === '' || src === 'kol')) rows.push(...(await kolRows(c.env, u, ids, from, to)));
+  const seen=new Set<string>();
+  rows=rows.filter(r=>{
+    const key=r.shop_id+':'+r.vid;
+    if(seen.has(key))return false;
+    seen.add(key);
+    return true;
+  });
   await enrich(c.env,u,rows);
   const t0 = Math.floor(Date.now() / 1000);
   const isUnmon = (r: Row) => !r.mon && r.post_time != null && t0 - r.post_time < 7 * 86400;
@@ -271,7 +284,8 @@ videoHub.get('/', async (c) => {
   rows = base.filter((r) => (flag === 'unclaimed' ? isUnclaimed(r) : flag === 'nocut' ? isNocut(r) : flag === 'unmon' ? isUnmon(r) : flag === 'mine' ? r.claimed_by === u.id : true));
   rows.sort((a, b) => b.gmv - a.gmv || (b.views ?? 0) - (a.views ?? 0));
   const total = rows.length;
-  const shown = rows.slice(0, LIMIT);
+  const pg=pageOf(q,total,LIMIT);
+  const shown=rows.slice(pg.offset,pg.offset+pg.per);
 
   // 筛选
   const cur: Record<string, string> = { shop: shopId ? String(shopId) : '', range: range === 14 ? '' : String(range), src, flag, q: kw };
@@ -280,7 +294,7 @@ videoHub.get('/', async (c) => {
     for (const [k, v] of Object.entries({ ...cur, ...over })) if (v) p.set(k, v);
     return `/video${p.size ? `?${p}` : ''}`;
   };
-  const qsNow = link({}).replace('/video', '');
+  const qsNow = link(pg.pg>1?{pg:String(pg.pg)}:{}).replace('/video', '');
   const opt = (v: string, curV: string, l: string) => `<option value="${esc(v)}"${v === curV ? ' selected' : ''}>${esc(l)}</option>`;
   const flagLabel: Record<string, string> = { unclaimed: ht(L, 'f_unclaimed'), nocut: ht(L, 'f_nocut'), unmon: ht(L, 'f_unmon'), mine: ht(L, 'f_mine') };
   const active = [
@@ -366,10 +380,10 @@ videoHub.get('/', async (c) => {
     .join('');
   const table = shown.length
     ? `<div class="card"><div style="overflow-x:auto"><table class="sortable"><thead><tr>${head.map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(h)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>${
-        total > LIMIT ? `<p class="note">${esc(ht(L, 'more_n', { n: LIMIT }))}</p>` : ''
+        pager(L,total,pg,n=>link({pg:String(n)}))
       }<p class="note">${esc(ht(L, 'note'))}</p></div>${sortScript}`
     : `<div class="card"><p class="empty">${esc(ht(L, 'none'))}</p></div>`;
-  return c.html(page(u, L, '/video', ht(L, 'video'), `${videoHead(L, 'all')}${allVideosNav(L, 'list', qsNow)}${form}${kpis}${table}`, flashOf(c)));
+  return c.html(page(u, L, '/video', ht(L, 'video'), `${videoHead(L, 'all')}${allVideosNav(L,flag==='unclaimed'?'unclaimed':'list',qsNow)}${kpis}${form}${table}`, flashOf(c)));
 });
 
 // ---------- 单条视频 ----------
@@ -394,9 +408,25 @@ videoHub.get('/v/:vid', async (c) => {
   const isKol=!own&&!!track&&creatorTrack(track);
   const shopId=own?.shop_id??(track?trackShop(track):null);
   const allowed=!!(own||track);
-  q.delete('sid');q.delete('origin');
+  const via=q.get('via');
+  const parent=via&&['new','summary','hot','curves'].includes(via)?'/'+via:'';
+  q.delete('sid');q.delete('origin');q.delete('via');q.delete('csv');q.delete('frag');
   const backQs=q.size?'?'+q:'';
-  const crumb = `${videoHead(L, 'all')}<p><a href="/video${esc(backQs)}">← ${esc(ht(L, 'all'))}</a></p>`;
+  const crumb = `${videoHead(L, 'all')}<p><a href="/video${parent}${esc(backQs)}">← ${esc(ht(L, 'all'))}</a></p>`;
+  if(!allowed&&selected){
+    const r=await discovery(c.env,u,vid,selected,origin);
+    if(r){
+      const link=`<a href="${esc(ttLink(r.username,vid))}" target="_blank" rel="noopener">${esc(vid)} ↗</a>`;
+      const card=`<section class="card"><h2>${r.kind==='kol'?portrait(r.username,r.shop_id):''}${r.username?'@'+esc(r.username):esc(vid)}</h2>
+        <p>${esc(r.title??'')} ${link}</p>
+        <p class="muted">${esc(ht(L,'snapshot'))} · ${esc(ht(L,'captured'))} ${ts(r.updated_at)}</p>
+        <div class="grid"><div class="kpi">${ht(L,'views')}<div class="v">${int(r.views)}</div></div>
+        <div class="kpi">GMV<div class="v">${r.gmv_minor==null?'—':money(r.gmv_minor,'IDR')}</div></div>
+        <div class="kpi">${ht(L,'orders')}<div class="v">${int(r.orders)}</div></div></div>
+        ${r.collab_id?`<a href="/kol/c/${r.collab_id}">${ht(L,'collab')} #${r.collab_id}</a>`:''}</section>`;
+      return c.html(page(u,L,'/video',ht(L,'video'),crumb+card));
+    }
+  }
   if (!allowed) return c.html(page(u, L, '/video', ht(L, 'video'), `${crumb}<div class="card">${esc(ht(L, 'not_found'))}</div>`), 404);
 
   const account = own?.username ?? track?.account ?? track?.handle ?? null;

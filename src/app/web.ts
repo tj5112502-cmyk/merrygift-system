@@ -280,6 +280,9 @@ web.route('/kb', kb);
 web.route('/own', media);
 web.route('/up', bigUpload);
 web.route('/tickets', tickets);
+for(const [source,destination] of [['','curves'],['/summary','summary'],['/creators','new'],['/hot','hot']]){
+  web.get('/videos'+source,requireUser,c=>c.redirect('/video/'+destination+new URL(c.req.url).search));
+}
 web.route('/videos', videos);
 web.route('/video', videoHub);
 // 历史达人合作导入（管理员，JSON 分批）

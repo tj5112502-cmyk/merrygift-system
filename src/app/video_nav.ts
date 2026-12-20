@@ -12,6 +12,7 @@ const V = {
   summary: ['数据汇总', 'Data summary', 'Ringkasan data'],
   creators: ['新发视频', 'New videos', 'Video baru'],
   hot: ['爆款发现', 'Breakouts', 'Video meledak'],
+  unclaimed: ['未认领', 'Unclaimed', 'Belum diklaim'],
   list: ['列表', 'List', 'Daftar'],
   curves: ['曲线总览', 'Curves', 'Kurva'],
   files: ['素材文件', 'Files', 'Berkas'],
@@ -26,26 +27,35 @@ export const VIDEO_MENU = '/video';
 
 /** 视频工作台标题 + 一级子菜单（cutsBadge = 待审成片数） */
 export function videoHead(L: Lang, on: VideoTab, cutsBadge = 0) {
+  const view=on==='creators'||on==='hot'||on==='summary'?on:null;
   return `<h1>${vt(L, 'title')}</h1>${subnav([
-    { href: '/video', label: vt(L, 'all'), on: on === 'all' },
-    { href: '/videos/summary', label: vt(L, 'summary'), on: on === 'summary' },
-    { href: '/videos/creators', label: vt(L, 'creators'), on: on === 'creators' },
-    { href: '/videos/hot', label: vt(L, 'hot'), on: on === 'hot' },
+    { href: '/video', label: vt(L, 'all'), on: on === 'all'||!!view },
     { href: '/own/cuts', label: vt(L, 'cuts'), on: on === 'cuts', badge: cutsBadge },
     { href: '/own/assets', label: vt(L, 'assets'), on: on === 'assets' },
     { href: '/videos/collector', label: vt(L, 'collector'), on: on === 'collector' },
-  ])}`;
+  ])}${view?allVideosNav(L,view):''}`;
 }
 
-/** 全部视频下的二级：列表 / 曲线总览 */
-export function allVideosNav(L: Lang, on: 'list' | 'curves', qs = '') {
-  return subnav(
-    [
-      { href: `/video${qs}`, label: vt(L, 'list'), on: on === 'list' },
-      { href: '/videos', label: vt(L, 'curves'), on: on === 'curves' },
-    ],
-    2,
-  );
+export function allVideosNav(L:Lang,on:'list'|'curves'|'creators'|'summary'|'hot'|'unclaimed',qs=''){
+  const q=new URLSearchParams(qs);
+  const shop=q.get('shop');
+  const source=q.get('src');
+  const extra=new URLSearchParams();
+  if(shop)extra.set('s',shop);
+  if(source)extra.set('k',source==='kol'?'kol':'own');
+  const filter=extra.size?'?'+extra:'';
+  q.delete('pg');q.delete('flag');
+  const list='/video'+(q.size?'?'+q:'');
+  if(source==='kol')q.delete('src');
+  q.set('flag','unclaimed');
+  return subnav([
+    {href:list,label:vt(L,'list'),on:on==='list'},
+    {href:'/video/new'+filter,label:vt(L,'creators'),on:on==='creators'},
+    {href:'/video/hot',label:vt(L,'hot'),on:on==='hot'},
+    {href:'/video?'+q,label:vt(L,'unclaimed'),on:on==='unclaimed'},
+    {href:'/video/summary'+filter,label:vt(L,'summary'),on:on==='summary'},
+    {href:'/video/curves',label:vt(L,'curves'),on:on==='curves'},
+  ],2);
 }
 
 /** 素材库下的二级：素材文件 / 镜头检索 / 高表现排行 / 标签（标签只给主管） */

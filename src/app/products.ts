@@ -1,3 +1,4 @@
+import {dailyBatch} from '../hub/daily';
 // 商品管理：店铺商品 / SKU 的状态、价格、库存、销量、拒收退货、成本毛利、库存可售天数（只读）
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
@@ -106,6 +107,21 @@ export async function skuRows(env: Env, shopIds: number[]): Promise<SkuRow[]> {
   const t = jakToday();
   const d7 = addDays(t, -6), d14 = addDays(t, -13), d30 = addDays(t, -29);
   const ph = shopIds.map(() => '?').join(',');
+  const details=`       SELECT k.shop_id, s.name AS shop_name, k.product_id, p.title, p.status, k.image_k, p.images_json, k.sku_id, k.seller_sku, k.sku_name, k.currency, k.list_price_minor, k.sale_price_minor,
+              k.stock, k.synced_at, IFNULL(a.u7, 0) AS u7, IFNULL(a.u14, 0) AS u14, IFNULL(a.u30, 0) AS u30, IFNULL(a.s30, 0) AS s30,
+              IFNULL(a.rej30, 0) AS rej30, IFNULL(a.ret30, 0) AS ret30, c.cost_minor AS cost
+         FROM product_skus k JOIN products p ON p.shop_id = k.shop_id AND p.product_id = k.product_id JOIN shops s ON s.id = k.shop_id
+         LEFT JOIN agg a ON a.shop_id = k.shop_id AND a.sku_id = k.sku_id
+         LEFT JOIN sku_costs c ON c.shop_id = k.shop_id AND c.sku_id = k.sku_id
+        WHERE k.shop_id IN (${ph}) AND IFNULL(p.status, '') != 'DELETED'`;
+  const byDay=env.DB.prepare(`WITH agg AS (
+      SELECT shop_id,sku_id,SUM(CASE WHEN day>=? THEN units ELSE 0 END) u7,
+        SUM(CASE WHEN day>=? THEN units ELSE 0 END) u14,SUM(units) u30,
+        SUM(sales) s30,SUM(rejected) rej30,SUM(returned) ret30 FROM sku_days
+      WHERE shop_id IN (${ph}) AND day>=? GROUP BY shop_id,sku_id)
+    ${details}`).bind(d7,d14,...shopIds,d30,...shopIds);
+  const fast=await dailyBatch(env,shopIds,d30,'9999-12-31',[byDay]);
+  if(fast)return fast[0].results as SkuRow[];
   return (
     await env.DB.prepare(
       // 2026-12-09 提速：从订单按 (shop_id, day) 索引取近 30 天，再按主键取明细（原来先扫店里全部历史明细再筛日期）；
@@ -120,13 +136,7 @@ export async function skuRows(env: Env, shopIds: number[]): Promise<SkuRow[]> {
                 SUM(it.day >= ?) AS u7, SUM(it.day >= ?) AS u14, COUNT(*) AS u30, SUM(IFNULL(it.sale_price_minor, 0)) AS s30, SUM(it.rej) AS rej30,
                 SUM(EXISTS (SELECT 1 FROM after_sale_items x WHERE x.shop_id = it.shop_id AND x.kind = 'return' AND x.line_id = it.line_id)) AS ret30
            FROM it GROUP BY it.shop_id, it.sku_id)
-       SELECT k.shop_id, s.name AS shop_name, k.product_id, p.title, p.status, k.image_k, p.images_json, k.sku_id, k.seller_sku, k.sku_name, k.currency, k.list_price_minor, k.sale_price_minor,
-              k.stock, k.synced_at, IFNULL(a.u7, 0) AS u7, IFNULL(a.u14, 0) AS u14, IFNULL(a.u30, 0) AS u30, IFNULL(a.s30, 0) AS s30,
-              IFNULL(a.rej30, 0) AS rej30, IFNULL(a.ret30, 0) AS ret30, c.cost_minor AS cost
-         FROM product_skus k JOIN products p ON p.shop_id = k.shop_id AND p.product_id = k.product_id JOIN shops s ON s.id = k.shop_id
-         LEFT JOIN agg a ON a.shop_id = k.shop_id AND a.sku_id = k.sku_id
-         LEFT JOIN sku_costs c ON c.shop_id = k.shop_id AND c.sku_id = k.sku_id
-        WHERE k.shop_id IN (${ph}) AND IFNULL(p.status, '') != 'DELETED'`,
+${details}`,
     )
       .bind(...shopIds, d30, d7, d14, ...shopIds)
       .all<SkuRow>()

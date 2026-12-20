@@ -1,3 +1,4 @@
+import {dailyBatch} from '../hub/daily';
 // 周报（/orders/weekly，2026-12-07，按机主周报表格的行和列）：
 // 每月一张：目标（手填）、动态达成率、整月、W1–W5（周一到周日，W1 从包含 1 号的那周周一开始，最后一周截到月底）
 // 数据来源：
@@ -248,12 +249,24 @@ async function shopRaw(env: Env, shopId: number, from: string, to: string, month
 }
 
 interface DbAgg { shipped: number; rejected: number; postCancel: number; returned: number; delivered: number; ownViews: number; mktPosted: number; orders: number; cancelled: number; liveGmv: number; liveOrders: number; liveSec: number; viewers: number; views: number; clicks: number; offPosted: number; offViews: number; kolCost: number; sigN: number; sigDlv: number; sigEst: number; sigShk: number; sigOk: boolean }
-async function dbAgg(env: Env, shopIds: number[], from: string, to: string): Promise<DbAgg> {
+export async function dbAgg(env: Env, shopIds: number[], from: string, to: string): Promise<DbAgg> {
   const ph = shopIds.map(() => '?').join(',');
   const s = jakStart(from);
   const e = jakStart(addDays(to, 1));
   // 订单去向（口径同履约看板 FATE_SQL，签收优先）；退货 = 已签收且退货退款已完成
-  const o = await env.DB.prepare(
+  const sig=(a:string,b:string)=>env.DB.prepare(`SELECT j.value->>'aff' aff,
+    SUM(j.value->>'n') n,SUM(j.value->>'dlv') dlv,SUM(j.value->>'pre') pre,SUM(j.value->>'shp') shp,
+    SUM(j.value->>'shk') shk,SUM(j.value->>'ps') ps,SUM(j.value->>'pu') pu
+    FROM order_days d CROSS JOIN json_each(d.signature_groups) j
+    WHERE d.shop_id IN (${ph}) AND d.day BETWEEN ? AND ? GROUP BY aff`).bind(...shopIds,a,b);
+  const fast=await dailyBatch(env,shopIds,addDays(from,-75),to,[
+    env.DB.prepare(`SELECT SUM(n) n,SUM(cancel) c,SUM(shipped) shp,SUM(rejected) rej,SUM(post) post,
+      SUM(returned) ret,SUM(delivered) dlv FROM order_days WHERE shop_id IN (${ph}) AND day BETWEEN ? AND ?`)
+      .bind(...shopIds,from,to),
+    sig(from,to),sig(addDays(from,-75),addDays(from,-15))
+  ]);
+  type Counts={ n: number; c: number; shp: number; rej: number; post: number; ret: number; dlv: number };
+  const o = fast?fast[0].results[0] as Counts:await env.DB.prepare(
     `WITH po AS (SELECT o.shop_id, o.order_id, ${FATE_SQL.preCancel} AS f_pre, ${FATE_SQL.shipped} AS f_shp, ${FATE_SQL.delivered} AS f_dlv,
                         ${FATE_SQL.rejected} AS f_rej, ${FATE_SQL.postCancel} AS f_post
                    FROM orders o WHERE o.shop_id IN (${ph}) AND o.order_type = 'sale' AND o.day BETWEEN ? AND ?),
@@ -279,8 +292,8 @@ async function dbAgg(env: Env, shopIds: number[], from: string, to: string): Pro
       AND NOT EXISTS (SELECT 1 FROM kol_samples ks WHERE ks.shop_id = o.shop_id AND ks.order_id = o.order_id)
      GROUP BY aff`;
   type SigRow = { aff: number; n: number; dlv: number; pre: number; shp: number; shk: number; ps: number; pu: number };
-  const cur = (await env.DB.prepare(sigSql).bind(...shopIds, from, to).all<SigRow>()).results;
-  const hist = (await env.DB.prepare(sigSql).bind(...shopIds, addDays(from, -75), addDays(from, -15)).all<SigRow>()).results;
+  const cur = fast?fast[1].results as SigRow[]:(await env.DB.prepare(sigSql).bind(...shopIds, from, to).all<SigRow>()).results;
+  const hist = fast?fast[2].results as SigRow[]:(await env.DB.prepare(sigSql).bind(...shopIds, addDays(from, -75), addDays(from, -15)).all<SigRow>()).results;
   const tot = (rs: SigRow[]) => rs.reduce((x, r) => ({ ...x, n: x.n + r.n, dlv: x.dlv + r.dlv, pre: x.pre + r.pre, shp: x.shp + r.shp, shk: x.shk + r.shk, ps: x.ps + r.ps, pu: x.pu + r.pu }), { aff: -1, n: 0, dlv: 0, pre: 0, shp: 0, shk: 0, ps: 0, pu: 0 });
   // 发货后签收率 = 签收 ÷ 已发货且有结果；发货率 = 已发货 ÷（已发货 + 发货前取消）
   const rates = (r: SigRow | undefined) => ({ pD: r && r.shk >= 20 ? r.dlv / r.shk : null, pS: r && r.shp + r.pre >= 20 ? r.shp / (r.shp + r.pre) : null });

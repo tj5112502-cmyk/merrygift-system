@@ -1,3 +1,7 @@
+import { drainDays } from '../../src/hub/daily';
+import {jakartaDay,now} from '../../src/env';
+import {dbAgg} from '../../src/app/weekly';
+import {productTrendPage} from '../../src/app/product_detail';
 import { Hono } from 'hono';
 import { kol } from '../../src/app/kol';
 import { videos } from '../../src/app/video_monitor';
@@ -102,6 +106,15 @@ test('经营 / 商品 / 利润 / 经营分析的每条 SQL 都不做全店历史
            SELECT shop_id, product_id, '2026-12-05', 100, 10, 8, 1, 1, 10000, '{}', 0 FROM products`);
   await funnelPage(env, 'zh', [{ id: 1, name: 'MG' }, { id: 2, name: 'Anna' }], { p: '30' });
   await productTrends(env, [1, 2], '2026-12-08');
+  for(const id of [1,2]){
+    await drainDays(env,id,90);
+    for(let i=0;i<7;i++)db.prepare('INSERT INTO summary_checks VALUES(?,?,0,0)').run(id,jakartaDay(now()-193*60-i*86400));
+  }
+  await bizPage(env,u,'zh',{from:'2026-11-10',to:'2026-12-09'});
+  await skuRows(env,[1,2]);
+  await dbAgg(env,[1,2],'2026-11-10','2026-12-09');
+  await productTrends(env,[1,2],'2026-12-08');
+  await productTrendPage(env,'zh',{id:1,name:'MG'},'p1_1',{from:'2026-11-10',to:'2026-12-09'});
   const {checked} = finish();
   assert.ok(checked > 40, `检查的语句太少：${checked}`);
 });
@@ -232,4 +245,28 @@ test('管理员计时只执行一次 first，保留零值、空值和无结果�
   assert.equal(await stmt.first(),null);
   assert.equal(n,4);
   assert.equal(stats.rows,492);
+});
+
+test('已有库升级后新索引暂无统计，利润三处明细仍按店铺日期限定订单',async()=>{
+  const db=seededDb(60,140,123);
+  seedFinance(db,5);
+  // 模拟已分析的旧库刚增加售后行号索引，SQLite 此时会低估按店铺查该索引的行数。
+  db.exec('DROP INDEX idx_items_rollup_line; ANALYZE; CREATE INDEX idx_items_rollup_line ON order_items(shop_id,line_id,order_id)');
+  const prep=db.prepare.bind(db);
+  let found=0;
+  db.prepare=(sql:string)=>{
+    const s=prep(sql);
+    if(!/FROM orders o (?:CROSS )?JOIN order_items i|FROM order_items i JOIN orders o/.test(sql))return s;
+    return {all:(...args:any[])=>{
+      const plan=prep('EXPLAIN QUERY PLAN '+sql).all(...args).map((p:any)=>p.detail);
+      const order=plan.findIndex((x:string)=>/SEARCH o USING .*idx_orders_shop_day .*day>/.test(x));
+      const line=plan.findIndex((x:string)=>/SEARCH i USING .*\(shop_id=\? AND order_id=\?/.test(x));
+      assert.ok(order>=0&&line>order,plan.join('\n'));
+      found++;
+      return s.all(...args);
+    }};
+  };
+  await profitOf({DB:d1(db)} as any,1,'2026-11-09','2026-12-08');
+  assert.equal(found,3);
+  db.close();
 });

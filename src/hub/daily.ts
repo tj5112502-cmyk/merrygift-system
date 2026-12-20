@@ -150,6 +150,8 @@ export async function dailyBatch(env:Env,ids:number[],from:string,to:string,quer
     AND NOT EXISTS (SELECT 1 FROM summary_queue q WHERE q.shop_id=s.value AND q.day BETWEEN ?4 AND ?5)`)
     .bind(JSON.stringify(ids),shift(day,-6),day,from,to);
   try{
+    // 观察期不跑候选聚合。正式读数时在批次中再次核对，覆盖两次读取之间的同步。
+    if(await gate.first<number>('n')!==ids.length)return null;
     const [ok,...r]=await env.DB.batch([gate,...queries]);
     return (ok.results[0] as {n:number})?.n===ids.length?r:null;
   }catch{

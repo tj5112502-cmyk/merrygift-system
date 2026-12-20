@@ -270,7 +270,7 @@ export interface VerifyItem {
   count: number;
 }
 
-/** 逐条核对：源端（这份 CSV）最新有效记录 vs 库里最新有效记录（有效 = status ok 且四项都有值） */
+/** 公开页补采有独立来源，不参加 CSV 逐条核对。源端（这份 CSV）最新有效记录 vs 库里最新有效记录（有效 = status ok 且四项都有值） */
 async function verifyAgainst(env: Env, rows: MonitorRow[], list: string[], trackOf: Map<string, number>): Promise<VerifyItem[]> {
   const srcLatest = new Map<string, MonitorRow>();
   for (const r of rows) {
@@ -288,7 +288,7 @@ async function verifyAgainst(env: Env, rows: MonitorRow[], list: string[], track
       await env.DB.prepare(
         `SELECT track_id, at, views AS plays, likes, comments, shares FROM (
            SELECT *, ROW_NUMBER() OVER (PARTITION BY track_id ORDER BY at DESC) AS rn FROM video_samples
-           WHERE track_id IN (${q}) AND status = 'ok' AND views IS NOT NULL AND likes IS NOT NULL AND comments IS NOT NULL AND shares IS NOT NULL) WHERE rn = 1`,
+           WHERE track_id IN (${q}) AND origin IS NOT 'public' AND status = 'ok' AND views IS NOT NULL AND likes IS NOT NULL AND comments IS NOT NULL AND shares IS NOT NULL) WHERE rn = 1`,
       )
         .bind(...part)
         .all<any>()

@@ -1,3 +1,4 @@
+import {findTabs} from './creator_search';
 import {invitationMode} from './actions';
 import {t as actionText} from './i18n';
 import { portrait } from './portraits';
@@ -389,7 +390,7 @@ export function registerOutreach(kol: Hono<{ Bindings: Env; Variables: any }>, h
     );
 
   // ---------- 筛选 ----------
-  kol.get('/outreach/search', async (c) => {
+  kol.on('GET',['/outreach/search','/creators/market'], async (c) => {
     const u = c.get('user') as SessionUser;
     const L = c.get('lang') as Lang;
     if (!canOutreach(u)) return render(c, ot(L, 'title'), `<div class="card">${esc(ot(L, 'no_perm'))}</div>`);
@@ -546,7 +547,7 @@ ${
         } else results = `<div class="card bad">${esc((e as Error).message)}</div>`;
       }
     }
-    return render(c, ot(L, 'search'), `${tabs(L, 'search')}${form}${direct}${results}`);
+    return render(c, ot(L, 'search'), `${findTabs(L,'market',{...c.req.query(),shop:String(shopId)})}${form}${direct}${results}`);
   });
 
   kol.post('/outreach/collect', async (c) => {

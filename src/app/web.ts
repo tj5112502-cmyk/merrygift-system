@@ -272,6 +272,9 @@ web.get('/kol/roi',requireUser,c=>{
   q.set('view','round');
   return c.redirect('/kol/results?'+q);
 });
+for(const [source,destination] of [['radar','radar'],['outreach/search','market']]){
+  web.get('/kol/'+source,requireUser,c=>c.redirect('/kol/creators/'+destination+new URL(c.req.url).search));
+}
 web.route('/kol', kol);
 web.route('/kb', kb);
 web.route('/own', media);

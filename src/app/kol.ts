@@ -1,3 +1,4 @@
+import {findTabs,findForm,filterCreators,searchUrl} from './creator_search';
 import {t as archiveT} from './i18n';
 import {t as actionText} from './i18n';
 // 工作台 · 达人联盟（第 1 期）：达人库、名单、审批、报价与合同、付款节点
@@ -229,15 +230,14 @@ const subnav = (L: Lang, on: string, counts: NavCounts) => {
   const lead=typeof counts!=='number'&&counts.lead;
   const pendingCount = typeof counts === 'number' ? counts : counts.pending;
   const unread = typeof counts === 'number' ? null : counts.unread;
-  const isOn = (key: string) => on === key || (key==='desk' && WORK_TABS.includes(on)) || (key === 'recover' && RECOVER_TABS.includes(on)) || (key === 'collabs' && on === 'quotes') || (key==='progress' && PROGRESS_TABS.includes(on)) || (key==='results' && EFFECT_TABS.includes(on));
+  const isOn = (key: string) => on === key || (key==='desk' && WORK_TABS.includes(on)) || (key==='creators' && ['radar','market'].includes(on)) || (key === 'recover' && RECOVER_TABS.includes(on)) || (key === 'collabs' && on === 'quotes') || (key==='progress' && PROGRESS_TABS.includes(on)) || (key==='results' && EFFECT_TABS.includes(on));
   const tab = (href: string, key: string, label: string, badge = 0): NavItem => ({ href, label, on: isOn(key), badge });
   const main = segNav([
     tab('/kol/approvals', 'desk', k(L,'wd_title'), pendingCount),
     tab('/kol', 'collabs', k(L, 'collabs')),
     tab(lead?'/kol/progress/projects':'/kol/progress', 'progress', k(L,'progress')),
     tab('/kol/results', 'results', k(L,'effects')),
-    tab('/kol/creators', 'creators', k(L, 'creators')),
-    tab('/kol/radar', 'radar', k(L, 'radar')),
+    tab('/kol/creators', 'creators', k(L, 'discover')),
     tab('/kol/lives', 'lives', k(L, 'creator_lives')),
     tab('/kol/outreach', 'outreach', k(L, 'outreach')),
     tab('/kol/assets', 'recover', k(L, 'recover')),
@@ -281,7 +281,7 @@ registerFollowups(kol,visibleShops,async c=>subnav(c.get('lang'),'follow',await 
 registerKocSamples(kol,visibleShops,async c=>subnav(c.get('lang'),'koc',await myPending(c.env,c.get('user')!)),back,flashOf);
 
 // 批量触达（筛选 → 批量邀约 / 私信）页面在 outreach.ts
-registerOutreach(kol, async (c) => subnav(c.get('lang'), 'outreach', await myPending(c.env, c.get('user')!)));
+registerOutreach(kol, async (c) => subnav(c.get('lang'), /\/(?:creators\/market|outreach\/search)$/.test(c.req.path)?'market':'outreach', await myPending(c.env, c.get('user')!)));
 // 达人看板（合作进度总览 / 达人数据看板）在 kol_board.ts；nextStep 定义在本文件下方（函数声明会提升）
 registerPayBoard(kol, { nav: async (c, on) => subnav(c.get('lang'), on, await myPending(c.env, c.get('user')!)) });
 registerIntake(kol,visibleShops,async c=>subnav(c.get('lang'),'projects',await myPending(c.env,c.get('user')!)),back,flashOf);
@@ -601,15 +601,13 @@ kol.get('/creators/partners',async c=>{
 kol.get('/creators', async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
-  const q=(c.req.query('q')??'').trim().toLowerCase().replace(/^@/,'').slice(0,100);
-  const query=q?`WHERE instr(cr.handle,?)>0 OR cr.id IN (SELECT creator_id FROM kol_creator_names WHERE instr(handle,?)>0)
-        OR instr(lower(cr.nickname),?)>0`:'';
-  const terms=q?[q,q,q]:[];
+  const {word:q,query,args:terms,f}=filterCreators(c.req.query());
   const n=await c.env.DB.prepare(`SELECT COUNT(*) n FROM creators cr ${query}`).bind(...terms).first<number>('n')??0;
   // 复投名单只预填经核对仍没有匹配档案的单个账号，保留原有人工建档步骤。
-  const prefill=!n&&canFollow(u)&&c.req.query('from')==='partners'&&/^[a-z0-9._]{2,40}$/.test(q)?q:'';
+  const prefill=!n&&Object.keys(f).every(key=>key==='q'||key==='shop')&&canFollow(u)&&c.req.query('from')==='partners'&&/^[a-z0-9._]{2,40}$/.test(q)?q:'';
   const paging=creatorPage(c.req.query(),n,50);
-  const nav=creatorPager(L,n,paging,pg=>'/kol/creators?q='+encodeURIComponent(q)+'&pg='+pg);
+  const url=searchUrl('creators',f);
+  const nav=creatorPager(L,n,paging,pg=>url+(url.includes('?')?'&':'?')+'pg='+pg);
   const scope=JSON.stringify(u.shop_scope.split(',').map(Number).filter(Number.isSafeInteger));
   const rows=(await c.env.DB.prepare(
     `SELECT cr.*, (SELECT COUNT(*) FROM kol_collabs k WHERE k.creator_id=cr.id
@@ -656,16 +654,16 @@ ${contactLinkAllowed(u,r.owner_user_id)?`<div class="meta"><a href="/kol/contact
   .join('')}</tbody></table></div>`
     : `<p class="empty">${esc(k(L, 'none'))}</p>`;
   const unscored = rows.filter((r) => !scores.has(r.id));
-  const body = `${subnav(L, 'creators', await myPending(c.env, u))}
+  const body = `${subnav(L, 'creators', await myPending(c.env, u))}${canFollow(u)?findTabs(L,'creators',f):''}
 ${canFollow(u)&&shops.length?`<div class="ph-act koc-panel">${partnerLink(u,L)}${naturalLink(u,L)}<a href="/kol/follow">${k(L,'fu_title')} →</a></div>`:''}
 <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap"><div><h2 style="margin:0">${k(L, 'creators')}</h2><div class="meta">${esc(k(L, 'market_hint'))}</div></div>
-<a href="/kol/outreach/search"><b>${k(L, 'market_search')} →</b></a></div>
+${canFollow(u)?`<a href="${esc(searchUrl('market',f))}"><b>${k(L, 'market_search')} →</b></a>`:''}</div>
 ${canActAs(u,'supervisor')?`<p><a href="/kol/handover">${k(L,'handover')} →</a></p>`:''}
 <details class="more"${prefill?' open':''}><summary>${k(L, 'add_creator')}</summary><form method="post" action="/kol/creators" class="fgrid" style="margin-top:10px">
 <label class="wide">${k(L, 'handle')}<textarea name="handles" required placeholder="@username" style="min-height:76px">${esc(prefill)}</textarea><span class="meta">${k(L, 'handle_hint')}</span></label>
 <label>${k(L, 'source')}<select name="source">${['bd', 'inbound', 'existing', 'marketplace'].map((s) => `<option value="${s}"${prefill&&s==='existing'?' selected':''}>${esc(srcName(s))}</option>`).join('')}</select></label>
 <label>${k(L, 'notes')}<input name="notes"></label><label>&nbsp;<button>${k(L, 'add_creator')}</button></label></form></details></div>
-<div class="card"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><form method="get" action="/kol/creators" style="display:flex;gap:6px;max-width:100%;flex-wrap:wrap"><input name="q" value="${esc(q)}" placeholder="@username" aria-label="@username" style="width:220px;max-width:100%"><button class="ghost">${k(L, 'search')}</button></form>
+<div class="card"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px">${findForm(L,'creators',f)}
 <span class="meta">${esc(k(L, 'shown_n').replace('{n}', String(rows.length)))}</span><span style="flex:1"></span>
 ${unscored.length ? `<form method="post" action="/kol/score-batch">${unscored.slice(0, 20).map((r) => `<input type="hidden" name="ids" value="${r.id}">`).join('')}<button class="ghost sm">${k(L, 'score_batch')}</button></form>` : ''}</div>${list}${nav}</div>`;
   return c.html(page(u, L, '/kol', k(L, 'creators'), body, flashOf(c)));
@@ -1346,7 +1344,7 @@ async function loadForOp(c: any) {
 const GMV_RANGES = ['GMV_RANGE_0_100', 'GMV_RANGE_100_1000', 'GMV_RANGE_1000_10000', 'GMV_RANGE_10000_AND_ABOVE'];
 kol.get('/market', async (c) => {
   // 新的筛选页条件更全，还能批量；旧链接直接转过去
-  if (c.req.query('go') !== '1') return c.redirect('/kol/outreach/search');
+  if (c.req.query('go') !== '1') return c.redirect(searchUrl('market',c.req.query()));
   const u = c.get('user')!;
   const L = c.get('lang');
   const shops = await visibleShops(c.env, u);

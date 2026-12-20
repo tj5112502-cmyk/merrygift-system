@@ -117,6 +117,7 @@ const d = {
   change_hint: { zh: '改价请填新税前和含税金额。保留原审批人，涨价跨档加审。已付不动，余款在待付节点间按比例分摊。', en: 'Enter both new amounts. A higher tier adds reviewers. Paid amounts stay fixed and the balance is split across unpaid milestones.', id: 'Isi kedua nilai baru. Kenaikan tingkat menambah pemeriksa. Pembayaran lama tetap, sisa dibagi proporsional ke termin yang belum dibayar.' },
   save: { zh: '保存', en: 'Save', id: 'Simpan' },
   todo_pay: { zh: '待确认付款', en: 'Payments to confirm', id: 'Pembayaran untuk dikonfirmasi' },
+  discover: {zh:'找达人',en:'Find creators',id:'Cari kreator'},
   effects: {zh:'达人效果',en:'Creator results',id:'Hasil kreator'},
   by_content: {zh:'视频观察期',en:'Video cohorts',id:'Periode pantau video'},
   progress: {zh:'合作进度',en:'Progress',id:'Progres'},

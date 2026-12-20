@@ -1,3 +1,4 @@
+import {findTabs,commonCriteria,findForm,matchRadar} from './creator_search';
 // 达人雷达页 /kol/radar（2026-12-09）：类目达人榜快照（hub/creator_radar.ts 每天夜里拉），看新冒头 / 涨势 / 合作覆盖。只读。
 import { portrait } from './portraits';
 import type { Hono } from 'hono';
@@ -78,18 +79,21 @@ type Row = {
 export function registerRadar(kol: Hono<{ Bindings: Env; Variables: any }>, deps: Deps) {
   const flashOf = (c: any) => (c.req.query('m') ? { msg: c.req.query('m') as string, err: c.req.query('err') === '1' } : undefined);
 
-  kol.get('/radar', async (c) => {
+  kol.on('GET',['/radar','/creators/radar'], async (c) => {
     const u: SessionUser = c.get('user');
     const L: Lang = c.get('lang');
     const nav = await deps.nav(c, 'radar');
     if (!canOutreach(u)) return c.html(page(u, L, '/kol', t(L, 'title'), `${nav}<div class="card muted">—</div>`));
     const q = c.req.query();
+    const shared=commonCriteria(q);
+    const common=findTabs(L,'radar',q);
     const w = await radarWatch(c.env);
     const key = watchKey(w);
     const latest = (await c.env.DB.prepare('SELECT MAX(day) AS d FROM creator_radar WHERE watch = ?').bind(key).first<{ d: string | null }>())?.d ?? null;
     const cmpN = [1, 7, 30].includes(Number(q.cmp)) ? Number(q.cmp) : 7;
     const nf = (v: number | null | undefined) => (v == null ? '—' : Number(v).toLocaleString(numLocale()));
     let body = '';
+    let search=findForm(L,'radar',shared);
     if (!latest) body = `<div class="card"><p class="muted" style="margin:0">${esc(t(L, 'empty'))}</p></div>`;
     else {
       // 对比基准：不晚于 latest − N 天的最近一份；没有就取最早的一份（早于 latest 的）
@@ -124,9 +128,8 @@ export function registerRadar(kol: Hono<{ Bindings: Env; Variables: any }>, deps
         video: (r) => (vshare(r) ?? 0) >= 0.7,
         live: (r) => vshare(r) != null && vshare(r)! <= 0.3,
       };
-      const v = q.v && views[q.v] ? q.v : 'all';
-      const s = String(q.q ?? '').trim().toLowerCase().replace(/^@/, '').slice(0, 60);
-      let list = rows.filter(views[v]).filter((r) => !s || r.handle.includes(s) || String(r.nickname ?? '').toLowerCase().includes(s));
+      const v = q.v && Object.hasOwn(views,q.v) ? q.v : 'all';
+      let list = rows.filter(views[v]).filter(r=>matchRadar(shared,r));
       if (v === 'rise') list = list.sort((a, b) => (growth(b) ?? 0) - (growth(a) ?? 0));
       const top50 = rows.filter((r) => r.rank <= 50);
       const kpi = (label: string, val: string, sub = '') => `<div class="card kpi"><div class="l">${esc(label)}</div><div class="v">${val}</div><div class="meta">${sub || '&nbsp;'}</div></div>`;
@@ -135,7 +138,7 @@ export function registerRadar(kol: Hono<{ Bindings: Env; Variables: any }>, deps
         const m: Record<string, string> = {};
         if (cmpN !== 7) m.cmp = String(cmpN);
         if (v !== 'all') m.v = v;
-        if (s) m.q = s;
+        Object.assign(m,shared);
         const all = { ...m, ...o };
         for (const [a, b] of Object.entries(all)) if (!b) delete all[a];
         const str = new URLSearchParams(all).toString();
@@ -145,7 +148,7 @@ export function registerRadar(kol: Hono<{ Bindings: Env; Variables: any }>, deps
         .map((x) => `<a href="${esc(qs({ v: x === 'all' ? '' : x }))}"${x === v ? ' class="on"' : ''}>${esc(t(L, `v_${x}` as K))}</a>`)
         .join('')}</nav>`;
       const cmpSeg = `<nav class="seg sub" style="margin:0" aria-label="${esc(t(L, 'cmp'))}">${[1, 7, 30].map((n) => `<a href="${esc(qs({ cmp: String(n) }))}"${n === cmpN ? ' class="on"' : ''}>${esc(t(L, 'cmp_n', { n }))}</a>`).join('')}</nav>`;
-      const search = `<form method="get" action="/kol/radar" class="inline" style="margin:0" role="search">${v !== 'all' ? `<input type="hidden" name="v" value="${esc(v)}">` : ''}${cmpN !== 7 ? `<input type="hidden" name="cmp" value="${cmpN}">` : ''}<input name="q" value="${esc(s)}" placeholder="${esc(t(L, 'search'))}…" aria-label="${esc(t(L, 'search'))}" style="width:160px"></form>`;
+      search=findForm(L,'radar',shared,`${v !== 'all' ? `<input type="hidden" name="v" value="${esc(v)}">` : ''}${cmpN !== 7 ? `<input type="hidden" name="cmp" value="${cmpN}">` : ''}`);
       const pg = pageOf({ pg: q.pg }, list.length);
       const shown = list.slice(pg.offset, pg.offset + pg.per);
       const chg = (r: Row) => {
@@ -181,7 +184,7 @@ export function registerRadar(kol: Hono<{ Bindings: Env; Variables: any }>, deps
         .join('');
       const head = ['h_rank', 'h_creator', 'h_fans', 'h_gmv', 'h_chg', 'h_mix', 'h_views', 'h_lvl', 'h_mcn', 'h_status', ''].map((h, i) => `<th data-i="${i}">${h ? esc(t(L, h as K)) : ''}</th>`).join('');
       const baseNote = base ? t(L, 'base_at', { d: base }) : t(L, 'no_base');
-      body = `${kpis}<div class="card">${panelHead(`${t(L, 'title')} · ${w.label || key}`, `${t(L, 'note')} ${baseNote}`, `${seg}${cmpSeg}${search}`)}${
+      body = `${kpis}<div class="card">${panelHead(`${t(L, 'title')} · ${w.label || key}`, `${t(L, 'note')} ${baseNote}`, `${seg}${cmpSeg}`)}${
         shown.length
           ? `<div style="overflow-x:auto" class="tbl-scroll"><table class="sortable sticky-head"><thead><tr>${head}</tr></thead><tbody>${tr}</tbody></table></div>`
           : `<p class="empty">${esc(t(L, 'none'))}</p>`
@@ -205,7 +208,7 @@ ${cur?.children.length ? `<fieldset style="grid-column:1/-1;border:none;margin:0
 <div style="grid-column:1/-1;display:flex;gap:8px"><button>${esc(t(L, 'save'))}</button><button class="ghost" formaction="/kol/radar/refresh">${esc(t(L, 'refresh'))}</button></div>
 </form></details>`;
     }
-    return c.html(page(u, L, '/kol', t(L, 'title'), `${nav}${body}${setup}${sortScript}`, flashOf(c)));
+    return c.html(page(u, L, '/kol', t(L, 'title'), `${nav}${common}<div class="card">${search}</div>${body}${setup}${sortScript}`, flashOf(c)));
   });
 
   kol.post('/radar/setup', async (c) => {

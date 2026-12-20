@@ -10,7 +10,8 @@ import { getSetting } from '../lib/db';
 import { loadShopCtx, ttsCall } from '../lib/tts';
 import { alert } from '../ops/alerts';
 import { activeShops } from './sync';
-import { deleteTrack, POST_FROM_ID, watchVideo, TrackConflict, type WatchTrack } from './video_watch';
+import { automaticTarget, deleteTrack, POST_FROM_ID, watchVideo, TrackConflict, type WatchTrack } from './video_watch';
+import { refreshStats } from './video_stats';
 
 const PATH = '/analytics/202509/shop_videos/performance';
 const KEEP_DAYS = 30; // 只收发布 30 天内的视频（老视频不算「新发」）
@@ -167,12 +168,31 @@ export async function fixPostTimes(env: Env) {
 /** 把一条达人视频加入采集器（达人类型、自动来源，店铺 / 合作 / 商品带上） */
 export async function trackCreatorVideo(env: Env, row: { shop_id: number; video_id: string; kind: string; username: string | null; collab_id: number | null; products_json: string | null }, userId: number | null) {
   if (!row.username || !/^[\w.]{1,64}$/.test(row.username) || !/^\d{8,25}$/.test(row.video_id)) return null;
-  if (row.kind==='kol' && row.collab_id) {
+  if (userId!==null && row.kind==='kol' && row.collab_id) {
     const valid=await env.DB.prepare(`SELECT 1 FROM creator_videos v JOIN kol_collabs k ON k.id=v.collab_id
       WHERE v.shop_id=? AND v.video_id=? AND v.collab_id=? AND k.shop_id=v.shop_id AND k.kind='video'
         AND k.creator_id=v.creator_id AND k.stage NOT IN ('cancelled','draft','list_review','rejected')`)
       .bind(row.shop_id,row.video_id,row.collab_id).first();
     if (!valid) return null;
+  }
+  let pid: string | null = null;
+  try {
+    const value=JSON.parse(row.products_json ?? '[]')[0]?.id;
+    if(typeof value==='string'||typeof value==='number') pid=String(value);
+  } catch {}
+  if(userId===null) {
+    // 两条自动路径均只插入。已有的兼容视频由 matchCreatorVideos 关联，不能抢写先到的任务。
+    const [created]=await env.DB.batch([
+      automaticTarget(env,{shop:row.shop_id,video:row.video_id,account:row.username,
+        kind:row.kind==='own'?'own':'kol',deal:row.kind==='own'?null:row.collab_id,product:pid,actor:null}),
+      env.DB.prepare(`UPDATE creator_videos SET track_id=(SELECT id FROM video_tracks WHERE video_id=?)
+        WHERE changes()=1 AND shop_id=? AND video_id=? AND track_id IS NULL AND username=? AND kind=? AND collab_id IS ?`)
+        .bind(row.video_id,row.shop_id,row.video_id,row.username,row.kind,row.collab_id),
+    ]);
+    if(!created.meta.changes) return null;
+    const id=Number(created.meta.last_row_id);
+    await refreshStats(env,[id]);
+    return id;
   }
   const w = await watchVideo(env, {
     url: `https://www.tiktok.com/@${row.username}/video/${row.video_id}`,
@@ -183,10 +203,6 @@ export async function trackCreatorVideo(env: Env, row: { shop_id: number; video_
     account: row.username,
     userId,
   });
-  let pid: string | null = null;
-  try {
-    pid = (JSON.parse(row.products_json ?? '[]') as Array<{ id: string }>)[0]?.id ?? null;
-  } catch {}
   // 店铺、商品链接归类（已在清单里的只补空缺，不覆盖人工选的）
   await env.DB.prepare(
     `UPDATE video_tracks SET shop_id = COALESCE(shop_id, ?), product_id = COALESCE(product_id, (SELECT product_id FROM products WHERE shop_id = ? AND product_id = ?)) WHERE id = ?`,
@@ -195,6 +211,33 @@ export async function trackCreatorVideo(env: Env, row: { shop_id: number; video_
     .run();
   await env.DB.prepare('UPDATE creator_videos SET track_id = ? WHERE shop_id = ? AND video_id = ?').bind(w.id, row.shop_id, row.video_id).run();
   return w.id;
+}
+
+// 只调整自动发现的排队次序。同店已寄样账号优先，不据此认领合作或确认交付。
+export async function collectDiscovered(env:Env) {
+  let tracked = 0;
+  if (await autotrackOn(env)) {
+    const todo = (
+      await env.DB.prepare(
+        `SELECT shop_id, video_id, kind, username, collab_id, products_json FROM creator_videos v
+          WHERE track_id IS NULL AND username IS NOT NULL AND post_time >= ?
+            AND NOT EXISTS(SELECT 1 FROM video_tracks t WHERE t.video_id=v.video_id)
+            AND length(video_id) BETWEEN 8 AND 25 AND video_id NOT GLOB '*[^0-9]*'
+            AND length(username) BETWEEN 1 AND 64 AND username NOT GLOB '*[^a-zA-Z0-9._]*'
+          ORDER BY (v.kind='kol' AND EXISTS(SELECT 1 FROM kol_samples s INDEXED BY idx_samples_creator WHERE s.creator_username=v.username
+            AND s.shop_id=v.shop_id AND (s.dispatched_at IS NOT NULL OR s.shipped_seen_at IS NOT NULL
+              OR s.status IN ('SHIPPED','CONTENT_PENDING','COMPLETED','OPS_COMPLETED')))) DESC,
+            post_time DESC,first_seen,shop_id,video_id LIMIT 100`,
+      )
+        .bind(now() - 7 * 86400)
+        .all<{ shop_id: number; video_id: string; kind: string; username: string | null; collab_id: number | null; products_json: string | null }>()
+    ).results;
+    for (const r of todo) {
+      try { if (await trackCreatorVideo(env, r, null)) tracked++; }
+      catch (e) { if (!(e instanceof TrackConflict)) throw e; }
+    }
+  }
+  return tracked;
 }
 
 /** 每 2 小时一次：拉今天和前 2 天、订单补充、对上合作、自动加入采集；notify=true 时发 Lark（汇总前 24 小时） */
@@ -213,22 +256,7 @@ export async function runCreatorVideos(env: Env, notify: boolean, appUrl = 'http
   await creatorVideosFromOrders(env, 7);
   await fixPostTimes(env);
   await matchCreatorVideos(env);
-  // 自动加入采集：发布 7 天内（或发布时间未知）、还没在采集器里的
-  let tracked = 0;
-  if (await autotrackOn(env)) {
-    const todo = (
-      await env.DB.prepare(
-        `SELECT shop_id, video_id, kind, username, collab_id, products_json FROM creator_videos
-          WHERE track_id IS NULL AND username IS NOT NULL AND post_time >= ? ORDER BY post_time DESC LIMIT 100`,
-      )
-        .bind(t - 7 * 86400)
-        .all<{ shop_id: number; video_id: string; kind: string; username: string | null; collab_id: number | null; products_json: string | null }>()
-    ).results;
-    for (const r of todo) {
-      try { if (await trackCreatorVideo(env, r, null)) tracked++; }
-      catch (e) { if (!(e instanceof TrackConflict)) throw e; }
-    }
-  }
+  const tracked=await collectDiscovered(env);
   if (notify && (await notifyOn(env))) {
     const fresh = (
       await env.DB.prepare(

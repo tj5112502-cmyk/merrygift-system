@@ -2,6 +2,8 @@ import {jakartaDay,now,type Env,type SessionUser} from '../env';
 import {canActAs} from './rules';
 import {KolError} from './service';
 import {dayStamp} from './shipments';
+import {automaticTarget} from '../hub/video_watch';
+import {refreshStats} from '../hub/video_stats';
 import {peerScope,progress,progressKey,progressOwner,sampleAccess,visibleProgress,type Sample} from './koc_samples';
 
 const invalid='请核对日期、凭据和操作权限';
@@ -61,8 +63,13 @@ export async function recordSampleEvent(env:Env,u:SessionUser,s:Sample,f:Input) 
   }
   // 先核对页面版本，再在一条 INSERT 内重查店铺、归属、状态及最后事件，防同秒并发和失效表单。
   // 原始申请和合作都不回写。审计只记种类，用户摘要和凭据仅在单笔档案保存一份。
+  // 采集任务跟凭据一起提交，失败不留半条。只有寄样凭据，没有合作认领或验收的含义。
+  const targetVideo=video && s.creator_username && /^[\w.]{2,40}$/.test(s.creator_username)
+    ? automaticTarget(env,{shop:s.shop_id,video,account:s.creator_username,kind:'kol',deal:null,product:s.product_id,actor:u.id})
+    : null;
+  let created=0;
   try {
-    await env.DB.batch([
+    const result=await env.DB.batch([
       env.DB.prepare(`INSERT INTO kol_sample_records(shop_id,sample_id,kind,at,user_id,status,summary,next_on,actual_on,video_id,target_id)
         SELECT s.shop_id,s.id,?,unixepoch(),?,s.status,?,?,?,?,? FROM kol_samples s
         WHERE s.shop_id=? AND s.id=? AND s.status=? AND s.sample_revision IS ? AND s.creator_id IS ?
@@ -76,8 +83,12 @@ export async function recordSampleEvent(env:Env,u:SessionUser,s:Sample,f:Input) 
       env.DB.prepare(`INSERT INTO audit_log(at,actor_type,actor_id,action,target,shop_id,after_json)
         VALUES(CASE WHEN changes()=1 THEN unixepoch() END,'user',?,'kol.sample.record',?,?,?)`)
         .bind(String(u.id),s.id,s.shop_id,JSON.stringify({kind})),
+      ...(targetVideo?[targetVideo]:[]),
     ]);
+    if(result[2]?.meta.changes) created=Number(result[2].meta.last_row_id);
   } catch { throw new KolError(stale); }
+  // 汇总不影响采集器领取，小时任务也会复刷。避免已提交的凭据因汇总失败被重复提交。
+  if(created) await refreshStats(env,[created]).catch(()=>console.warn('[sample-video] stats pending'));
 }
 
 type Stats={total:number;requests:number;manual:number;rejected:number;done:number;with_video:number};
@@ -93,7 +104,7 @@ function creatorStats(env:Env,u:SessionUser,anchor:Sample,{conditions,args}:Awai
 }
 
 type LogKind=RecordKind|'state'|'review'|'approve'|'reject'|'release'|'manual'|'status'|'adjust';
-export type TimelineItem={id:number;kind:LogKind;at:number;operator:string|null;status:string|null;from_status:string|null;
+export type TimelineItem={id:number;kind:LogKind;at:number;operator:string|null;status:string|null;from_status:string|null;tracked:number;
   summary:string|null;actual_on:string|null;next_on:string|null;video_id:string|null;target_id:number|null;voided:number|null};
 export const historySize=30;
 export async function sampleArchive(env:Env,u:SessionUser,s:Sample,q:Record<string,string>) {
@@ -115,8 +126,12 @@ export async function sampleArchive(env:Env,u:SessionUser,s:Sample,q:Record<stri
   ), total AS (SELECT COUNT(*) n FROM history),
   items AS (SELECT * FROM history ORDER BY at DESC,id DESC LIMIT ? OFFSET
     MIN(?,(SELECT CAST(MAX(0,n-1)/? AS INTEGER)*? FROM total)))
-  SELECT total.n,i.*,op.display_name operator FROM total LEFT JOIN items i ON 1=1 LEFT JOIN users op ON op.id=i.user_id
-    ORDER BY i.at DESC,i.id DESC`).bind(s.shop_id,s.id,+(u.role!=='bd'),u.id,...args,historySize,offset,historySize,historySize);
+  SELECT total.n,i.*,op.display_name operator,
+    CASE WHEN i.kind='video' AND i.voided IS NULL THEN EXISTS(
+      SELECT 1 FROM video_tracks t WHERE t.video_id=i.video_id AND t.shop_id=? AND t.kind='kol'
+        AND t.source<>'own' AND lower(COALESCE(t.account,t.creator_handle))=lower(?) AND t.collect_url IS NOT NULL)
+    END tracked FROM total LEFT JOIN items i ON 1=1 LEFT JOIN users op ON op.id=i.user_id
+    ORDER BY i.at DESC,i.id DESC`).bind(s.shop_id,s.id,+(u.role!=='bd'),u.id,...args,historySize,offset,historySize,historySize,s.shop_id,s.creator_username);
   const stats=creatorStats(env,u,s,access);
   const [rows,peers]=await env.DB.batch(stats?[timeline,stats]:[timeline]);
   const items=rows.results as (TimelineItem & {n:number})[];

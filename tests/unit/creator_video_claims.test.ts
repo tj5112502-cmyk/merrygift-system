@@ -101,3 +101,121 @@ test('低把握候选只列出有权的合作，别人的 BD 不能用直接请�
   db.exec('UPDATE creator_videos SET collab_id=3');
   assert.equal(await trackCreatorVideo(env,get(),null),null);
 });
+
+import {now,jakartaDay} from '../../src/env';
+import {collectDiscovered} from '../../src/hub/creator_videos';
+import {activeTargets} from '../../src/hub/video_watch';
+import {kocDetail} from '../../src/kol/koc_samples';
+import {recordSampleEvent,sampleArchive} from '../../src/kol/sample_records';
+
+function posted() {
+  const f=setup();
+  f.db.exec(`INSERT INTO kol_samples(shop_id,id,status,creator_id,creator_username,product_id,
+      first_seen_at,status_changed_at,updated_at)
+    VALUES(1,'K1','CONTENT_PENDING',1,'alpha','P1',1,1,1),(1,'K2','COMPLETED',1,'alpha','P1',1,1,1),
+      (2,'K1','CONTENT_PENDING',2,'beta','P1',1,1,1);
+    INSERT INTO products(shop_id,product_id,title,status,synced_at) VALUES
+      (1,'P1','Rose','ACTIVATE',1),(1,'SKU-1','Tea','ACTIVATE',1);
+    UPDATE creator_videos SET post_time=unixepoch()-120,creator_id=1,collab_id=1`);
+  const sample=(shop=1,parcel='K1')=>kocDetail(f.env,boss,shop,parcel);
+  const log=async(shop=1,parcel='K1',vid=id)=>recordSampleEvent(f.env,boss,await sample(shop,parcel),
+    {kind:'video',video:vid,date:jakartaDay(now())!});
+  const target=()=>f.row('SELECT * FROM video_tracks WHERE video_id=?',id);
+  return {...f,log,target,sample};
+}
+
+test('先登记出片，只保留标准采集链接，后到的自动发现不补写商品、合作或重开周期',async()=>{
+  const {db,log,target,row,env,get,sample}=posted();
+  await log(1,'K1',video.url+'?share_id=drop');
+  const first=target();
+  assert.equal(first.url,video.url);
+  assert.equal(first.product_id,'P1');
+  assert.equal(first.collab_id,null);
+  assert.equal(first.created_by,boss.id);
+  assert.equal(first.track_until-first.started_at,604800);
+  assert.deepEqual(await activeTargets(env),[video.url]);
+  assert.equal(row('SELECT track_id FROM video_stats WHERE video_id=?',id).track_id,first.id);
+  assert.equal(await trackCreatorVideo(env,get(),null),null);
+  await matchCreatorVideos(env);
+  assert.equal(get().track_id,first.id);
+  await fixPostTimes(env);
+  assert.deepEqual(target(),first);
+  const item=(await sampleArchive(env,boss,await sample(),{})).items[0];
+  assert.equal(item.tracked,1);
+  await recordSampleEvent(env,boss,await sample(),{kind:'retract',target:String(item.id),summary:'wrong item'});
+  assert.deepEqual(target(),first);
+  db.exec('UPDATE video_tracks SET paused=1,ended_at=1,track_until=2');
+  const paused=target();
+  await log();await log(1,'K2');await log(2);
+  assert.deepEqual(await activeTargets(env),[]);
+  assert.equal(row('SELECT COUNT(*) n FROM video_tracks').n,1);
+  assert.deepEqual(target(),paused);
+  assert.equal((await sampleArchive(env,boss,await sample(2),{})).items[0].tracked,0);
+  assert.equal(row('SELECT status FROM kol_samples WHERE shop_id=1 AND id=?','K1').status,'CONTENT_PENDING');
+  assert.equal(row('SELECT stage FROM kol_collabs WHERE id=1').stage,'content');
+});
+
+test('店铺自动发现先到及并发冲突，按字符串视频 ID 去重且只留一条可领取任务',async()=>{
+  for(const mode of ['first','race']) {
+    const {get,log,target,row,env}=posted();
+    if(mode==='first') {
+      assert.equal(await collectDiscovered(env),1);
+      const before=target();
+      assert.equal(before.product_id,'SKU-1');
+      assert.equal(before.collab_id,1);
+      await log();await log(2);
+      assert.deepEqual(target(),before);
+    } else {
+      await Promise.all([log(),log(1,'K2'),trackCreatorVideo(env,get(),null),collectDiscovered(env)]);
+    }
+    assert.equal(await collectDiscovered(env),0);
+    assert.deepEqual(await activeTargets(env),[video.url]);
+    assert.equal(row('SELECT COUNT(*) n FROM video_tracks').n,1);
+    assert.equal(row("SELECT COUNT(*) n FROM kol_sample_records WHERE kind='video'").n,2);
+  }
+});
+
+test('采集关闭、无账号只留凭据，旧表单与写入失败不留孤儿任务，重新提交可恢复',async()=>{
+  const {db,env,row,log,sample}=posted();
+  db.exec("INSERT INTO settings VALUES('creator_videos_autotrack','0',0,1)");
+  await log();
+  assert.equal(await collectDiscovered(env),0);
+  db.exec("DELETE FROM settings WHERE key='creator_videos_autotrack'; UPDATE kol_samples SET creator_username=NULL WHERE id='K2'");
+  await log(1,'K2');
+  const stale=await sample(2);
+  db.exec("UPDATE kol_samples SET status='COMPLETED' WHERE shop_id=2");
+  await assert.rejects(recordSampleEvent(env,boss,stale,{kind:'video',video:id,date:jakartaDay(now())!}));
+  assert.equal(row('SELECT COUNT(*) n FROM video_tracks').n,0);
+  db.exec("CREATE TRIGGER simulate_failure BEFORE INSERT ON video_tracks BEGIN SELECT RAISE(ABORT,'busy'); END");
+  await assert.rejects(log(2));
+  assert.equal(row("SELECT COUNT(*) n FROM kol_sample_records WHERE kind='video' AND shop_id=2").n,0);
+  assert.equal(row("SELECT COUNT(*) n FROM audit_log WHERE action='kol.sample.record' AND shop_id=2").n,0);
+  db.exec('DROP TRIGGER simulate_failure');
+  await log(2);
+  assert.deepEqual(await activeTargets(env),[video.url.replace('@alpha','@beta')]);
+});
+
+test('同店已寄样账号优先进入本轮 100 条，冲突跳过不占名额，后续轮次接着收录',async()=>{
+  const {db,env,target}=posted();
+  db.exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<101)
+    INSERT INTO creator_videos(shop_id,video_id,kind,source,username,post_time,first_seen,updated_at)
+      SELECT 1,CAST(7345678901234567800+n AS TEXT),'kol','order','test'||n,unixepoch(),1,1 FROM seq`);
+  assert.equal(await collectDiscovered(env),100);
+  assert.equal(target().video_id,id);
+  assert.equal(await collectDiscovered(env),2);
+  assert.equal((await activeTargets(env)).length,102);
+});
+
+test('领取定时任务前重查归属，旧候选、取消合作、账号变化均不会产生追踪',async()=>{
+  const {db,get,env,target}=posted();
+  const row=get();
+  for(const sql of [
+    "UPDATE creator_videos SET username='beta'",
+    "UPDATE creator_videos SET username='alpha',collab_id=3",
+    "UPDATE creator_videos SET collab_id=1; UPDATE kol_collabs SET stage='cancelled' WHERE id=1",
+  ]) {
+    db.exec(sql);
+    assert.equal(await trackCreatorVideo(env,row,null),null);
+    assert.equal(target(),undefined);
+  }
+});

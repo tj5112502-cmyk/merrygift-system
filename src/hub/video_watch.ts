@@ -73,6 +73,32 @@ export async function trackByVideo(env: Env, videoId: string) {
   return env.DB.prepare('SELECT * FROM video_tracks WHERE video_id = ? ORDER BY id LIMIT 1').bind(videoId).first<WatchTrack>();
 }
 
+// 店铺自动发现和寄样登记共用。同一个 ID 的占位与写入是一条语句，输掉竞争不补字段、
+// 不改归属、不重启已暂停或结束的周期。旧数据可能有重复 ID，不重建唯一索引或清理历史。
+export function automaticTarget(env:Env, v:{
+  shop:number; video:string; account:string; kind:Kind; deal:number|null; product:string|null; actor:number|null;
+}) {
+  const account=v.account.toLowerCase(),url=collectUrlOf(account,v.video);
+  if(!url || !/^[\w.]{1,64}$/.test(account) || !/^\d{8,25}$/.test(v.video)) throw new TrackConflict();
+  // 人工登记的申请已在同一事务内校验。定时发现的候选在插入时再核对平台记录与合作。
+  const current=v.actor===null?`AND EXISTS(SELECT 1 FROM creator_videos v
+    WHERE v.shop_id=? AND v.video_id=? AND v.username=? AND v.kind=? AND v.track_id IS NULL
+      AND (v.kind='own' OR (v.collab_id IS ? AND (v.collab_id IS NULL OR EXISTS(
+        SELECT 1 FROM kol_collabs k JOIN creators c ON c.id=k.creator_id
+        WHERE k.id=v.collab_id AND k.shop_id=v.shop_id AND k.creator_id=v.creator_id
+          AND c.handle=lower(v.username) AND k.kind='video' AND k.stage NOT IN ('cancelled','draft','list_review','rejected'))))))`:'';
+  return env.DB.prepare(`INSERT INTO video_tracks(shop_id,collab_id,source,url,video_id,creator_handle,
+      started_at,track_until,created_by,created_at,kind,origin,account,collect_url,cycle_start,cycle_days,product_id)
+    SELECT ?,?,?,?,?,?,unixepoch(),unixepoch()+?, ?,unixepoch(),?,'auto',?,?,unixepoch(),?,
+      (SELECT product_id FROM products WHERE shop_id=? AND product_id=?)
+    WHERE NOT EXISTS(SELECT 1 FROM video_tracks WHERE video_id=?)
+      AND NOT EXISTS(SELECT 1 FROM settings WHERE key='creator_videos_autotrack' AND value='0')
+      ${current}
+    ON CONFLICT(url) DO NOTHING`)
+    .bind(v.shop,v.deal,v.kind,url,v.video,account,BASE_DAYS*DAY,v.actor,v.kind,account,url,BASE_DAYS,
+      v.shop,v.product,v.video,...(current?[v.shop,v.video,v.account,v.kind,v.deal]:[]));
+}
+
 /**
  * 加入监测。已有同一视频：自动推送时补上关联（合作 / 店铺 / 账号），不重开周期；手动加入时返回 existed。
  * 返回追踪 id 和是否新建。

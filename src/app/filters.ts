@@ -47,7 +47,7 @@ document.querySelectorAll('form[data-live-filter]').forEach(function(form){
       if(!d.value||!d.validity.valid||!/^\\d{4}-/.test(d.value))valid=false;
       bounds[d.name]=d.value;
     });
-    return valid&&(!bounds.from||!bounds.to||bounds.from<=bounds.to);
+    return valid&&(!bounds.from||!bounds.to||bounds.from<=bounds.to)&&(!bounds.pf||!bounds.pt||bounds.pf<=bounds.pt);
   }
   function toggle(){if(box)box.hidden=!dirty&&!extra&&dates()}
   if(box){box.dataset.filterButton='';armed.push(box)}

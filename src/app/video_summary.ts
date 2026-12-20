@@ -134,6 +134,15 @@ interface Row {
   d7_json: string | null;
   product_id: string | null;
 }
+type ProductRef = Pick<Row, 'shop_id'|'product_id'>;
+const productKey = (r:ProductRef) => `${r.shop_id}:${r.product_id}`;
+// 未选商品是一个跨店组，钻取时保留原筛选的店铺。其他组只看聚合行所属的店铺。
+function productDrill(r:ProductRef):Record<string,string>{
+  if (!r.product_id) return { pr:'none', g:'video' };
+  return r.shop_id == null
+    ? { s:'none', pr:r.product_id, g:'video' }
+    : { s:String(r.shop_id), pr:productKey(r), g:'video' };
+}
 type Deps = { seesOwn: (u: SessionUser) => boolean; seesKol: (u: SessionUser) => boolean };
 
 export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>, d: Deps) {
@@ -149,6 +158,8 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
     const projects = await videoProjects(env);
     const defProject = projects[0] ?? DEFAULT_PROJECT;
     const shops = (await env.DB.prepare(`SELECT id, name FROM shops ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
+    // 新选项含店铺。已有 pr=商品ID 的书签仍沿用当前店铺范围。
+    const scopedProduct = /^([1-9]\d{0,14}):([\w-]{1,40})$/.exec(q.pr ?? '');
     const f = {
       p: projects.includes(q.p ?? '') ? q.p! : '',
       s: q.s === 'none' ? 'none' : shops.some((x) => String(x.id) === q.s) ? q.s! : '',
@@ -161,7 +172,7 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
       a: String(q.a ?? '').trim().replace(/^@/, '').toLowerCase().slice(0, 40),
       min: Math.max(0, Math.floor(Number(q.min) || 0)),
       g: ['account', 'project', 'shop', 'product'].includes(q.g ?? '') ? q.g! : 'video',
-      pr: /^([\w-]{1,40})$/.test(q.pr ?? '') ? q.pr! : '',
+      pr: scopedProduct || /^[\w-]{1,40}$/.test(q.pr ?? '') ? q.pr! : '',
     };
     const where: string[] = [`s.kind IN (${kinds.map(() => '?').join(',')})`];
     const args: unknown[] = [...kinds];
@@ -170,9 +181,10 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
       args.push(defProject, f.p);
     }
     const shopExpr = 'COALESCE(c.shop_id,t.shop_id,s.shop_id)';
-    where.push('(t.shop_id IS NULL OR s.shop_id IS NULL OR t.shop_id=s.shop_id)',
+    const consistent = ['(t.shop_id IS NULL OR s.shop_id IS NULL OR t.shop_id=s.shop_id)',
       '(t.collab_id IS NULL OR s.collab_id IS NULL OR t.collab_id=s.collab_id)',
-      '(COALESCE(t.collab_id,s.collab_id) IS NULL OR (c.id IS NOT NULL AND (t.shop_id IS NULL OR c.shop_id=t.shop_id) AND (s.shop_id IS NULL OR c.shop_id=s.shop_id)))');
+      '(COALESCE(t.collab_id,s.collab_id) IS NULL OR (c.id IS NOT NULL AND (t.shop_id IS NULL OR c.shop_id=t.shop_id) AND (s.shop_id IS NULL OR c.shop_id=s.shop_id)))'];
+    where.push(...consistent);
     if (f.s === 'none') where.push(`${shopExpr} IS NULL`);
     else if (f.s) {
       where.push(`${shopExpr} = ?`);
@@ -183,7 +195,10 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
     where.push(`(${shopExpr} IS NULL${scopeIds.length ? ` OR ${shopExpr} IN (${scopeIds.map(() => '?').join(',')})` : ''})`);
     args.push(...scopeIds);
     if (f.pr === 'none') where.push('t.product_id IS NULL');
-    else if (f.pr) {
+    else if (scopedProduct) {
+      where.push(`${shopExpr} = ? AND t.product_id = ?`);
+      args.push(Number(scopedProduct[1]), scopedProduct[2]);
+    } else if (f.pr) {
       where.push('t.product_id = ?');
       args.push(f.pr);
     }
@@ -219,7 +234,8 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
       where.push('IFNULL(s.plays, 0) >= ?');
       args.push(f.min);
     }
-    if (!seesAllCollabs(u)) {
+    const ownCollabsOnly = !seesAllCollabs(u);
+    if (ownCollabsOnly) {
       where.push(`(s.kind <> 'kol' OR c.bd_user_id = ?)`);
       args.push(u.id);
     }
@@ -234,20 +250,29 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
         .all<Row>()
     ).results;
 
-    // 商品名（视频清单里用到过的商品，限店铺范围）
-    const prods = scopeIds.length
-      ? (
-          await env.DB.prepare(`SELECT shop_id, product_id, title, images_json FROM products WHERE shop_id IN (${scopeIds.map(() => '?').join(',')}) AND product_id IN (SELECT DISTINCT product_id FROM video_tracks WHERE product_id IS NOT NULL)`)
-            .bind(...scopeIds)
-            .all<{ shop_id: number; product_id: string; title: string | null; images_json: string | null }>()
-        ).results
-      : [];
-    const pCover = (pid: string | null) => (pid ? coverOf(prods.find((x) => x.product_id === pid)?.images_json ?? null) : null);
-    const pThumb = (pid: string | null, size = 40) => {
-      const k = pCover(pid);
+    // 只返回本账号可见视频用过的同店商品。按已有 (shop_id,product_id) 索引找候选，
+    // 未写店铺的历史轨迹沿用合作及统计的店铺。无归属时不匹配任何商品名或图片。
+    const kind = 'COALESCE(s.kind,t.kind)';
+    // 直接写 shop_id=p.shop_id OR shop_id IS NULL 在 ANALYZE 后可能逐商品扫全部轨迹。
+    const tracks = `SELECT id,video_id,shop_id,collab_id,kind FROM video_tracks INDEXED BY idx_tracks_product
+                    WHERE product_id=p.product_id AND shop_id`;
+    const prods = scopeIds.length ? (await env.DB.prepare(`SELECT p.shop_id,p.product_id,p.title,p.images_json
+      FROM products p WHERE p.shop_id IN (${scopeIds.map(() => '?').join(',')}) AND EXISTS (
+        SELECT 1 FROM (${tracks}=p.shop_id UNION ALL ${tracks} IS NULL) t
+        LEFT JOIN video_stats s ON s.video_id=t.video_id AND s.track_id=t.id
+        LEFT JOIN kol_collabs c ON c.id=COALESCE(t.collab_id,s.collab_id)
+        WHERE ${shopExpr}=p.shop_id AND ${consistent.join(' AND ')}
+         AND ${kind} IN (${kinds.map(() => '?').join(',')})
+         ${ownCollabsOnly ? `AND (${kind}<>'kol' OR c.bd_user_id=?)` : ''})`)
+      .bind(...scopeIds,...kinds,...(ownCollabsOnly ? [u.id] : []))
+      .all<{shop_id:number;product_id:string;title:string|null;images_json:string|null}>()).results : [];
+    const byProduct = new Map(prods.map(p => [productKey(p),p]));
+    const pCover = (r:ProductRef) => coverOf(byProduct.get(productKey(r))?.images_json);
+    const pThumb = (r:ProductRef, size = 40) => {
+      const k = pCover(r);
       return k ? `<img src="/img/${esc(k)}_t.jpg" alt="" loading="lazy" width="${size}" height="${size}" class="pthumb" style="width:${size}px;height:${size}px">` : `<span class="pthumb" style="width:${size}px;height:${size}px"></span>`;
     };
-    const pName = (pid: string | null) => (pid ? (prods.find((x) => x.product_id === pid)?.title ?? pid).replace(/^MerryGift\s*-\s*/i, '') : '');
+    const pName = (r:ProductRef) => (r.product_id ? (byProduct.get(productKey(r))?.title ?? r.product_id).replace(/^MerryGift\s*-\s*/i, '') : '');
 
     // ---- CSV ----
     const dv = (j: string | null) => {
@@ -270,7 +295,7 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
         return /[",\n]/.test(s2) ? `"${s2.replace(/"/g, '""')}"` : s2;
       };
       const lines = rows.map((r) =>
-        [r.video_id, r.account ? `@${r.account}` : '', r.posted ? jakTime(r.posted) : '', r.account ? `https://www.tiktok.com/@${r.account}/video/${r.video_id}` : `https://www.tiktok.com/@/video/${r.video_id}`, (r.url ?? '').replace(/#.*$/, ''), r.project, shopName(r.shop_id), pName(r.product_id), st(L, r.kind === 'own' ? 'own' : 'kol'), r.cycle_start ? jakDay(r.cycle_start) : '', st(L, r.state === 'active' ? 'active' : 'ended'), r.plays, r.likes, r.comments, r.shares, er(r) != null ? (er(r)! * 100).toFixed(2) + '%' : '', dv(r.d1_json), dv(r.d3_json), dv(r.d7_json), va.get(videoKey(r))?.n ?? 0, Math.round((va.get(videoKey(r))?.gmv ?? 0) / 100)]
+        [r.video_id, r.account ? `@${r.account}` : '', r.posted ? jakTime(r.posted) : '', r.account ? `https://www.tiktok.com/@${r.account}/video/${r.video_id}` : `https://www.tiktok.com/@/video/${r.video_id}`, (r.url ?? '').replace(/#.*$/, ''), r.project, shopName(r.shop_id), pName(r), st(L, r.kind === 'own' ? 'own' : 'kol'), r.cycle_start ? jakDay(r.cycle_start) : '', st(L, r.state === 'active' ? 'active' : 'ended'), r.plays, r.likes, r.comments, r.shares, er(r) != null ? (er(r)! * 100).toFixed(2) + '%' : '', dv(r.d1_json), dv(r.d3_json), dv(r.d7_json), va.get(videoKey(r))?.n ?? 0, Math.round((va.get(videoKey(r))?.gmv ?? 0) / 100)]
           .map(cell)
           .join(','),
       );
@@ -326,6 +351,14 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
     };
     const sel = (name: string, cur: string, opts: Array<[string, string]>) =>
       `<select name="${name}">${opts.map(([v, l]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+    const choices: [string,string][] = prods.map(x => [
+      productKey(x), (shops.length > 1 ? `${shopName(x.shop_id)} · ` : '') + pName(x),
+    ]);
+    if (f.pr && f.pr !== 'none' && !byProduct.has(f.pr)) {
+      // 保留旧链接（包括同号跨店合计）与缺少商品资料时的选择，变更其他条件时不丢失筛选。
+      const title = scopedProduct ? scopedProduct[2] : f.s ? f.pr : `${st(L,'all')} · ${f.pr}`;
+      choices.unshift([f.pr, title]);
+    }
     const today = jakDay(Math.floor(Date.now() / 1000));
     const ago = (n: number) => jakDay(Math.floor(Date.now() / 1000) - n * 86400);
     const pquick = (label: string, a: string, b: string) => `<a class="pill${f.pf === a && f.pt === b ? ' on' : ''}" href="/video/summary?${qsOf({ pf: a, pt: b })}">${esc(label)}</a>`;
@@ -335,9 +368,9 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
 <label>${esc(st(L, 'shop'))}${sel('s', f.s, [['', st(L, 'all')], ...shops.map((x) => [String(x.id), x.name] as [string, string]), ['none', st(L, 'no_shop')]])}</label>
 ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'all')], ['own', st(L, 'own')], ['kol', st(L, 'kol')]])}</label>` : ''}
 <label>${esc(st(L, 'state'))}${sel('st', f.st, [['', st(L, 'all')], ['active', st(L, 'active')], ['ended', st(L, 'ended')]])}</label>
-<label>${esc(st(L, 'posted'))}<input type="date" name="pf" value="${f.pf}"></label><label>&nbsp;<input type="date" name="pt" value="${f.pt}" aria-label="${esc(st(L, 'posted'))} to"></label>
-<label>${esc(st(L, 'from'))}<input type="date" name="from" value="${f.from}"></label><label>&nbsp;<input type="date" name="to" value="${f.to}" aria-label="to"></label>
-<label class="wide">${esc(st(L, 'product'))}${sel('pr', f.pr, [['', st(L, 'all')], ...prods.map((x) => [x.product_id, (shops.length > 1 ? `${shopName(x.shop_id)} · ` : '') + pName(x.product_id)] as [string, string]), ['none', st(L, 'no_product')]])}</label>
+<label>${esc(st(L, 'posted'))}<input type="date" data-optional name="pf" value="${f.pf}"></label><label>&nbsp;<input type="date" data-optional name="pt" value="${f.pt}" aria-label="${esc(st(L, 'posted'))} to"></label>
+<label>${esc(st(L, 'from'))}<input type="date" data-optional name="from" value="${f.from}"></label><label>&nbsp;<input type="date" data-optional name="to" value="${f.to}" aria-label="to"></label>
+<label class="wide">${esc(st(L, 'product'))}${sel('pr', f.pr, [['', st(L, 'all')], ...choices, ['none', st(L, 'no_product')]])}</label>
 <label>${esc(st(L, 'account'))}<input name="a" value="${esc(f.a)}" placeholder="@username" autocomplete="off"></label>
 <label>${esc(st(L, 'min_plays'))}<input name="min" type="number" min="0" step="1000" value="${f.min || ''}" inputmode="numeric"></label>
 </div><div class="fbar">${pquick(st(L, 'p_yday'), ago(1), ago(1))}${pquick(st(L, 'p_d7'), ago(6), today)}${quick(st(L, 'd7'), ago(6), today)}${quick(st(L, 'd30'), ago(29), today)}<a class="pill" href="/video/summary">${esc(st(L, 'clear'))}</a><span class="sp"></span><button>${esc(st(L, 'go'))}</button></div></form></div>`;
@@ -379,7 +412,7 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
         .map((r) => {
           const e = er(r);
           const hit = (r.plays ?? 0) >= HIT;
-          return `<tr><td data-v="${esc(r.account ?? '')}" style="min-width:200px"><b>${r.kind==='kol'?portrait(r.account,r.shop_id??0):''}@${esc(r.account ?? '?')}</b>${hit ? ` <span class="pill ok">${esc(st(L, 'hits_short'))}</span>` : ''}${r.state === 'active' ? ` <span class="pill">${esc(st(L, 'active'))}</span>` : ''}<div class="meta"><a href="${esc((r.url ?? '').replace(/#.*$/, ''))}" target="_blank" rel="noopener">${esc(r.video_id)} ↗</a>${r.product_id ? ` · ${esc(pName(r.product_id).slice(0, 40))}` : ''}</div></td>
+          return `<tr><td data-v="${esc(r.account ?? '')}" style="min-width:200px"><b>${r.kind==='kol'?portrait(r.account,r.shop_id??0):''}@${esc(r.account ?? '?')}</b>${hit ? ` <span class="pill ok">${esc(st(L, 'hits_short'))}</span>` : ''}${r.state === 'active' ? ` <span class="pill">${esc(st(L, 'active'))}</span>` : ''}<div class="meta"><a href="${esc((r.url ?? '').replace(/#.*$/, ''))}" target="_blank" rel="noopener">${esc(r.video_id)} ↗</a>${r.product_id ? ` · ${esc(pName(r).slice(0, 40))}` : ''}</div></td>
 <td data-v="${esc(r.project)}" class="nowrap">${esc(r.project)}</td><td data-v="${esc(shopName(r.shop_id))}" class="nowrap">${esc(shopName(r.shop_id)) || '<span class="muted">—</span>'}</td><td data-v="${r.kind}" class="nowrap">${esc(st(L, r.kind === 'own' ? 'own' : 'kol'))}</td>
 <td data-v="${r.posted ?? ''}" class="nowrap">${r.posted ? jakTime(r.posted).slice(5) : '—'}</td><td data-v="${r.cycle_start ?? ''}" class="nowrap meta">${r.cycle_start ? jakDay(r.cycle_start) : '—'}</td>${td(r.plays, `<b>${N(r.plays)}</b>`)}${td(r.likes)}${td(r.comments)}${td(r.shares)}${td(e, P(e))}${td(dv(r.d1_json))}${td(dv(r.d3_json))}${td(dv(r.d7_json))}
 <td class="nowrap"><a href="/video/v/${encodeURIComponent(r.video_id)}?via=summary&amp;origin=${r.kind==='own'?'own':'kol'}${r.shop_id?'&amp;sid='+r.shop_id:''}">${esc(st(L, 'curve'))} →</a></td></tr>`;
@@ -387,7 +420,7 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
         .join('')}</tbody></table></div>${rows.length > SHOW_ROWS ? `<p class="meta" style="margin:10px 0 0">${esc(st(L, 'more').replace('{n}', String(SHOW_ROWS)))}</p>` : ''}`;
     } else {
       const keyOf = (r: Row) =>
-        f.g === 'account' ? (r.account ? `@${r.account}` : '?') : f.g === 'project' ? r.project : f.g === 'product' ? (r.product_id ? `${r.shop_id}:${r.product_id}` : 'none') : shopName(r.shop_id) || st(L, 'no_shop');
+        f.g === 'account' ? (r.account ? `@${r.account}` : '?') : f.g === 'project' ? r.project : f.g === 'product' ? (r.product_id ? productKey(r) : 'none') : shopName(r.shop_id) || st(L, 'no_shop');
       const groups = new Map<string, Row[]>();
       for (const r of rows) (groups.get(keyOf(r)) ?? groups.set(keyOf(r), []).get(keyOf(r))!).push(r);
       const label = st(L, f.g === 'account' ? 'account' : f.g === 'project' ? 'project' : f.g === 'product' ? 'product' : 'shop');
@@ -465,11 +498,11 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
           const pid = rs[0].product_id;
           const ps = pSales.get(k2);
           const e = plays ? (sum('likes', rs) + sum('comments', rs) + sum('shares', rs)) / plays : null;
-          const k3 = pCover(pid);
+          const k3 = pCover(rs[0]);
           const kv = (l: string, v: string) => `<div><div class="l">${esc(l)}</div><div class="v">${v}</div></div>`;
-          return `<a class="pcard${pid ? '' : ' none'}" href="/video/summary?${esc(qsOf({ pr: pid ?? 'none', g: 'video' }))}">
+          return `<a class="pcard${pid ? '' : ' none'}" href="/video/summary?${esc(qsOf(productDrill(rs[0])))}">
 <div class="pcard-img">${k3 ? `<img src="/img/${esc(k3)}.jpg" alt="" loading="lazy">` : ''}</div>
-<div class="pcard-body"><div class="pname" title="${esc(pid ? pName(pid) : st(L, 'no_product'))}">${esc(pid ? pName(pid) : st(L, 'no_product'))}</div>${shops.length > 1 && rs[0].shop_id != null ? `<div class="meta">${esc(shopName(rs[0].shop_id))}</div>` : ''}
+<div class="pcard-body"><div class="pname" title="${esc(pid ? pName(rs[0]) : st(L, 'no_product'))}">${esc(pid ? pName(rs[0]) : st(L, 'no_product'))}</div>${rs[0].product_id && shops.length > 1 && rs[0].shop_id != null ? `<div class="meta">${esc(shopName(rs[0].shop_id))}</div>` : ''}
 <div class="pcard-kv">${kv(st(L, 'videos'), N(rs.length))}${kv(st(L, 'plays'), N(plays))}${kv(st(L, 'er'), P(e))}${pid ? `${kv(st(L, pm), `<span title="${esc(per1kTitle(rs))}">${esc(per1kTxt(per1k(rs, plays)))}</span>`)}${kv(st(L, 'visitors'), ps && ps.visitors ? N(ps.visitors) : '—')}${kv(st(L, 'cvr'), ps && ps.visitors ? `<span class="hl">${P(ps.pvOrders / ps.visitors)}</span>` : '—')}${kv(st(L, 'p_orders'), ps ? N(ps.orders) : '—')}${kv(st(L, 'p_gmv'), ps ? esc(compactIdr(ps.gmv / 100)) : '—')}` : ''}</div></div></a>`;
         };
         table = `<div class="pcards">${groupList.map(card).join('')}</div>`;
@@ -484,15 +517,15 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
           const e = plays ? (likes + comments + shares) / plays : null;
           const share = tot.plays ? plays / tot.plays : null;
           const drill: Record<string, string> =
-            f.g === 'account' ? { a: k2.replace(/^@/, ''), g: 'video' } : f.g === 'project' ? { p: k2, g: 'video' } : isP ? { pr: rs[0].product_id ?? 'none', g: 'video' } : { s: rs[0].shop_id == null ? 'none' : String(rs[0].shop_id), g: 'video' };
-          const name = isP ? (rs[0].product_id ? pName(rs[0].product_id) : st(L, 'no_product')) : k2;
+            f.g === 'account' ? { a: k2.replace(/^@/, ''), g: 'video' } : f.g === 'project' ? { p: k2, g: 'video' } : isP ? productDrill(rs[0]) : { s: rs[0].shop_id == null ? 'none' : String(rs[0].shop_id), g: 'video' };
+          const name = isP ? (rs[0].product_id ? pName(rs[0]) : st(L, 'no_product')) : k2;
           const ps = isP ? pSales.get(k2) : undefined;
           const o1k = isP ? per1k(rs, plays) : null;
           const cvr = ps && ps.visitors ? ps.pvOrders / ps.visitors : null;
           const extra = isP ? `${td(ps && ps.visitors ? ps.visitors : null)}${td(cvr, P(cvr))}${td(ps ? ps.orders : null)}${td(ps ? ps.gmv : null, ps ? money(ps.gmv, ps.cur ?? 'IDR') : '—')}${td(o1k, per1kTxt(o1k))}` : '';
           const isNone = k2 === 'none';
           const cell = isP
-            ? `<div class="pcell">${rs[0].product_id ? pThumb(rs[0].product_id) : ''}<div style="min-width:0"><a href="/video/summary?${esc(qsOf(drill))}" class="pname" title="${esc(name)}">${esc(name)}</a>${shops.length > 1 && rs[0].shop_id != null ? `<div class="meta">${esc(shopName(rs[0].shop_id))}</div>` : ''}</div></div>`
+            ? `<div class="pcell">${rs[0].product_id ? pThumb(rs[0]) : ''}<div style="min-width:0"><a href="/video/summary?${esc(qsOf(drill))}" class="pname" title="${esc(name)}">${esc(name)}</a>${rs[0].product_id && shops.length > 1 && rs[0].shop_id != null ? `<div class="meta">${esc(shopName(rs[0].shop_id))}</div>` : ''}</div></div>`
             : `<a href="/video/summary?${esc(qsOf(drill))}"><b>${f.g==='account'&&rs.every(r=>r.kind==='kol'&&r.shop_id===rs[0].shop_id)?portrait(rs[0].account,rs[0].shop_id??0):''}${esc(name)}</b></a>`;
           return `<tr${isNone ? ' class="muted"' : ''}><td data-v="${esc(isNone ? '' : name)}" style="min-width:240px;max-width:340px">${cell}</td>${td(rs.length)}${td(plays, `<b>${N(plays)}</b>`)}${td(rs.length ? plays / rs.length : null)}${td(likes)}${td(comments)}${td(shares)}${td(e, P(e))}${td(rs.filter((r) => (r.plays ?? 0) >= HIT).length)}${td(share, P(share))}${extra}</tr>`;
         })

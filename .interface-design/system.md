@@ -159,3 +159,5 @@
 - At widths below 680px keep the identity, decision fields and actions at the top of each card. Use a disclosure button for secondary fields. Preserve the same form elements, approval decisions, select-all controls, links and sorting. Comparison reports remain tables.
 
 - Use the MerryGift M with a heart above its center on an opaque blue square. Keep the mark within the maskable safe zone. Installed windows open the authenticated Today route.
+
+- Keep the home reminder linked to the same rolling publishing window. Show a dash and an explanation for videos awaiting daily reports.

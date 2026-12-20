@@ -29,3 +29,14 @@ export async function videoSales(env:Env,rows:Video[],period?:[string,string]){
   });
   return result;
 }
+
+// 首页使用滚动发布窗口。按日统计经常晚到一天，不能用日报存在与否判断是否已发布。
+export const postedSince=(days:number)=>Math.floor(Date.now()/1000)-days*86400;
+export async function unclaimedPosts(env:Env,ids:number[],days:number){
+  if(!ids.length)return 0;
+  const row=await env.DB.prepare(`SELECT COUNT(*) AS n FROM own_videos v
+    WHERE v.shop_id IN (SELECT id FROM shops WHERE status='active' AND id IN (SELECT value FROM json_each(?)))
+      AND v.post_time>=? AND v.claimed_by IS NULL`)
+    .bind(JSON.stringify(ids),postedSince(days)).first<{n:number}>();
+  return row?.n??0;
+}

@@ -1,6 +1,7 @@
 import {discovery} from './video_discovery';
 import {creatorTrack,trackShop,visibleTracks} from './video_access';
-import {videoKey,videoSales} from './video_sales';
+import {seesOwn} from './section_access';
+import {videoKey,videoSales,postedSince} from './video_sales';
 // 视频工作台 · 全部视频（/video）和单条视频（/video/v/:vid），2026-12-07 合并
 // 一条视频一行：官方号 / 营销号（店铺数据分析接口按天）+ 达人视频（采集器播放 + 归因订单 GMV）。
 // 口径：
@@ -45,6 +46,8 @@ const H = {
   go: ['筛选', 'Filter', 'Saring'],
   clear: ['清空条件', 'Clear all', 'Hapus semua'],
   video: ['视频', 'Video', 'Video'],
+  published: ['最近 {n} 天发布的自营视频', 'Own videos posted in the last {n} days', 'Video sendiri yang diunggah dalam {n} hari terakhir'],
+  missing: ['— 表示尚无这段时间的日报，合计只含已同步数据。','— means no daily data for the period yet. Totals include synced data only.','— berarti data harian belum tersedia. Total hanya mencakup data tersinkron.'],
   posted: ['发布', 'Posted', 'Diunggah'],
   views: ['播放', 'Views', 'Tayangan'],
   gmv: ['GMV', 'GMV', 'GMV'],
@@ -98,7 +101,6 @@ const ph = (a: unknown[]) => a.map(() => '?').join(',');
 const int = (n: number | null | undefined) => (n == null ? '—' : n.toLocaleString(numLocale()));
 const dayStart = (d: string) => Date.parse(`${d}T00:00:00+07:00`) / 1000;
 const ttLink = (account: string | null, vid: string) => (account ? `https://www.tiktok.com/@${encodeURIComponent(account)}/video/${encodeURIComponent(vid)}` : `https://www.tiktok.com/video/${encodeURIComponent(vid)}`);
-const seesOwn = (u: SessionUser) => u.role !== 'warehouse';
 const LIMIT = 300;
 
 type Src = 'official' | 'marketing' | 'kol';
@@ -110,6 +112,7 @@ type Row = {
   account: string | null;
   title: string | null;
   post_time: number | null;
+  awaitingStats?: boolean;
   views: number | null;
   gmv: number;
   orders: number;
@@ -163,19 +166,22 @@ async function enrich(env: Env, u:SessionUser, rows: Row[]) {
   }
 }
 
-async function ownRows(env: Env, shopIds: number[], from: string, to: string, src: string) {
+async function ownRows(env: Env, shopIds: number[], from: string, to: string, src: string, since:number|null) {
   if (!shopIds.length) return [] as Row[];
+  const source=since===null
+    ? `own_video_days d JOIN own_videos v ON v.shop_id=d.shop_id AND v.video_id=d.video_id`
+    : `own_videos v LEFT JOIN own_video_days d ON d.shop_id=v.shop_id AND d.video_id=v.video_id AND d.day BETWEEN ? AND ?`;
   const acct = src === 'official' ? 'OFFICIAL_ACCOUNTS' : src === 'marketing' ? 'MARKETING_ACCOUNTS' : '';
   const rs = (
     await env.DB.prepare(
       `SELECT v.shop_id, s.name AS shop_name, v.video_id, v.account_type, v.username, v.title, v.post_time, v.claimed_by, cu.display_name AS claimer,
               SUM(d.views) AS views, SUM(d.gmv_minor) AS gmv, SUM(d.sku_orders) AS orders
-         FROM own_video_days d JOIN own_videos v ON v.shop_id = d.shop_id AND v.video_id = d.video_id JOIN shops s ON s.id = v.shop_id
+         FROM ${source} JOIN shops s ON s.id = v.shop_id
          LEFT JOIN users cu ON cu.id = v.claimed_by
-        WHERE d.day BETWEEN ? AND ? AND v.shop_id IN (${ph(shopIds)})${acct ? ' AND v.account_type = ?' : ''}
+        WHERE ${since===null?'d.day BETWEEN ? AND ?':'v.post_time>=?'} AND v.shop_id IN (${ph(shopIds)})${acct ? ' AND v.account_type = ?' : ''}
         GROUP BY v.shop_id, v.video_id`,
     )
-      .bind(from, to, ...shopIds, ...(acct ? [acct] : []))
+      .bind(from, to, ...(since===null?[]:[since]), ...shopIds, ...(acct ? [acct] : []))
       .all<any>()
   ).results;
   return rs.map(
@@ -187,6 +193,7 @@ async function ownRows(env: Env, shopIds: number[], from: string, to: string, sr
       account: r.username,
       title: r.title,
       post_time: r.post_time,
+      awaitingStats:since!==null&&r.views==null,
       views: r.views ?? 0,
       gmv: r.gmv ?? 0,
       orders: r.orders ?? 0,
@@ -263,9 +270,10 @@ videoHub.get('/', async (c) => {
   const flag = ['unclaimed', 'nocut', 'unmon', 'mine'].includes(q.flag ?? '') ? q.flag! : '';
   const kw = String(q.q ?? '').trim().toLowerCase().slice(0, 60);
 
+  const posted=canOwn&&src!=='kol'&&q.posted==='1';
   let rows: Row[] = [];
-  if (canOwn && src !== 'kol') rows.push(...(await ownRows(c.env, ids, from, to, src)));
-  if (canKol && (src === '' || src === 'kol')) rows.push(...(await kolRows(c.env, u, ids, from, to)));
+  if (canOwn && src !== 'kol') rows.push(...(await ownRows(c.env, ids, from, to, src, posted?postedSince(range):null)));
+  if (!posted && canKol && (src === '' || src === 'kol')) rows.push(...(await kolRows(c.env, u, ids, from, to)));
   const seen=new Set<string>();
   rows=rows.filter(r=>{
     const key=r.shop_id+':'+r.vid;
@@ -276,7 +284,7 @@ videoHub.get('/', async (c) => {
   await enrich(c.env,u,rows);
   const t0 = Math.floor(Date.now() / 1000);
   const isUnmon = (r: Row) => !r.mon && r.post_time != null && t0 - r.post_time < 7 * 86400;
-  const isUnclaimed = (r: Row) => r.src !== 'kol' && !r.claimed_by;
+  const isUnclaimed = (r: Row) => r.src !== 'kol' && r.claimed_by==null;
   const isNocut = (r: Row) => r.src !== 'kol' && !r.cut;
   const base = rows.filter((r) => !kw || `${r.account ?? ''} ${r.title ?? ''} ${r.vid}`.toLowerCase().includes(kw));
   const nUnclaimed = base.filter(isUnclaimed).length;
@@ -288,7 +296,7 @@ videoHub.get('/', async (c) => {
   const shown=rows.slice(pg.offset,pg.offset+pg.per);
 
   // 筛选
-  const cur: Record<string, string> = { shop: shopId ? String(shopId) : '', range: range === 14 ? '' : String(range), src, flag, q: kw };
+  const cur: Record<string, string> = { shop: shopId ? String(shopId) : '', range: range === 14 ? '' : String(range), src, flag, q: kw, posted:posted?'1':'' };
   const link = (over: Record<string, string>) => {
     const p = new URLSearchParams();
     for (const [k, v] of Object.entries({ ...cur, ...over })) if (v) p.set(k, v);
@@ -298,12 +306,13 @@ videoHub.get('/', async (c) => {
   const opt = (v: string, curV: string, l: string) => `<option value="${esc(v)}"${v === curV ? ' selected' : ''}>${esc(l)}</option>`;
   const flagLabel: Record<string, string> = { unclaimed: ht(L, 'f_unclaimed'), nocut: ht(L, 'f_nocut'), unmon: ht(L, 'f_unmon'), mine: ht(L, 'f_mine') };
   const active = [
+    ...(posted?[{label:ht(L,'published',{n:range}),href:link({posted:''})}]:[]),
     ...(shopId ? [{ label: shops.find((s) => s.id === shopId)!.name, href: link({ shop: '' }) }] : []),
     ...(src ? [{ label: srcOpts.find(([v]) => v === src)![1], href: link({ src: '' }) }] : []),
     ...(flag ? [{ label: flagLabel[flag], href: link({ flag: '' }) }] : []),
     ...(kw ? [{ label: `“${kw}”`, href: link({ q: '' }) }] : []),
   ];
-  const form = `<div class="card"><form data-live-filter method="get" action="/video"><div class="fgrid">
+  const form = `<div class="card"><form data-live-filter method="get" action="/video">${posted?'<input type="hidden" name="posted" value="1">':''}<div class="fgrid">
 <label>${esc(ht(L, 'shop'))}<select name="shop"><option value="">${esc(ht(L, 'all_shops'))}</option>${shops.map((s) => opt(String(s.id), String(shopId || ''), s.name)).join('')}</select></label>
 <label>${esc(ht(L, 'range'))}<select name="range">${[7, 14, 30, 90].map((n) => opt(String(n), String(range), ht(L, 'last_n', { n }))).join('')}</select></label>
 <label>${esc(ht(L, 'src'))}<select name="src">${srcOpts.map(([v, l]) => opt(v, src, l)).join('')}</select></label>
@@ -368,8 +377,8 @@ videoHub.get('/', async (c) => {
         ],
         [esc(srcLabel(r)), r.src],
         [r.post_time ? esc(ts(r.post_time).slice(5, 11)) : '—', r.post_time ?? 0],
-        [int(r.views), r.views ?? -1],
-        [money(r.gmv, 'IDR'), r.gmv],
+        [r.awaitingStats?'—':int(r.views), r.awaitingStats?-1:r.views??-1],
+        [r.awaitingStats?'—':money(r.gmv, 'IDR'), r.awaitingStats?-1:r.gmv],
         [gpm == null ? '—' : money(gpm, 'IDR'), gpm ?? -1],
         [linkCell(r), r.cut?.id ?? r.collab?.id ?? 0],
         [claimCell(r), r.claimer ?? (r.src === 'kol' ? 'z' : '')],
@@ -383,7 +392,7 @@ videoHub.get('/', async (c) => {
         pager(L,total,pg,n=>link({pg:String(n)}))
       }<p class="note">${esc(ht(L, 'note'))}</p></div>${sortScript}`
     : `<div class="card"><p class="empty">${esc(ht(L, 'none'))}</p></div>`;
-  return c.html(page(u, L, '/video', ht(L, 'video'), `${videoHead(L, 'all')}${allVideosNav(L,flag==='unclaimed'?'unclaimed':'list',qsNow)}${kpis}${form}${table}`, flashOf(c)));
+  return c.html(page(u, L, '/video', ht(L, 'video'), `${videoHead(L, 'all')}${allVideosNav(L,flag==='unclaimed'?'unclaimed':'list',qsNow)}${kpis}${form}${rows.some(r=>r.awaitingStats)?`<p class="muted">${esc(ht(L,'missing'))}</p>`:''}${table}`, flashOf(c)));
 });
 
 // ---------- 单条视频 ----------

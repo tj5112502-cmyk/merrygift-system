@@ -1,3 +1,4 @@
+import {fulfillmentTitle} from './fulfillment';
 import type { SessionUser } from '../env';
 import { canSeeKol, canActAs } from '../kol/rules';
 import { canSeeBiz, canSeeTickets, seesOwn } from './section_access';
@@ -52,7 +53,7 @@ export function sections(u:SessionUser,L:Lang){
   add('today',[item('/',t(L,'today'))]);
   add('business',[
     ...(canSeeBiz(u)?[item('/orders',t(L,'orders'))]:[]),
-    item('/orders/list',say('orders')),
+    item('/orders/list',say('orders')),item('/orders/fulfillment',fulfillmentTitle(L)),
     ...(canSeeBiz(u)?[item('/ads',t(L,'ads'))]:[]),
   ]);
   if(canSeeKol(u))add('people',[
@@ -259,7 +260,9 @@ function refresh(initial){
   }
   var local=document.querySelector('.creator-sections a[href="/kol/approvals"]');
   var tickets=document.querySelector('[data-service-count]');
-  if(initial&&local)write('people',Number(local.querySelector('.n')?.textContent||0));
+  var overview=document.querySelector('[data-people-count]');
+  if(initial&&overview)write('people',Number(overview.dataset.peopleCount));
+  else if(initial&&local)write('people',Number(local.querySelector('.n')?.textContent||0));
   if(initial&&tickets)write('service',Number(tickets.dataset.serviceCount));
   ['people','service'].forEach(function(area){
     if(!nav.querySelector(area==='people'?'[data-area=people]':'a[href="/tickets"]'))return;

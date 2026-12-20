@@ -61,10 +61,12 @@ export async function orderList(env:Env,u:SessionUser,L:Lang,q:Query,business:bo
   const fate=keys.find(k=>k===q.fate);
   const sku=business?q.sku?.trim():'',pid=business?q.pid?.trim():'',src=business?q.src:'';
   const missing=business&&!sku&&(q.missing==='null'||q.missing==='empty')?q.missing:'';
-  const filters={missing,shop:String(shop),active:active?'1':'',from,to,type,fate,id,sku,pid,src};
+  const cancelled=q.cancelled==='1'?'1':'';
+  const filters={cancelled,missing,shop:String(shop),active:active?'1':'',from,to,type,fate,id,sku,pid,src};
   const args:(string|number)[]=[...ids],clauses=[`o.shop_id IN (${ids.map(()=>'?').join(',')||'NULL'})`];
   function add(sql:string,v?:string){if(v){clauses.push(sql);args.push(v)}}
   add('o.day>=?',from);add('o.day<=?',to);add('o.order_type=?',type);add('o.order_id=?',id);
+  if(cancelled)clauses.push("o.status='CANCELLED'");
   if(fate)clauses.push(states[fate]);
   add(orderSource+'=?',src);
   if(sku||pid||missing){
@@ -108,6 +110,7 @@ export async function orderList(env:Env,u:SessionUser,L:Lang,q:Query,business:bo
   return `<section class="card"><form class="inline" data-live-filter method="get" action="/orders/list">
     ${fixed}<label>${t(L,'shop')}<select name="shop">${opt('0',t(L,'all_shops'))}${shops.map(s=>opt(String(s.id),s.name,String(shop))).join('')}</select></label>
     <label>${w('from')}<input type="date" data-optional name="from" value="${esc(from)}"></label><label>${w('to')}<input type="date" data-optional name="to" value="${esc(to)}"></label>
+    ${cancelled?`<label>${t(L,'status')}<select name="cancelled">${opt('',w('all'))}${opt('1','CANCELLED',cancelled)}</select></label>`:''}
     <label>${w('type')}<select name="type">${opt('',w('all'))}${types.map(v=>opt(v,w(v),type)).join('')}</select></label>
     ${business?`<label>${w('fate')}<select name="fate">${opt('',w('all'))}${keys.map(v=>opt(v,w(v),fate)).join('')}</select></label>`:''}
     <label>${w('id')}<input type="search" name="id" value="${esc(id)}" maxlength="100"></label><button>${w('find')}</button>${reset}</form>

@@ -50,6 +50,11 @@ export function trendData(env:Env,shopIds:number[],end=jakDay(-1)){
   return cached(env,`ptrend:${shopIds.join('.')}:${end}`,()=>productTrends(env,shopIds,end));
 }
 
+export function trendGroups(data:Awaited<ReturnType<typeof trendData>>){
+  const ups = data.list.filter((x) => x.trend === 'up' || x.trend === 'new').sort((a, b) => b.r_ord - a.r_ord);
+  const downs = data.list.filter((x) => x.trend === 'down').sort((a, b) => b.b_ord - a.b_ord);
+  return {ups,downs};
+}
 export async function trendsPage(env: Env, L: Lang, shops: Array<{ id: number; name: string }>, q: Record<string, string | undefined>) {
   const shopId = Number(q.shop ?? 0);
   const shopIds = shopId && shops.some((s) => s.id === shopId) ? [shopId] : shops.map((s) => s.id);
@@ -63,8 +68,7 @@ export async function trendsPage(env: Env, L: Lang, shops: Array<{ id: number; n
 <label>${esc(t(L, 'shop'))}<select name="shop"><option value="0">${esc(t(L, 'all'))}</option>${shops.map((s) => `<option value="${s.id}"${s.id === shopId ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
 <label>${esc(t(L, 'end'))}<input type="date" name="end" value="${end}" max="${jakDay(0)}"></label><label>&nbsp;<button class="ghost">OK</button></label></form>
 <p class="meta" style="margin:8px 0 0;max-width:980px;line-height:1.7">${esc(t(L, 'rule', V))} ${esc(`${data.bFrom} ~ ${data.bTo} → ${data.rFrom} ~ ${data.end}`)}</p></div>`;
-  const ups = data.list.filter((x) => x.trend === 'up' || x.trend === 'new').sort((a, b) => b.r_ord - a.r_ord);
-  const downs = data.list.filter((x) => x.trend === 'down').sort((a, b) => b.b_ord - a.b_ord);
+  const {ups,downs}=trendGroups(data);
   const kpi = (label: string, v: string, sub = '') => `<div class="card kpi"><div class="l">${esc(label)}</div><div class="v">${v}</div><div class="meta">${sub || '&nbsp;'}</div></div>`;
   const kpis = `<div class="grid">${kpi(t(L, 'k_up'), nf(ups.length), `${esc(t(L, 'k_new'))} ${nf(ups.filter((x) => x.trend === 'new').length)}`)}${kpi(t(L, 'k_down'), nf(downs.length))}${kpi(t(L, 'k_tracked'), nf(data.list.filter((x) => x.r_ord || x.b_ord).length))}</div>`;
   const name = (x: TrendRow) =>
@@ -92,6 +96,6 @@ export async function trendsPage(env: Env, L: Lang, shops: Array<{ id: number; n
       ? `<div style="overflow-x:auto" class="tbl-scroll"><table class="sortable sticky-head"><thead><tr>${head.map((h, i) => `<th data-i="${i}">${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`
       : `<p class="empty">${esc(empty)}</p>`;
   const baseHead = [t(L, 'h_prod'), t(L, 'h_r', V), t(L, 'h_b', V), t(L, 'h_x'), t(L, 'h_gmv', V)];
-  return `${filter}${kpis}<div class="card">${panelHead(`↑ ${t(L, 'up')}`)}${table([...baseHead, t(L, 'h_why'), t(L, 'h_creators'), t(L, 'h_own', V)], upRows, t(L, 'none_up'))}</div><div class="card">${panelHead(`↓ ${t(L, 'down')}`)}${table(baseHead, downRows, t(L, 'none_down'))}</div>`;
+  return `${filter}${kpis}<div class="card" id="up">${panelHead(`↑ ${t(L, 'up')}`)}${table([...baseHead, t(L, 'h_why'), t(L, 'h_creators'), t(L, 'h_own', V)], upRows, t(L, 'none_up'))}</div><div class="card" id="down">${panelHead(`↓ ${t(L, 'down')}`)}${table(baseHead, downRows, t(L, 'none_down'))}</div>`;
 }
 export const trendsTitle = (L: Lang) => t(L, 'title');

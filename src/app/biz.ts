@@ -1,3 +1,4 @@
+import {fulfillmentTitle} from './fulfillment';
 import { canSeeBiz } from './section_access';
 import {orderLink,refundDone as REFUND_DONE,orderSource} from './order_list';
 import {dailyBatch,saleTotals} from '../hub/daily';
@@ -225,6 +226,7 @@ const T = {
   a_reject: ['拒收率比前 7 天高', 'Rejection rate above 7-day average by', 'Tingkat tolak di atas rata-rata sebesar'],
   a_sync: ['同步失败', 'Sync failed', 'Sinkronisasi gagal'],
   todo: ['待办', 'To do', 'Tugas'],
+  reminders:['经营与同步提醒','Performance and sync alerts','Pengingat bisnis dan sinkronisasi'],
   v_unclaimed: ['近 7 天有 {n} 条自营视频没人认领', '{n} own videos from the last 7 days are unclaimed', '{n} video sendiri 7 hari terakhir belum diklaim'],
   a_sync_n: ['{n} 项同步失败，点开看原因', '{n} syncs failed — open for details', '{n} sinkronisasi gagal — buka untuk detail'],
   to_biz: ['看经营看板', 'Open business dashboard', 'Buka dasbor bisnis'],
@@ -251,12 +253,13 @@ export const bt = (L: Lang, key: K) => T[key][L === 'en' ? 1 : L === 'id' ? 2 : 
 export { canSeeBiz } from './section_access';
 export const canEditCosts = (u: SessionUser) => ['admin', 'supervisor'].includes(u.role);
 
-export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'costs' | 'daily' | 'weekly' | 'funnel' | 'insights' | 'trends') {
+export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'costs' | 'daily' | 'weekly' | 'funnel' | 'insights' | 'trends' | 'fulfillment') {
   const items: Array<[string, string, string]> = [];
   if (canSeeBiz(u)) items.push(['biz', '/orders', bt(L, 'biz')]);
   if (canSeeBiz(u)) items.push(['weekly', '/orders?report=weekly', weeklyTitle(L)]);
   if (canSeeBiz(u)) items.push(['insights', '/orders/insights', it(L, 'in_title')]);
   items.push(['list', '/orders/list', bt(L, 'list')]);
+  items.push(['fulfillment','/orders/fulfillment',fulfillmentTitle(L)]);
   return subnav(items.map(([k, href, label]) => ({ href, label, on: k === (active==='daily'?'biz':active) })));
 }
 
@@ -1411,8 +1414,13 @@ export async function homeDigest(env: Env, u: SessionUser, L: Lang, shops: Array
   if (!shops.length) return '';
   const y = addDays(jakToday(), -1);
   const wFrom = addDays(y, -7), wTo = addDays(y, -1);
-  const rows: string[] = [];
-  const alerts: string[] = [];
+  const alerts:string[]=[];
+  const alert=(id:number,metric:string,label:string)=>{
+    const q=new URLSearchParams({shop:String(id),day:y,type:'sale'});
+    if(metric==='cancel')q.set('cancelled','1');
+    if(canSeeBiz(u)&&(metric==='rejected'||metric==='post'))q.set('fate',metric);
+    alerts.push(`<div><a href="/orders/list?${esc(q.toString())}">${label} →</a></div>`);
+  };
   const syncAlerts: string[] = [];
   for (const s of shops) {
     const period=await dailyAgg(env,[s.id],wFrom,y);
@@ -1423,12 +1431,10 @@ export async function homeDigest(env: Env, u: SessionUser, L: Lang, shops: Array
     const cr = a.n ? a.cancel / a.n : 0, wcr = w.n ? w.cancel / w.n : 0;
     const rr = a.n ? a.rejected / a.n : 0, wrr = w.n ? w.rejected / w.n : 0;
     const pr = a.n ? a.post / a.n : 0, wpr = w.n ? w.post / w.n : 0;
-    const cy = a.cur ?? w.cur ?? 'IDR';
-    rows.push(`<tr><td>${esc(s.name)}</td><td>${money(a.gmv, cy)} ${delta(a.gmv, avgGmv)}</td><td>${a.n} ${delta(a.n, avgN)}</td><td>${pct(a.cancel, a.n)} ${rateDelta(cr, wcr)}</td><td>${pct(a.rejected, a.n)} ${rateDelta(rr, wrr)}</td><td>${pct(a.post, a.n)} ${rateDelta(pr, wpr)}</td></tr>`);
-    if (avgGmv > 0 && a.gmv < avgGmv * 0.7) alerts.push(`${esc(s.name)}：${esc(bt(L, 'a_gmv'))} ${(((avgGmv - a.gmv) / avgGmv) * 100).toFixed(0)}%`);
-    if (a.n >= 10 && cr - wcr >= 0.05) alerts.push(`${esc(s.name)}：${esc(bt(L, 'a_cancel'))} ${((cr - wcr) * 100).toFixed(1)} pt`);
-    if (a.n >= 10 && rr - wrr >= 0.05) alerts.push(`${esc(s.name)}：${esc(bt(L, 'a_reject'))} ${((rr - wrr) * 100).toFixed(1)} pt`);
-    if (a.n >= 10 && pr - wpr >= 0.05) alerts.push(`${esc(s.name)}：${esc(bt(L, 'a_post'))} ${((pr - wpr) * 100).toFixed(1)} pt`);
+    if (avgGmv > 0 && a.gmv < avgGmv * 0.7) alert(s.id,'gmv',`${esc(s.name)} · ${esc(bt(L, 'a_gmv'))} ${(((avgGmv - a.gmv) / avgGmv) * 100).toFixed(0)}%`);
+    if (a.n >= 10 && cr - wcr >= 0.05) alert(s.id,'cancel',`${esc(s.name)} · ${esc(bt(L, 'a_cancel'))} ${((cr - wcr) * 100).toFixed(1)} pt`);
+    if (a.n >= 10 && rr - wrr >= 0.05) alert(s.id,'rejected',`${esc(s.name)} · ${esc(bt(L, 'a_reject'))} ${((rr - wrr) * 100).toFixed(1)} pt`);
+    if (a.n >= 10 && pr - wpr >= 0.05) alert(s.id,'post',`${esc(s.name)} · ${esc(bt(L, 'a_post'))} ${((pr - wpr) * 100).toFixed(1)} pt`);
     const runs = (
       await env.DB.prepare(
         `SELECT r.resource, r.error, r.finished_at FROM sync_runs r
@@ -1461,10 +1467,11 @@ export async function homeDigest(env: Env, u: SessionUser, L: Lang, shops: Array
       .first<{ n: number }>();
     if (n?.n) videoTodo = `<p style="margin:10px 0 0"><b>${esc(bt(L, 'todo'))}</b> · <a href="/video?range=7&src=own&flag=unclaimed">${esc(bt(L, 'v_unclaimed').replace('{n}', String(n.n)))} →</a></p>`;
   }
-  return `<div class="card"><h2>${esc(bt(L, 'digest'))} · ${y} <span class="muted" style="font-size:13px;font-weight:400">${esc(bt(L, 'vs_prev'))}：${esc(bt(L, 'avg7'))}（${wFrom} ~ ${wTo}）</span></h2>
-<div style="overflow-x:auto"><table><tr><th>${esc(bt(L, 'shop'))}</th><th>${esc(bt(L, 'gmv'))}</th><th>${esc(bt(L, 'orders'))}</th><th>${esc(bt(L, 'cancel_rate'))}</th><th>${esc(bt(L, 'reject_rate'))}</th><th>${esc(bt(L, 'post_cancel_rate'))}</th></tr>${rows.join('')}</table></div>
-${alerts.length ? alerts.map((x) => `<div class="bad">⚠ ${x}</div>`).join('') : syncAlerts.length ? '' : `<div class="ok">${esc(bt(L, 'all_ok'))}</div>`}${syncAlerts.length ? `<div style="margin-top:10px">${syncAlerts.join('')}</div>` : ''}${videoTodo}
-${canSeeBiz(u) ? `<p><a href="/orders?p=7">${esc(bt(L, 'to_biz'))} →</a> · <a href="/orders/daily">${esc(bt(L, 'daily'))} →</a></p>` : ''}</div>`;
+  if(!alerts.length&&!syncAlerts.length&&!videoTodo)return '';
+  return `<div class="card"><h2>${esc(bt(L,'reminders'))}</h2>
+    ${alerts.length?`<p class="meta">${y} · ${esc(bt(L,'vs_prev'))} ${esc(bt(L,'avg7'))} (${wFrom} – ${wTo})</p>`:''}
+    ${alerts.join('')}
+    ${syncAlerts.join('')}${videoTodo}</div>`;
 }
 
 // ---------- 结算核对（管理员）：找平台的扣款到底记在哪 ----------

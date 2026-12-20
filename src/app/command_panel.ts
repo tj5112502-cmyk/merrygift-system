@@ -31,6 +31,7 @@ const labels={
   import:['导入广告表','Import ad report','Impor laporan iklan'],
   daily:['复制成日报','Copy daily report','Salin laporan harian'],
   weekly:['经营周报','Weekly performance','Kinerja mingguan'],
+  insights:['经营分析','Business insights','Analisis bisnis'],
   profit:['利润','Profit','Laba'],
   trends:['起量与掉量','Sales changes','Perubahan penjualan'],
   funnel:['商品流量','Product traffic','Trafik produk'],
@@ -71,6 +72,7 @@ export function commandPages(u:SessionUser,L:Lang){
     add('/orders?report=daily&basis=platform',word('daily'));
     add('/orders?report=weekly',word('weekly'));
     add('/orders#profit',word('profit'));
+    add('/orders/insights',word('insights'));
     add('/products/trends',word('trends'));
     add('/products/funnel',word('funnel'));
     add('/products/costs',word('costs'));

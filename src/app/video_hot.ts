@@ -1,3 +1,5 @@
+import {seesOwn} from './section_access';
+import {canSeeKol} from '../kol/rules';
 import type { Context } from 'hono';
 // 爆款发现页 /videos/hot（2026-12-09）：hub/video_hot.ts 每小时判出来的苗头 / 爆款，带复盘数据（发布时段、涨速、互动率、商品、带来的订单和 GMV）
 import { portrait } from './portraits';
@@ -56,6 +58,33 @@ type Row = {
   kol_ord: number | null; kol_gmv: number | null; own_gmv: number | null; own_ord: number | null;
 };
 
+const hotFrom=`FROM video_hot v JOIN video_tracks t ON t.id=v.track_id AND t.video_id=v.video_id
+             AND (t.shop_id IS NULL OR t.shop_id=v.shop_id)
+             AND (t.collab_id IS NULL OR EXISTS(SELECT 1 FROM kol_collabs k WHERE k.id=t.collab_id AND k.shop_id=v.shop_id))`;
+function hotFilter(u:SessionUser,kinds:string[],lv:string,days:number) {
+    const since = Math.floor(Date.now() / 1000) - days * 86400;
+    const where = ['IFNULL(v.rising_at, v.hot_at) >= ?', `v.kind IN (SELECT value FROM json_each(?))`];
+    const args: unknown[] = [since, JSON.stringify(kinds)];
+    if (lv) {
+      where.push('v.level = ?');
+      args.push(lv);
+    }
+    if (!seesAllCollabs(u)) {
+      where.push(`(v.kind <> 'kol' OR EXISTS (SELECT 1 FROM kol_collabs kc WHERE kc.id = t.collab_id AND kc.bd_user_id = ?))`);
+      args.push(u.id);
+    }
+    return {where,args};
+}
+export async function hotCount(env:Env,u:SessionUser){
+  const kinds=[seesOwn(u)&&'own',canSeeKol(u)&&'kol'].filter(Boolean) as string[];
+  if(!kinds.length)return null;
+  const {where,args}=hotFilter(u,kinds,'hot',7);
+  if(u.shop_scope!=='*'){
+    where.push('(v.shop_id IS NULL OR v.shop_id IN (SELECT value FROM json_each(?)))');
+    args.push(JSON.stringify(u.shop_scope.split(',').map(Number).filter(Number.isSafeInteger)));
+  }
+  return await env.DB.prepare(`SELECT COUNT(*) n ${hotFrom} WHERE ${where.join(' AND ')}`).bind(...args).first<number>('n')??0;
+}
 export function registerHot(videos: Hono<{ Bindings: Env; Variables: any }>, d: { seesOwn: (u: SessionUser) => boolean; seesKol: (u: SessionUser) => boolean }) {
   const showHot=async (c:Context<{Bindings:Env;Variables:any}>)=>{
     const u = c.get('user') as SessionUser;
@@ -67,17 +96,7 @@ export function registerHot(videos: Hono<{ Bindings: Env; Variables: any }>, d: 
     const lv = q.lv === 'hot' || q.lv === 'rising' ? q.lv : '';
     const kd = kinds.includes(q.k ?? '') ? q.k! : '';
     const days = q.d === '30' ? 30 : 7;
-    const since = Math.floor(Date.now() / 1000) - days * 86400;
-    const where = ['IFNULL(v.rising_at, v.hot_at) >= ?', `v.kind IN (SELECT value FROM json_each(?))`];
-    const args: unknown[] = [since, JSON.stringify(kd ? [kd] : kinds)];
-    if (lv) {
-      where.push('v.level = ?');
-      args.push(lv);
-    }
-    if (!seesAllCollabs(u)) {
-      where.push(`(v.kind <> 'kol' OR EXISTS (SELECT 1 FROM kol_collabs kc WHERE kc.id = t.collab_id AND kc.bd_user_id = ?))`);
-      args.push(u.id);
-    }
+    const {where,args}=hotFilter(u,kd?[kd]:kinds,lv,days);
     const rows = (
       await env.DB.prepare(
         `SELECT v.video_id, v.track_id, v.shop_id, v.kind, v.account, v.level, v.reason, v.rising_at, v.hot_at, v.age_h, v.plays_at_flag, v.vph_at_flag, v.extended,
@@ -86,9 +105,7 @@ export function registerHot(videos: Hono<{ Bindings: Env; Variables: any }>, d: 
                 (SELECT SUM(IFNULL(o.total_minor, 0)) FROM orders o WHERE o.shop_id=v.shop_id AND o.content_id = v.video_id AND o.order_type = 'sale') AS kol_gmv,
                 (SELECT SUM(d.gmv_minor) FROM own_video_days d WHERE d.shop_id = v.shop_id AND d.video_id = v.video_id) AS own_gmv,
                 (SELECT SUM(d.sku_orders) FROM own_video_days d WHERE d.shop_id = v.shop_id AND d.video_id = v.video_id) AS own_ord
-           FROM video_hot v JOIN video_tracks t ON t.id=v.track_id AND t.video_id=v.video_id
-             AND (t.shop_id IS NULL OR t.shop_id=v.shop_id)
-             AND (t.collab_id IS NULL OR EXISTS(SELECT 1 FROM kol_collabs k WHERE k.id=t.collab_id AND k.shop_id=v.shop_id))
+           ${hotFrom}
            LEFT JOIN video_stats s ON s.video_id = v.video_id
            LEFT JOIN products p ON p.shop_id = t.shop_id AND p.product_id = t.product_id
           WHERE ${where.join(' AND ')}

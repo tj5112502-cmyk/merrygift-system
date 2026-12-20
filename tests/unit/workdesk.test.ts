@@ -1,3 +1,5 @@
+import {todayPage,recentShops} from '../../src/app/today';
+import {jakDay} from '../../src/hub/own';
 import {navCounts} from '../../src/app/notice_counts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -267,4 +269,46 @@ test('导航优先数与工作台相同，工单按在用店铺和默认指派�
   assert.deepEqual(await navCounts(env,{...bd,role:'editor'}),{people:null,service:null});
   assert.equal((await navCounts(env,boss,'service')).people,null);
   assert.equal((await navCounts(env,boss,'people')).service,null);
+});
+test('今日优先、审批和 48 小时内付款与完整列表一致，过期应付也可点入',async()=>{
+  const {env}=queue();
+  for(const u of [boss,sup,bd,bm]) {
+    const brief=await desk(env,u,{today:true,count:true,filter:'priority'});
+    const counts='today' in brief?brief.today:null;
+    assert.ok(counts);
+    assert.equal(brief.total,(await desk(env,u)).total);
+    for(const filter of ['approval','duePay'] as const)assert.equal(counts[filter],(await desk(env,u,{filter})).total);
+  }
+  assert.ok((await desk(env,boss,{filter:'duePay'})).total>0);
+});
+test('今日近七天包含取消及零元订单，明细链接同店同日。展示最近成功时间及失败，不显示其他店',async()=>{
+  const {env,db}=queue();
+  const dates=Array.from({length:7},(_,i)=>jakDay(i-6));
+  db.exec(`INSERT INTO orders(shop_id,order_id,order_type,day,status,total_minor,currency,synced_at) VALUES
+     (1,'first','sale','${dates[0]}','COMPLETED',10200,'IDR',1),
+     (1,'today','sale','${dates[6]}','CANCELLED',12400,'IDR',1),
+     (1,'sample','sample','${dates[6]}','COMPLETED',0,'IDR',1),
+     (1,'zero','zero','${dates[6]}','COMPLETED',0,'IDR',1),
+     (2,'other','sale','${dates[6]}','COMPLETED',987654300,'IDR',1);
+     INSERT INTO sync_runs(shop_id,resource,started_at,finished_at,status)
+     VALUES(1,'orders',100,110,'ok'),(1,'orders',120,121,'error'),(2,'orders',180,182,'ok')`);
+  const [{last,series}]=await recentShops(env,[{id:1,name:'A',status:'active'}],dates);
+  assert.equal(last?.finished,110);
+  assert.equal(last?.state,'error');
+  assert.deepEqual(series.map(d=>d?.n??0),[1,0,0,0,0,0,3]);
+  assert.equal(series[6]?.gmv,12400);
+  assert.equal(series[6]?.cancelled,1);
+  const {orderList}=await import('../../src/app/order_list');
+  const only=await orderList(env,bd,'zh',{shop:'1',day:dates[6],cancelled:'1'},false);
+  assert.ok(only?.includes('id=today'));
+  assert.ok(!only?.includes('id=sample')&&!only?.includes('id=zero'));
+  const page=await todayPage(env,bd,'zh');
+  assert.match(page,/最近一次同步失败/);
+  assert.ok(page.includes('/orders/list?shop=1&amp;day='+jakDay()));
+  assert.ok(page.includes('data-people-count='));
+  assert.ok(!page.includes('data-service-count='));
+  assert.equal((page.match(/class="today-line"/g)||[]).length,2);
+  assert.doesNotMatch(page,/data-glance="2"|products\/trends|\/tickets/);
+  assert.ok(page.includes('/orders/fulfillment'));
+  assert.ok(!page.includes('data-frag="/orders'));
 });

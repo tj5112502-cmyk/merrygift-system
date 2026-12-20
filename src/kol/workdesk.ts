@@ -14,7 +14,7 @@ const returned=`(SELECT a.comment FROM kol_approvals a WHERE a.collab_id=k.id AN
   AND a.step IN ('list','contract') AND a.id=(SELECT MAX(x.id) FROM kol_approvals x WHERE x.collab_id=k.id AND x.step=a.step)
   ORDER BY a.id DESC LIMIT 1)`;
 export const deskFilters=['priority','later','signals','all','kocTasks','applications','expired','verifySample','dispatch','sampleVisit',
-  'leadChat','leadSample','leadBoth','approval','replies','visits','overdue','soon','free','returned','follow','delivery','samples','payment','risk','review'] as const;
+  'leadChat','leadSample','leadBoth','approval','replies','visits','overdue','soon','duePay','free','returned','follow','delivery','samples','payment','risk','review'] as const;
 export type DeskSummary={priority:number;later:number;signals:number;koc:number};
 export const deskSize=50;
 export const deskTypes=['approval','samples','replies','visits','payment','kocTasks'] as const;
@@ -174,10 +174,11 @@ const filters:Record<string,string>={
       OR q.task IN ('resubmit','fixProof','fixSample','verifySample'))`,
   all:"q.bucket<>'signals'",free:"q.bucket<>'signals' AND q.owner_id IS NULL",overdue:'q.due<unixepoch()',
   follow:"q.area='follow' AND q.bucket<>'signals'",
+  duePay:"q.area='payment' AND q.task IN ('pay','fixProof') AND q.due<=unixepoch()+172800",
   soon:'q.due BETWEEN unixepoch() AND unixepoch()+172800',
   returned:"q.task IN ('fixProof','resubmit','fixSample','fixContent','fixDelivery') OR (q.task IN ('list','terms') AND q.note IS NOT NULL)",
 };
-export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;filter?:string;shop?:number;page?:number}={}) {
+export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;today?:boolean;filter?:string;shop?:number;page?:number}={}) {
   const types=blankTypes();
   const empty:DeskSummary={priority:0,later:0,signals:0,koc:0};
   if(!canSeeKol(u)) return {total:0,types,summary:empty,items:[] as Work[],links:{follow:false,handover:false}};
@@ -205,6 +206,8 @@ export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;filter?:st
   // 先按权限分组。每个申请独立审核，只有未进入人工处理的远期申样推迟展示。
   // 统计和当前页共用一次查询，空筛选也保留三个分组的数量。
   const order='q.due IS NULL,q.due,q.area,q.shop_id,q.deal,q.task,q.ref,q.handle';
+  const digest=opts.today&&filter==='priority'?
+    `,COUNT(*) FILTER(WHERE ${where('approval')}) approvals,COUNT(*) FILTER(WHERE ${where('duePay')}) duePay`:'';
   const query=`WITH who AS (SELECT ? uid,? role,? manager),allowed AS (
       SELECT id,name FROM shops WHERE status='active' AND (? OR id IN (SELECT value FROM json_each(?))) AND (?=0 OR id=?)),
     all_deals AS (SELECT k.*,c.handle FROM kol_collabs k JOIN creators c ON c.id=k.creator_id JOIN allowed sh ON sh.id=k.shop_id),
@@ -217,7 +220,7 @@ export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;filter?:st
         CASE WHEN q.task IN ('leadChat','leadSample','leadBoth') THEN 'signals'
         WHEN q.task='application' AND q.due>unixepoch()+172800 THEN 'later' ELSE 'priority' END bucket
       FROM queue q JOIN allowed sh ON sh.id=q.shop_id LEFT JOIN kol_collabs k ON k.id=q.deal AND k.shop_id=q.shop_id)
-    ${opts.count?`SELECT COUNT(*) total FROM scoped q WHERE ${match}`:`,
+    ${opts.count?`SELECT COUNT(*) total${digest} FROM scoped q WHERE ${match}`:`,
     totals AS (SELECT COUNT(*) FILTER(WHERE ${match}) total,COUNT(*) FILTER(WHERE bucket='priority') priority,
       COUNT(*) FILTER(WHERE bucket='later') later,COUNT(*) FILTER(WHERE bucket='signals') signals,
       ${breakdown} FROM scoped q),
@@ -227,11 +230,12 @@ export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;filter?:st
       LEFT JOIN allowed sh ON sh.id=q.shop_id LEFT JOIN users us ON us.id=q.owner_id ORDER BY ${order}`}`;
   const rows=await env.DB.prepare(query).bind(u.id,u.role,Number(canActAs(u,'supervisor')),Number(u.shop_scope==='*'),
     JSON.stringify(u.shop_scope.split(',').map(Number).filter(Number.isSafeInteger)),opts.shop||0,opts.shop||0,
-    ...(opts.count?[]:[Math.max(0,(opts.page??1)-1)*deskSize])).all<Work & DeskSummary & Totals>();
+    ...(opts.count?[]:[Math.max(0,(opts.page??1)-1)*deskSize])).all<Work & DeskSummary & Totals & {approvals?:number;duePay?:number}>();
   const first=rows.results[0];
   const summary=opts.count||!first?empty:{priority:first.priority,later:first.later,signals:first.signals,koc:first.kocTasks};
   if(!opts.count&&first) for(const key of deskTypes)types[key]=first[key];
-  return {links,summary,types,total:first?.total??0,items:opts.count?[]:rows.results.filter(t=>t.area)};
+  const home=digest&&opts.count?{today:{approval:first?.approvals??0,duePay:first?.duePay??0}}:{};
+  return {...home,links,summary,types,total:first?.total??0,items:opts.count?[]:rows.results.filter(t=>t.area)};
 }
 
 export function taskUrl(t:Work){

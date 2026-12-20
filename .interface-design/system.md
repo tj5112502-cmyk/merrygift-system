@@ -129,3 +129,5 @@
 - Group budget, video delivery and payment schedule under progress. Project-stage links drill into scoped collaborations. Preserve budget permissions and distinguish all deals from video delivery.
 
 - Creator results use a common breakdown for creators, projects and product bundles. Keep delivery and time-limited video cohorts labeled separately. Group selectors preserve filters and link back to the same authorized records.
+
+- Keep library, radar and marketplace together. Carry safe search criteria between sources. Do not carry a run command, batch, template, selection, or page cursor across sources.

@@ -1,3 +1,4 @@
+import {stageTotals} from '../kol/progress';
 // 达人看板（短视频 KOL）：合作进度总览 /kol/overview、达人数据看板 /kol/analytics
 // 口径沿用旧版 MerryGift KOL 合作协同系统 v50（lib/progress-summary.ts、lib/analytics.ts），数据换成本系统的表：
 // - 合作确认时间 = 合同审批通过时间（当前完整一轮全部通过），预算占用记在这个月
@@ -244,13 +245,14 @@ export function registerBoard(kol: Hono<{ Bindings: Env; Variables: any }>, deps
   const flashOf = (c: any) => (c.req.query('m') ? { msg: c.req.query('m') as string, err: c.req.query('err') === '1' } : undefined);
 
   // ================= 合作进度总览 =================
-  kol.get('/overview', async (c) => {
+  kol.on('GET',['/overview','/progress'], async (c) => {
     const u: SessionUser = c.get('user');
     const L: Lang = c.get('lang');
     const q = c.req.query();
     const only = ['active', 'all', 'changes', 'overdue'].includes(q.only ?? '') ? q.only! : 'active';
     const search = (q.q ?? '').trim().toLowerCase().replace(/^@/, '');
     const bdSel = q.bd ?? '';
+    const project=/^[1-9]\d{0,14}$/.test(q.project??'')?q.project!:'';
     const focus = q.focus ?? '';
     const D = await load(c.env, u);
     const names = await userNames(c.env);
@@ -288,7 +290,7 @@ export function registerBoard(kol: Hono<{ Bindings: Env; Variables: any }>, deps
     };
 
     const base = D.rows.filter(
-      (r) => (!search || `${r.handle} ${names.get(r.bd_user_id ?? 0) ?? ''}`.toLowerCase().includes(search)) && (!bdSel || String(r.bd_user_id ?? '') === bdSel),
+      (r) => (!project||r.project_id===Number(project)) && (!search || `${r.handle} ${names.get(r.bd_user_id ?? 0) ?? ''}`.toLowerCase().includes(search)) && (!bdSel || String(r.bd_user_id ?? '') === bdSel),
     );
     const all = base.map(prog);
     const filtered = all.filter((p) => {
@@ -323,6 +325,7 @@ export function registerBoard(kol: Hono<{ Bindings: Env; Variables: any }>, deps
       const p = new URLSearchParams();
       if (q.q) p.set('q', q.q);
       if (bdSel) p.set('bd', bdSel);
+      if(project)p.set('project',project);
       p.set('only', only);
       for (const [a, b] of Object.entries(extra)) if (b) p.set(a, b);
       return `/kol/overview?${p.toString()}`;
@@ -331,7 +334,9 @@ export function registerBoard(kol: Hono<{ Bindings: Env; Variables: any }>, deps
 
     const bds = [...new Set(D.rows.map((r) => r.bd_user_id).filter((x): x is number => x != null))];
     const form = `<div class="card"><h2>${esc(bt(L, 'overview'))}</h2>${u.role==='brand_manager'?'':`<p><a href="/kol/performance">${k(L,'df_title')} →</a></p>`}<p class="muted" style="margin-top:0">${esc(bt(L, 'scope_note'))} · WIB</p>
-<form class="inline" method="get" action="/kol/overview"><label>${esc(bt(L, 'search'))}<input name="q" value="${esc(q.q ?? '')}"></label>
+<form class="inline" method="get" action="/kol/progress" data-live-filter>
+${project?`<input type="hidden" name="project" value="${project}"><a class="pill on" href="/kol/progress">${k(L,'project')} #${project} ×</a>
+<a href="/kol/progress/payments?project=${project}">${k(L,'pay_board')} →</a>`:''}<label>${esc(bt(L, 'search'))}<input name="q" value="${esc(q.q ?? '')}"></label>
 ${seesAllCollabs(u) ? `<label>BD<select name="bd"><option value="">${esc(bt(L, 'all_bd'))}</option>${bds.map((id) => opt(String(id), bdSel, names.get(id) ?? `#${id}`)).join('')}</select></label>` : ''}
 <label>&nbsp;<select name="only">${['active', 'all', 'changes', 'overdue'].map((o) => opt(o, only, bt(L, o as BKey))).join('')}</select></label><button>${esc(bt(L, 'apply'))}</button></form>
 <details style="margin-top:8px"><summary class="muted">${esc(bt(L, 'scope'))}</summary><p class="muted">${esc(bt(L, 'ov_hint'))}</p></details></div>`;
@@ -342,7 +347,8 @@ ${seesAllCollabs(u) ? `<label>BD<select name="bd"><option value="">${esc(bt(L, '
 <div class="card kpi" style="margin:0"><div class="l">${esc(bt(L, 'delivery'))}</div><div class="v">${target ? ((done / target) * 100).toFixed(1) + '%' : '—'}</div><div class="muted">${done} / ${target}</div></div>
 <div class="card kpi" style="margin:0"><div class="l">${esc(bt(L, 'overdue'))}</div><div class="v${overdueN ? ' bad' : ''}">${overdueN}</div><div class="muted">${esc(bt(L, 'rounds'))}</div></div></div>`;
 
-    const stageCounts = STAGES.map((s) => ({ s, n: filtered.filter((p) => p.col.stage === s).length }));
+    const totals=stageTotals(filtered.map(p=>p.col.stage));
+    const stageCounts = STAGES.map((s) => ({ s, n: totals.get(s)??0 }));
     const stageCard = `<div class="card"><h2>${esc(bt(L, 'stages'))} <span class="muted" style="font-weight:400">${filtered.length}</span></h2>
 <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px">${stageCounts
       .map(

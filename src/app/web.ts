@@ -261,6 +261,9 @@ ${ful}`));
 for(const [source,destination] of [['koc','koc'],['inbox','inbox'],['inbox/triage','triage'],['follow','follow'],['samples','batch']]) {
   web.get('/kol/'+source,requireUser,c=>c.redirect('/kol/work/'+destination+new URL(c.req.url).search));
 }
+for(const [source,destination] of [['overview',''],['payments','/payments'],['projects','/projects']]) {
+  web.get('/kol/'+source,requireUser,c=>c.redirect('/kol/progress'+destination+new URL(c.req.url).search));
+}
 web.route('/kol', kol);
 web.route('/kb', kb);
 web.route('/own', media);

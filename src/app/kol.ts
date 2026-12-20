@@ -220,26 +220,32 @@ async function userNames(env: Env) {
 }
 
 // 达人联盟导航：待办 · 合作 · 达人 · 寄样 · 私信 · 回收（素材 / 数据 / 投入产出合在一起）
+const PROGRESS_TABS=['overview','projects','payments'];
 const WORK_TABS = ['approvals','koc','samples','inbox','follow','batch'];
 const RECOVER_TABS = ['roi', 'videos', 'assets'];
-type NavCounts = { pending: number; unread: number|null } | number;
+type NavCounts = { pending: number; unread: number|null; lead?:boolean } | number;
 const subnav = (L: Lang, on: string, counts: NavCounts) => {
+  const lead=typeof counts!=='number'&&counts.lead;
   const pendingCount = typeof counts === 'number' ? counts : counts.pending;
   const unread = typeof counts === 'number' ? null : counts.unread;
-  const isOn = (key: string) => on === key || (key==='desk' && WORK_TABS.includes(on)) || (key === 'recover' && RECOVER_TABS.includes(on)) || (key === 'collabs' && on === 'quotes') || (key === 'payments' && on === 'projects');
+  const isOn = (key: string) => on === key || (key==='desk' && WORK_TABS.includes(on)) || (key === 'recover' && RECOVER_TABS.includes(on)) || (key === 'collabs' && on === 'quotes') || (key==='progress' && PROGRESS_TABS.includes(on));
   const tab = (href: string, key: string, label: string, badge = 0): NavItem => ({ href, label, on: isOn(key), badge });
   const main = segNav([
     tab('/kol/approvals', 'desk', k(L,'wd_title'), pendingCount),
     tab('/kol', 'collabs', k(L, 'collabs')),
-    tab('/kol/overview', 'overview', k(L, 'board_overview')),
+    tab(lead?'/kol/progress/projects':'/kol/progress', 'progress', k(L,'progress')),
     tab('/kol/analytics', 'analytics', k(L, 'board_analytics')),
-    tab('/kol/payments', 'payments', k(L, 'pay_board')),
     tab('/kol/creators', 'creators', k(L, 'creators')),
     tab('/kol/radar', 'radar', k(L, 'radar')),
     tab('/kol/lives', 'lives', k(L, 'creator_lives')),
     tab('/kol/outreach', 'outreach', k(L, 'outreach')),
     tab('/kol/roi', 'recover', k(L, 'recover')),
   ]);
+  if(PROGRESS_TABS.includes(on))return main+segNav([
+    ...(lead?[tab('/kol/progress/projects','projects',k(L,'budget_tab'))]:[]),
+    tab('/kol/progress','overview',k(L,'progress_tab')),
+    tab('/kol/progress/payments','payments',k(L,'pay_board')),
+  ],2);
   if(WORK_TABS.includes(on))return main+segNav([
     tab('/kol/approvals','approvals',k(L,'todo')),
     ...(unread==null?[]:[
@@ -308,7 +314,7 @@ async function myPending(env: Env, u: SessionUser, priority?:number) {
   const unread = canReadInbox(u)?await visibleUnread(env,u):null;
   const roles = u.role === 'admin' ? ['supervisor', 'brand_manager'] : [u.role];
   const n=roles.some(r=>['supervisor','brand_manager','bd'].includes(r))?priority??(await desk(env,u,{count:true,filter:'priority'})).total:0;
-  return { pending: n, unread };
+  return { pending: n, unread,lead:canActAs(u,'supervisor') };
 }
 
 // ---------- AI 打分展示 ----------

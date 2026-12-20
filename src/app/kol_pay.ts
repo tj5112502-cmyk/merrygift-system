@@ -1,3 +1,4 @@
+import {contractBase,stageTotals,dueBucket} from '../kol/progress';
 // 达人付款看板（2026-12-08，机主需求）：按项目看合作数、合同含税总额（其中税金）、已付（其中头款）、待付（其中已逾期），
 // 以及每笔款按合同约定的应付日期排出来的付款日程；项目管理（管理员 / 电商主管）。
 // 金额口径：含税总额 = BD 照合同填的 gross_minor（没填用税前报价并标出来）；头款 = 每个合作的第 1 笔，其余算尾款 / 中款。
@@ -12,7 +13,7 @@ import { JT, seesAllCollabs, STAGES } from '../kol/rules';
 import { dueOf, listProjects, signedAtMap, type Project } from '../kol/payplan';
 import { k,stageName } from './kol_i18n';
 import type { Lang } from './i18n';
-import { esc, money, pageOf, pager, page, subnav as segNav } from './layout';
+import { esc, money, pageOf, pager, page } from './layout';
 
 const T = {
   title: ['付款看板', 'Payments', 'Pembayaran'],
@@ -120,20 +121,10 @@ export interface PayDeps {
 }
 
 export function registerPayBoard(kol: Hono<{ Bindings: Env; Variables: any }>, deps: PayDeps) {
-  const nav2 = async (c: any, on: 'payments' | 'projects') => {
-    const u: SessionUser = c.get('user');
-    const L: Lang = c.get('lang');
-    const top = await deps.nav(c, on);
-    if (!isLead(u)) return top;
-    return top + segNav([
-      { href: '/kol/projects', label: t(L, 'board'), on: on === 'projects' },
-      { href: '/kol/payments', label: t(L, 'title'), on: on === 'payments' },
-    ], 2);
-  };
   const flashOf = (c: any) => (c.req.query('m') ? { msg: c.req.query('m') as string, err: c.req.query('err') === '1' } : undefined);
 
   // ================= 付款看板 =================
-  kol.get('/payments', async (c) => {
+  kol.on('GET',['/payments','/progress/payments'], async (c) => {
     const u: SessionUser = c.get('user');
     const L: Lang = c.get('lang');
     const q = c.req.query();
@@ -190,8 +181,7 @@ export function registerPayBoard(kol: Hono<{ Bindings: Env; Variables: any }>, d
       }
       const key = col.project_id ? String(col.project_id) : 'none';
       const a = agg.get(key) ?? agg.set(key, blank()).get(key)!;
-      const gross = Number(col.gross_minor ?? col.quote_minor ?? 0);
-      const tax = col.gross_minor != null && col.quote_minor != null ? Number(col.gross_minor) - Number(col.quote_minor) : 0;
+      const {gross,tax}=contractBase(col);
       const ps = byCollab.get(col.id) ?? [];
       const paid = ps.filter((p) => p.status === 'paid').reduce((s, p) => s + Number(p.amount_minor), 0);
       const headPaid = ps.filter((p) => p.status === 'paid' && p.seq === Math.min(...ps.map((x) => x.seq))).reduce((s, p) => s + Number(p.amount_minor), 0);
@@ -211,7 +201,7 @@ export function registerPayBoard(kol: Hono<{ Bindings: Env; Variables: any }>, d
       for (const p of ps) {
         if (p.status === 'paid') continue;
         const due = dueOf(p, signed.get(col.id), col.published_at, signed.accepted.get(col.id));
-        const bucket: Bucket = !due ? 'tbd' : due < today ? 'overdue' : due <= soonEnd ? 'soon' : 'later';
+        const bucket: Bucket = dueBucket(due,today,soonEnd);
         a[bucket] += Number(p.amount_minor);
         total[bucket] += Number(p.amount_minor);
         sched.push({ collab_id: col.id, seq: p.seq, label: p.label, amount: Number(p.amount_minor), status: p.status, trigger: p.trigger, due, bucket, rule: ruleText(p), col });
@@ -264,11 +254,11 @@ ${total.grossMissing ? `<p class="bad" style="font-size:13px">${total.grossMissi
 ${seesAllCollabs(u) ? `<label>${t(L, 'bd')}<select name="bd">${opt('', bdSel, t(L, 'all'))}${users.map((x) => opt(String(x.id), bdSel, x.display_name)).join('')}</select></label>` : ''}
 ${shops.length > 1 ? `<label>${t(L, 'shop')}<select name="shop">${opt('', shopSel, t(L, 'all'))}${shops.map((s) => opt(String(s.id), shopSel, s.name)).join('')}</select></label>` : ''}
 <label>&nbsp;<button>${t(L, 'query')}</button></label></form></div>`;
-    return c.html(page(u, L, '/kol', t(L, 'title'), `${await nav2(c, 'payments')}${filter}${summary}${schedule}`, flashOf(c)));
+    return c.html(page(u, L, '/kol', t(L, 'title'), `${await deps.nav(c, 'payments')}${filter}${summary}${schedule}`, flashOf(c)));
   });
 
   // ================= 项目看板（板块） =================
-  kol.get('/projects', async (c) => {
+  kol.on('GET',['/projects','/progress/projects'], async (c) => {
     const u: SessionUser = c.get('user');
     const L: Lang = c.get('lang');
     const env = c.env as Env;
@@ -296,8 +286,8 @@ ${shops.length > 1 ? `<label>${t(L, 'shop')}<select name="shop">${opt('', shopSe
     for (const col of cols) {
       const a = agg.get(col.project_id) ?? agg.set(col.project_id, { n: 0, stages: new Map(), used: 0, review: 0, head: part(), tail: part(), noPlan: 0, grossMissing: 0 }).get(col.project_id)!;
       a.n++;
-      a.stages.set(col.stage, (a.stages.get(col.stage) ?? 0) + 1);
-      const gross = Number(col.gross_minor ?? col.quote_minor ?? 0);
+      stageTotals([col.stage],a.stages);
+      const {gross}=contractBase(col);
       if (col.approved_at) {
         a.used += gross;
         if (col.gross_minor == null) a.grossMissing++;
@@ -315,8 +305,8 @@ ${shops.length > 1 ? `<label>${t(L, 'shop')}<select name="shop">${opt('', shopSe
         if (!col.approved_at || ['rejected', 'cancelled'].includes(col.stage)) continue; // 合同没批的还不算欠款；取消的合作没付的款不再算待付
         b.unpaid += amt;
         const due = dueOf(p, signed.get(col.id), col.published_at, signed.accepted.get(col.id));
-        if (due && due < today) b.overdue += amt;
-        else if (due && due <= soonEnd) b.soon += amt;
+        const bucket=dueBucket(due,today,soonEnd);
+        if(bucket==='overdue'||bucket==='soon')b[bucket]+=amt;
       }
     }
     const cur = 'IDR';
@@ -366,7 +356,7 @@ ${p ? `<label>${t(L, 'p_status')}<select name="status"><option value="active" ${
       const b = p.budget_minor;
       const remain = b != null ? b - a.used : null;
       const stagePills = STAGES.filter((s) => a.stages.get(s))
-        .map((s) => `<span class="pill${s === 'rejected' || s === 'cancelled' ? '' : ['published', 'accepted', 'closed'].includes(s) ? ' ok' : ''}">${esc(stageName(L, s))} ${a.stages.get(s)}</span>`)
+        .map((s) => `<a href="/kol?project=${p.id}&amp;stage=${s}" class="pill${s === 'rejected' || s === 'cancelled' ? '' : ['published', 'accepted', 'closed'].includes(s) ? ' ok' : ''}">${esc(stageName(L, s))} ${a.stages.get(s)}</a>`)
         .join(' ');
       const payRow = (label: string, x: Part) =>
         `<tr><td>${esc(label)}</td><td>${money(x.paid, cur)}</td><td>${money(x.unpaid, cur)}</td><td class="${x.overdue ? 'bad' : ''}">${money(x.overdue, cur)}</td><td>${money(x.soon, cur)}</td></tr>`;
@@ -386,7 +376,7 @@ ${kpi(t(L, 'in_review'), money(a.review, cur), sub(esc(t(L, 'in_review_hint'))))
 <div style="overflow-x:auto"><table><thead><tr><th></th><th>${t(L, 'paid')}</th><th>${t(L, 'unpaid')}</th><th>${t(L, 'overdue')}</th><th>${t(L, 'soon')}</th></tr></thead><tbody>
 ${payRow(t(L, 'head'), a.head)}${payRow(t(L, 'tail'), a.tail)}<tr style="font-weight:600">${payRow(t(L, 'total'), tot).slice(4)}</tbody></table></div>
 ${a.noPlan ? `<p class="bad" style="font-size:13px">${esc(t(L, 'no_plan'))} ${money(a.noPlan, cur)}</p>` : ''}
-<p><a href="/kol/payments?project=${p.id}">${esc(t(L, 'pay_link'))}</a></p>
+<p><a href="/kol/progress?only=all&amp;project=${p.id}">${k(L,'progress_tab')} →</a> · <a href="/kol/progress/payments?project=${p.id}">${esc(t(L, 'pay_link'))}</a></p>
 ${p.shop_id||u.shop_scope==='*'?`<details><summary class="muted">${esc(t(L, 'edit'))}</summary>${form(p)}</details>`:''}</div>`;
     };
     const unassigned = (
@@ -402,7 +392,7 @@ ${p.shop_id||u.shop_scope==='*'?`<details><summary class="muted">${esc(t(L, 'edi
       : '';
     const create = `<div class="card"><details${projects.length ? '' : ' open'}><summary><b>${esc(t(L, 'p_add'))}</b></summary>${form(null)}</details></div>`;
     return c.html(
-      page(u, L, '/kol', t(L, 'board'), `${await nav2(c, 'projects')}<p><a href="/kol/intake">${intakeText(L,'it_title')} →</a></p>${overview}${active.map(panel).join('')}${create}${assign}${closed.map(panel).join('')}`, flashOf(c)),
+      page(u, L, '/kol', t(L, 'board'), `${await deps.nav(c, 'projects')}<p><a href="/kol/intake">${intakeText(L,'it_title')} →</a></p>${overview}${active.map(panel).join('')}${create}${assign}${closed.map(panel).join('')}`, flashOf(c)),
     );
   });
 

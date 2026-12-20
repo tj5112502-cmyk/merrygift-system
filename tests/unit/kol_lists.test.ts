@@ -1,3 +1,4 @@
+import {contractBase,dueBucket,stageTotals} from '../../src/kol/progress';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { schemaDb } from './schema';
@@ -144,4 +145,27 @@ test('合作和原片的统计与分页用同一次 batch，仅非空列表越�
       batch.mock.resetCalls();
     }
   }
+});
+test('项目阶段钻取限定项目和正式合作，保持 BD 及跨店范围，概览支持同项目分页',async()=>{
+  const {env,db,html}=setup();
+  db.exec('UPDATE kol_collabs SET is_koc=1 WHERE id=3');
+  const result=await dealPage(env,bd,'zh',{stage:'all',project:'1'});
+  assert.equal(result.cnt.get('all'),100);
+  assert.match(result.link(2),/project=1/);
+  assert.equal((await dealPage(env,bd,'zh',{stage:'all',project:'2'})).rows.length,0);
+  assert.equal((await dealPage(env,here,'zh',{stage:'all',project:'1'})).cnt.get('all'),101);
+  assert.doesNotMatch(await html('/progress?only=all&project=2'),/href="\/kol\/c\//);
+  assert.match(await html('/progress?only=all&project=1'),/project=1/);
+  assert.doesNotMatch(await html('/progress/payments'),/href="\/kol\/progress\/projects"/);
+  env.actor=here;
+  const projects=await html('/progress/projects');
+  assert.match(projects,/project=1&amp;stage=content/);
+  assert.doesNotMatch(projects,/project=2&amp;stage=content/);
+});
+test('项目、交付和付款复用阶段和金额，7 天内含边界，未定日期不算逾期',()=>{
+  assert.deepEqual([...stageTotals(['content','closed','content'])],[['content',2],['closed',1]]);
+  assert.deepEqual(contractBase({gross_minor:120,quote_minor:100}),{gross:120,tax:20});
+  assert.deepEqual(contractBase({gross_minor:null,quote_minor:90}),{gross:90,tax:0});
+  assert.deepEqual([null,'2026-12-19','2026-12-20','2026-12-27','2026-12-28'].map(x=>dueBucket(x,'2026-12-20','2026-12-27')),
+    ['tbd','overdue','soon','soon','later']);
 });

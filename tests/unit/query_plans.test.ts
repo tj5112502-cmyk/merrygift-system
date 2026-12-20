@@ -1,3 +1,9 @@
+import { Hono } from 'hono';
+import { kol } from '../../src/app/kol';
+import { videos } from '../../src/app/video_monitor';
+import { sourceAgg } from '../../src/app/biz';
+import { desk } from '../../src/kol/workdesk';
+import { newTiming, timedDb } from '../../src/lib/dbtiming';
 // 防回退：经营和寄样页面跑一遍，检查每条 SQL 的执行计划，不许对大表做「只按店铺」的全店历史扫描。
 // 历史：skuRows 一次读 25 万行（先扫全店明细）、经营分析扣费构成一个月读 1,100 万行（先扫全店结算明细）、
 // 利润的样品 / 结算 / 售后子查询同样先扫全店历史（2026-12-09 修）。
@@ -33,10 +39,21 @@ function watchPlans(db: any) {
         for (const m of sql.matchAll(/\b(orders|order_items|fin_transactions|after_sales|after_sale_items|kol_samples)\s+(?:AS\s+)?([a-z]\w*)/gi)) alias.set(m[2], m[1]);
         const records = new Set([...sql.matchAll(/\b(?:FROM|JOIN)\s+kol_sample_records\s+(?:AS\s+)?(\w+)/gi)].map(m => m[1]));
         const plan = prep('EXPLAIN QUERY PLAN ' + sql).all(...a) as any[];
+        if (/FROM video_samples WHERE origin\s*=\s*'monitor'/i.test(sql) && /MAX\(at\)/i.test(sql)
+          && !plan.some(r=>/SEARCH video_samples USING (?:COVERING )?INDEX video_samples_last_monitor/.test(r.detail)))
+          bad.push('主采集器最新回传未命中时间索引');
+        for(const row of plan){
+          if (/^SCAN (video_samples|affiliate_orders)\b/.test(row.detail) ||
+             (/FROM affiliate_orders aff\b/i.test(sql) && /^SCAN aff\b/.test(row.detail))) bad.push('明细全扫描 '+row.detail);
+        }
         if (/\bkol_sample_progress\b/i.test(sql)) bad.push('页面又调用了整表聚合的旧进度视图');
         // 嵌套循环里外层整表扫、内层再按日期范围扫（或再整表扫）= 平方级（历史：重下单配对一个月读 1,000 万行）
         const scanned = new Set<number>();
         for (const r of plan) {
+          // 单行 who 和仅两行的店铺维表可以用嵌套循环。只在这两个固定查询里识别；
+          // 下方 BAD、档案与视频的独立检查始终执行，包括这些查询的所有业务表。
+          if (/^WITH who AS \(SELECT \? uid,\? role,\? manager\)/.test(sql) && /^SCAN (?:w|shops)$/.test(r.detail)) continue;
+          if (/^WITH wanted AS MATERIALIZED/.test(sql) && sql.includes('FROM wanted w CROSS JOIN shops s') && r.detail==='SCAN s') continue;
           if (/^SCAN \w+$/.test(r.detail)) {
             if (scanned.has(r.parent)) bad.push(`两个整表扫描嵌套：${r.detail}\n    in: ${sql.replace(/\s+/g, ' ').slice(0, 160)}`);
             scanned.add(r.parent);
@@ -90,24 +107,7 @@ test('经营 / 商品 / 利润 / 经营分析的每条 SQL 都不做全店历史
 });
 
 test('KOC 管理员、BD 的寄样列表、到期回访、详情和同达人档案不扫描全部跟进记录', async () => {
-  const db = schemaDb();
-  db.exec(`PRAGMA foreign_keys=ON;
-    INSERT INTO apps VALUES(1,'a','a','unused','a',1,1),(2,'b','b','unused','b',1,1);
-    INSERT INTO shops(id,app_id,name,status,created_at,updated_at) VALUES(1,1,'A','active',1,1),(2,2,'B','active',1,1);
-    INSERT INTO users(id,username,display_name,role,shop_scope,pw_hash,active,created_at,updated_at) VALUES
-      (1,'boss','Boss','admin','*','x',1,0,0),(2,'bd1','A','bd','*','x',1,0,0),(3,'bd2','B','bd','*','x',1,0,0);
-    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<400)
-    INSERT INTO creators(id,handle,open_id,owner_user_id,created_at,updated_at)
-      SELECT i,'koc_'||i,'acct_'||i,CASE WHEN i%5=0 THEN 3 ELSE 2 END,1,1 FROM n;
-    INSERT INTO kol_samples(shop_id,id,status,creator_username,creator_id,creator_open_id,first_seen_at,status_changed_at,updated_at)
-      SELECT sh.id,'s'||c.id,CASE WHEN c.id%2=1 THEN 'PENDING' ELSE 'SHIPPED' END,c.handle,c.id,c.open_id,1,1,1
-      FROM shops sh CROSS JOIN creators c;
-    INSERT INTO kol_sample_records(shop_id,sample_id,kind,at,user_id,status,summary)
-      SELECT shop_id,id,'note',1,2,status,'note' FROM kol_samples;
-    INSERT INTO kol_sample_records(shop_id,sample_id,kind,at,user_id,status,summary,next_on)
-      SELECT shop_id,id,'remind',2,2,status,'call','2020-01-01' FROM kol_samples WHERE creator_id%9=1;
-    UPDATE kol_samples SET creator_open_id=NULL WHERE id='s2';
-    UPDATE kol_samples SET creator_id=NULL WHERE id='s3'`);
+  const db=seedDesk();
   const finish = watchPlans(db);
   const env = { DB: d1(db) } as any;
   for (const role of ['admin','bd'] as const) {
@@ -145,4 +145,91 @@ test('寄样进度触发器按单号和店铺取历史，按目标记录索引�
   assert.match(plan,/SEARCH t USING INDEX kol_sample_records_history \(shop_id=\? AND sample_id=\?\)/);
   assert.match(plan,/SEARCH x USING (?:COVERING )?INDEX kol_sample_records_target \(target_id=\?\)/);
   assert.doesNotMatch(plan,/SCAN (?:t|x|r)\b/);
+});
+
+function seedDesk(){
+  const db = schemaDb();
+  db.exec(`PRAGMA foreign_keys=ON;
+    INSERT INTO apps VALUES(1,'a','a','unused','a',1,1),(2,'b','b','unused','b',1,1);
+    INSERT INTO shops(id,app_id,name,status,created_at,updated_at) VALUES(1,1,'A','active',1,1),(2,2,'B','active',1,1);
+    INSERT INTO users(id,username,display_name,role,shop_scope,pw_hash,active,created_at,updated_at) VALUES
+      (1,'boss','Boss','admin','*','x',1,0,0),(2,'bd1','A','bd','*','x',1,0,0),(3,'bd2','B','bd','*','x',1,0,0);
+    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<400)
+    INSERT INTO creators(id,handle,open_id,owner_user_id,created_at,updated_at)
+      SELECT i,'koc_'||i,'acct_'||i,CASE WHEN i%5=0 THEN 3 ELSE 2 END,1,1 FROM n;
+    INSERT INTO kol_samples(shop_id,id,status,creator_username,creator_id,creator_open_id,first_seen_at,status_changed_at,updated_at)
+      SELECT sh.id,'s'||c.id,CASE WHEN c.id%2=1 THEN 'PENDING' ELSE 'SHIPPED' END,c.handle,c.id,c.open_id,1,1,1
+      FROM shops sh CROSS JOIN creators c;
+    INSERT INTO kol_sample_records(shop_id,sample_id,kind,at,user_id,status,summary)
+      SELECT shop_id,id,'note',1,2,status,'note' FROM kol_samples;
+    INSERT INTO kol_sample_records(shop_id,sample_id,kind,at,user_id,status,summary,next_on)
+      SELECT shop_id,id,'remind',2,2,status,'call','2020-01-01' FROM kol_samples WHERE creator_id%9=1;
+    UPDATE kol_samples SET creator_open_id=NULL WHERE id='s2';
+    UPDATE kol_samples SET creator_id=NULL WHERE id='s3'`);
+  return db;
+}
+
+test('真实达人列表、待办、视频汇总和采集器入口均经过计划检查，监测时间走专用索引', async()=>{
+  const db=seedDesk();
+  db.exec(`INSERT INTO video_tracks(id,shop_id,source,url,video_id,started_at,track_until,created_at,kind)
+    SELECT id,1,'monitor','url'||id,printf('70%017d',id),10,20,1,'kol' FROM creators;
+    WITH RECURSIVE points(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM points WHERE n<30)
+    INSERT INTO video_samples(track_id,at,views,status,origin)
+      SELECT t.id,t.id*100+n,n,'ok',CASE WHEN n%10=0 THEN 'plugin' ELSE 'monitor' END FROM video_tracks t CROSS JOIN points;
+    ANALYZE;`);
+  const finish=watchPlans(db);
+  db.exec("INSERT OR REPLACE INTO settings VALUES('usd_idr_rate','16000',0,0)");
+  const app=new Hono<any>();
+  app.use('*', async(c,next)=>{c.set('user',c.env.actor);c.set('lang','zh');await next()});
+  app.route('/kol',kol);
+  app.route('/videos',videos);
+  for(const role of ['admin','bd','supervisor','brand_manager'] as const) {
+    const actor={id:role==='bd'?2:1,role,shop_scope:role==='bd'?'1':'*',lang:'zh'} as any;
+    const env:any={DB:d1(db),actor};
+    const count=await desk(env,actor,{count:true,filter:'priority'});
+    const page=await desk(env,actor,{filter:'priority'});
+    assert.equal(count.total,page.total);
+    for(const path of ['/kol/creators','/kol/approvals','/videos/summary','/videos/collector']){
+      const res=await app.request(path,{},env);
+      assert.equal(res.status,200,path);
+      assert.match(await res.text(),/<main/);
+    }
+  }
+  assert.equal(db.prepare("SELECT MAX(at) at FROM video_samples WHERE origin = 'monitor'").get().at,40029);
+  assert.ok(finish().checked>80);
+  db.close();
+});
+
+test('多 SKU、跨店、不同周期和归因缺失的渠道订单与旧口径一致',async()=>{
+  const db=seededDb(10,50,72);
+  db.exec(`UPDATE orders SET creator_username='K' WHERE rowid%3=0;
+    UPDATE orders SET order_type='sample' WHERE rowid%11=0;
+    INSERT INTO affiliate_orders(shop_id,order_id,sku_id,content_type,synced_at)
+      SELECT shop_id,order_id,'s1',CASE WHEN rowid%7=0 THEN NULL ELSE 'live' END,0 FROM orders WHERE rowid%2=0;
+    INSERT INTO affiliate_orders(shop_id,order_id,sku_id,content_type,synced_at)
+      SELECT shop_id,order_id,'s2','video',1 FROM orders WHERE rowid%4=0;`);
+  for(const ids of [[1],[2],[1,2]]) for(const from of ['2026-11-09','2026-11-28','2026-12-08','2026-12-10']) {
+    const to='2026-12-08';
+    const old=db.prepare(`SELECT CASE WHEN a.ct IS NOT NULL THEN UPPER(a.ct)
+      WHEN o.creator_username IS NOT NULL THEN 'creator' ELSE 'own' END src,COUNT(*) n,SUM(IFNULL(o.total_minor,0)) gmv
+      FROM orders o LEFT JOIN (SELECT shop_id,order_id,MAX(content_type) ct FROM affiliate_orders GROUP BY shop_id,order_id) a
+      ON a.shop_id=o.shop_id AND a.order_id=o.order_id WHERE o.shop_id IN (SELECT value FROM json_each(?))
+      AND o.order_type='sale' AND o.day BETWEEN ? AND ? GROUP BY src ORDER BY src`).all(JSON.stringify(ids),from,to);
+    const actual=await sourceAgg({DB:d1(db)} as any,ids,from,to);
+    assert.deepEqual(actual,old);
+  }
+  db.close();
+});
+
+test('管理员计时只执行一次 first，保留零值、空值和无结果，并计入读取行',async()=>{
+  let n=0;
+  const stats=newTiming();
+  const db=timedDb({prepare:()=>({all:async()=>({results:++n<=3?[{value:0,more:null}]:[],meta:{rows_read:123}})})} as any,stats);
+  const stmt=db.prepare('SELECT safe');
+  assert.deepEqual(await stmt.first(),{value:0,more:null});
+  assert.equal(await stmt.first('value'),0);
+  assert.equal(await stmt.first('more'),null);
+  assert.equal(await stmt.first(),null);
+  assert.equal(n,4);
+  assert.equal(stats.rows,492);
 });

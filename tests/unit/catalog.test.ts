@@ -44,3 +44,25 @@ test('缺少 SKU 的旧明细只钻取编号缺失的行',async()=>{
   assert.match(html!,/订单 · 1/);
   db.close();
 });
+test('旧成本链接和新地址对非经营角色均直接返回 403，授权角色保留原条件',async()=>{
+  const {schemaDb}=await import('./schema');
+  const {sha256Hex}=await import('../../src/lib/crypto');
+  const db=schemaDb(),env:any={DB:d1(db)};
+  db.exec("INSERT INTO users(id,username,display_name,pw_hash,role,created_at,updated_at) VALUES (1,'demo','tester','x','bd',1,1)");
+  db.prepare("INSERT INTO sessions VALUES(?,1,unixepoch()+600,1)").run(await sha256Hex('example'));
+  const request=(p:string)=>web.request('https://local.test'+p+'?shop=1&scope=all',{headers:{cookie:'mg_session=example; mg_lang=en'}},env);
+  for(const role of ['bd','ops','warehouse','editor','live','admin','supervisor','brand_manager']){
+    db.prepare("UPDATE users SET role=?,role_ext=? WHERE id=1").run(role==='warehouse'?'ops':role,role==='warehouse'?'warehouse':null);
+    if(['admin','supervisor','brand_manager'].includes(role)){
+      const r=await request('/orders/costs');
+      assert.equal(r.status,302);
+      assert.equal(r.headers.get('location'),'/products/costs?shop=1&scope=all');
+    }else for(const path of ['/orders/costs','/products/costs']){
+      const r=await request(path);
+      assert.equal(r.status,403,role+path);
+      assert.equal(r.headers.get('location'),null);
+      assert.match(await r.text(),/Business data is visible/);
+    }
+  }
+  db.close();
+});

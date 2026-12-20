@@ -3,6 +3,7 @@
 // - 周期从加入起 7 天；「爆款延长」+7 天，只能一次，最长 14 天（手动；系统判断爆款的规则以后在 autoHot() 里补）。
 // - 到期或手动停止：采集器不再采（/v1/monitor/targets 只给周期内的），数据留库，写 d1/d3/d7/d14/最终 快照。
 // - 一个视频（video_id）只有一条追踪；同一视频再次推送不重开周期。
+import { retryDueSql } from './monitor_retry';
 import type { Env } from '../env';
 import { now } from '../env';
 import { getSetting } from '../lib/db';
@@ -237,7 +238,7 @@ export async function activeTargets(env: Env): Promise<string[]> {
   return (
     await env.DB.prepare(
       `SELECT t.collect_url FROM video_tracks t LEFT JOIN video_stats s ON s.track_id = t.id
-        WHERE t.paused = 0 AND t.ended_at IS NULL AND t.track_until > ?1 AND t.collect_url IS NOT NULL AND ${dueSql()}
+        WHERE t.paused = 0 AND t.ended_at IS NULL AND t.track_until > ?1 AND t.collect_url IS NOT NULL AND ${dueSql()} AND ${retryDueSql}
         ORDER BY t.cycle_start DESC LIMIT 1000`,
     )
       .bind(now())

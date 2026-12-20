@@ -8,6 +8,7 @@ import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import { DEFAULT_PROJECT, POST_FROM_ID, dayOf, deleteTrack, TrackConflict, intervalOf, isActive, monitorPaused, resumeTrack, stopTrack, videoProjects, type WatchTrack } from '../hub/video_watch';
+import { failureGroup, failureStreakSql, retryGap } from '../hub/monitor_retry';
 import { seesAllCollabs } from '../kol/rules';
 import type { Lang } from './i18n';
 import { esc, MENU_JS, page, pageOf, pager, ts } from './layout';
@@ -98,6 +99,14 @@ const C = {
   proj_moved: ['已改项目', 'Project changed', 'Proyek diubah'],
   save: ['保存', 'Save', 'Simpan'],
   list: ['视频清单', 'Videos', 'Daftar video'],
+  f_retry: ['连续失败', 'Repeated failures', 'Gagal berulang'],
+  retry_warning: ['当前筛选中有 {n} 条视频连续失败，查看原因', '{n} videos in this view have repeated failures. View details', '{n} video pada filter ini gagal berulang. Lihat detail'],
+  retry_policy: ['连续失败 3 次后至少间隔 1 小时，6 次后至少间隔 4 小时。成功后恢复原频率。', 'After 3 failures wait at least 1 h, after 6 at least 4 h. Success restores the normal interval.', 'Jeda minimal 1 jam setelah 3 kegagalan dan 4 jam setelah 6. Interval normal kembali setelah berhasil.'],
+  retry_limited: ['平台限流','Rate limit','Batas permintaan'],
+  retry_gone: ['内容不可用','Content unavailable','Konten tidak tersedia'],
+  retry_service: ['上游或连接异常','Service or network error','Gangguan layanan atau jaringan'],
+  retry_partial: ['指标不完整','Incomplete metrics','Metrik tidak lengkap'],
+  retry_fetch: ['抓取失败','Fetch failed','Gagal mengambil'],
   f_active: ['采集中', 'Collecting', 'Dikumpulkan'],
   f_stopped: ['已停止 / 已结束', 'Stopped / ended', 'Berhenti / selesai'],
   f_all: ['全部', 'All', 'Semua'],
@@ -194,7 +203,8 @@ export function registerCollector(videos: Hono<{ Bindings: Env; Variables: any }
     const isAdmin = u.role === 'admin';
     const kpi = (label: string, v: string, sub = '', bad = false) =>
       `<div class="card kpi" style="margin:0"><div class="l">${esc(label)}</div><div class="v${bad ? ' bad' : ''}" style="font-size:18px">${v}</div>${sub ? `<div class="muted" style="font-size:12px">${sub}</div>` : ''}</div>`;
-    const statusCard = `<div class="card"><h2>${esc(ct(L, 'status'))} <span class="pill ${health.bad ? 'bad' : paused ? '' : 'ok'}">${esc(ct(L, health.k))}</span></h2>
+    const statusCard = (alert: string) => `<div class="card"><h2>${esc(ct(L, 'status'))} <span class="pill ${health.bad ? 'bad' : paused ? '' : 'ok'}">${esc(ct(L, health.k))}</span></h2>
+${alert}
 ${health.tip ? `<p class="bad" style="font-size:13px">${esc(ct(L, health.tip))}</p>` : ''}
 <div class="grid" style="margin-bottom:12px">
 ${kpi(ct(L, 'sw'), esc(ct(L, paused ? 'paused' : 'running')), '', paused)}
@@ -239,10 +249,11 @@ ${isAdmin ? `<form method="post" action="/videos/collector/switch"${paused ? '' 
 ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${esc(ct(L, 'proj_list'))}</summary><form method="post" action="/videos/collector/projects" style="margin-top:10px"><textarea name="list" rows="4" style="width:100%;max-width:420px;font-size:13px">${esc(projects.join('\n'))}</textarea><p class="meta" style="margin:6px 0 10px;max-width:640px">${esc(ct(L, 'proj_list_hint'))}</p><button class="ghost sm">${esc(ct(L, 'save'))}</button></form></details>` : ''}<p class="meta" style="margin:12px 0 0"><a href="/videos/projects">${esc(ct(L, 'proj_products'))}</a></p></div>`;
 
     // ---- 清单 ----
-    const f = ['active', 'stopped', 'all'].includes(q.f ?? '') ? q.f! : 'active';
+    const f = ['active', 'retry', 'stopped', 'all'].includes(q.f ?? '') ? q.f! : 'active';
     const where: string[] = ['t.kind IN (' + kinds.map(() => '?').join(',') + ')'];
     const args: unknown[] = [...kinds];
-    if (f === 'active') {
+    if (f === 'active' || f === 'retry') {
+      if (f === 'retry') where.push(`${failureStreakSql} >= 3`);
       where.push('t.paused = 0 AND t.ended_at IS NULL AND t.track_until > ?');
       args.push(t);
     } else if (f === 'stopped') {
@@ -294,12 +305,16 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
     where.push(`(t.shop_id IS NULL OR t.shop_id IN (${shops.length ? shops.map(() => '?').join(',') : 'NULL'}))`);
     args.push(...shops.map((x) => x.id));
     const FROM = `FROM video_tracks t LEFT JOIN kol_collabs c ON c.id = t.collab_id LEFT JOIN video_stats s ON s.track_id = t.id WHERE ${where.join(' AND ')}`;
-    const total = (await c.env.DB.prepare(`SELECT COUNT(*) AS n ${FROM}`).bind(...args).first<{ n: number }>())?.n ?? 0;
+    // 与清单使用同一权限范围。暂停或过期的任务不计入当前告警。
+    const counts = await c.env.DB.prepare(`SELECT COUNT(*) n,COUNT(*) FILTER (
+      WHERE t.paused=0 AND t.ended_at IS NULL AND t.track_until>${t} AND ${failureStreakSql}>=3
+    ) errors ${FROM}`).bind(...args).first<{ n: number; errors: number }>();
+    const total = counts?.n ?? 0;
     const pgi = pageOf(q, total);
-    type Row = WatchTrack & { bd_user_id: number | null; plays: number | null; posted?: number | null };
+    type Row = WatchTrack & { streak: number; bd_user_id: number | null; plays: number | null; posted?: number | null };
     const rows = (
       await c.env.DB.prepare(
-        `SELECT t.*, c.bd_user_id, s.plays, ${postExpr} AS posted ${FROM} ORDER BY ${orderSql} LIMIT ? OFFSET ?`,
+        `SELECT t.*, c.bd_user_id, s.plays, ${failureStreakSql} AS streak, ${postExpr} AS posted ${FROM} ORDER BY ${orderSql} LIMIT ? OFFSET ?`,
       )
         .bind(...args, pgi.per, pgi.offset)
         .all<Row>()
@@ -311,7 +326,10 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
       const m: Record<string, string> = { f, ...(pf ? { p: pf } : {}), ...(q.s && sf ? { s: q.s } : {}), ...(kf ? { k: kf } : {}), ...(pfd ? { pf: pfd } : {}), ...(ptd ? { pt: ptd } : {}), ...(ord ? { o: ord } : {}), ...(pgi.pg > 1 ? { pg: String(pgi.pg) } : {}), ...o };
       return Object.entries(m).filter(([, v]) => v !== '').map(([k2, v]) => `${k2}=${encodeURIComponent(v)}`).join('&');
     };
-    const tabs = (['active', 'stopped', 'all'] as const)
+    const warning = counts?.errors
+      ? `<p role="status"><a class="bad" href="/videos/collector?${esc(qs({ f: 'retry', pg: '' }))}#track-list">${esc(ct(L,'retry_warning',{n:counts.errors}))}</a></p>`
+      : '';
+    const tabs = (['active', 'retry', 'stopped', 'all'] as const)
       .map((x) => `<a class="pill${x === f ? ' on' : ''}" href="/videos/collector?${qs({ f: x, pg: '' })}">${esc(ct(L, ('f_' + x) as CKey))}</a>`)
       .join(' ');
     const projTabs = [['', ct(L, 'all_projects')], ...projects.map((p) => [p, p])]
@@ -342,7 +360,8 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
       const active = isActive(r, t);
       const can = d.canOp(u, r, r.bd_user_id);
       // 滞后：超过这条视频自己的采集间隔 + 45 分钟还没新数据才算（降频的视频 4 / 8 小时内不算滞后）
-      const iv = active ? intervalOf(r, r.plays, t) : 0;
+      const gap = active ? retryGap(r.streak) : 0;
+      const iv = active ? Math.max(intervalOf(r, r.plays, t), gap) : 0;
       const lagging = active && !paused && (!r.last_sample_at ? t - (r.cycle_start ?? r.started_at) > DATA_STALE : t - r.last_sample_at > iv + DATA_STALE);
       const cyc = active ? ct(L, 'day_short', { d: dayOf(r, t), n: r.cycle_days }) : r.paused ? ct(L, 'stopped') : ct(L, 'ended');
       const link = (r.collect_url ?? r.url).replace(/#.*$/, '');
@@ -363,7 +382,7 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
       const project = can
         ? `<form method="post" action="/videos/collector/${r.id}/project"><input type="hidden" name="f" value="${esc(qs({}))}"><select name="project" onchange="this.form.submit()" aria-label="${esc(ct(L, 'project'))}" class="sm">${projects.map((p) => `<option${p === ((r as any).project ?? projects[0]) ? ' selected' : ''}>${esc(p)}</option>`).join('')}${(r as any).project && !projects.includes((r as any).project) ? `<option selected>${esc((r as any).project)}</option>` : ''}</select></form>`
         : esc((r as any).project ?? projects[0]);
-      const freq = !active ? '<span class="muted">—</span>' : iv ? `<span class="pill">${esc(ct(L, iv === 14400 ? 'freq_4h' : 'freq_8h'))}</span>` : `<span class="meta">${esc(ct(L, 'freq_15m'))}</span>`;
+      const freq = !active ? '<span class="muted">—</span>' : iv ? `<span class="pill">${esc(ct(L, iv === 3600 ? 'freq_1h' : iv === 14400 ? 'freq_4h' : 'freq_8h'))}</span>` : `<span class="meta">${esc(ct(L, 'freq_15m'))}</span>`;
       const last = r.last_sample_at
         ? `<span title="${esc(ts(r.last_sample_at))}"${lagging ? ' class="bad"' : ' class="meta"'}>${esc(ago(L, r.last_sample_at))}</span>`
         : '<span class="muted">—</span>';
@@ -371,11 +390,11 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
 <td>${project}</td><td class="nowrap">${shopName(r.shop_id) ? esc(shopName(r.shop_id)) : '<span class="muted">—</span>'}</td><td style="width:230px">${product}</td>
 <td class="nowrap"><span class="pill${r.kind === 'own' ? '' : ' ok'}">${esc(ct(L, r.kind === 'own' ? 'own' : 'kol'))}</span></td>
 <td class="nowrap meta">${r.posted ? esc(jt(r.posted)) : '—'}</td><td class="nowrap"><span class="pill${active ? ' ok' : ''}">${esc(cyc)}</span></td><td class="num">${n(r.plays)}</td><td class="nowrap">${freq}</td>
-<td class="nowrap">${last}${lagging ? ` <span class="pill bad">${esc(ct(L, 'lag'))}</span>` : ''}</td>
+<td class="nowrap">${last}${gap ? ` <span class="pill bad">${esc(ct(L, failureGroup(r.last_error)))}</span>` : ''}${lagging ? ` <span class="pill bad">${esc(ct(L, 'lag'))}</span>` : ''}</td>
 <td class="nowrap"><a class="pill" href="/videos/collector?${esc(qs({ v: String(r.id) }))}#curve">${esc(ct(L, 'curve'))}</a> ${menu}</td></tr>`;
     };
-    const listCard = `<div class="card"><h2>${esc(ct(L, 'list'))} <span class="muted" style="font-weight:400">${total}</span></h2>
-<div style="display:grid;gap:8px;margin-bottom:14px"><div>${tabs}</div><div>${projTabs}</div><div>${shopTabs}</div>${typeTabs ? `<div>${typeTabs}</div>` : ''}<div>${postRow}</div><p class="meta" style="margin:0">${esc(ct(L, 'sort_hint'))}</p></div>
+    const listCard = `<div class="card" id="track-list"><h2>${esc(ct(L, 'list'))} <span class="muted" style="font-weight:400">${total}</span></h2>
+<div style="display:grid;gap:8px;margin-bottom:14px"><div>${tabs}</div>${f === 'retry' ? `<p class="meta">${esc(ct(L, 'retry_policy'))}</p>` : ''}<div>${projTabs}</div><div>${shopTabs}</div>${typeTabs ? `<div>${typeTabs}</div>` : ''}<div>${postRow}</div><p class="meta" style="margin:0">${esc(ct(L, 'sort_hint'))}</p></div>
 ${rows.length ? `<div class="tbl-wrap"><table class="list dense sticky"><thead><tr><th class="stick">${esc(ct(L, 'video'))}</th><th>${esc(ct(L, 'project'))}</th><th>${esc(ct(L, 'shop'))}</th><th>${esc(ct(L, 'product'))}</th><th>${esc(ct(L, 'type'))}</th>${sortTh(ct(L, 'posted'), 'post', 'posta')}<th>${esc(ct(L, 'cycle'))}</th>${sortTh(ct(L, 'plays'), 'pd', 'pa', 'num')}<th>${esc(ct(L, 'freq'))}</th><th>${esc(ct(L, 'last'))}</th><th></th></tr></thead><tbody>${rows.map(tr).join('')}</tbody></table></div>` : `<p class="muted">${esc(ct(L, 'empty'))}</p>`}
 ${pager(L, total, pgi, (n) => `/videos/collector?${qs({ pg: String(n) })}`)}</div>`;
 
@@ -384,12 +403,12 @@ ${pager(L, total, pgi, (n) => `/videos/collector?${qs({ pg: String(n) })}`)}</di
     // 选中的视频不一定在当前页（新发视频页的「采集中」链接直接带 v=）：不在就按同样的筛选和权限单独取
     const pick =
       rows.find((r) => r.id === sel) ??
-      (sel ? ((await c.env.DB.prepare(`SELECT t.*, c.bd_user_id, s.plays ${FROM} AND t.id = ?`).bind(...args, sel).first<Row>()) ?? undefined) : undefined);
+      (sel ? ((await c.env.DB.prepare(`SELECT t.*, c.bd_user_id, s.plays, ${failureStreakSql} AS streak ${FROM} AND t.id = ?`).bind(...args, sel).first<Row>()) ?? undefined) : undefined);
     if (pick) curve = `<div id="curve">${await d.watchCard(c.env, L, u, pick, { back: `/videos/collector?${qs({ v: String(pick.id) })}` })}</div>`;
 
     const picker = productPickerData(prods, { none: ct(L, 'no_product'), search: ct(L, 'search_product'), empty: '—', off: ct(L, 'off_sale') });
     const confirmJs = `<script>(function(){var M=${JSON.stringify({ stop_confirm: ct(L, 'stop_confirm'), del_confirm: ct(L, 'del_confirm') }).replace(/</g, '\\u003c')};document.addEventListener('submit',function(e){var k=e.target&&e.target.dataset&&e.target.dataset.confirm;if(k&&M[k]&&!confirm(M[k]))e.preventDefault()},true)})()</script>`;
-    const body = `${videoHead(L, 'collector')}${statusCard}${addCard}${curve}${listCard}${picker}${MENU_JS}${confirmJs}`;
+    const body = `${videoHead(L, 'collector')}${statusCard(warning)}${addCard}${curve}${listCard}${picker}${MENU_JS}${confirmJs}`;
     return c.html(page(u, L, '/video', ct(L, 'title'), body, q.m ? { msg: q.m, err: q.err === '1' } : undefined));
   });
 

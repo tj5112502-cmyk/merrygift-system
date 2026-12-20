@@ -14,9 +14,12 @@ const returned=`(SELECT a.comment FROM kol_approvals a WHERE a.collab_id=k.id AN
   AND a.step IN ('list','contract') AND a.id=(SELECT MAX(x.id) FROM kol_approvals x WHERE x.collab_id=k.id AND x.step=a.step)
   ORDER BY a.id DESC LIMIT 1)`;
 export const deskFilters=['priority','later','signals','all','kocTasks','applications','expired','verifySample','dispatch','sampleVisit',
-  'leadChat','leadSample','leadBoth','approval','overdue','soon','free','returned','follow','delivery','samples','payment','risk','review'] as const;
+  'leadChat','leadSample','leadBoth','approval','replies','visits','overdue','soon','free','returned','follow','delivery','samples','payment','risk','review'] as const;
 export type DeskSummary={priority:number;later:number;signals:number;koc:number};
 export const deskSize=50;
+export const deskTypes=['approval','samples','replies','visits','payment','kocTasks'] as const;
+type Totals=Record<typeof deskTypes[number],number>;
+const blankTypes=():Totals=>({approval:0,samples:0,replies:0,visits:0,payment:0,kocTasks:0});
 
 async function features(env:Env) {
   // 分支可独立审核。只从静态清单选已启用的业务来源，不把缺失的字段当成金额或日期。
@@ -133,6 +136,7 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
   const lead='f.owner_id IS NULL AND f.followup_id IS NULL AND f.reply_key IS NULL';
   if(has('kol_follow_queue')) add('follow',`CASE WHEN ${lead} THEN
       CASE WHEN f.sample_key IS NULL THEN 'leadChat' WHEN f.unread_key IS NULL THEN 'leadSample' ELSE 'leadBoth' END
+    WHEN f.reply_key>COALESCE((SELECT json_extract(z.seen,'$[1]') FROM kol_followups z WHERE z.id=f.followup_id),'') THEN 'reply'
     WHEN f.state='revisit' THEN 'revisit' WHEN f.state='creator' THEN 'creator'
     WHEN f.state='team' THEN 'team' ELSE 'follow' END`,`kol_follow_queue f JOIN allowed a ON a.id=f.shop_id CROSS JOIN who w
     WHERE f.state NOT IN ('done','stop') AND (w.manager OR f.owner_id=w.uid OR f.owner_id IS NULL)
@@ -163,6 +167,7 @@ const filters:Record<string,string>={
   leadChat:"q.task='leadChat'",leadSample:"q.task='leadSample'",leadBoth:"q.task='leadBoth'",
   kocTasks:'q.koc=1',applications:"q.task IN ('application','verifySample')",
   expired:"q.task='application' AND q.due<unixepoch()",verifySample:"q.task='verifySample'",dispatch:"q.task='dispatch'",
+  replies:"q.task='reply'",visits:"q.task IN ('sampleVisit','revisit')",
   sampleVisit:"q.task='sampleVisit'",
   escalate:`q.bucket='priority' AND q.task<>'sampleVisit' AND ((q.area IN ('follow','samples','review') OR q.task IN ('fixDelivery','fixContent','verify','adjustment','issue'))
       AND q.due<unixepoch() OR q.owner_id IS NULL AND q.area IN ('follow','samples','delivery')
@@ -173,10 +178,13 @@ const filters:Record<string,string>={
   returned:"q.task IN ('fixProof','resubmit','fixSample','fixContent','fixDelivery') OR (q.task IN ('list','terms') AND q.note IS NOT NULL)",
 };
 export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;filter?:string;shop?:number;page?:number}={}) {
+  const types=blankTypes();
   const empty:DeskSummary={priority:0,later:0,signals:0,koc:0};
-  if(!canSeeKol(u)) return {total:0,summary:empty,items:[] as Work[],links:{follow:false,handover:false}};
+  if(!canSeeKol(u)) return {total:0,types,summary:empty,items:[] as Work[],links:{follow:false,handover:false}};
   const filter=opts.filter==='escalate' && u.role==='admin'?'escalate':deskFilters.find(x=>x===opts.filter)??'priority';
-  const match=filters[filter]??`q.area='${filter}'`;
+  const where=(f:typeof deskFilters[number]|'escalate')=>filters[f]??`q.area='${f}'`;
+  const match=where(filter);
+  const breakdown=deskTypes.map(f=>`COUNT(*) FILTER(WHERE ${where(f)}) AS ${f}`).join(',');
   const has=await features(env);
   // 只有导航的独立计数可以预先排除线索，页面仍需对全部分类计数。
   const arms=sources(has,u,!!opts.count && filter==='priority');
@@ -212,17 +220,18 @@ export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;filter?:st
     ${opts.count?`SELECT COUNT(*) total FROM scoped q WHERE ${match}`:`,
     totals AS (SELECT COUNT(*) FILTER(WHERE ${match}) total,COUNT(*) FILTER(WHERE bucket='priority') priority,
       COUNT(*) FILTER(WHERE bucket='later') later,COUNT(*) FILTER(WHERE bucket='signals') signals,
-      COUNT(*) FILTER(WHERE koc=1) koc_count FROM scoped q),
+      ${breakdown} FROM scoped q),
     current_page AS (SELECT * FROM scoped q WHERE ${match} ORDER BY ${order} LIMIT ${deskSize}
       OFFSET MIN(?,(SELECT MAX(0,total-1)/${deskSize}*${deskSize} FROM totals)))
     SELECT q.*,t.*,sh.name shop,us.display_name owner FROM totals t LEFT JOIN current_page q ON 1
       LEFT JOIN allowed sh ON sh.id=q.shop_id LEFT JOIN users us ON us.id=q.owner_id ORDER BY ${order}`}`;
   const rows=await env.DB.prepare(query).bind(u.id,u.role,Number(canActAs(u,'supervisor')),Number(u.shop_scope==='*'),
     JSON.stringify(u.shop_scope.split(',').map(Number).filter(Number.isSafeInteger)),opts.shop||0,opts.shop||0,
-    ...(opts.count?[]:[Math.max(0,(opts.page??1)-1)*deskSize])).all<Work & DeskSummary & {koc_count:number}>();
+    ...(opts.count?[]:[Math.max(0,(opts.page??1)-1)*deskSize])).all<Work & DeskSummary & Totals>();
   const first=rows.results[0];
-  const summary=opts.count||!first?empty:{priority:first.priority,later:first.later,signals:first.signals,koc:first.koc_count};
-  return {links,summary,total:first?.total??0,items:opts.count?[]:rows.results.filter(t=>t.area)};
+  const summary=opts.count||!first?empty:{priority:first.priority,later:first.later,signals:first.signals,koc:first.kocTasks};
+  if(!opts.count&&first) for(const key of deskTypes)types[key]=first[key];
+  return {links,summary,types,total:first?.total??0,items:opts.count?[]:rows.results.filter(t=>t.area)};
 }
 
 export function taskUrl(t:Work){

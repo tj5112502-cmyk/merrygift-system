@@ -257,6 +257,10 @@ ${ful}`));
 });
 
 // ---------- 待开发板块 ----------
+// 旧收藏、Lark 和操作返回只对列表 GET 迁移。明细和全部写入口继续走原路由。
+for(const [source,destination] of [['koc','koc'],['inbox','inbox'],['inbox/triage','triage'],['follow','follow'],['samples','batch']]) {
+  web.get('/kol/'+source,requireUser,c=>c.redirect('/kol/work/'+destination+new URL(c.req.url).search));
+}
 web.route('/kol', kol);
 web.route('/kb', kb);
 web.route('/own', media);

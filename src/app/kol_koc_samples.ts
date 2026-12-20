@@ -182,7 +182,7 @@ async function plans(env:Env,u:SessionUser,L:Lang,shops:Shops,q:Record<string,st
 
 export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>Promise<Shops>,
   nav:(c:any)=>Promise<string>,back:(c:any,path:string,msg:string,err?:boolean)=>Response,flash:(c:any)=>any) {
-  app.get('/koc',async c=>{
+  app.on('GET',['/koc','/work/koc'],async c=>{
     const u=c.get('user')!,L=c.get('lang'),q=c.req.query();
     if(!canFollow(u)) return c.notFound();
     const shops=await shopsFor(c.env,u);

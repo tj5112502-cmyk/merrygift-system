@@ -72,7 +72,7 @@ export function outreachProducts(raw:string|null) {
 
 export function registerFollowups(app:Router,shopsFor:(env:Env,u:SessionUser)=>Promise<{id:number;name:string}[]>,
   nav:(c:any)=>Promise<string>,back:(c:any,path:string,msg:string,err?:boolean)=>Response,flash:(c:any)=>any) {
-  app.get('/follow',async c=>{
+  app.on('GET',['/follow','/work/follow'],async c=>{
     const u=c.get('user')!,L=c.get('lang'),l=(x:string)=>label(L,x);
     if(!canFollow(u)) return c.notFound();
     const shops=await shopsFor(c.env,u),shop=Number(c.req.query('shop')??shops[0]?.id);

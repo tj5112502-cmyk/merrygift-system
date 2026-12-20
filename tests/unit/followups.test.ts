@@ -168,3 +168,36 @@ test('旧账号不能重新变成可认领的公海线索',async()=>{
   await assert.rejects(leadFor(env,bd,1,'former'),/权限/);
   assert.equal((await leadFor(env,sup,1,'former')).handle,'beta');
 });
+test('跟进队列在一个查询内只聚合一次信号，回复、申样、改名、移交与跨店和旧视图逐行相同',()=>{
+  const {db}=fixture();
+  const old=schemaDb(103);
+  const previous=old.prepare("SELECT sql FROM sqlite_schema WHERE name='kol_follow_queue'").get().sql;
+  old.close();
+  db.exec(previous.replace('CREATE VIEW kol_follow_queue','CREATE VIEW legacy_queue'));
+  db.exec(`WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<1200)
+    INSERT INTO kol_conversations(shop_id,id,creator_id,username,unread_count,synced_at)
+    SELECT 1+i%2,'in'||i,CASE WHEN i%24=3 THEN 1 WHEN i%24=4 THEN 2 END,'user'||(i%253),i%3,20+i%33 FROM ids;
+    INSERT INTO kol_messages(shop_id,message_id,conversation_id,type,from_creator,create_time)
+      SELECT shop_id,'msg'||id,id,'TEXT',1,unixepoch()+rowid%7 FROM kol_conversations WHERE rowid%7=1;
+    INSERT INTO kol_samples(shop_id,id,status,creator_username,first_seen_at,status_changed_at,updated_at)
+      SELECT shop_id,'sample'||id,'PENDING',username,1,1,1 FROM kol_conversations WHERE rowid%4=2;
+    INSERT INTO kol_followups(shop_id,handle,owner_id,state,seen,next_at,created_at,updated_at)
+      SELECT shop_id,handle,2,'done',signal,unixepoch()+60,1,1 FROM kol_follow_signals
+      WHERE handle LIKE 'user%' ORDER BY shop_id,handle LIMIT 30;
+    INSERT INTO kol_followups(shop_id,creator_id,handle,owner_id,state,created_at,updated_at)
+      VALUES(1,NULL,'manual',2,'stop',0,0),(2,1,'alpha',5,'team',1,1);`);
+  const select=(v:string)=>'SELECT * FROM '+v+' ORDER BY shop_id,handle,followup_id';
+  const compare=()=>assert.deepEqual(db.prepare(select('kol_follow_queue')).all(),db.prepare(select('legacy_queue')).all());
+  compare();
+  db.exec(`UPDATE creators SET handle='changed',owner_user_id=5 WHERE id=1;
+    UPDATE kol_conversations SET unread_count=0 WHERE shop_id=2;
+    UPDATE kol_followups SET owner_id=5 WHERE shop_id=1;
+    INSERT INTO kol_messages(shop_id,message_id,conversation_id,type,from_creator,create_time)
+      VALUES(2,'new','in3','TEXT',1,unixepoch()+300);`);
+  compare();
+  const plan=db.prepare('EXPLAIN QUERY PLAN '+select('kol_follow_queue')).all().map((p:any)=>p.detail);
+  assert.equal(plan.filter((v:string)=>v==='SCAN incoming').length,1);
+  assert.ok(plan.includes('MATERIALIZE current_signals'));
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+  db.close();
+});

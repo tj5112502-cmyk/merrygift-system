@@ -138,20 +138,8 @@ function table(head: string[], rows: string[], sortable = true) {
 }
 const ph = (ids: number[]) => ids.map(() => '?').join(',');
 
-/** 查询结果缓存 10 分钟（存 api_cache）：这些分析每次要扫几千单，刷新页面不重复算，避免 D1 过载 */
-export async function cached<T>(env: Env, key: string, fn: () => Promise<T>, ttl = 600): Promise<T> {
-  const k = `biz:${key}`;
-  const hit = await env.DB.prepare('SELECT body, at FROM api_cache WHERE key = ?').bind(k).first<{ body: string; at: number }>();
-  const t = Math.floor(Date.now() / 1000);
-  if (hit && t - hit.at < ttl) {
-    try {
-      return JSON.parse(hit.body) as T;
-    } catch {}
-  }
-  const v = await fn();
-  await env.DB.prepare('INSERT OR REPLACE INTO api_cache (key, body, at) VALUES (?, ?, ?)').bind(k, JSON.stringify(v), t).run();
-  return v;
-}
+import {cached} from '../hub/report_cache';
+export {cached};
 const ck = (name: string, shopIds: number[], ...rest: Array<string | number>) => [name, shopIds.join('.'), ...rest].join(':');
 const SALE = `o.order_type = 'sale'`;
 const REFUND_DONE = `(a.kind = 'return' AND (a.status LIKE '%COMPLETE%' OR a.status LIKE '%SUCCESS%'))`;

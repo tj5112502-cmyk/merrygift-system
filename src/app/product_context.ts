@@ -49,7 +49,7 @@ export async function productContext(env:Env,u:SessionUser,L:Lang,id:number,pid:
       <td class="num">${money(r.price,r.currency)}</td><td class="num"><a href="${sku}">${money(r.cost,'IDR')}</a></td>
       <td class="num">${money(gain,r.currency)}</td></tr>`;
   }).join('');
-  const overview=`<div class="bar">
+  const overview=`<div class="page-tools">
     ${orderLink(w('n')+' · '+orders,id,from,to,'all',{pid})}
     ${orderLink(w('signed')+' · '+signed,id,from,to,'delivered',{pid})}
     </div>`;

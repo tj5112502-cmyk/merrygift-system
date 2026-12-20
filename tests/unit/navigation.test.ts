@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SessionUser } from '../../src/env';
@@ -31,4 +32,11 @@ test('系统入口取代视频页的采集器，原 URL 保留。游客无内部
   assert.doesNotMatch(videoHead('id','all'),/videos\/collector/);
   assert.doesNotMatch(page(null,'zh','','登录',''),/workspace-nav/);
   assert.doesNotThrow(()=>new Function(navJS.slice(8,-9)));
+});
+test('经营日报和商品操作链接不能套用六像素进度条样式',()=>{
+  for(const name of ['products','product_context','biz']){
+    const source=readFileSync('src/app/'+name+'.ts','utf8');
+    assert.match(source,/class="page-tools"/);
+    assert.doesNotMatch(source,/class="bar"/);
+  }
 });

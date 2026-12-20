@@ -1,3 +1,4 @@
+import {manifest,homeIcon} from './install';
 import {freshness} from './freshness';
 import {todayPage} from './today';
 import {fulfillmentTitle} from './fulfillment';
@@ -70,6 +71,10 @@ const SESSION_DAYS = 14;
 const ROLES: Role[] = ['admin', 'supervisor', 'brand_manager', 'bd', 'editor', 'live', 'ops', 'warehouse'];
 // 仓库角色存成 role='ops' + role_ext='warehouse'（users.role 的 CHECK 改不了，见迁移 0029）
 const storedRole = (r: Role) => (r === 'warehouse' ? { role: 'ops', ext: 'warehouse' } : { role: r, ext: null });
+
+web.get('/app.webmanifest',()=>manifest());
+web.get('/icon-192.png',()=>homeIcon(192));
+web.get('/icon-512.png',()=>homeIcon(512));
 
 // ---------- 会话、语言、CSRF ----------
 web.use('*', async (c, next) => {

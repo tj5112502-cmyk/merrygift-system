@@ -1,3 +1,4 @@
+import {web} from '../../src/app/web';
 import {cardsCSS,cardsJS} from '../../src/app/list_cards';
 import {tableCSS,tableJS} from '../../src/app/data_grid';
 import {themeInit,themeJS,themeCSS} from '../../src/app/appearance';
@@ -74,4 +75,30 @@ test('窄屏卡片只在指定清单生效，三语展开按钮不提交表单�
     assert.ok(page(user('admin'),lang,'/kol','Test','').includes(js));
   }
   assert.ok(cardsCSS.includes('max-width:679px'));
+});
+test('主屏幕安装资源无需登录或数据库，启动仍从工作台开始',async()=>{
+  const icons=await web.request('/app.webmanifest');
+  assert.equal(icons.status,200);
+  assert.match(icons.headers.get('Content-Type')||'',/^application\/manifest\+json/);
+  const data=await icons.json();
+  assert.equal(data.display,'standalone');
+  assert.equal(data.scope,'/');
+  assert.equal(data.start_url,'/');
+  assert.equal(data.id,'/');
+  assert.equal(data.icons.length,2);
+  for(const n of [192,512]){
+    const item=data.icons.find((a:{sizes:string})=>a.sizes===n+'x'+n);
+    assert.equal(item.src,'/icon-'+n+'.png');
+    const res=await web.request(item.src);
+    assert.equal(res.status,200);
+    assert.equal(res.headers.get('Content-Type'),'image/png');
+    assert.ok(!res.headers.has('Set-Cookie'));
+    const bytes=new DataView(await res.arrayBuffer());
+    assert.equal(bytes.getUint32(0),0x89504e47);
+    assert.equal(bytes.getUint32(16),n);
+    assert.equal(bytes.getUint32(20),n);
+  }
+  const html=page(null,'zh','','Test','');
+  assert.ok(html.includes('rel="manifest"')&&html.includes('rel="apple-touch-icon"'));
+  assert.ok(!html.includes('serviceWorker.register'));
 });

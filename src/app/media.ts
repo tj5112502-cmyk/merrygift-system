@@ -199,7 +199,7 @@ ${todoTag?'<input type="hidden" name="todo" value="tag">':''}
 <td>${assetTools(L,u,a)}${canDel ? `<form method="post" action="/own/assets/own/${a.id}/delete" onsubmit="return (window.mgAsk?window.mgAsk(event,this.dataset.q):confirm(this.dataset.q))" data-q="${esc(`${mt(L, 'del')}「${a.name}」？`)}"><button class="ghost" style="font-size:12px">${esc(mt(L, 'del'))}</button></form>` : ''}</td></tr>`;
     })
     .join('');
-  const table = `<div class="card"><h2>${esc(mt(L,'assets'))} · ${total.toLocaleString(numLocale())}${bytes?' · '+(bytes/1048576).toLocaleString(numLocale(),{maximumFractionDigits:1})+' MB':''}</h2>${list.length ? `<div style="overflow-x:auto"><table><thead><tr><th>${esc(mt(L, 'name'))}</th><th>${esc(mt(L, 'source'))}</th><th>${esc(mt(L, 'product'))}</th><th>${esc(mt(L, 'dur'))}</th><th>${esc(mt(L, 'used'))}</th><th>${esc(mt(L, 'by'))}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="muted">${esc(mt(L, 'none'))}</p>`}
+  const table = `<div class="card"><h2>${esc(mt(L,'assets'))} · ${total.toLocaleString(numLocale())}${bytes?' · '+(bytes/1048576).toLocaleString(numLocale(),{maximumFractionDigits:1})+' MB':''}</h2>${list.length ? `<div style="overflow-x:auto"><table><thead><tr><th>${esc(mt(L, 'name'))}</th><th>${esc(mt(L, 'source'))}</th><th>${esc(mt(L, 'product'))}</th><th>${esc(mt(L, 'dur'))}</th><th>${esc(mt(L, 'used'))}</th><th>${esc(mt(L, 'by'))}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="empty">${esc(mt(L, 'none'))}</p>`}
 <p class="muted" style="font-size:12px">${esc(mt(L, 'reuse_note', { n: warn }))}</p></div>`;
   const scents = canUploadMedia(u) ? await scentList(c.env) : [];
   const td = canUploadMedia(u) ? await tagDict(c.env) : { groups: [] as Array<[string, string[]]>, i18n: undefined };
@@ -441,7 +441,7 @@ media.get('/cuts', async (c) => {
             }</td><td class="muted">${ts(r.created_at)}</td></tr>`,
         )
         .join('')}</tbody></table></div>`
-    : `<div class="card muted">${esc(mt(L, 'none'))}</div>`;
+    : `<div class="card empty-hint">${esc(mt(L, 'none'))}</div>`;
   let up = '';
   if (canUploadMedia(u) && shops.length) {
     up = `<div class="card"><h3>${esc(mt(L, 'new_cut'))}</h3>${cutUploader(L, { shops, shopId: shops[0].id, prods: await productList(c.env, ids), assets: [], use: new Map(), warn: 0, picker: await clipPicker(c.env, u, L, [], 'upC') })}</div>`;

@@ -192,7 +192,7 @@ export async function videosPage(env: Env, u: SessionUser, L: Lang, q: Record<st
   )
     .bind(Date.parse(`${f.from}T00:00:00+07:00`) / 1000, Date.parse(`${addDays(f.to, 1)}T00:00:00+07:00`) / 1000, ...args)
     .first<{ n: number }>();
-  if (!rows.length) return `${form}<div class="card muted">${esc(ot(L, 'no_data'))}</div>`;
+  if (!rows.length) return `${form}<div class="card empty-hint">${esc(ot(L, 'no_data'))}</div>`;
   const tot = rows.reduce((a, r) => ({ views: a.views + r.views, gmv: a.gmv + r.gmv, orders: a.orders + r.orders }), { views: 0, gmv: 0, orders: 0 });
   const kpis = `<div class="grid">${kpi(ot(L, 'k_videos'), int(rows.length))}${kpi(ot(L, 'k_new'), int(posted?.n ?? 0))}${kpi(ot(L, 'views'), int(tot.views))}${kpi(ot(L, 'gmv'), money(tot.gmv, 'IDR'))}${kpi(
     ot(L, 'orders'),
@@ -289,7 +289,7 @@ export async function livesPage(env: Env, u: SessionUser, L: Lang, q: Record<str
       .bind(...f.ids, t0, t1)
       .all<any>()
   ).results;
-  if (!rows.length) return `${form}<div class="card muted">${esc(ot(L, 'no_data'))}</div>`;
+  if (!rows.length) return `${form}<div class="card empty-hint">${esc(ot(L, 'no_data'))}</div>`;
   const slots = (
     await env.DB.prepare(
       `SELECT ls.*, u.display_name AS host FROM live_slots ls LEFT JOIN users u ON u.id = ls.host_user WHERE ls.shop_id IN (${ph(f.ids)}) AND ls.end_time > ? AND ls.start_time < ?`,

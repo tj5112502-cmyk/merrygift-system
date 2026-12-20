@@ -169,7 +169,7 @@ ${shops.length > 1 ? `<form method="get" class="inline" style="margin:0">${state
 <td class="tk-st">${esc(tt(L, `s_${r.status}` as keyof typeof T))}<div class="muted f12 nowrap" title="${esc(tt(L, 'created'))} ${esc(ts(r.created_at))}">${esc(ts(r.created_at).slice(5))}</div>${take}${more}</td></tr>`;
         })
         .join('')}</tbody></table></div>${pager(L, total, pgi, (n) => link({ pg: String(n) }))}<p class="muted" style="font-size:12px">${esc(tt(L, 'hint'))}</p></div>`
-    : `<div class="card muted">${esc(tt(L, 'none'))}<p style="font-size:12px">${esc(tt(L, 'hint'))}</p></div>`;
+    : `<div class="card empty-hint">${esc(tt(L, 'none'))}<p style="font-size:12px">${esc(tt(L, 'hint'))}</p></div>`;
   const defaultView=state==='todo'&&!kind&&!shopId&&mine===ticketMine(u);
   return c.html(page(u, L, '/tickets', tt(L, 'title'), `<h1${defaultView?` data-service-count="${total}"`:''}>${esc(tt(L, 'title'))}</h1>${filters}${body}`, q.m ? { msg: q.m, err: q.err === '1' } : undefined));
 });

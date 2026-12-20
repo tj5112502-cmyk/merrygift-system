@@ -210,7 +210,7 @@ ${biz?`<label>${esc(pt(L,'trend'))}<select name="trend">${opt('',trend,pt(L,'all
 ${latest?`<span class="muted">${esc(pt(L,'synced'))} ${ts(latest)}</span>`:''}</div>
 ${data?`<p class="note">${esc(pt(L,'change'))} <a href="/products/trends?shop=${shopId||0}">${esc(pt(L,'trend'))} →</a></p>`:biz&&ids.length?`<p class="bad">${esc(pt(L,'unavailable'))}</p>`:''}</div>`;
   if(trend&&!data)return filter;
-  if (!rows.length) return `${filter}<div class="card muted">${esc(pt(L,all.length?'noMatch':'none'))} · <a href="/products">${esc(pt(L,'reset'))}</a></div>`;
+  if (!rows.length) return `${filter}<div class="card empty-hint">${esc(pt(L,all.length?'noMatch':'none'))} · <a href="/products">${esc(pt(L,'reset'))}</a></div>`;
   // 默认：可售天数少的在前（没销量的排后）
   rows.sort((a, b) => (daysOfStock(a) ?? 1e9) - (daysOfStock(b) ?? 1e9) || b.u30 - a.u30);
   // 行太多时（礼盒组合 SKU 上千）每页 100 行（2026-12-09，原来默认前 300 行约 380KB），?all=1 仍可一次看全部；

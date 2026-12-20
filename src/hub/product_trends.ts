@@ -1,3 +1,4 @@
+import {dailyBatch} from './daily';
 // 商品起量 / 掉量预警（2026-12-09，机主定「先做能全部自动化的」）
 // 口径：系统订单（含取消，同经营主页），按商品去重订单数；近 3 天（截到昨天）日均 vs 前 7 天日均。
 //   起量：近 3 天 ≥ UP_MIN 单，且日均 ≥ 前 7 天日均 × UP_RATIO（前 7 天为 0 也算，叫「新起量」）
@@ -45,7 +46,14 @@ export async function productTrends(env: Env, shopIds: number[], end = jakDay(-1
   const rFrom = addDays(end, -(R_DAYS - 1));
   const bFrom = addDays(rFrom, -B_DAYS);
   const bTo = addDays(rFrom, -1);
-  const rows = (
+  type TrendBase={ shop_id: number; product_id: string; pname: string | null; r_ord: number; b_ord: number; r_gmv: number; b_gmv: number };
+  const fast=await dailyBatch(env,shopIds,bFrom,end,[env.DB.prepare(
+    `SELECT shop_id,product_id,MAX(pname) pname,
+      SUM(CASE WHEN day>=? THEN n ELSE 0 END) r_ord,SUM(CASE WHEN day<? THEN n ELSE 0 END) b_ord,
+      SUM(CASE WHEN day>=? THEN sales ELSE 0 END) r_gmv,SUM(CASE WHEN day<? THEN sales ELSE 0 END) b_gmv
+    FROM product_days WHERE shop_id IN (${ph(shopIds)}) AND day BETWEEN ? AND ? GROUP BY shop_id,product_id`
+  ).bind(rFrom,rFrom,rFrom,rFrom,...shopIds,bFrom,end)]);
+  const rows = fast?fast[0].results as TrendBase[]:(
     await env.DB.prepare(
       `SELECT i.shop_id, i.product_id, MAX(i.product_name) AS pname,
               COUNT(DISTINCT CASE WHEN o.day >= ? THEN o.order_id END) AS r_ord,
@@ -55,7 +63,7 @@ export async function productTrends(env: Env, shopIds: number[], end = jakDay(-1
          FROM orders o CROSS JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id
         WHERE o.shop_id IN (${ph(shopIds)}) AND o.order_type = 'sale' AND o.day BETWEEN ? AND ?
         GROUP BY i.shop_id, i.product_id`,
-    ).bind(rFrom, rFrom, rFrom, rFrom, ...shopIds, bFrom, end).all<{ shop_id: number; product_id: string; pname: string | null; r_ord: number; b_ord: number; r_gmv: number; b_gmv: number }>()
+    ).bind(rFrom, rFrom, rFrom, rFrom, ...shopIds, bFrom, end).all<TrendBase>()
   ).results;
   const list: TrendRow[] = rows
     .filter((r) => r.product_id)

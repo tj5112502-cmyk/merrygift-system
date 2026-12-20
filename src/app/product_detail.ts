@@ -1,3 +1,4 @@
+import {dailyBatch} from '../hub/daily';
 // 商品流量漏斗 › 单个商品的走势（2026-12-14 机主要求）：点商品名进来，按 日 / 周 / 月 看各项指标的曲线，
 // 可切渠道（全部 / 短视频 / 商品卡 / 直播 / 三个渠道对比）、选指标。口径同漏斗页：流量和订单 = TikTok 数据分析
 // （product_perf_days），签收率 = 系统订单（FATE_SQL，含这个商品的订单按订单去重）。
@@ -87,11 +88,16 @@ export async function productTrendPage(env: Env, L: Lang, shop: { id: number; na
   if (isDay(q.from) && isDay(q.to) && q.from! <= q.to!) [from, to] = [q.from!, q.to!];
   if (Date.parse(to) - Date.parse(from) > 800 * DAY) from = iso(Date.parse(to) - 800 * DAY);
   const FIN = `(${FATE_SQL.delivered} OR ${FATE_SQL.rejected} OR ${FATE_SQL.postCancel})`;
-  const [pr, days, sys] = await env.DB.batch([
+  const platform=[
     env.DB.prepare(`SELECT title, images_json FROM products WHERE shop_id = ? AND product_id = ?`).bind(shop.id, pid),
     env.DB.prepare(
       `SELECT day, impressions, page_views, visitors, orders, units, gmv_minor, channels_json FROM product_perf_days WHERE shop_id = ? AND product_id = ? AND day BETWEEN ? AND ? ORDER BY day`,
     ).bind(shop.id, pid, from, to),
+  ];
+  const fast=await dailyBatch(env,[shop.id],from,to,[...platform,
+    env.DB.prepare(`SELECT day,n,delivered signed,delivered+rejected+post fin
+       FROM product_days WHERE shop_id=? AND day BETWEEN ? AND ? AND product_id=? ORDER BY day`).bind(shop.id,from,to,pid)]);
+  const [pr,days,sys]=fast??await env.DB.batch([...platform,
     // 系统订单：含这个商品的订单按订单去重，算签收（从订单按 (shop_id, day) 取，再按主键取明细）
     env.DB.prepare(
       `SELECT o.day, COUNT(DISTINCT o.order_id) AS n, COUNT(DISTINCT CASE WHEN ${FATE_SQL.delivered} THEN o.order_id END) AS signed, COUNT(DISTINCT CASE WHEN ${FIN} THEN o.order_id END) AS fin

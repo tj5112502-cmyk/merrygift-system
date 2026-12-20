@@ -1,3 +1,4 @@
+import {dailyBatch} from '../hub/daily';
 // 订单与经营：经营看板（趋势、来源、商品、达人、地区、利润）+ SKU 成本录入
 // 口径：GMV = 买家实付、不含平台补贴、含取消单（与 Seller Center 一致）；样品（0 元单）不算。
 // 取消 / 拒收 / 签收用 fulfillment.ts 的 FATE_SQL，和履约看板同一套。
@@ -357,7 +358,51 @@ async function afterSalesAgg(env: Env, shopIds: number[], from: string, to: stri
   };
 }
 
-async function dailyAgg(env: Env, shopIds: number[], from: string, to: string) {
+type DayRow={day:string;n:number;gmv:number;cur:string|null;cancel:number;rejected:number;post:number;creator_gmv:number;cod:number};
+type RegionRow={prov:string|null;n:number;gmv:number;rejected:number;cod:number};
+const dailySQL=(ph:string)=>`SELECT day,SUM(n) n,SUM(gmv) gmv,MAX(cur) cur,SUM(cancel) cancel,SUM(rejected) rejected,
+    SUM(post) post,SUM(creator_gmv) creator_gmv,SUM(cod) cod FROM order_days
+    WHERE shop_id IN (${ph}) AND day BETWEEN ? AND ? GROUP BY day ORDER BY day`;
+export async function dailyAgg(env:Env,ids:number[],from:string,to:string):Promise<DayRow[]>{
+  const s=env.DB.prepare(dailySQL(ids.map(()=>'?').join(','))).bind(...ids,from,to);
+  const r=await dailyBatch(env,ids,from,to,[s]);
+  return r?r[0].results as DayRow[]:dailyDetails(env,ids,from,to);
+}
+
+// 上期与本期、SKU 与地区共用一次资格检查和同一个读快照。
+// 售后退款单去重、最新工单及成本等实时值保持原先的明细口径。
+async function periodRollup(env:Env,ids:number[],p:ReturnType<typeof periodOf>){
+  const ph=ids.map(()=>'?').join(',');
+  const where=`d.shop_id IN (${ph}) AND d.day BETWEEN ? AND ?`;
+  const src=`SELECT j.value->>'src' src,SUM(j.value->>'n') n,SUM(j.value->>'gmv') gmv
+      FROM order_days d CROSS JOIN json_each(d.channels) j WHERE ${where} GROUP BY src`;
+  const sku=`SELECT d.shop_id,d.sku_id,MAX(d.name) name,MAX(d.product) product,MAX(d.product_id) product_id,
+       MAX(d.seller_sku) seller_sku,SUM(d.units) units,SUM(d.sales) sales,MAX(d.cur) cur,
+       SUM(d.cancel) cancel,SUM(d.rejected) rejected,SUM(d.post) post,SUM(d.delivered) delivered,
+       (SELECT cost_minor FROM sku_costs c WHERE c.shop_id=d.shop_id AND c.sku_id=d.sku_id) cost,
+       SUM(d.returned) returned FROM sku_days d WHERE ${where} GROUP BY d.shop_id,d.sku_id`;
+  const region=`SELECT j.value->>'prov' prov,SUM(j.value->>'n') n,SUM(j.value->>'gmv') gmv,
+      SUM(j.value->>'rejected') rejected,SUM(j.value->>'cod') cod
+      FROM order_days d CROSS JOIN json_each(d.provinces) j WHERE ${where} GROUP BY prov`;
+  const cur=(sql:string)=>env.DB.prepare(sql).bind(...ids,p.from,p.to);
+  const prev=(sql:string)=>env.DB.prepare(sql).bind(...ids,p.prevFrom,p.prevTo);
+  const r=await dailyBatch(env,ids,p.prevFrom,p.to,[
+    cur(dailySQL(ph)),prev(dailySQL(ph)),cur(src),prev(src),cur(sku),prev(sku),cur(region),
+  ]);
+  if(r){
+    type Sources=Awaited<ReturnType<typeof sourceAgg>>;
+    type Skus=Awaited<ReturnType<typeof skuAgg>>;
+    return [r[0].results as DayRow[],r[1].results as DayRow[],r[2].results as Sources,r[3].results as Sources,
+      r[4].results as Skus,r[5].results as Skus,mergeRegions(r[6].results as RegionRow[])] as const;
+  }
+  return Promise.all([
+    dailyDetails(env,ids,p.from,p.to),dailyDetails(env,ids,p.prevFrom,p.prevTo),
+    sourceAgg(env,ids,p.from,p.to),sourceAgg(env,ids,p.prevFrom,p.prevTo),
+    skuAgg(env,ids,p.from,p.to),skuAgg(env,ids,p.prevFrom,p.prevTo),regionAgg(env,ids,p.from,p.to),
+  ]);
+}
+
+async function dailyDetails(env: Env, shopIds: number[], from: string, to: string) {
   const ph = shopIds.map(() => '?').join(',');
   return (
     await env.DB.prepare(
@@ -431,6 +476,10 @@ async function regionAgg(env: Env, shopIds: number[], from: string, to: string) 
       .bind(...shopIds, from, to)
       .all<{ prov: string | null; n: number; gmv: number; rejected: number; cod: number }>()
   ).results;
+  return mergeRegions(rows);
+}
+
+function mergeRegions(rows:RegionRow[]) {
   // 省份别名合并（和履约看板一样）
   const m = new Map<string, { prov: string; n: number; gmv: number; rejected: number; cod: number }>();
   for (const r of rows) {
@@ -571,7 +620,7 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
     // 商品成本（确定的部分）：发货前取消、拒收、发货后取消的不算；在途 / 未发货的单下面按签收概率另算；每条明细 = 1 件
     DB.prepare(
       `SELECT IFNULL(SUM(c.cost_minor), 0) AS cogs, SUM(c.cost_minor IS NULL) AS missing
-         FROM order_items i JOIN orders o ON o.shop_id = i.shop_id AND o.order_id = i.order_id
+         FROM orders o CROSS JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id
          LEFT JOIN sku_costs c ON c.shop_id = i.shop_id AND c.sku_id = i.sku_id
         WHERE o.shop_id = ? AND ${SALE} AND o.day BETWEEN ? AND ? AND NOT ${FATE_SQL.preCancel} AND NOT ${FATE_SQL.rejected} AND NOT ${FATE_SQL.postCancel} AND NOT ${PENDING}`,
     ).bind(shopId, from, to),
@@ -594,14 +643,14 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
     ).bind(shopId, from, to),
     DB.prepare(
       `SELECT i.order_id, i.product_id, c.cost_minor AS cost
-         FROM order_items i JOIN orders o ON o.shop_id = i.shop_id AND o.order_id = i.order_id
+         FROM orders o CROSS JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id
          LEFT JOIN sku_costs c ON c.shop_id = i.shop_id AND c.sku_id = i.sku_id
         WHERE o.shop_id = ? AND ${SALE} AND o.day BETWEEN ? AND ? AND ${PENDING}`,
     ).bind(shopId, from, to),
     // 每个商品的发货后签收率：近 60 天（去掉最近 10 天）已发货且有结果的订单
     DB.prepare(
       `SELECT i.product_id, COUNT(DISTINCT o.order_id) AS n, COUNT(DISTINCT CASE WHEN ${FATE_SQL.delivered} THEN o.order_id END) AS d
-         FROM orders o JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id
+         FROM orders o CROSS JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id
         WHERE o.shop_id = ? AND ${SALE} AND o.day BETWEEN ? AND ? AND ${FATE_SQL.shipped} AND ${FINAL}
         GROUP BY i.product_id`,
     ).bind(shopId, ratioFrom, rateTo),
@@ -800,14 +849,8 @@ export async function bizPage(env: Env, u: SessionUser, L: Lang, q: Record<strin
   if (!shopIds.length) return filter;
 
   const tBase = Date.now();
-  const [cur, prev, srcCur, srcPrev, skus, skusPrev, regions, rfCur, rfPrev, as] = await Promise.all([
-    dailyAgg(env, shopIds, P.from, P.to),
-    dailyAgg(env, shopIds, P.prevFrom, P.prevTo),
-    sourceAgg(env, shopIds, P.from, P.to),
-    sourceAgg(env, shopIds, P.prevFrom, P.prevTo),
-    skuAgg(env, shopIds, P.from, P.to),
-    skuAgg(env, shopIds, P.prevFrom, P.prevTo),
-    regionAgg(env, shopIds, P.from, P.to),
+  const [[cur,prev,srcCur,srcPrev,skus,skusPrev,regions],rfCur,rfPrev,as]=await Promise.all([
+    periodRollup(env,shopIds,P),
     refundTotal(env, shopIds, P.from, P.to),
     refundTotal(env, shopIds, P.prevFrom, P.prevTo),
     afterSalesAgg(env, shopIds, P.from, P.to),
@@ -1343,7 +1386,8 @@ export async function homeDigest(env: Env, u: SessionUser, L: Lang, shops: Array
   const alerts: string[] = [];
   const syncAlerts: string[] = [];
   for (const s of shops) {
-    const [yd, wk] = await Promise.all([dailyAgg(env, [s.id], y, y), dailyAgg(env, [s.id], wFrom, wTo)]);
+    const period=await dailyAgg(env,[s.id],wFrom,y);
+    const yd=period.filter(r=>r.day===y),wk=period.filter(r=>r.day<=wTo);
     const a = sumDays(yd);
     const w = sumDays(wk);
     const avgGmv = w.gmv / 7, avgN = w.n / 7;

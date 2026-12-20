@@ -29,7 +29,7 @@ async function features(env:Env) {
 }
 
 // 所有分组先限定店铺、负责人或审批角色，再统计及分页。
-function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser) {
+function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priorityOnly:boolean) {
   const manager=canActAs(u,'supervisor'),brand=u.role==='brand_manager';
   const arms:string[]=[];
   const add=(area:string,key:string,from:string,ref='NULL',due='NULL',detail='NULL',note='NULL',
@@ -135,7 +135,8 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser) {
       CASE WHEN f.sample_key IS NULL THEN 'leadChat' WHEN f.unread_key IS NULL THEN 'leadSample' ELSE 'leadBoth' END
     WHEN f.state='revisit' THEN 'revisit' WHEN f.state='creator' THEN 'creator'
     WHEN f.state='team' THEN 'team' ELSE 'follow' END`,`kol_follow_queue f JOIN allowed a ON a.id=f.shop_id CROSS JOIN who w
-    WHERE f.state NOT IN ('done','stop') AND (w.manager OR f.owner_id=w.uid OR f.owner_id IS NULL)`,'f.followup_id',
+    WHERE f.state NOT IN ('done','stop') AND (w.manager OR f.owner_id=w.uid OR f.owner_id IS NULL)
+      ${priorityOnly?'AND (f.owner_id IS NOT NULL OR f.followup_id IS NOT NULL OR f.reply_key IS NOT NULL)':''}`,'f.followup_id',
     `CASE WHEN ${lead} THEN NULL WHEN f.fresh=1 THEN f.last_at+172800 ELSE f.due END`,'f.next_step','NULL','f.shop_id,f.owner_id,NULL,f.handle');
   if(has('kol_review_due')) add('review','review',`kol_review_due r JOIN allowed a ON a.id=r.shop_id CROSS JOIN who w
     WHERE (w.manager OR r.bd_user_id=w.uid)`,'r.window_days','r.due_at','NULL','NULL','r.shop_id,r.bd_user_id,r.collab_id,r.handle');
@@ -177,7 +178,8 @@ export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;filter?:st
   const filter=opts.filter==='escalate' && u.role==='admin'?'escalate':deskFilters.find(x=>x===opts.filter)??'priority';
   const match=filters[filter]??`q.area='${filter}'`;
   const has=await features(env);
-  const arms=sources(has,u);
+  // 只有导航的独立计数可以预先排除线索，页面仍需对全部分类计数。
+  const arms=sources(has,u,!!opts.count && filter==='priority');
   const links={follow:has('kol_follow_queue'),handover:has('kol_collabs','assignment_revision')};
   // D1 一条复合查询最多五个 SELECT。每层分组，新增来源超过 25 项也不会溢出。
   const groups:string[]=[];

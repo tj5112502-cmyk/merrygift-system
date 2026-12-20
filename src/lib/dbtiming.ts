@@ -37,8 +37,18 @@ function wrapStmt(stmt: D1PreparedStatement, sql: string, acc: DbTiming): D1Prep
   const timed = (name: 'first' | 'all' | 'run' | 'raw') =>
     async (...args: any[]) => {
       const t = Date.now();
+      // D1 first 本身取第一行但丢弃 meta。只在管理员计时请求中，从同一份结果读取行数。
+      if(name==='first') {
+        const data=await stmt.all<Record<string,unknown>>();
+        note(acc,sql,Date.now()-t,rowsRead(data));
+        const row=data.results[0],col=args[0];
+        if(!row) return null;
+        if(typeof col!=='string') return row;
+        if(!Object.hasOwn(row,col)) throw new Error('D1_COLUMN_NOTFOUND');
+        return row[col];
+      }
       const r = await (stmt as any)[name](...args);
-      note(acc, sql, Date.now() - t, name === 'first' ? 0 : rowsRead(r));
+      note(acc, sql, Date.now() - t, rowsRead(r));
       return r;
     };
   return new Proxy(stmt, {

@@ -387,14 +387,15 @@ function sumDays(rows: Awaited<ReturnType<typeof dailyAgg>>) {
   return s;
 }
 
-async function sourceAgg(env: Env, shopIds: number[], from: string, to: string) {
+export async function sourceAgg(env: Env, shopIds: number[], from: string, to: string) {
   const ph = shopIds.map(() => '?').join(',');
   return (
     await env.DB.prepare(
-      `SELECT CASE WHEN a.ct IS NOT NULL THEN UPPER(a.ct) WHEN o.creator_username IS NOT NULL THEN 'creator' ELSE 'own' END AS src,
+      `SELECT COALESCE(UPPER((SELECT MAX(aff.content_type) FROM affiliate_orders aff
+              WHERE aff.shop_id=o.shop_id AND aff.order_id=o.order_id)),
+              CASE WHEN o.creator_username IS NOT NULL THEN 'creator' ELSE 'own' END) AS src,
               COUNT(*) AS n, SUM(IFNULL(o.total_minor, 0)) AS gmv
-         FROM orders o LEFT JOIN (SELECT shop_id, order_id, MAX(content_type) AS ct FROM affiliate_orders GROUP BY shop_id, order_id) a
-           ON a.shop_id = o.shop_id AND a.order_id = o.order_id
+         FROM orders o
         WHERE o.shop_id IN (${ph}) AND ${SALE} AND o.day BETWEEN ? AND ? GROUP BY src`,
     )
       .bind(...shopIds, from, to)

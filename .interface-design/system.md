@@ -133,3 +133,5 @@
 - Keep library, radar and marketplace together. Carry safe search criteria between sources. Do not carry a run command, batch, template, selection, or page cursor across sources.
 
 - Name the asset, tag, or shop and original ad amount before deleting. Use a localized verb for the dialog’s affirmative button, even when the opening button is an icon.
+
+- Preserve the source and shop when drilling into a video. Use the checked track for the detail card. A public monitor without a linked store must never display store orders.

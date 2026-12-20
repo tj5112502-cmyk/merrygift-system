@@ -1,3 +1,5 @@
+import {creatorTrack,trackShop,visibleTracks} from './video_access';
+import {videoKey,videoSales} from './video_sales';
 // 视频工作台 · 全部视频（/video）和单条视频（/video/v/:vid），2026-12-07 合并
 // 一条视频一行：官方号 / 营销号（店铺数据分析接口按天）+ 达人视频（采集器播放 + 归因订单 GMV）。
 // 口径：
@@ -17,7 +19,7 @@ import type { Lang } from './i18n';
 import { chips, esc, money, page, ts } from './layout';
 import { canClaim, canManageOwn, claimers, scopeShops } from './own';
 import { allVideosNav, videoHead } from './video_nav';
-import { watchCardFor } from './video_monitor';
+import { watchCard } from './video_monitor';
 import { tagDict, tagsLabel } from './footage';
 
 const H = {
@@ -97,13 +99,6 @@ const ttLink = (account: string | null, vid: string) => (account ? `https://www.
 const seesOwn = (u: SessionUser) => u.role !== 'warehouse';
 const LIMIT = 300;
 
-// D1 单条语句参数有上限，IN 列表分批
-async function chunked<T>(ids: string[], f: (part: string[]) => Promise<T[]>) {
-  const out: T[] = [];
-  for (let i = 0; i < ids.length; i += 45) out.push(...(await f(ids.slice(i, i + 45)))); // D1 一条语句最多 100 个参数，成片查询一批要绑两遍
-  return out;
-}
-
 type Src = 'official' | 'marketing' | 'kol';
 type Row = {
   vid: string;
@@ -135,35 +130,26 @@ videoHub.use('*', async (c, next) => {
 const flashOf = (c: any) => (c.req.query('m') ? { msg: String(c.req.query('m')), err: c.req.query('err') === '1' } : undefined);
 
 // 采集周期、成片、合作：按视频 ID 批量补
-async function enrich(env: Env, rows: Row[]) {
+async function enrich(env: Env, u:SessionUser, rows: Row[]) {
   const ids = rows.map((r) => r.vid);
   if (!ids.length) return;
   const t0 = Math.floor(Date.now() / 1000);
-  const tracks = await chunked(ids, async (p) =>
-    (
-      await env.DB.prepare(
-        `SELECT t.video_id, t.collab_id, t.paused, t.cycle_start, t.cycle_days, t.ended_at, t.started_at, cr.handle
-           FROM video_tracks t LEFT JOIN kol_collabs k ON k.id = t.collab_id LEFT JOIN creators cr ON cr.id = k.creator_id
-          WHERE t.video_id IN (${ph(p)})`,
-      )
-        .bind(...p)
-        .all<any>()
-    ).results,
-  );
-  const tBy = new Map(tracks.map((t) => [t.video_id as string, t]));
-  const cuts = await chunked(ids, async (p) =>
-    (
-      await env.DB.prepare(
-        `SELECT p.video_id, c.id, c.title FROM cut_posts p JOIN cuts c ON c.id = p.cut_id WHERE p.deleted_at IS NULL AND p.video_id IN (${ph(p)})
-         UNION SELECT c.video_id, c.id, c.title FROM cuts c WHERE c.video_id IN (${ph(p)})`,
-      )
-        .bind(...p, ...p)
-        .all<any>()
-    ).results,
-  );
-  const cBy = new Map(cuts.map((c) => [c.video_id as string, { id: c.id as number, title: c.title as string }]));
+  const [tracks,cuts]=await Promise.all([
+    visibleTracks(env,u,ids),
+    env.DB.prepare(`WITH ids AS (SELECT value FROM json_each(?))
+      SELECT p.video_id,c.shop_id,c.id,c.title FROM ids JOIN cut_posts p ON p.video_id=ids.value
+        JOIN cuts c ON c.id=p.cut_id WHERE p.deleted_at IS NULL
+      UNION SELECT c.video_id,c.shop_id,c.id,c.title FROM ids JOIN cuts c ON c.video_id=ids.value ORDER BY 3`)
+      .bind(JSON.stringify([...new Set(ids)])).all<{video_id:string;shop_id:number;id:number;title:string}>(),
+  ]);
+  const tBy=new Map<string,typeof tracks[number]>();
+  for(const t of tracks){
+    const key=videoKey({shop_id:trackShop(t),kind:creatorTrack(t)?'kol':'own',video_id:t.video_id!});
+    if(!tBy.has(key))tBy.set(key,t);
+  }
+  const cBy=new Map(cuts.results.map(c=>[c.shop_id+':'+c.video_id,{id:c.id,title:c.title}]));
   for (const r of rows) {
-    const t = tBy.get(r.vid);
+    const t=tBy.get(videoKey({shop_id:r.shop_id,kind:r.src==='kol'?'kol':'own',video_id:r.vid}));
     if (t) {
       const start = t.cycle_start ?? t.started_at;
       const days = t.cycle_days ?? 7;
@@ -171,7 +157,7 @@ async function enrich(env: Env, rows: Row[]) {
       r.mon = { state, day: Math.min(days, Math.max(1, Math.ceil((t0 - start) / 86400))), days };
       if (t.collab_id && !r.collab) r.collab = { id: t.collab_id, handle: t.handle ?? '' };
     }
-    r.cut = cBy.get(r.vid) ?? null;
+    r.cut = cBy.get(r.shop_id+':'+r.vid) ?? null;
   }
 }
 
@@ -220,26 +206,15 @@ async function kolRows(env: Env, u: SessionUser, shopIds: number[], from: string
       `SELECT t.video_id, t.collab_id, t.account, t.cycle_start, t.started_at, k.shop_id, s.name AS shop_name, cr.handle,
               (SELECT SUM(g.gain_plays) FROM video_stat_days g WHERE g.video_id = t.video_id AND g.day BETWEEN ? AND ?) AS views
          FROM video_tracks t JOIN kol_collabs k ON k.id = t.collab_id JOIN shops s ON s.id = k.shop_id LEFT JOIN creators cr ON cr.id = k.creator_id
-        WHERE t.video_id IS NOT NULL AND IFNULL(t.kind, t.source) = 'kol' AND k.shop_id IN (${ph(shopIds)})${bdOnly ? ' AND k.bd_user_id = ?' : ''}
-          AND (IFNULL(t.cycle_start, t.started_at) BETWEEN ? AND ?
+        WHERE t.video_id IS NOT NULL AND (t.shop_id IS NULL OR t.shop_id=k.shop_id) AND IFNULL(t.kind, t.source) = 'kol' AND k.shop_id IN (${ph(shopIds)})${bdOnly ? ' AND k.bd_user_id = ?' : ''}
+          AND (IFNULL(t.cycle_start, t.started_at) >= ? AND IFNULL(t.cycle_start, t.started_at) < ?
                OR EXISTS (SELECT 1 FROM video_stat_days g WHERE g.video_id = t.video_id AND g.day BETWEEN ? AND ? AND IFNULL(g.gain_plays, 0) > 0))
-        GROUP BY t.video_id`,
+        GROUP BY k.shop_id,t.video_id`,
     )
       .bind(from, to, ...shopIds, ...(bdOnly ? [u.id] : []), dayStart(from), dayStart(addDays(to, 1)), from, to)
       .all<any>()
   ).results;
-  const ids = rs.map((r) => r.video_id as string);
-  const g = await chunked(ids, async (p) =>
-    (
-      await env.DB.prepare(
-        `SELECT content_id AS vid, SUM(IFNULL(total_minor, 0)) AS gmv, COUNT(*) AS n FROM orders
-          WHERE order_type = 'sale' AND day BETWEEN ? AND ? AND content_id IN (${ph(p)}) GROUP BY content_id`,
-      )
-        .bind(from, to, ...p)
-        .all<any>()
-    ).results,
-  );
-  const gBy = new Map(g.map((x) => [x.vid as string, x]));
+  const gBy=await videoSales(env,rs.map(r=>({...r,kind:'kol'})),[from,to]);
   return rs.map(
     (r): Row => ({
       vid: r.video_id,
@@ -250,8 +225,8 @@ async function kolRows(env: Env, u: SessionUser, shopIds: number[], from: string
       title: null,
       post_time: r.cycle_start ?? r.started_at,
       views: r.views,
-      gmv: gBy.get(r.video_id)?.gmv ?? 0,
-      orders: gBy.get(r.video_id)?.n ?? 0,
+      gmv: gBy.get(videoKey({...r,kind:'kol'}))?.gmv ?? 0,
+      orders: gBy.get(videoKey({...r,kind:'kol'}))?.n ?? 0,
       claimed_by: null,
       claimer: null,
       cut: null,
@@ -285,7 +260,7 @@ videoHub.get('/', async (c) => {
   let rows: Row[] = [];
   if (canOwn && src !== 'kol') rows.push(...(await ownRows(c.env, ids, from, to, src)));
   if (canKol && (src === '' || src === 'kol')) rows.push(...(await kolRows(c.env, u, ids, from, to)));
-  await enrich(c.env, rows);
+  await enrich(c.env,u,rows);
   const t0 = Math.floor(Date.now() / 1000);
   const isUnmon = (r: Row) => !r.mon && r.post_time != null && t0 - r.post_time < 7 * 86400;
   const isUnclaimed = (r: Row) => r.src !== 'kol' && !r.claimed_by;
@@ -372,7 +347,7 @@ videoHub.get('/', async (c) => {
       const title = (r.title ?? '').slice(0, 60);
       const cells: Array<[string, string | number]> = [
         [
-          `<a href="/video/v/${encodeURIComponent(r.vid)}${qsNow}"><b>${r.src==='kol'?portrait(r.account,r.shop_id):''}@${esc(r.account ?? '—')}</b></a>${title ? `<div class="muted" style="font-size:12px;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(title)}</div>` : ''}${
+          `<a href="/video/v/${encodeURIComponent(r.vid)}${esc(qsNow)}${qsNow?'&amp;':'?'}sid=${r.shop_id}&amp;origin=${r.src==='kol'?'kol':'own'}"><b>${r.src==='kol'?portrait(r.account,r.shop_id):''}@${esc(r.account ?? '—')}</b></a>${title ? `<div class="muted" style="font-size:12px;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(title)}</div>` : ''}${
             ids.length > 1 ? `<div class="muted" style="font-size:12px">${esc(r.shop_name)}</div>` : ''
           }`,
           r.account ?? '',
@@ -403,18 +378,24 @@ videoHub.get('/v/:vid', async (c) => {
   const L = c.get('lang');
   const vid = c.req.param('vid');
   const DB = c.env.DB;
-  const [own, track] = await Promise.all([
-    seesOwn(u) ? DB.prepare(`SELECT v.*, s.name AS shop_name, cu.display_name AS claimer FROM own_videos v JOIN shops s ON s.id = v.shop_id LEFT JOIN users cu ON cu.id = v.claimed_by WHERE v.video_id = ?`).bind(vid).first<any>() : null,
-    DB.prepare(
-      `SELECT t.*, k.shop_id AS k_shop, k.bd_user_id, cr.handle FROM video_tracks t LEFT JOIN kol_collabs k ON k.id = t.collab_id LEFT JOIN creators cr ON cr.id = k.creator_id WHERE t.video_id = ? ORDER BY t.id LIMIT 1`,
-    )
-      .bind(vid)
-      .first<any>(),
+  const q=new URL(c.req.url).searchParams;
+  const requested=q.get('sid')??q.get('shop');
+  const selected=requested?Number(requested):null;
+  const origin=q.get('origin');
+  const [ownRows,tracks]=await Promise.all([
+    seesOwn(u)&&origin!=='kol'?DB.prepare(`SELECT v.*,s.name AS shop_name,cu.display_name AS claimer
+      FROM own_videos v JOIN shops s ON s.id=v.shop_id LEFT JOIN users cu ON cu.id=v.claimed_by
+      WHERE v.video_id=? ORDER BY v.shop_id`).bind(vid).all<any>():null,
+    visibleTracks(c.env,u,[vid],true),
   ]);
-  const isKol = !own && !!track?.collab_id;
-  const shopId = own?.shop_id ?? track?.k_shop ?? track?.shop_id;
-  const allowed = (own || track) && (shopId == null || inShopScope(u.shop_scope, shopId)) && (!isKol || (canSeeKol(u) && (seesAllCollabs(u) || track.bd_user_id === u.id)));
-  const backQs = new URL(c.req.url).search;
+  const own=ownRows?.results.find(r=>inShopScope(u.shop_scope,r.shop_id)&&(selected==null||r.shop_id===selected));
+  const track=tracks.find(t=>(own?t.shop_id===own.shop_id&&!creatorTrack(t):
+    (selected==null||trackShop(t)===selected)&&(origin==='own'?!creatorTrack(t):origin!=='kol'||creatorTrack(t))));
+  const isKol=!own&&!!track&&creatorTrack(track);
+  const shopId=own?.shop_id??(track?trackShop(track):null);
+  const allowed=!!(own||track);
+  q.delete('sid');q.delete('origin');
+  const backQs=q.size?'?'+q:'';
   const crumb = `${videoHead(L, 'all')}<p><a href="/video${esc(backQs)}">← ${esc(ht(L, 'all'))}</a></p>`;
   if (!allowed) return c.html(page(u, L, '/video', ht(L, 'video'), `${crumb}<div class="card">${esc(ht(L, 'not_found'))}</div>`), 404);
 
@@ -434,7 +415,7 @@ videoHub.get('/v/:vid', async (c) => {
   } else {
     const [s, o] = await Promise.all([
       DB.prepare(`SELECT day, gain_plays, plays FROM video_stat_days WHERE video_id = ? AND day >= ? ORDER BY day`).bind(vid, from).all<any>(),
-      DB.prepare(`SELECT day, SUM(IFNULL(total_minor, 0)) AS gmv, COUNT(*) AS n FROM orders WHERE order_type = 'sale' AND content_id = ? AND day >= ? GROUP BY day`).bind(vid, from).all<any>(),
+      DB.prepare(`SELECT day, SUM(IFNULL(total_minor, 0)) AS gmv, COUNT(*) AS n FROM orders WHERE order_type='sale' AND shop_id=? AND content_id=? AND day>=? GROUP BY day`).bind(shopId,vid,from).all<any>(),
     ]);
     const m = new Map<string, D>();
     for (const d of s.results) m.set(d.day, { day: d.day, views: d.gain_plays, cum: d.plays, gmv: 0, orders: 0 });
@@ -466,9 +447,9 @@ videoHub.get('/v/:vid', async (c) => {
 
   // 成片、用到的镜头、发布记录
   const cut = await DB.prepare(
-    `SELECT c.id, c.title, c.status FROM cuts c WHERE c.video_id = ? OR c.id IN (SELECT cut_id FROM cut_posts WHERE video_id = ? AND deleted_at IS NULL) ORDER BY c.id DESC LIMIT 1`,
+    `SELECT c.id, c.title, c.status FROM cuts c WHERE c.shop_id=? AND (c.video_id=? OR c.id IN (SELECT cut_id FROM cut_posts WHERE video_id=? AND deleted_at IS NULL)) ORDER BY c.id DESC LIMIT 1`,
   )
-    .bind(vid, vid)
+    .bind(shopId,vid,vid)
     .first<any>();
   let cutCard = '';
   if (cut) {
@@ -505,7 +486,7 @@ videoHub.get('/v/:vid', async (c) => {
   )}${kv(ht(L, 'views'), int(totV))}${kv(ht(L, 'gmv'), money(totG, 'IDR'))}${own ? kv(ht(L, 'owner'), own.claimer ? esc(own.claimer) : `<span class="bad">${esc(ht(L, 'f_unclaimed'))}</span>`) : ''}${
     track?.collab_id ? kv(ht(L, 'collab'), `<a href="/kol/c/${track.collab_id}">${portrait(track.handle,shopId)}@${esc(track.handle ?? '')}</a>`) : ''
   }<p style="margin-top:10px"><a href="${esc(ttLink(account, vid))}" target="_blank" rel="noopener">${esc(ht(L, 'open_tt'))} ↗</a></p></div>`;
-  const watch = await watchCardFor(c.env, L, u, { videoId: vid }, `/video/v/${encodeURIComponent(vid)}`);
+  const watch=track?await watchCard(c.env,L,u,track,{back:`/video/v/${encodeURIComponent(vid)}${shopId?'?sid='+shopId:''}`,bd:track.bd_user_id}):'';
   const title = own?.title ? `<p class="muted" style="margin:-8px 0 16px;max-width:760px">${esc(String(own.title).slice(0, 200))}</p>` : '';
   const body = `${crumb}<h2 style="font-size:24px;margin:0 0 12px">${!own&&(isKol||track?.kind==='kol')?portrait(account,shopId):''}@${esc(account ?? vid)}</h2>${title}<div class="split"><div class="split-main">${watch}${dailyCard}${cutCard}</div><aside class="split-aside">${summary}</aside></div>`;
   return c.html(page(u, L, '/video', `@${account ?? vid}`, body, flashOf(c)));

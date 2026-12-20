@@ -1,3 +1,4 @@
+import {videoSales,videoKey} from './video_sales';
 // 视频数据汇总（2026-12-09，机主要求「把采集到的视频数据汇总，可以筛选查看」）：/videos/summary
 // 数据：video_stats（每条视频一行，最新累计 + D1/D3/D7）+ video_tracks（项目、店铺）+ video_stat_days（每天增量，画走势）。
 // 筛选：项目 / 店铺 / 类型 / 采集状态 / 发布时间（12-10）/ 开始采集日期 / 账号 / 最低播放；查看方式：按视频 / 按账号 / 按项目 / 按店铺；可导出 CSV。
@@ -167,7 +168,10 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
       where.push('COALESCE(t.project, ?) = ?');
       args.push(defProject, f.p);
     }
-    const shopExpr = 'COALESCE(t.shop_id, s.shop_id)';
+    const shopExpr = 'COALESCE(c.shop_id,t.shop_id,s.shop_id)';
+    where.push('(t.shop_id IS NULL OR s.shop_id IS NULL OR t.shop_id=s.shop_id)',
+      '(t.collab_id IS NULL OR s.collab_id IS NULL OR t.collab_id=s.collab_id)',
+      '(COALESCE(t.collab_id,s.collab_id) IS NULL OR (c.id IS NOT NULL AND (t.shop_id IS NULL OR c.shop_id=t.shop_id) AND (s.shop_id IS NULL OR c.shop_id=s.shop_id)))');
     if (f.s === 'none') where.push(`${shopExpr} IS NULL`);
     else if (f.s) {
       where.push(`${shopExpr} = ?`);
@@ -218,7 +222,7 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
       where.push(`(s.kind <> 'kol' OR c.bd_user_id = ?)`);
       args.push(u.id);
     }
-    const from = `FROM video_stats s JOIN video_tracks t ON t.id = s.track_id LEFT JOIN kol_collabs c ON c.id = s.collab_id WHERE ${where.join(' AND ')}`;
+    const from = `FROM video_stats s JOIN video_tracks t ON t.id = s.track_id LEFT JOIN kol_collabs c ON c.id=COALESCE(t.collab_id,s.collab_id) WHERE ${where.join(' AND ')}`;
     const rows = (
       await env.DB.prepare(
         `SELECT ${postExpr} AS posted, s.video_id, s.track_id, s.kind, LOWER(IFNULL(s.account, t.account)) AS account, IFNULL(t.collect_url, s.url) AS url, ${shopExpr} AS shop_id,
@@ -258,24 +262,14 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
       r.plays ? ((r.likes ?? 0) + (r.comments ?? 0) + (r.shares ?? 0)) / r.plays : null;
     if (q.csv === '1') {
       // 视频带来的订单和 GMV（12-11 机主要导出出单前十）：达人 = orders.content_id 归因（买家实付、含取消），自营 = own_video_days；不限日期（发布以来）
-      const kIds = [...new Set(rows.filter((r) => r.kind !== 'own' && r.video_id).map((r) => r.video_id))];
-      const oIds = [...new Set(rows.filter((r) => r.kind === 'own' && r.video_id).map((r) => r.video_id))];
-      const [ka, oa] = await env.DB.batch([
-        env.DB.prepare(
-          `SELECT content_id AS vid, COUNT(*) AS n, SUM(IFNULL(total_minor, 0)) AS gmv FROM orders
-            WHERE order_type = 'sale' AND content_id IN (SELECT value FROM json_each(?)) GROUP BY content_id`,
-        ).bind(JSON.stringify(kIds)),
-        env.DB.prepare(`SELECT video_id AS vid, SUM(sku_orders) AS n, SUM(gmv_minor) AS gmv FROM own_video_days WHERE video_id IN (SELECT value FROM json_each(?)) GROUP BY video_id`).bind(JSON.stringify(oIds)),
-      ]);
-      const va = new Map<string, { n: number; gmv: number }>();
-      for (const r of [...(ka.results as any[]), ...(oa.results as any[])]) va.set(String(r.vid), { n: Number(r.n) || 0, gmv: Number(r.gmv) || 0 });
+      const va=await videoSales(env,rows);
       const head = ['video_id', 'account', st(L, 'posted'), st(L, 'posted_link'), 'url', st(L, 'project'), st(L, 'shop'), st(L, 'product'), st(L, 'type'), st(L, 'start'), st(L, 'state'), st(L, 'plays'), st(L, 'likes'), st(L, 'comments'), st(L, 'shares'), st(L, 'er'), 'D1', 'D3', 'D7', st(L, 'v_orders'), st(L, 'v_gmv')];
       const cell = (v: unknown) => {
         const s2 = v == null ? '' : String(v);
         return /[",\n]/.test(s2) ? `"${s2.replace(/"/g, '""')}"` : s2;
       };
       const lines = rows.map((r) =>
-        [r.video_id, r.account ? `@${r.account}` : '', r.posted ? jakTime(r.posted) : '', r.account ? `https://www.tiktok.com/@${r.account}/video/${r.video_id}` : `https://www.tiktok.com/@/video/${r.video_id}`, (r.url ?? '').replace(/#.*$/, ''), r.project, shopName(r.shop_id), pName(r.product_id), st(L, r.kind === 'own' ? 'own' : 'kol'), r.cycle_start ? jakDay(r.cycle_start) : '', st(L, r.state === 'active' ? 'active' : 'ended'), r.plays, r.likes, r.comments, r.shares, er(r) != null ? (er(r)! * 100).toFixed(2) + '%' : '', dv(r.d1_json), dv(r.d3_json), dv(r.d7_json), va.get(r.video_id)?.n ?? 0, Math.round((va.get(r.video_id)?.gmv ?? 0) / 100)]
+        [r.video_id, r.account ? `@${r.account}` : '', r.posted ? jakTime(r.posted) : '', r.account ? `https://www.tiktok.com/@${r.account}/video/${r.video_id}` : `https://www.tiktok.com/@/video/${r.video_id}`, (r.url ?? '').replace(/#.*$/, ''), r.project, shopName(r.shop_id), pName(r.product_id), st(L, r.kind === 'own' ? 'own' : 'kol'), r.cycle_start ? jakDay(r.cycle_start) : '', st(L, r.state === 'active' ? 'active' : 'ended'), r.plays, r.likes, r.comments, r.shares, er(r) != null ? (er(r)! * 100).toFixed(2) + '%' : '', dv(r.d1_json), dv(r.d3_json), dv(r.d7_json), va.get(videoKey(r))?.n ?? 0, Math.round((va.get(videoKey(r))?.gmv ?? 0) / 100)]
           .map(cell)
           .join(','),
       );
@@ -387,7 +381,7 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
           return `<tr><td data-v="${esc(r.account ?? '')}" style="min-width:200px"><b>${r.kind==='kol'?portrait(r.account,r.shop_id??0):''}@${esc(r.account ?? '?')}</b>${hit ? ` <span class="pill ok">${esc(st(L, 'hits_short'))}</span>` : ''}${r.state === 'active' ? ` <span class="pill">${esc(st(L, 'active'))}</span>` : ''}<div class="meta"><a href="${esc((r.url ?? '').replace(/#.*$/, ''))}" target="_blank" rel="noopener">${esc(r.video_id)} ↗</a>${r.product_id ? ` · ${esc(pName(r.product_id).slice(0, 40))}` : ''}</div></td>
 <td data-v="${esc(r.project)}" class="nowrap">${esc(r.project)}</td><td data-v="${esc(shopName(r.shop_id))}" class="nowrap">${esc(shopName(r.shop_id)) || '<span class="muted">—</span>'}</td><td data-v="${r.kind}" class="nowrap">${esc(st(L, r.kind === 'own' ? 'own' : 'kol'))}</td>
 <td data-v="${r.posted ?? ''}" class="nowrap">${r.posted ? jakTime(r.posted).slice(5) : '—'}</td><td data-v="${r.cycle_start ?? ''}" class="nowrap meta">${r.cycle_start ? jakDay(r.cycle_start) : '—'}</td>${td(r.plays, `<b>${N(r.plays)}</b>`)}${td(r.likes)}${td(r.comments)}${td(r.shares)}${td(e, P(e))}${td(dv(r.d1_json))}${td(dv(r.d3_json))}${td(dv(r.d7_json))}
-<td class="nowrap"><a href="/video/v/${encodeURIComponent(r.video_id)}">${esc(st(L, 'curve'))} →</a></td></tr>`;
+<td class="nowrap"><a href="/video/v/${encodeURIComponent(r.video_id)}?origin=${r.kind==='own'?'own':'kol'}${r.shop_id?'&amp;sid='+r.shop_id:''}">${esc(st(L, 'curve'))} →</a></td></tr>`;
         })
         .join('')}</tbody></table></div>${rows.length > SHOW_ROWS ? `<p class="meta" style="margin:10px 0 0">${esc(st(L, 'more').replace('{n}', String(SHOW_ROWS)))}</p>` : ''}`;
     } else {
@@ -399,7 +393,7 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
       // 按商品时附上这个商品在期间内的全部成交
       const isP = f.g === 'product';
       const pSales = new Map<string, { orders: number; gmv: number; cur: string | null; visitors: number; pvOrders: number }>();
-      const vAttr = new Map<string, { n: number; gmv: number }>();
+      let vAttr = new Map<string, { n: number; gmv: number }>();
       if (isP) {
         const pTo = f.to || jakDay(Math.floor(Date.now() / 1000));
         const pFrom = f.from || jakDay(Math.floor(Date.now() / 1000) - 29 * 86400);
@@ -435,20 +429,7 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
         // 视频带来的订单和金额（每 1k 播放用，2026-12-09 机主要求只算视频带来的）：
         //   达人视频 = 订单归因到这条视频（orders.content_id）、期间内下单的买家实付，同「全部视频」页口径（含取消）；
         //   自营视频 = TikTok 数据分析每天的视频成交（own_video_days 的 SKU 订单数、GMV），订单里没有逐单归因。
-        // 视频 ID 用一个 JSON 数组参数传（json_each），不受 100 个参数限制
-        const kolIds = [...new Set(rows.filter((r) => r.kind !== 'own' && r.video_id).map((r) => r.video_id))];
-        const ownIds = [...new Set(rows.filter((r) => r.kind === 'own' && r.video_id).map((r) => r.video_id))];
-        const [ko, ow] = await env.DB.batch([
-          env.DB.prepare(
-            `SELECT content_id AS vid, COUNT(*) AS n, SUM(IFNULL(total_minor, 0)) AS gmv FROM orders
-              WHERE order_type = 'sale' AND day BETWEEN ? AND ? AND content_id IN (SELECT value FROM json_each(?)) GROUP BY content_id`,
-          ).bind(pFrom, pTo, JSON.stringify(kolIds)),
-          env.DB.prepare(
-            `SELECT video_id AS vid, SUM(sku_orders) AS n, SUM(gmv_minor) AS gmv FROM own_video_days
-              WHERE day BETWEEN ? AND ? AND video_id IN (SELECT value FROM json_each(?)) GROUP BY video_id`,
-          ).bind(pFrom, pTo, JSON.stringify(ownIds)),
-        ]);
-        for (const r of [...(ko.results as any[]), ...(ow.results as any[])]) vAttr.set(String(r.vid), { n: Number(r.n) || 0, gmv: Number(r.gmv) || 0 });
+        vAttr=await videoSales(env,rows,[pFrom,pTo]);
       }
       const groupList = [...groups.entries()]
         .map(([k2, rs]) => ({ k: k2, rs, plays: sum('plays', rs) }))
@@ -459,9 +440,10 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
         const seen = new Set<string>();
         let n = 0, gmv = 0;
         for (const r of rs) {
-          if (!r.video_id || seen.has(r.video_id)) continue;
-          seen.add(r.video_id);
-          const a = vAttr.get(r.video_id);
+          const key=videoKey(r);
+          if(!r.video_id||seen.has(key))continue;
+          seen.add(key);
+          const a=vAttr.get(key);
           if (a) (n += a.n), (gmv += a.gmv);
         }
         return { orders: n, gmv };

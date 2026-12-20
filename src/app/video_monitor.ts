@@ -1,3 +1,4 @@
+import { findTrack,visibleTrack,type TrackRef } from './video_access';
 import {t as archiveT} from './i18n';
 import {fullCurve} from '../ops/video_archive';
 // 视频监测（/videos）：自营 + 达人视频统一由 Vultr 采集器每 15 分钟采集（周期规则见 hub/video_watch.ts）。
@@ -348,12 +349,12 @@ ${kpis}${charts}${daily}${snaps}${acts}</div>`;
 }
 
 /** 合作页 / 成片页用：按视频或合作找到追踪再出卡片 */
-export async function watchCardFor(env: Env, L: Lang, u: SessionUser, where: { collabId?: number; videoId?: string | null }, back: string, bd?: number | null) {
-  const tr = where.collabId
-    ? await env.DB.prepare('SELECT * FROM video_tracks WHERE collab_id = ? ORDER BY id DESC LIMIT 1').bind(where.collabId).first<WatchTrack>()
-    : where.videoId
-      ? await env.DB.prepare('SELECT * FROM video_tracks WHERE video_id = ? ORDER BY id LIMIT 1').bind(where.videoId).first<WatchTrack>()
-      : null;
+export async function watchCardFor(env: Env, L: Lang, u: SessionUser, where: { collabId?: number; videoId?: string | null;shop?:number }, back: string, bd?: number | null) {
+  const row=where.collabId
+    ? await env.DB.prepare(`SELECT t.*,k.bd_user_id,k.shop_id k_shop FROM video_tracks t
+        JOIN kol_collabs k ON k.id=t.collab_id WHERE t.collab_id=? ORDER BY t.id DESC LIMIT 1`).bind(where.collabId).first<TrackRef>()
+    : where.videoId?await findTrack(env,u,where.videoId,where.shop,where.shop!=null?true:undefined):null;
+  const tr=row&&visibleTrack(u,row)?row:null;
   return tr ? watchCard(env, L, u, tr, { back, bd }) : '';
 }
 

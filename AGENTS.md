@@ -19,6 +19,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 要改的 | 文件 |
 |---|---|
 | 入口、域名分流、cron 接线 | src/index.ts |
+| KOC 出片采集。登记的有效账号和视频 ID 随凭据一起写入采集器，店铺视频及联盟订单每 2 小时发现一次，7 天内同店已寄样账号优先。两条自动流程共用 `creator_videos_autotrack`，按视频 ID 先到保留，不改已有归属、暂停或周期。只登记不认领合作，撤销凭据不删采集。 | src/kol/sample_records.ts、src/hub/creator_videos.ts、src/hub/video_watch.ts、src/app/kol_sample_records.ts |
 | 每日备份（雅加达 03:35 独立运行，04:07 复查，异常走现有 Lark）。Worker 日志按 UTC 归档日区分清单发布 `[backup:ok]`、独立巡检通过 `[backup:check-ok]`、Lark 接口接受告警 `[backup:alert-accepted]` 与未确认接收 `[backup:alert-failed]`。接口接受不代表群成员已读。保留原 11 张表，覆盖达人、店铺授权密文、商品、售后、结算、广告、自营直播、视频、素材成片、知识库基础 74 张表。按迁移成组纳入分店身份、跟进和未结清单，再纳入 0089 寄样档案和 0090 寄样进度，共 80 张表。恢复时先导入进度再导入档案，触发器按单重算。缺表、缺寄样维护触发器或备份期间原申请状态或已有进度改变按失败告警。13 张会话、缓存、运行状态及原始响应索引等排除项见测试，增表或新增附件字段时同步核对。私有 R2 按 UTC 日保存，校验行数、分片大小、SHA-256 和附件引用后发布 `backup/YYYY-MM-DD/manifest.json`，成功后才清理超过 35 天的备份。按清单顺序导入隔离空库，勿混用同日多轮分片。逐表逻辑备份，发布前按原边界复读合作、审批、付款、事件等 8 表，核对最新付款审批状态。发现不一致保留上次清单，告警后重跑。独立巡检按归档分片核对原件存在、已知大小和对象标识摘要，兼容旧清单。仍需另保全原件和一致性快照。保留自营素材软删除记录，跳过已移除原件。 | src/ops/backup.ts、src/ops/alerts.ts、src/index.ts、wrangler.toml、tests/unit/backup.test.ts |
 | 页面外壳、CSS、菜单、`esc`、子菜单 `subnav()`、已选条件 `chips()`、表单网格 `.fgrid` / 筛选面板 `details.more` + `.fbar` | src/app/layout.ts（规范见 .interface-design/system.md「页面整理规范」） |
 | 达人跟进 /kol/follow，按店铺和账号合并新回复、申样及回访。未读清零不结单，冷邀约不建合作，外部沟通仅存授权摘要与引用，报价按轮留存，不自动改合同或授权。 | src/kol/followups.ts、src/app/kol_followups.ts、migrations/0082_kol_followups.sql |

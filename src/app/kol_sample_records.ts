@@ -33,7 +33,8 @@ export async function trackingCard(env:Env,u:SessionUser,L:Lang,s:Sample,stamp:s
     ${open}<input type="hidden" name="kind" value="video"><div class="fgrid">
       <label>${l('videoField')}<input name="video" maxlength="500" required></label>
       <label>${l('videoDay')}<input name="date" type="date" required max="${today}"></label>
-      <label>${k(L,'notes')}<input name="summary" maxlength="500"></label></div>${save('video','evidence')}</details>`:'';
+      <label>${k(L,'notes')}<input name="summary" maxlength="500"></label></div>
+      <p class="muted">${l('videoQueue')}</p>${save('video','confirmVideo')}</details>`:'';
   const entry=(r:TimelineItem)=>{
     const title=r.kind==='review'?l('reviewLog'):r.kind==='status'?l('statusLog'):r.kind==='manual'?k(L,'manual_sample'):l(r.kind);
     const correction=canActAs(u,'supervisor')&&!r.voided&&['receipt','note','video'].includes(r.kind)?
@@ -49,6 +50,7 @@ export async function trackingCard(env:Env,u:SessionUser,L:Lang,s:Sample,stamp:s
       ${r.actual_on?`<div>${esc(r.actual_on)} · ${esc(r.status)}</div>`:''}
       ${r.next_on?`<div>${l('nextOn')} ${esc(r.next_on)}</div>`:''}
       ${href && !r.voided?`<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">TikTok ${esc(r.video_id)} ↗</a>`:esc(r.video_id??'')}
+      ${r.kind==='video'&&!r.voided?`<div class="muted">${l(r.tracked?'inCollector':'checkCollector')}</div>`:''}
       ${r.summary?`<div>${esc(r.summary)}</div>`:''}${correction}</div></div>`;
   };
   const peerUrl=`/kol/koc?store=${s.shop_id}&stage=all&peer=${encodeURIComponent(s.id)}`;

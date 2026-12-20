@@ -8,6 +8,7 @@ import { dispatchMonitor } from '../../src/hub/monitor_queue';
 import { dueTracks } from '../../src/kol/tracking';
 import { failureStreakSql, retryDueSql, retryGap, failureGroup } from '../../src/hub/monitor_retry';
 import { now } from '../../src/env';
+import { getSetting, setSetting } from '../../src/lib/db';
 
 function fixture(){
   const db = schemaDb();
@@ -80,5 +81,73 @@ test('最近六次按时间倒序对拍，边界到秒，查询只读本任务�
   assert.equal(failureGroup('rate_limited'),'retry_limited');
   assert.equal(failureGroup('partial'),'retry_partial');
   assert.equal(failureGroup('<html>'),'retry_fetch');
+  db.close();
+});
+
+test('退避期满首次下发后等待一个时段回传，同一轮可重取，文件迟到不阻塞后续重试',async()=>{
+  for(const streak of [3,6]){
+    const {db,env,t,add,url}=fixture();
+    for(let i=streak-1;i>=0;i--) add(t-15300-900*i);
+    const next=async()=>{
+      const beat=JSON.parse((await getSetting(env,'monitor_heartbeat'))!);
+      await setSetting(env,'monitor_heartbeat',JSON.stringify({...beat,at:beat.at-900}));
+    };
+    assert.deepEqual(await dispatchMonitor(env,1,'*'),[url]);
+    assert.deepEqual(await dispatchMonitor(env,1,'*'),[url]);
+    await next();
+    assert.deepEqual(await dispatchMonitor(env,1,'*'),[]);
+    assert.deepEqual(await dispatchMonitor(env,1,'*'),[]);
+    assert.deepEqual(await activeTargets(env),[url]);
+    await next();
+    assert.deepEqual(await dispatchMonitor(env,1,'*'),[url]);
+    await next();
+    add(t-2,'ok');
+    assert.deepEqual(await dispatchMonitor(env,1,'*'),[url]);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM video_samples').get().n,streak+1);
+    db.close();
+  }
+});
+
+test('只有已下发且连续失败的任务等待一轮，健康、间断领取和旧版心跳不受影响',async()=>{
+  const {db,env,t,add,url}=fixture();
+  for(let i=5;i>=0;i--) add(t-16000-900*i);
+  const other='https://www.tiktok.com/@two/video/90123457';
+  db.prepare(`INSERT INTO video_tracks(id,url,video_id,collect_url,started_at,cycle_start,track_until,created_at)
+    VALUES(2,?,'90123457',?,?,?,?,1)`).run(other,other,t-100000,t-100000,t+86400);
+  const prior=async(lag:number)=>{
+    const beat=JSON.parse((await getSetting(env,'monitor_heartbeat'))!);
+    await setSetting(env,'monitor_heartbeat',JSON.stringify({...beat,at:beat.at-lag}));
+  };
+  await setSetting(env,'monitor_heartbeat',JSON.stringify({at:t-900,start:0,next:0}));
+  assert.deepEqual(await dispatchMonitor(env,1,'*','1'),[url]);
+  await prior(900);
+  assert.deepEqual(await dispatchMonitor(env,1,'*'),[other]);
+  await prior(900);
+  assert.deepEqual(await dispatchMonitor(env,1,'*'),[url,other]);
+  await prior(1800);
+  assert.deepEqual(await dispatchMonitor(env,1,'*'),[url,other]);
+  await prior(900);
+  db.prepare('UPDATE video_tracks SET cycle_start=? WHERE id=1').run(t-600);
+  assert.deepEqual(await dispatchMonitor(env,1,'*'),[url,other]);
+  db.close();
+});
+
+test('延迟一轮的 CSV 连续运行八小时，连续失败只下发两次，未回传不增加次数',async ctx=>{
+  const {db,env,t,add,url}=fixture();
+  const slot=Math.floor(t/900)*900;
+  let clock=slot+1;
+  ctx.mock.method(Date,'now',()=>clock*1000);
+  for(let i=5;i>=0;i--) add(slot-15300-i*900);
+  const issued:number[]=[];
+  for(let i=0;i<32;i++){
+    clock=slot+i*900+1;
+    const batch=await dispatchMonitor(env,1,'*');
+    assert.deepEqual(await dispatchMonitor(env,1,'*'),batch);
+    if(batch.includes(url)) issued.push(i);
+    // 真实文件在下轮清单请求之后才读到，采样时间也晚于本轮整刻。
+    if(issued.includes(i-1)) add(slot+(i-1)*900+80);
+  }
+  assert.deepEqual(issued,[0,17]);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM video_samples').get().n,8);
   db.close();
 });

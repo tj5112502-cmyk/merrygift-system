@@ -110,3 +110,9 @@ test('窄屏操作入口与披露控件保留至少 44 像素高，上传选择�
     assert.match(html,/input\[type=file\],textarea,select\)\{min-width:0;max-width:100%/);
   }
 });
+test('小屏只合并顶栏完整显示的同名纯文本标题，保留标题语义、工具与打印',()=>{
+  assert.ok(navJS.includes('!heading.childElementCount'));
+  assert.ok(navJS.includes('heading.textContent.trim()===title.textContent.trim()'));
+  assert.ok(navJS.includes('title.scrollWidth<=title.clientWidth'));
+  assert.doesNotThrow(()=>new Function(navJS.slice(8,-9)));
+});

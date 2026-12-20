@@ -169,3 +169,5 @@
 - Touch targets on phones include the order drill-downs, compact menus, table actions, pagination, and text links. Preserve disclosure affordances and scrolling within data tables.
 
 - On phones the product search and filters collapse into a summary with the active choices and total SKU count. History and the column selector stay accessible without expanding the form. Desktop and script-free use keep all filters visible.
+
+- Keep a single visible page title on phones when the app bar already shows it in full. Preserve the page heading for assistive technology, print, long titles and all inline actions.

@@ -186,6 +186,10 @@ body.workspace[data-slim]{padding-inline-start:0}
 @supports(backdrop-filter:blur(10px)){
   @media(prefers-reduced-transparency:no-preference){.dock{background:color-mix(in srgb,var(--surface) 90%,transparent);backdrop-filter:saturate(165%) blur(18px)}}
 }
+@media screen and (max-width:680px){
+  /* 顶栏能完整显示同名标题时，仅在视觉上去重，保留文档一级标题。 */
+  main>h1[data-in-header]{position:absolute;width:1px;height:1px;padding:0;margin:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+}
 @media print{body.workspace{padding:0}#workspace-nav,.workspace-bar,.dock,.rail-mask{display:none!important}}
 `;
 
@@ -200,6 +204,14 @@ function width(slim){
 }
 try{width(localStorage.getItem('mg.rail')==='1')}catch(_){}
 b.classList.add('nav-ready');
+var title=document.querySelector('.workspace-title'),heading=document.querySelector('main>h1');
+if(title&&heading&&!heading.childElementCount&&heading.textContent.trim()===title.textContent.trim()){
+  function fitTitle(){
+    heading.toggleAttribute('data-in-header',title.clientWidth>0&&title.scrollWidth<=title.clientWidth);
+  }
+  fitTitle();
+  if(window.ResizeObserver)new ResizeObserver(fitTitle).observe(title);
+}
 sw.addEventListener('click',function(){
   var slim=!b.hasAttribute('data-slim');
   width(slim);

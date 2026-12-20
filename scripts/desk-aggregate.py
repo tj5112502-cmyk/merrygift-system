@@ -4,7 +4,7 @@ from pathlib import Path
 
 def run():
     source=Path('scripts/desk-aggregate.json').read_bytes()
-    assert hashlib.sha256(source).hexdigest()=='d96111475091ccfc6f979ba5fd75cb8a5d76067e1c436c35c3af964640e7aec4'
+    assert hashlib.sha256(source).hexdigest()=='76ea2010e7e93baaa4f586d55fd90d10dcd17dc273552851aae866fbbbf040ca'
     cfg=tomllib.loads(Path('wrangler.toml').read_text())
     acc=cfg['account_id']
     db=cfg['d1_databases'][0]
@@ -13,7 +13,7 @@ def run():
     route='/client/v4/accounts/'+acc+'/d1/database/'+db['database_id']+'/query'
     token=os.environ.pop('CLOUDFLARE_API_TOKEN','').strip()
     assert token and token.isascii() and token.isprintable()
-    labels={'existing_space': ['ts', 'scanned', 'objects', 'all_mib', 'raw_mib', 'raw_objects_count', 'backup_mib', 'backup_objects', 'archive_mib', 'audited', 'residual', 'other'], 'rollout_health': ['store', 'ts', 'queued', 'good', 'bad', 'unfinished', 'checked', 'diffs', 'day_rows', 'sku_rows', 'product_rows', 'compared', 'sold', 'mismatched'], 'receipt_health': ['ts', 'planned', 'checked', 'verified', 'failure_accepted', 'parts', 'records', 'files', 'tables_seen'], 'storage_health': ['ts', 'report', 'warn', 'measured', 'db_kib', 'latest_scan', 'threshold_confirmed', 'backup_tables', 'backup_seconds', 'backup_kib', 'verified', 'used_mib', 'seen', 'rules', 'rule_ok', 'rule_observe', 'week_removed', 'week_archived', 'pending_active'], 'sample_parity': ['store', 'ts', 'expected', 'actual', 'missing', 'extra', 'due', 'events', 'samples', 'unexpected', 'sample_indexes']}
+    labels={'rollout_health': ['store', 'ts', 'queued', 'good', 'bad', 'unfinished', 'checked', 'diffs', 'day_rows', 'sku_rows', 'product_rows', 'compared', 'sold', 'mismatched']}
     failed=False
     for name,sql in json.loads(source).items():
         assert name in labels

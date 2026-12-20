@@ -141,3 +141,99 @@ test('首页未认领与清单按同一发布时间对拍，日报没来仍可�
   const closed=await (await read(link+'&posted=1')).text();
   assert.ok(!closed.includes('awaiting_today')&&!closed.includes('recent_data'));
 });
+
+function productSummary(){
+  const {db,env,read}=fixture();
+  env.actor={...user,role:'admin',shop_scope:'*'};
+  db.exec(`INSERT INTO products(shop_id,product_id,title,images_json,synced_at) VALUES
+    (1,'p901','RED-A','[{"k":"aaa"}]',0),(2,'p901','BLUE-B','[{"k":"bbb"}]',0),
+    (1,'p902','A-only','[{"k":"only-a"}]',0),(2,'p902','B-only','[{"k":"only-b"}]',0);
+    INSERT INTO video_tracks(id,shop_id,product_id,video_id,kind,source,url,started_at,track_until,created_at)
+    VALUES (101,1,'p901','7020202001111111111','own','own','red',1,2,1),
+           (102,2,'p901','7020202002222222222','own','own','blue',1,2,1),
+           (103,2,'p902','7020202003333333333','own','own','green',1,2,1),
+           (104,NULL,'p901','7020202004444444444','own','own','no-shop',1,2,1),
+           (105,1,NULL,'7020202005555555555','own','own','no-product',1,2,1);
+    INSERT INTO video_stats(video_id,track_id,kind,shop_id,account,plays,updated_at,url)
+      SELECT video_id,id,kind,shop_id,'mock'||id,100+id,3,url FROM video_tracks WHERE id>=101`);
+  const view=async(q:string)=>{
+    const res=await read('/summary?'+q);
+    assert.equal(res.status,200);
+    return res.text();
+  };
+  const csv=async(q:string)=>(await view(q+'&csv=1')).trim().split(/\r?\n/).slice(1)
+    .map(line=>line.split(',').slice(4,8).filter((_,i)=>i!==1));
+  return {env,db,view,csv};
+}
+
+test('视频汇总和导出按店铺匹配商品，兼容旧商品链接，未归店或商品缺失时不借其他店的标题',async t=>{
+  const {env,db,csv,view}=productSummary();
+  t.after(()=>db.close());
+  const blue=['blue','S2','BLUE-B'],red=['red','S1','RED-A'],unknown=['no-shop','','p901'];
+  assert.deepEqual(await csv('s=2&pr=p901'),[blue]);
+  assert.deepEqual(await csv('pr=p901'),[unknown,blue,red]);
+  assert.deepEqual(await csv('pr=none'),[['no-product','S1','']]);
+  assert.deepEqual(await csv('pr=2%3Ap901'),[blue]);
+  assert.deepEqual(await csv('s=1&pr=2%3Ap901'),[]);
+  const page=await view('s=2&pr=p901');
+  assert.match(page,/@mock102[\s\S]*? · BLUE-B/);
+  assert.doesNotMatch(page,/@mock101|@mock104/);
+  db.exec("DELETE FROM products WHERE shop_id=2 AND product_id='p901'");
+  assert.deepEqual(await csv('pr=2%3Ap901'),[['blue','S2','p901']]);
+  assert.match(await view('pr=2%3Ap901'),/value="2:p901" selected>p901</);
+  env.actor={...user,role:'supervisor'};
+  assert.deepEqual(await csv('pr=2%3Ap901'),[]);
+  assert.deepEqual(await csv('pr=p901'),[unknown,red]);
+  assert.doesNotMatch(await view('g=product'),/BLUE-B|B-only|A-only|only-b|2:p90/);
+});
+
+test('视频筛选与按商品卡片、表格按店铺区分同号选项，名称、图与点入的视频一致',async t=>{
+  const {db,view,csv}=productSummary();
+  t.after(()=>db.close());
+  const page=await view('');
+  for (const field of ['pf','pt','from','to']) assert.ok(page.includes('type="date" data-optional name="'+field+'"'));
+  assert.match(page,/value="1:p901">S1 · RED-A</);
+  assert.match(page,/value="2:p901">S2 · BLUE-B</);
+  assert.doesNotMatch(page,/A-only/);
+  assert.match(await view('pr=2%3Ap901'),/value="2:p901" selected>S2 · BLUE-B</);
+  assert.match(await view('pr=p901'),/value="p901" selected>/);
+  for(const pv of ['card','table']){
+    const html=await view('g=product&pv='+pv+'&min=50');
+    for(const [shop,product,cover,source] of [['1','RED-A','aaa','red'],['2','BLUE-B','bbb','blue']]){
+      const part=html.split(pv==='card'?'<a class="pcard':'<div class="pcell">').find(x=>x.includes('class="pname" title="'+product+'"'));
+      assert.ok(part,product);
+      const row=part.split(pv==='card'?'</a>':'</tr>')[0];
+      assert.ok(row.includes('/img/'+cover+(pv==='card'?'.jpg':'_t.jpg')));
+      const match=row.match(/href="\/video\/summary\?([^"]+)"/);
+      assert.ok(match);
+      const q=new URLSearchParams(match[1].replaceAll('&amp;','&'));
+      assert.equal(q.get('s'),shop);
+      assert.equal(q.get('pr'),shop+':p901');
+      assert.equal(q.get('min'),'50');
+      assert.deepEqual(await csv(q.toString()),[[source,'S'+shop,product]]);
+    }
+    assert.doesNotMatch(html,/only-a/);
+  }
+});
+
+test('视频商品选项按权限过滤，允许从统计或合作补店铺，冲突时不回显',async t=>{
+  const {env,db,csv,view}=productSummary();
+  t.after(()=>db.close());
+  db.exec(`INSERT INTO products(shop_id,product_id,title,synced_at) VALUES
+    (1,'own1','FromStats',1),(1,'mine','BD-Mine',1),(1,'other','AnotherBD',1),(2,'wrong','WrongShop',1);
+    UPDATE video_tracks SET product_id=CASE id WHEN 2 THEN 'other' WHEN 3 THEN 'mine' WHEN 4 THEN 'wrong' ELSE 'own1' END,
+      shop_id=CASE WHEN id IN (3,104) THEN NULL ELSE shop_id END WHERE id IN (2,3,4,104);
+    UPDATE video_stats SET shop_id=1 WHERE track_id=104;
+    INSERT INTO video_stats(video_id,track_id,kind,account,plays,updated_at,url)
+      SELECT video_id,id,kind,account,1,3,url FROM video_tracks WHERE id=3`);
+  env.actor={...user,shop_scope:'*'};
+  const page=await view('g=product');
+  assert.match(page,/value="1:mine">S1 · BD-Mine</);
+  assert.doesNotMatch(page,/AnotherBD|WrongShop/);
+  assert.deepEqual(await csv('pr=own1'),[['no-shop','S1','FromStats']]);
+  assert.deepEqual(await csv('pr=1%3Amine'),[['local','S1','BD-Mine']]);
+  env.actor={...user,role:'admin',shop_scope:'*'};
+  const admin=await view('');
+  assert.match(admin,/value="1:other">S1 · AnotherBD</);
+  assert.doesNotMatch(admin,/WrongShop/);
+});

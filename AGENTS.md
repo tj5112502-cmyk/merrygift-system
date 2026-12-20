@@ -37,7 +37,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 达人效果 /kol/results 用同一份归属明细按店、币种、达人 / 项目 / 商品组合汇总，点组下钻，不重复分摊组合。近 N 天视频按发布窗口，履约、复投、周报按各自业务时间，复用订单归属和净额。 | src/kol/effect.ts、src/kol/roi.ts、src/app/kol_roi.ts、src/app/kol_board.ts |
 | 找达人 /kol/creators 下整合雷达和达人广场。切换来源只带账号、目标店铺、粉丝范围、MCN 与平台合作标记。平台检索保留手动提交，批次和模板入口不变。 | src/app/creator_search.ts、src/app/kol_radar.ts、src/app/outreach.ts、src/app/kol.ts |
 | 删除确认。原片、标签及手填广告费在表单提交时显示对象及相关金额，空提示阻止提交。 | src/app/actions.ts、src/app/kol.ts、src/app/footage.ts、src/app/biz.ts |
-| 视频列表、详情、汇总、爆款与导出限定同店视频，成片与监测卡片按当前店铺和合作权限选择。达人买家实付含取消，自营沿用平台 SKU 统计，公共无店监测不取订单。 | src/app/video_access.ts、src/app/video_sales.ts、src/app/video_hub.ts、src/app/video_summary.ts、src/app/video_hot.ts |
+| 视频汇总的同号商品按店铺和商品 ID 配对，按商品下钻同时限定店铺，旧 pr=商品ID 保持原筛选。视频列表、详情、汇总、爆款与导出限定同店视频，成片与监测卡片按当前店铺和合作权限选择。达人买家实付含取消，自营沿用平台 SKU 统计，公共无店监测不取订单。 | src/app/video_access.ts、src/app/video_sales.ts、src/app/video_hub.ts、src/app/video_summary.ts、src/app/video_hot.ts |
 | 视频工作台 /video。列表、未认领、新发、爆款、汇总与曲线通过同一导航切换。列表分页，原监测、CSV 和操作保留。平台快照尚无可见曲线时，详情仅展示授权范围内已同步指标。 | src/app/video_hub.ts、src/app/video_nav.ts、src/app/video_discovery.ts、src/app/creator_videos.ts |
 | 素材库 /own/assets 在筛选和角色范围内统一分页。旧达人原片地址保留账号和页码转到来源 kol，沿用原删除、文件审计及授权入口。 | src/app/asset_library.ts、src/app/media.ts、src/app/kol.ts |
 | 分组导航按角色生成，电脑可收起，手机五项加底部展开面板。采集器在系统运行，管理员也可从系统设置打开，沿用原路由权限。 | src/app/navigation.ts、src/app/section_access.ts、src/app/layout.ts、src/app/web.ts |

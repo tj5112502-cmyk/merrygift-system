@@ -35,6 +35,7 @@ function watchPlans(db: any) {
   let checked = 0;
   let history = 0;
   let visits = 0;
+  let videoProducts = 0;
   db.prepare = (sql: string) => {
     const s = prep(sql);
     const wrap = (f: string) => (...a: any[]) => {
@@ -51,6 +52,12 @@ function watchPlans(db: any) {
         if (/FROM video_samples WHERE origin\s*=\s*'monitor'/i.test(sql) && /MAX\(at\)/i.test(sql)
           && !plan.some(r=>/SEARCH video_samples USING (?:COVERING )?INDEX video_samples_last_monitor/.test(r.detail)))
           bad.push('主采集器最新回传未命中时间索引');
+        if (/\bFROM products p\b/i.test(sql) && /\bFROM video_tracks\b/i.test(sql)) {
+          videoProducts++;
+          if (plan.some(r=>/^SCAN video_tracks\b/.test(r.detail)) ||
+              plan.filter(r=>/SEARCH video_tracks USING (?:COVERING )?INDEX idx_tracks_product \(shop_id=\? AND product_id=\?\)/.test(r.detail)).length<2)
+            bad.push('已归店与历史无店铺视频均应按店铺、商品查索引');
+        }
         for(const row of plan){
           if (/^SCAN (video_samples|affiliate_orders)\b/.test(row.detail) ||
              (/FROM affiliate_orders aff\b/i.test(sql) && /^SCAN aff\b/.test(row.detail))) bad.push('明细全扫描 '+row.detail);
@@ -93,7 +100,7 @@ function watchPlans(db: any) {
   };
   return () => {
     assert.deepEqual(bad, [], `全店历史扫描：\n${bad.join('\n')}`);
-    return {checked, history, visits};
+    return {checked, history, visits, videoProducts};
   };
 }
 
@@ -200,6 +207,9 @@ test('真实达人列表、待办、视频汇总和采集器入口均经过计�
   const db=seedDesk();
   db.exec(`INSERT INTO video_tracks(id,shop_id,source,url,video_id,started_at,track_until,created_at,kind)
     SELECT id,1,'monitor','url'||id,printf('70%017d',id),10,20,1,'kol' FROM creators;
+    INSERT INTO products(shop_id,product_id,title,synced_at)
+      SELECT 1,'p'||id,'item '||id,1 FROM creators WHERE id<=80;
+    UPDATE video_tracks SET product_id='p'||(id%80+1) WHERE id%7=1;
     WITH RECURSIVE points(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM points WHERE n<30)
     INSERT INTO video_samples(track_id,at,views,status,origin)
       SELECT t.id,t.id*100+n,n,'ok',CASE WHEN n%10=0 THEN 'plugin' ELSE 'monitor' END FROM video_tracks t CROSS JOIN points;
@@ -224,7 +234,9 @@ test('真实达人列表、待办、视频汇总和采集器入口均经过计�
     }
   }
   assert.equal(db.prepare("SELECT MAX(at) at FROM video_samples WHERE origin = 'monitor'").get().at,40029);
-  assert.ok(finish().checked>80);
+  const plans=finish();
+  assert.ok(plans.checked>80);
+  assert.equal(plans.videoProducts,4);
   db.close();
 });
 

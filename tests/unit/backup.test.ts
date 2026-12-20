@@ -180,7 +180,8 @@ function seedOtherModules({ db, files }: ReturnType<typeof setup>) {
       collab_id,verified_by,verified_at,comparison)
       VALUES(1,1,'REF-1','2025-01-01','demo','video',100,0,100,1,1,1,1,1,2,'{"deal":1}')`);
   }
-  db.exec(`INSERT INTO kol_sample_whatsapp(shop_id,sample_id,state,phone_enc,updated_by,updated_at,revision)
+  db.exec(`INSERT INTO kol_partner_book(shop_id,handle,orders,last_paid,qualified_at) VALUES(1,'demo',5,10,11);
+    INSERT INTO kol_sample_whatsapp(shop_id,sample_id,state,phone_enc,updated_by,updated_at,revision)
     VALUES(1,'a','reached','opaque-test-record',1,1,'rev');
     INSERT INTO kol_sample_records(id,shop_id,sample_id,kind,at,user_id,status,summary)
     VALUES(1,1,'a','note',2,1,'SHIPPED','demo');
@@ -657,7 +658,7 @@ test('缺寄样档案、进度表、联系密文表、视图或维护触发器�
   const send=t.mock.method(globalThis,'fetch',async()=>Response.json({code:0}));
   const failures=['DROP TRIGGER kol_sample_record_state','DROP VIEW kol_sample_progress','DROP VIEW kol_sample_assignment',
       'DROP TRIGGER kol_sample_progress_refresh','DROP TABLE kol_sample_progress_cache','DROP TABLE kol_sample_whatsapp',
-      'ALTER TABLE kol_sample_records RENAME TO hidden'];
+      'ALTER TABLE kol_sample_records RENAME TO hidden','DROP TABLE kol_partner_book'];
   for(const broken of failures) {
     const {db,env,files}=setup();
     db.exec("INSERT INTO settings VALUES ('lark_webhook','https://example.invalid/backup',0,0)");

@@ -338,3 +338,16 @@ test('空状态保留真实成功时间，部分同步与失败不冒充成功�
   assert.equal(emptyHelp(bd,'zh','<main>text</main>'),'');
   assert.doesNotThrow(()=>new Function(emptyHelp(bd,'id','<p class="empty">—</p>').slice(8,-9)));
 });
+test('工作台子页按需加载未读数，单独请求未读不重算待办和工单，仍按账号店铺过滤',async()=>{
+  const {db,env}=queue();
+  db.exec(`INSERT INTO kol_conversations(shop_id,id,unread_count,synced_at) VALUES
+    (1,'extra-a',5,1),(2,'extra-b',1,1)`);
+  const q=await navCounts(env,boss,'inbox',true);
+  assert.equal(q.people,null);
+  assert.equal(q.service,null);
+  assert.equal(q.inbox,db.prepare('SELECT COUNT(*) n FROM kol_conversations WHERE unread_count>0').get().n);
+  assert.equal((await navCounts(env,bm,'inbox',true)).inbox,null);
+  assert.equal((await navCounts(env,{...bd,role:'warehouse'},'inbox',true)).inbox,null);
+  assert.equal((await navCounts(env,boss,'all')).inbox,undefined);
+  assert.ok((await navCounts(env,{...boss,shop_scope:'1'},'inbox',true)).inbox!<q.inbox!);
+});

@@ -46,12 +46,11 @@ import {
   type DueMode,
 } from '../kol/service';
 import { dueOf, listProjects, projectBudget, signedAtMap } from '../kol/payplan';
-import { desk } from '../kol/workdesk';
 import { taskPanel } from './kol_workdesk';
 import { registerPayBoard } from './kol_pay';
 import { paymentStamp, resubmitPayment } from '../kol/payment_ledger';
 import { DIMENSIONS, latestScores, scoreCreator, type ScoreDetail } from '../kol/scoring';
-import { canReadInbox, readVersion, inboxJoin, unreadSync, visibleUnread } from '../kol/inbox_sync';
+import { canReadInbox, readVersion, inboxJoin, unreadSync } from '../kol/inbox_sync';
 import { fetchMessages, listConversations, markRead, openConversation, sendMessage, type MsgType } from '../kol/messages';
 import { sampleQuiet, sampleScope, scopedSamples, releaseReview } from '../kol/sample_review';
 import { recordManualSample, REJECT_REASONS, reviewSample, setManualStatus, syncSamples, ACTIVE_STATUSES, type RejectReason, createSamplePlan, shipSamplePlan, receiveSamplePlan } from '../kol/samples';
@@ -226,28 +225,28 @@ async function userNames(env: Env) {
 const PROGRESS_TABS=['overview','projects','payments'];
 const WORK_TABS = ['approvals','koc','samples','inbox','follow','batch'];
 const EFFECT_TABS=['roi','analytics','performance','renewal','week'];
-type NavCounts = { pending: number; unread: number|null; lead?:boolean } | number;
+type NavCounts = { pending?:number; inbox:boolean; lead:boolean } | number;
 const subnav = (L: Lang, on: string, counts: NavCounts) => {
   const lead=typeof counts!=='number'&&counts.lead;
   const pendingCount = typeof counts === 'number' ? counts : counts.pending;
-  const unread = typeof counts === 'number' ? null : counts.unread;
+  const inbox=typeof counts!=='number'&&counts.inbox;
   const isOn = (key: string) => on === key || (key==='desk' && WORK_TABS.includes(on)) || (key==='creators' && ['radar','market'].includes(on)) || (key === 'collabs' && on === 'quotes') || (key==='progress' && PROGRESS_TABS.includes(on)) || (key==='results' && EFFECT_TABS.includes(on));
   const tab = (href: string, key: string, label: string, badge = 0): NavItem => ({ href, label, on: isOn(key), badge });
-  const main = `<div class="creator-sections">${segNav([
+  const main = `<div class="creator-sections"${pendingCount===undefined?'':` data-people-count="${pendingCount}"`}>${segNav([
     tab('/kol/approvals', 'desk', k(L,'wd_title'), pendingCount),
     tab('/kol', 'collabs', k(L, 'collabs')),
     tab(lead?'/kol/progress/projects':'/kol/progress', 'progress', k(L,'progress')),
     tab('/kol/results', 'results', k(L,'effects')),
     tab('/kol/creators', 'creators', k(L, 'discover')),
     tab('/kol/lives', 'lives', k(L, 'creator_lives')),
-    ...(unread===null?[]:[tab('/kol/outreach', 'outreach', k(L, 'outreach'))]),
+    ...(!inbox?[]:[tab('/kol/outreach', 'outreach', k(L, 'outreach'))]),
   ])}</div>`;
   if(EFFECT_TABS.includes(on))return main+segNav([
     tab('/kol/results','roi',k(L,'roi')),
     tab('/video?src=kol','videos',k(L,'videos')),
     tab('/own/assets?source=kol','assets',k(L,'assets')),
     tab('/kol/results/content','analytics',k(L,'by_content')),
-    ...(unread==null?[]:[
+    ...(!inbox?[]:[
       tab('/kol/results/performance','performance',k(L,'df_title')),
       tab('/kol/results/renewal','renewal',k(L,'rn_title')),
       tab('/kol/results/week','week',k(L,'cw_title')),
@@ -260,28 +259,28 @@ const subnav = (L: Lang, on: string, counts: NavCounts) => {
   ],2);
   if(WORK_TABS.includes(on))return main+segNav([
     tab('/kol/approvals','approvals',k(L,'todo')),
-    ...(unread==null?[]:[
+    ...(!inbox?[]:[
       tab('/kol/work/koc','koc','KOC'),
       tab('/kol/work/batch?tab=pending','batch',k(L,'wd_bulkSamples')),
       tab('/kol/work/follow','follow',k(L,'wd_follow')),
-      tab('/kol/work/inbox','inbox',k(L,'inbox'),unread),
+      tab('/kol/work/inbox','inbox',k(L,'inbox')),
     ]),
     tab('/kol/work/samples','samples',k(L,'wd_archive')),
   ],2);
   return main;
 };
 
-registerFollowups(kol,visibleShops,async c=>subnav(c.get('lang'),'follow',await myPending(c.env,c.get('user')!)),back,flashOf);
-registerKocSamples(kol,visibleShops,async c=>subnav(c.get('lang'),'koc',await myPending(c.env,c.get('user')!)),back,flashOf);
+registerFollowups(kol,visibleShops,async c=>subnav(c.get('lang'),'follow',menuFor(c.get('user')!)),back,flashOf);
+registerKocSamples(kol,visibleShops,async c=>subnav(c.get('lang'),'koc',menuFor(c.get('user')!)),back,flashOf);
 
 // 批量触达（筛选 → 批量邀约 / 私信）页面在 outreach.ts
-registerOutreach(kol, async (c) => subnav(c.get('lang'), /\/(?:creators\/market|outreach\/search)$/.test(c.req.path)?'market':'outreach', await myPending(c.env, c.get('user')!)));
+registerOutreach(kol, async (c) => subnav(c.get('lang'), /\/(?:creators\/market|outreach\/search)$/.test(c.req.path)?'market':'outreach', menuFor(c.get('user')!)));
 // 达人看板（合作进度总览 / 达人数据看板）在 kol_board.ts；nextStep 定义在本文件下方（函数声明会提升）
-registerPayBoard(kol, { nav: async (c, on) => subnav(c.get('lang'), on, await myPending(c.env, c.get('user')!)) });
-registerIntake(kol,visibleShops,async c=>subnav(c.get('lang'),'projects',await myPending(c.env,c.get('user')!)),back,flashOf);
-registerRadar(kol, { nav: async (c, on) => subnav(c.get('lang'), on, await myPending(c.env, c.get('user')!)) });
-registerBoard(kol, { nav: async (c, on) => subnav(c.get('lang'), on, await myPending(c.env, c.get('user')!)), nextStep: (L, col, a, p, v) => nextStep(L, col, a, p, v) });
-registerLives(kol, { header: async (c) => subnav(c.get('lang'), 'lives', await myPending(c.env, c.get('user')!)), loadForOp: (c) => loadForOp(c), back: (c, p, m, e) => back(c, p, m, e) });
+registerPayBoard(kol, { nav: async (c, on) => subnav(c.get('lang'), on, menuFor(c.get('user')!)) });
+registerIntake(kol,visibleShops,async c=>subnav(c.get('lang'),'projects',menuFor(c.get('user')!)),back,flashOf);
+registerRadar(kol, { nav: async (c, on) => subnav(c.get('lang'), on, menuFor(c.get('user')!)) });
+registerBoard(kol, { nav: async (c, on) => subnav(c.get('lang'), on, menuFor(c.get('user')!)), nextStep: (L, col, a, p, v) => nextStep(L, col, a, p, v) });
+registerLives(kol, { header: async (c) => subnav(c.get('lang'), 'lives', menuFor(c.get('user')!)), loadForOp: (c) => loadForOp(c), back: (c, p, m, e) => back(c, p, m, e) });
 import { conversionPanel } from './kol_conversions';
 import { canReport } from '../kol/conversions';
 kol.on('GET',['/week','/results/week'],async c=>{
@@ -289,7 +288,7 @@ kol.on('GET',['/week','/results/week'],async c=>{
   if(!canReport(u)) return c.notFound();
   try {
     const content=await conversionPanel(c.env,u,L,await visibleShops(c.env,u),c.req.query());
-    return c.html(page(u,L,'/kol',k(L,'cw_title'),subnav(L,'week',await myPending(c.env,u))+content));
+    return c.html(page(u,L,'/kol',k(L,'cw_title'),subnav(L,'week',menuFor(u))+content));
   } catch(e) {
     if(e instanceof KolError) return back(c,'/kol/analytics',k(L,'cw_badDate'),true);
     throw e;
@@ -305,19 +304,16 @@ kol.on('GET',['/performance','/results/performance'],async c=>{
   if(!['admin','supervisor','bd'].includes(u.role)) return c.notFound();
   try {
     const report=await performancePanel(c.env,u,L,await visibleShops(c.env,u),c.req.query());
-    return c.html(page(u,L,'/kol',k(L,'df_title'),subnav(L,'performance',await myPending(c.env,u))+report));
+    return c.html(page(u,L,'/kol',k(L,'df_title'),subnav(L,'performance',menuFor(u))+report));
   } catch(e) {
     if(e instanceof KolError) return back(c,'/kol/overview',k(L,'df_bad'),true);
     throw e;
   }
 });
 
-// 待办页未限定店铺时复用同一条查询的汇总，和导航保持一致。
-async function myPending(env: Env, u: SessionUser, priority?:number) {
-  const unread = canReadInbox(u)?await visibleUnread(env,u):null;
-  const roles = u.role === 'admin' ? ['supervisor', 'brand_manager'] : [u.role];
-  const n=roles.some(r=>['supervisor','brand_manager','bd'].includes(r))?priority??(await desk(env,u,{count:true,filter:'priority'})).total:0;
-  return { pending: n, unread,lead:canActAs(u,'supervisor') };
+// 只透传本页已有的全店优先待办数。其他页面按需取导航角标，不重新生成整个工作台。
+function menuFor(u:SessionUser,pending?:number){
+  return {pending,inbox:canReadInbox(u),lead:canActAs(u,'supervisor')};
 }
 
 // ---------- AI 打分展示 ----------
@@ -381,7 +377,7 @@ ${rows
       L,
       '/kol',
       k(L, 'collabs'),
-      `${subnav(L, 'collabs', await myPending(c.env, u))}${await proposeCard(c.env, L, u)}<div class="card"><div style="margin-bottom:10px;line-height:2">${filters}</div>${form}${table}${nav}</div>`,
+      `${subnav(L, 'collabs', menuFor(u))}${await proposeCard(c.env, L, u)}<div class="card"><div style="margin-bottom:10px;line-height:2">${filters}</div>${form}${table}${nav}</div>`,
       flashOf(c),
     ),
   );
@@ -573,9 +569,9 @@ kol.get('/creators/natural',async c=>{
   const u=c.get('user')!,L=c.get('lang');
   if(!canFollow(u)) return c.notFound();
   try {
-    const [shops,pending]=await Promise.all([visibleShops(c.env,u),myPending(c.env,u)]);
+    const shops=await visibleShops(c.env,u);
     const body=await naturalPanel(c.env,u,L,c.req.query(),shops);
-    return c.html(page(u,L,'/kol',k(L,'creators'),subnav(L,'creators',pending)+body,flashOf(c)));
+    return c.html(page(u,L,'/kol',k(L,'creators'),subnav(L,'creators',menuFor(u))+body,flashOf(c)));
   } catch(e) {if(e instanceof KolError) return c.notFound();throw e;}
 });
 
@@ -583,12 +579,12 @@ kol.get('/creators/partners',async c=>{
   const u=c.get('user')!,L=c.get('lang');
   if(!canFollow(u)) return c.notFound();
   try {
-    const [shops,team,pending]=await Promise.all([visibleShops(c.env,u),
-      u.role==='bd'?[u]:handoverTeam(c.env,u),myPending(c.env,u)]);
+    const [shops,team]=await Promise.all([visibleShops(c.env,u),
+      u.role==='bd'?[u]:handoverTeam(c.env,u)]);
     const names=new Map(team.filter(person=>shops.some(s=>inShopScope(person.shop_scope,s.id)))
       .map(person=>[person.id,person.display_name]));
     const body=await partnerPanel(c.env,u,L,c.req.query(),shops,names);
-    return c.html(page(u,L,'/kol',k(L,'creators'),subnav(L,'creators',pending)+body,flashOf(c)));
+    return c.html(page(u,L,'/kol',k(L,'creators'),subnav(L,'creators',menuFor(u))+body,flashOf(c)));
   } catch(e) {if(e instanceof KolError) return c.notFound();throw e;}
 });
 
@@ -648,7 +644,7 @@ ${contactLinkAllowed(u,r.owner_user_id)?`<div class="meta"><a href="/kol/contact
   .join('')}</tbody></table></div>`
     : `<p class="empty">${esc(k(L, 'none'))}</p>`;
   const unscored = rows.filter((r) => !scores.has(r.id));
-  const body = `${subnav(L, 'creators', await myPending(c.env, u))}${canFollow(u)?findTabs(L,'creators',f):''}
+  const body = `${subnav(L, 'creators', menuFor(u))}${canFollow(u)?findTabs(L,'creators',f):''}
 ${canFollow(u)&&shops.length?`<div class="ph-act koc-panel">${partnerLink(u,L)}${naturalLink(u,L)}<a href="/kol/follow">${k(L,'fu_title')} →</a></div>`:''}
 <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap"><div><h2 style="margin:0">${k(L, 'creators')}</h2><div class="meta">${esc(k(L, 'market_hint'))}</div></div>
 ${canFollow(u)?`<a href="${esc(searchUrl('market',f))}"><b>${k(L, 'market_search')} →</b></a>`:''}</div>
@@ -843,7 +839,7 @@ ${otherRows
         .join('')}</table></div>`
     : '';
   const extra=listTable+otherTable+payTable;
-  const body=`${subnav(L,'approvals',await myPending(c.env,u,panel.priority))}${panel.html}
+  const body=`${subnav(L,'approvals',menuFor(u,panel.priority))}${panel.html}
     ${extra?`<details class="card"><summary>${k(L,'wd_detail')}</summary>${extra}</details>`:''}`;
   return c.html(page(u, L, '/kol', k(L,'wd_title'), body, flashOf(c)));
 });
@@ -1324,7 +1320,7 @@ ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" s
   const main = `${nextStepBanner(L, col, approvals, payments, versions)}${approveBox}${fieldsEditable ? contractCard : ''}${reviewCard}${payCard}${await settlementCard(c.env,u,L,col,payments,changes,names)}${inviteCard}${samplePlanCard}${contentCard}${recoverCard}${cancelBox}`;
   const contactCard = contactBox(L, col.id, cr, names);
   const aside = `${summary}${contactCard}${fieldsEditable ? '' : contractCard}${scoreBox}${approvalHistory}${timeline}`;
-  return c.html(page(u, L, '/kol', `@${cr.handle}`, `${subnav(L, '', await myPending(c.env, u))}${head}<div class="split"><div class="split-main">${main}</div><aside class="split-aside">${aside}</aside></div>`, flashOf(c)));
+  return c.html(page(u, L, '/kol', `@${cr.handle}`, `${subnav(L, '', menuFor(u))}${head}<div class="split"><div class="split-main">${main}</div><aside class="split-aside">${aside}</aside></div>`, flashOf(c)));
 });
 
 async function loadForOp(c: any) {
@@ -1389,7 +1385,7 @@ ${r.creators
       results = `<div class="flash err">${esc((e as Error).message)}</div>`;
     }
   }
-  const body = `${subnav(L, 'creators', await myPending(c.env, u))}<div class="card"><h2>${k(L, 'market_search')}</h2>
+  const body = `${subnav(L, 'creators', menuFor(u))}<div class="card"><h2>${k(L, 'market_search')}</h2>
 <form method="get" class="inline"><input type="hidden" name="go" value="1">
 <label>${k(L, 'shop')}<select name="shop">${shops.map((s) => `<option value="${s.id}" ${s.id === shopId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
 <label>${k(L, 'keyword')}<input name="keyword" value="${esc(q.keyword)}"></label>
@@ -1471,7 +1467,7 @@ kol.get('/market/creator/:openId', async (c) => {
     ['PPS', esc(x.pps ?? x.creator_profile?.pps_score ?? '—')],
   ];
   const bio = String(x.bio_description ?? '').trim();
-  const body = `${subnav(L, 'creators', await myPending(c.env, u))}
+  const body = `${subnav(L, 'creators', menuFor(u))}
 <div class="card"><div style="display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap">
 ${portrait(x.username,shopId,{open:x.creator_open_id,url:x.avatar?.url,large:true})}
 <div style="flex:1;min-width:240px"><h1 style="margin:0 0 2px;font-size:26px">@${esc(x.username)}</h1>${x.nickname && String(x.nickname).toLowerCase() !== String(x.username).toLowerCase() ? `<div class="muted" style="font-size:14px">${esc(x.nickname)}</div>` : ''}
@@ -1502,7 +1498,7 @@ kol.get('/reviews/:id',async c=>{
   const u=c.get('user')!,L=c.get('lang');
   try {
     const panel=await resultsPanel(c.env,u,L,Number(c.req.param('id')),Number(c.req.query('day'))===7?7:30);
-    return c.html(page(u,L,'/kol',k(L,'rv_title'),subnav(L,'roi',await myPending(c.env,u))+panel,flashOf(c)));
+    return c.html(page(u,L,'/kol',k(L,'rv_title'),subnav(L,'roi',menuFor(u))+panel,flashOf(c)));
   } catch(e) {
     if(e instanceof KolError) return c.notFound();
     throw e;
@@ -1647,7 +1643,7 @@ ${parcelFields(L,'ship')}<label>${k(L, 'notes')}<input name="note"></label><butt
     : '';
   const syncBtn = !archive && (u.role === 'admin' || u.role === 'supervisor') ? `<form method="post" action="/kol/samples/sync" style="display:inline"><button class="ghost">${k(L, 'sync_samples')}</button></form>` : '';
   return c.html(
-    page(u, L, '/kol', k(L, archive?'wd_archive':'samples'), `${subnav(L,archive?'samples':'batch',await myPending(c.env,u))}<div class="card"><div style="line-height:2;margin-bottom:10px">${tabs} ${syncBtn}</div>${table}${nav}</div>${manual}`, flashOf(c)),
+    page(u, L, '/kol', k(L, archive?'wd_archive':'samples'), `${subnav(L,archive?'samples':'batch',menuFor(u))}<div class="card"><div style="line-height:2;margin-bottom:10px">${tabs} ${syncBtn}</div>${table}${nav}</div>${manual}`, flashOf(c)),
   );
 });
 
@@ -1822,7 +1818,7 @@ ${cr ? `<div class="muted">${k(L, 'in_library')}${cr.owner_user_id ? ` · ${esc(
     .map((st) => `<a class="pill${st === status ? ' on' : ''}" href="/kol/inbox?shop=${shopId}&status=${st}">${k(L, st === 'UNREAD' ? 'unread' : st === 'UNREPLIED' ? 'unreplied' : 'all_conv')}</a>`)
     .join(' ');
   const shopSel = shops.length > 1 ? shops.map((s) => `<a class="pill${s.id === shopId ? ' on' : ''}" href="/kol/inbox?shop=${s.id}&status=${status}">${esc(s.name)}</a>`).join(' ') + ' · ' : '';
-  return c.html(page(u, L, '/kol', k(L, 'inbox'), `${subnav(L, 'inbox', await myPending(c.env, u))}<div class="card"><div style="line-height:2;margin-bottom:8px">${shopSel}${tabs} <a class="pill" href="/kol/inbox/triage?shop=${shopId}">${k(L, 'triage')}</a></div>${syncHtml}${listHtml}</div>`, flashOf(c)));
+  return c.html(page(u, L, '/kol', k(L, 'inbox'), `${subnav(L, 'inbox', menuFor(u))}<div class="card"><div style="line-height:2;margin-bottom:8px">${shopSel}${tabs} <a class="pill" href="/kol/inbox/triage?shop=${shopId}">${k(L, 'triage')}</a></div>${syncHtml}${listHtml}</div>`, flashOf(c)));
 });
 
 function normHandleSafe(h: unknown) {
@@ -1868,7 +1864,7 @@ kol.on('GET',['/inbox/triage','/work/triage'], async (c) => {
   const L = c.get('lang');
   const shops = await visibleShops(c.env, u);
   const shopId = Number(c.req.query('shop') ?? shops[0]?.id ?? 0);
-  const nav = subnav(L, 'inbox', await myPending(c.env, u));
+  const nav = subnav(L, 'inbox', menuFor(u));
   if (!shops.some((s) => s.id === shopId)) return c.html(page(u, L, '/kol', k(L, 'triage'), `${nav}<div class="card">${k(L, 'none')}</div>`));
   let err = '';
   let nextPage: string | undefined;
@@ -1984,7 +1980,7 @@ ${tpl.length ? `<label class="muted">${k(L, 'templates')} <select onchange="if(t
     <button name="confirm" value="1" class="ghost">${k(L,'inbox_mark')} (${esc(conv.unread_count)})</button>
     <span class="muted">${k(L,'inbox_mark_note')}</span></form>`:'';
   const handle = conv?.username ?? '';
-  const body = `${subnav(L, 'inbox', await myPending(c.env, u))}<div class="card">${read}<h2>${portrait(handle,shopId,{url:conv?.avatar,large:true})}@${esc(handle)} <a href="https://www.tiktok.com/@${encodeURIComponent(handle)}" target="_blank" rel="noopener" style="font-weight:400;font-size:14px">${k(L, 'open_tiktok')} ↗</a></h2>
+  const body = `${subnav(L, 'inbox', menuFor(u))}<div class="card">${read}<h2>${portrait(handle,shopId,{url:conv?.avatar,large:true})}@${esc(handle)} <a href="https://www.tiktok.com/@${encodeURIComponent(handle)}" target="_blank" rel="noopener" style="font-weight:400;font-size:14px">${k(L, 'open_tiktok')} ↗</a></h2>
 ${err ? `<div class="flash err">${esc(err)}</div>` : ''}${next ? `<p><a href="/kol/inbox/${shopId}/${encodeURIComponent(convId)}?page=${encodeURIComponent(next)}">↑ ${k(L, 'earlier')}</a></p>` : ''}
 ${canFollow(u)&&handle?`<p><a href="/kol/follow/${shopId}/${encodeURIComponent(handle)}">${k(L,'fu_title')} →</a></p>`:''}
 <div style="max-height:60vh;overflow:auto" id="msgs">${bubbles || `<p class="muted">${k(L, 'none')}</p>`}</div>${form}</div>
@@ -2596,7 +2592,7 @@ kol.get('/payments/:id/proof', async (c) => {
 kol.get('/quotes', async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
-  const nav = subnav(L, 'collabs', await myPending(c.env, u));
+  const nav = subnav(L, 'collabs', menuFor(u));
   const wrap = (html: string) => c.html(page(u, L, '/kol', k(L, 'quotes'), `${nav}${html}`, flashOf(c)));
   if (!seesAllCollabs(u)) return wrap(`<div class="card">${esc(k(L, 'no_kol_access'))}</div>`);
   const sheets = await quoteSheets(c.env);
@@ -2823,7 +2819,7 @@ kol.get('/videos', (c) => c.redirect('/video?src=kol'));
 kol.get('/videos-old', async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
-  const nav = subnav(L, 'videos', await myPending(c.env, u));
+  const nav = subnav(L, 'videos', menuFor(u));
   const rows = (
     await c.env.DB.prepare(
       `SELECT t.*, c.bd_user_id, c.shop_id AS c_shop,
@@ -2905,7 +2901,7 @@ kol.post('/c/:id/roi', async (c) => {
 kol.on('GET',['/roi','/results'], async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
-  const nav = subnav(L, 'roi', await myPending(c.env, u));
+  const nav = subnav(L, 'roi', menuFor(u));
   return c.html(page(u,L,'/kol',k(L,'effects'),nav+await roiReport(c.env,u,L,c.req.query(),c.req.path.endsWith('/results')),flashOf(c)));
 });
 
@@ -3068,7 +3064,7 @@ kol.get('/assets', async (c) => {
       L,
       '/kol',
       k(L, 'assets'),
-      `${subnav(L, 'assets', await myPending(c.env, u))}<div class="card"><h2>${k(L, 'assets')}</h2><p class="muted">${k(L, 'assets_hint')}</p>
+      `${subnav(L, 'assets', menuFor(u))}<div class="card"><h2>${k(L, 'assets')}</h2><p class="muted">${k(L, 'assets_hint')}</p>
 <form class="inline" style="margin-bottom:10px"><label>${k(L, 'handle')}<input name="q" value="${esc(q)}"></label><button class="ghost">${k(L,'search')}</button></form>
 ${list.length ? `<div class="tbl-scroll"><table>${assetRows(L, u, list, names, true)}</table></div><p class="muted">${n} · ${fmtSize(bytes)}</p>` : `<p class="muted">${k(L, 'none')}</p>`}${nav}</div>`,
       flashOf(c),
@@ -3309,7 +3305,7 @@ kol.on('GET',['/renewal','/results/renewal'],async c=>{
   if(!investor(u)) return c.notFound();
   try {
     const panel=await portfolio(c.env,u,L,await visibleShops(c.env,u),c.req.query());
-    return c.html(page(u,L,'/kol',k(L,'rn_title'),subnav(L,'renewal',await myPending(c.env,u))+panel,flashOf(c)));
+    return c.html(page(u,L,'/kol',k(L,'rn_title'),subnav(L,'renewal',menuFor(u))+panel,flashOf(c)));
   } catch(e) {
     if(e instanceof KolError) return back(c,'/kol/analytics',k(L,'rn_filter'),true);
     throw e;
@@ -3328,7 +3324,7 @@ kol.on(['GET','POST'],'/renewal/:id',async c=>{
       if(f.commit) return back(c,'/kol/renewal/'+id,k(L,'rn_saved'));
     }
     const panel=await assessmentPage(c.env,u,L,id,f,preview);
-    return c.html(page(u,L,'/kol',k(L,'rn_title'),subnav(L,'renewal',await myPending(c.env,u))+panel,flashOf(c)));
+    return c.html(page(u,L,'/kol',k(L,'rn_title'),subnav(L,'renewal',menuFor(u))+panel,flashOf(c)));
   } catch(e) {
     if(e instanceof KolError && c.req.method==='POST') return back(c,'/kol/renewal/'+id,e.message,true);
     if(e instanceof KolError) return c.notFound();

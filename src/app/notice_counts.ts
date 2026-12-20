@@ -1,3 +1,4 @@
+import {canReadInbox,visibleUnread} from '../kol/inbox_sync';
 import type {Env,SessionUser} from '../env';
 import {canSeeKol} from '../kol/rules';
 import {desk} from '../kol/workdesk';
@@ -23,10 +24,11 @@ export async function ticketStats(env:Env,u:SessionUser) {
 export async function ticketCount(env:Env,u:SessionUser){
   return (await ticketStats(env,u))?.total??null;
 }
-export async function navCounts(env:Env,u:SessionUser,part?:string) {
-  const [people,service]=await Promise.all([
-    canSeeKol(u)&&part!=='service'?desk(env,u,{count:true,filter:'priority'}).then(x=>x.total):null,
-    part==='people'?null:ticketCount(env,u),
+export async function navCounts(env:Env,u:SessionUser,part?:string,inbox=false) {
+  const [people,service,unread]=await Promise.all([
+    canSeeKol(u)&&part!=='service'&&part!=='inbox'?desk(env,u,{count:true,filter:'priority'}).then(x=>x.total):null,
+    part==='people'||part==='inbox'?null:ticketCount(env,u),
+    inbox&&canReadInbox(u)?visibleUnread(env,u):null,
   ]);
-  return {people,service};
+  return {people,service,...(inbox?{inbox:unread}:{})};
 }

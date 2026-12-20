@@ -606,7 +606,7 @@ ${cut.video_id ? `<p><a href="https://www.tiktok.com/video/${encodeURIComponent(
   if (cut.status === 'approved' || cut.status === 'published') actions = await postsCard(c.env, L, u, cut, canUploadMedia(u) && (cut.editor_id === u.id || canReviewCut(u)));
   const hist = versions.length > 1 ? `<div class="card"><h3>${esc(mt(L, 'versions'))}</h3>${versions.map((v) => `<div>v${v.version} · ${sec(v.duration)} · ${ts(v.created_at)}${v.review_note ? ` · <span class="muted">${esc(v.review_note)}</span>` : ''}</div>`).join('')}</div>` : '';
   // 发布后：视频监测采集器的数据（7 天周期，爆款可延长到 14 天）
-  const watch = cut.video_id ? await watchCardFor(c.env, L, u, { videoId: cut.video_id }, `/own/cuts/${cut.id}`) : '';
+  const watch = cut.video_id ? await watchCardFor(c.env, L, u, {videoId:cut.video_id,shop:cut.shop_id}, `/own/cuts/${cut.id}`) : '';
   return render(c, 'cuts', cut.title, `${head}${reg}${watch}${actions}${hist}`);
 });
 

@@ -4,11 +4,12 @@ import { now } from '../env';
 import { getSetting, setSetting } from '../lib/db';
 
 // 备份任务不写 settings，由独立巡检补报。普通业务告警仍由 alert 做一小时去重。
-export async function sendLark(env: Env, text: string) {
+export async function sendLark(env: Env, text: string, signal?: AbortSignal) {
   const hook = await getSetting(env, 'lark_webhook');
   if (!hook) return false;
   const res = await fetch(hook, {
     method: 'POST',
+    signal,
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ msg_type: 'text', content: { text } }),
   });

@@ -40,7 +40,8 @@ import { kolDailyReminders } from './kol/reminders';
 import { refreshAvatars } from './kol/avatars';
 import { syncAllSamples } from './kol/samples';
 import { refreshUnread } from './kol/messages';
-import { checkBackup, dailyBackup, retention } from './ops/backup';
+import { checkBackup, dailyBackup } from './ops/backup';
+import { retention } from './ops/retention';
 import { esc } from './app/layout';
 
 const hub = new Hono<{ Bindings: Env }>();
@@ -164,16 +165,18 @@ export default {
           })(),
         );
         break;
-      case '0 20 * * *': // 每天 UTC 20:00 = 雅加达 03:00：联盟回看 45 天、清理
+      case '0 20 * * *': // 每天 UTC 20:00 = 雅加达 03:00：联盟回看 45 天
         ctx.waitUntil(
           (async () => {
             await syncAllAffiliate(env, 45);
             await syncAllSamples(env, true);
             await syncAllFinance(env, 45); // 结算单到账状态可能晚几天才变
             await syncAllOwn(env, 7); // 自营数据偶尔晚几天补
-            await retention(env);
           })(),
         );
+        break;
+      case '23 20 * * *': // 雅加达 03:23，错开平台同步、整点任务与备份
+        ctx.waitUntil(retention(env, Math.floor(event.scheduledTime / 1000)));
         break;
       case '35 20 * * *': // 雅加达 03:35 独立备份，不受 03:00 同步成败影响。04:07 巡检。
         ctx.waitUntil(dailyBackup(env, Math.floor(event.scheduledTime / 1000)));

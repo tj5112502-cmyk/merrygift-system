@@ -374,19 +374,3 @@ async function pruneBackups(bucket: R2Bucket, cutoff: string) {
     cursor = listed.truncated ? listed.cursor : undefined;
   } while (cursor);
 }
-
-// 保留策略：原始响应 180 天；同步日志 90 天；过期会话和授权 state 清理
-export async function retention(env: Env) {
-  const t = now();
-  await env.DB.prepare('DELETE FROM tts_usage WHERE minute < ?').bind(Math.floor((t - 7 * 86400) / 60)).run();
-  const old = await env.DB.prepare('SELECT id, r2_key FROM raw_objects WHERE fetched_at < ? LIMIT 1000').bind(t - 180 * 86400).all<{ id: number; r2_key: string }>();
-  if (old.results.length) {
-    await env.RAW.delete(old.results.map((r) => r.r2_key));
-    await env.DB.prepare(`DELETE FROM raw_objects WHERE id IN (${old.results.map(() => '?').join(',')})`).bind(...old.results.map((r) => r.id)).run();
-  }
-  await env.DB.batch([
-    env.DB.prepare('DELETE FROM sync_runs WHERE started_at < ?').bind(t - 90 * 86400),
-    env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(t),
-    env.DB.prepare('DELETE FROM oauth_states WHERE expires_at < ?').bind(t),
-  ]);
-}

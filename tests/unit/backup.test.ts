@@ -202,6 +202,7 @@ test('每张迁移表都有明确备份或排除策略，恢复顺序满足外�
     'sessions', 'oauth_states', 'lark_bot_ctx', 'lark_bot_events', // 临时会话、授权和去重
     'translations', 'api_cache', 'kol_avatar_cache', 'tts_usage', // 可重建缓存、临时图片地址与短期用量
     'sync_cursors', 'sync_runs', 'webhook_events', 'video_monitor_runs', 'video_monitor_conflicts', // 运行状态及日志
+    'retention_runs', // 每次清理的统计，不含业务数据
     'raw_objects', // 原始响应的索引随原件走独立的 180 天保留策略
   ];
   assert.deepEqual(names.slice(0, original.length), original);

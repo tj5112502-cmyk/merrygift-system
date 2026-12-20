@@ -3,6 +3,7 @@ import { inShopScope } from '../lib/db';
 import { loadShopCtx, ttsCall } from '../lib/tts';
 import { canActAs, canOperate } from './rules';
 import { KolError, upsertCreator } from './service';
+import { claimWhatsApp,type WhatsAppInput } from './sample_whatsapp';
 
 export const REJECT_REASONS = ['NOT_MATCH', 'OFFLINE', 'OUT_OF_STOCK', 'OTHER'] as const;
 export type RejectReason = (typeof REJECT_REASONS)[number];
@@ -51,6 +52,7 @@ export async function releaseReview(env: Env, u: SessionUser, shop: number, id: 
         WHERE source='tiktok' AND shop_id=? AND id=? AND status='PENDING' AND review_token=? AND review_started<=?`)
         .bind(crypto.randomUUID(),now(),shop,id,current,now()-sampleQuiet),
       log(env,u,shop,id,'release',{attempt:current,reason:reason.trim()}),
+      env.DB.prepare('DELETE FROM kol_sample_whatsapp WHERE shop_id=? AND sample_id=?').bind(shop,id),
     ]);
   } catch { throw new KolError(invalid); }
 }
@@ -66,7 +68,7 @@ const facts=['product_id','product_title','sku_id','sku_name','creator_id','coll
   'creator_username','is_approvable','approve_deadline'] as const;
 type Confirmed=Record<typeof facts[number],string|number|null>;
 export async function reviewSample(env: Env, u: SessionUser, shop: number, id: string, approve: boolean,
-  reason: RejectReason|null, token='', confirmed?:Confirmed) {
+  reason: RejectReason|null, token='', confirmed?:Confirmed, contact?:WhatsAppInput) {
   if (!inShopScope(u.shop_scope,shop) || !canOperate(u,u.id)) throw new KolError(denied);
   if (typeof id!=='string' || !/^[\w-]{1,64}$/.test(id)) throw new KolError('样品申请 ID 格式不对');
   const scoped=await scopedSamples(env);
@@ -80,6 +82,7 @@ export async function reviewSample(env: Env, u: SessionUser, shop: number, id: s
   if ((s.review_token??'')!==token) throw new KolError(invalid);
   if (approve && s.is_approvable===0) throw new KolError('TikTok 不允许通过');
   if (!approve && (!reason || !REJECT_REASONS.includes(reason))) throw new KolError('拒绝必须选择原因');
+  const mark=approve?await claimWhatsApp(env,u,shop,id,contact):null;
   const ctx=await loadShopCtx(env,shop);
   const attempt=crypto.randomUUID(),intent=approve?'approve':'reject',t=now();
   const checkFacts=confirmed?` AND (approve_deadline IS NULL OR approve_deadline>unixepoch())
@@ -93,7 +96,8 @@ export async function reviewSample(env: Env, u: SessionUser, shop: number, id: s
         AND creator_open_id IS ? AND creator_username IS ? AND (?=0 OR is_approvable IS NOT 0)${scope}${checkFacts}`)
         .bind(attempt,t,intent,t,shop,id,s.review_token,s.creator_id,s.collab_id,s.creator_open_id,s.creator_username,+approve,...args,
           ...(confirmed?facts.map(f=>confirmed[f]):[])),
-      log(env,u,shop,id,'review',{attempt,intent,reason}),
+      log(env,u,shop,id,'review',{attempt,intent,reason,whatsapp:approve?contact?.state:undefined}),
+      ...(mark?[mark]:[]),
     ]);
   } catch { throw new KolError(invalid); }
 

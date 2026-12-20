@@ -5,6 +5,7 @@ import { BACKUP_TABLES, backupTables, checkBackup, dailyBackup } from '../../src
 import { alert } from '../../src/ops/alerts';
 import { schemaDb } from './schema';
 import { d1 } from './d1shim';
+import {encryptString,decryptString} from '../../src/lib/crypto';
 
 const at = Date.parse('2026-12-17T20:35:00Z') / 1000;
 const root = 'backup/2026-12-17/';
@@ -179,7 +180,9 @@ function seedOtherModules({ db, files }: ReturnType<typeof setup>) {
       collab_id,verified_by,verified_at,comparison)
       VALUES(1,1,'REF-1','2025-01-01','demo','video',100,0,100,1,1,1,1,1,2,'{"deal":1}')`);
   }
-  db.exec(`INSERT INTO kol_sample_records(id,shop_id,sample_id,kind,at,user_id,status,summary)
+  db.exec(`INSERT INTO kol_sample_whatsapp(shop_id,sample_id,state,phone_enc,updated_by,updated_at,revision)
+    VALUES(1,'a','reached','opaque-test-record',1,1,'rev');
+    INSERT INTO kol_sample_records(id,shop_id,sample_id,kind,at,user_id,status,summary)
     VALUES(1,1,'a','note',2,1,'SHIPPED','demo');
     INSERT INTO kol_sample_records(id,shop_id,sample_id,kind,at,user_id,status,summary,target_id)
     VALUES(2,1,'a','retract',3,1,'SHIPPED','correct',1)`);
@@ -218,6 +221,9 @@ test('原 11 张表及所有业务板块可按清单恢复到全新隔离库，�
   seed(fixture);
   seedOtherModules(fixture);
   const { db, env, files } = fixture;
+  const key=Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64');
+  const number='6281200003456';
+  db.prepare("UPDATE kol_sample_whatsapp SET phone_enc=? WHERE sample_id='a'").run(await encryptString(key,number));
   if (db.prepare("SELECT 1 FROM pragma_table_info('kol_versions') WHERE name='parent_script'").get()) {
     db.exec(`INSERT INTO kol_versions(id,collab_id,kind,version,status,created_at) VALUES(2,1,'script',1,'approved',2);
       INSERT INTO kol_versions(id,collab_id,kind,version,parent_script,created_at) VALUES(3,1,'draft',2,2,3)`);
@@ -254,6 +260,9 @@ test('原 11 张表及所有业务板块可按清单恢复到全新隔离库，�
     assert.deepEqual(restored.prepare(sql).all(), db.prepare(sql).all(), table);
   }
   assert.deepEqual(restored.prepare('PRAGMA foreign_key_check').all(), []);
+  const enc=restored.prepare("SELECT phone_enc FROM kol_sample_whatsapp WHERE sample_id='a'").get().phone_enc;
+  assert.equal(await decryptString(key,enc),number);
+  assert.ok(![...files.values()].some(buf=>buf.includes(number)));
   const progress='SELECT * FROM kol_sample_progress_cache ORDER BY shop_id,sample_id';
   assert.deepEqual(restored.prepare(progress).all(),db.prepare(progress).all());
   assert.equal(restored.prepare("SELECT SUM(amount_minor) AS paid FROM kol_payments WHERE status='paid'").get().paid, 40000000);
@@ -643,12 +652,13 @@ test('独立巡检从当日分片复核原件，发现备份后丢件或同大�
   assert.equal(send.mock.callCount(),3);
 });
 
-test('缺寄样档案、进度表、视图或维护触发器均告警，保留之前清单',async t=>{
+test('缺寄样档案、进度表、联系密文表、视图或维护触发器均告警，保留之前清单',async t=>{
   t.mock.method(console,'error',()=>{});
   const send=t.mock.method(globalThis,'fetch',async()=>Response.json({code:0}));
-  for(const broken of ['DROP TRIGGER kol_sample_record_state','DROP VIEW kol_sample_progress','DROP VIEW kol_sample_assignment',
-      'DROP TRIGGER kol_sample_progress_refresh','DROP TABLE kol_sample_progress_cache',
-      'ALTER TABLE kol_sample_records RENAME TO hidden']) {
+  const failures=['DROP TRIGGER kol_sample_record_state','DROP VIEW kol_sample_progress','DROP VIEW kol_sample_assignment',
+      'DROP TRIGGER kol_sample_progress_refresh','DROP TABLE kol_sample_progress_cache','DROP TABLE kol_sample_whatsapp',
+      'ALTER TABLE kol_sample_records RENAME TO hidden'];
+  for(const broken of failures) {
     const {db,env,files}=setup();
     db.exec("INSERT INTO settings VALUES ('lark_webhook','https://example.invalid/backup',0,0)");
     await dailyBackup(env,at);
@@ -658,7 +668,7 @@ test('缺寄样档案、进度表、视图或维护触发器均告警，保留�
     await assert.rejects(dailyBackup(env,at),/读取各表记录数失败/);
     assert.deepEqual(files.get(manifest),last);
   }
-  assert.equal(send.mock.callCount(),6);
+  assert.equal(send.mock.callCount(),failures.length);
 });
 
 test('原申请在备份中变化时不发布混合清单，跟进档案被篡改时巡检告警',async t=>{

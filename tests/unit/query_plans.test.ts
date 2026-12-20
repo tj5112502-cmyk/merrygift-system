@@ -118,6 +118,7 @@ test('KOC 管理员、BD 的寄样列表、到期回访、详情和同达人档�
     }
     const due = await kocList(env,u,{visit:'due'});
     assert.ok(due.total>0 && due.total===due.due);
+    for(const wa of ['missing','reached','unreached']) await kocList(env,u,{wa,store:'1'});
     for (const peer of ['s1','s2','s3']) {
       const s = await kocDetail(env,u,1,peer);
       const archive = await sampleArchive(env,u,s,{});

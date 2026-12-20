@@ -268,6 +268,9 @@ button.link{background:none;border:none;box-shadow:none;padding:4px 2px;min-heig
 .koc-panel form+h3{margin-top:16px}
 .koc-panel .koc-check{margin:8px 0;cursor:pointer}
 .koc-panel .koc-check input{flex:none}
+.sample-wa{min-width:194px;margin-top:8px;text-align:left}
+.sample-wa select,.sample-wa input{display:block;width:100%;min-height:44px;scroll-margin-block:24px}
+[data-wa][hidden],[data-wa] label[hidden]{display:none}
 .koc-panel form{margin-top:12px}
 .koc-panel .fgrid>label:has(textarea){grid-column:1/-1}
 .koc-panel .fgrid>label,.koc-panel :is(input,textarea,select){min-width:0;max-width:100%}

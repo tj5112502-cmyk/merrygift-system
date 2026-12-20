@@ -26,7 +26,7 @@ export async function backupTables(db: D1Database) {
   const schema = (await db.prepare(`SELECT name, sql FROM sqlite_schema WHERE type IN ('table','view','trigger') AND name IN
     ('creators','kol_conversations','kol_creator_accounts','kol_followups','kol_touchpoints','kol_intake','kol_intake_totals',
      'kol_sample_records','kol_sample_record_state','kol_sample_progress','kol_sample_assignment',
-     'kol_sample_progress_cache','kol_sample_progress_refresh')`)
+     'kol_sample_progress_cache','kol_sample_progress_refresh','kol_sample_whatsapp')`)
     .all<{ name:string; sql:string }>()).results;
   const ddl = new Map(schema.map(r => [r.name, r.sql.toLowerCase()]));
   const names = [...BACKUP_TABLES];
@@ -47,7 +47,8 @@ export async function backupTables(db: D1Database) {
     !/\binsert\s+into\s+kol_sample_progress_cache\s*\(/.test(ddl.get('kol_sample_progress_refresh')??''))
     throw new Error('寄样进度表不完整');
   // 恢复时先放入进度，再顺序插入原始档案。逐笔触发器会重算并更新同一行，不产生重复主键。
-  names.push('kol_sample_progress_cache','kol_sample_records');
+  if(!ddl.get('kol_sample_whatsapp')?.includes('phone_enc')) throw new Error('寄样联系记录不完整');
+  names.push('kol_sample_whatsapp','kol_sample_progress_cache','kol_sample_records');
   return names;
 }
 

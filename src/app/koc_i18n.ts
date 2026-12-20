@@ -1,6 +1,21 @@
 import type {Lang} from './i18n';
 
 const words={
+  missing:['待补录','To record','Belum dicatat'],
+  reached:['已联系到','Reached','Terhubung'],
+  unreached:['未联系到','Not reached','Belum terhubung'],
+  waChoose:['请选择联系结果','Select contact outcome','Pilih hasil kontak'],
+  waAll:['全部联系状态','All contact statuses','Semua status kontak'],
+  waNumber:['达人 WhatsApp 号码','Creator’s WhatsApp number','Nomor WhatsApp kreator'],
+  waGuide:['已联系到请填写达人号码，印尼 08 开头会转为 +62。号码加密保存，查看会留痕。','Enter the creator’s number if reached. Indonesian 08 numbers use +62. Numbers are encrypted and views are logged.','Jika terhubung, isi nomor kreator. Awalan 08 diubah ke +62. Nomor dienkripsi dan akses dicatat.'],
+  waBatch:['勾选申请后，逐行标记 WhatsApp。所选行都填好才能通过。','Mark WhatsApp for each selected request before approving the batch.','Catat WhatsApp di setiap baris yang dipilih sebelum menyetujui semuanya.'],
+  waInvalid:['请逐人选择 WhatsApp 联系结果。已联系到需填写有效号码，未联系到请留空。','Choose an outcome for each creator. Enter a valid number only when reached.','Pilih hasil tiap kreator. Isi nomor yang valid hanya jika terhubung.'],
+  waView:['查看号码（记录访问）','Show number (logged)','Lihat nomor (tercatat)'],
+  waEdit:['更新联系结果','Update contact outcome','Ubah hasil kontak'],
+  waSave:['保存联系结果','Save contact outcome','Simpan hasil kontak'],
+  waConfirm:['已核对本次联系结果，仅更新这笔寄样。','I verified the outcome for this sample only.','Saya memeriksa hasil kontak untuk sampel ini saja.'],
+  waBack:['返回寄样详情','Back to sample','Kembali ke sampel'],
+  waNote:['只登记达人本人的号码。系统不会自动发送 WhatsApp 消息。','Only enter the creator’s own number. No WhatsApp message is sent.','Masukkan nomor kreator saja. Sistem tidak mengirim pesan WhatsApp.'],
   title:['KOC 寄样工作台','KOC samples','Sampel KOC'],
   intro:['按申请和包裹计数。同一达人可有多笔，标有 KOC 的才关联正式 KOC 合作。','Counts are per application or parcel. The KOC tag marks a linked KOC deal.','Dihitung per pengajuan atau paket. Label KOC menandai kerja sama KOC yang terhubung.'],
   review:['申样审核','Applications','Pengajuan'],

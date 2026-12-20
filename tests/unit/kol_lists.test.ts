@@ -106,12 +106,14 @@ test('寄样按每页最多 50 笔选择，批量通过不包裹单条拒绝表�
     INSERT INTO kol_samples(shop_id,id,status,creator_id,creator_username,first_seen_at,status_changed_at,updated_at)
       SELECT 1,CAST(i AS TEXT),'PENDING',1,'alpha',1,i,i FROM n`);
   const page=await html('/samples?tab=pending');
-  assert.equal(page.match(/form="sampleApproval"/g)?.length,50);
+  assert.equal(page.match(/type="checkbox" form="sampleApproval"/g)?.length,50);
+  assert.equal(page.match(/<select name="wa:1:\d+" form="sampleApproval"/g)?.length,50);
+  assert.equal(page.match(/<input type="tel" name="phone:1:\d+" form="sampleApproval"/g)?.length,50);
   const approval=page.match(/<form id="sampleApproval"[^>]*>([\s\S]*?)<\/form>/)?.[1]??'';
   assert.match(approval,/name="confirm" value="1" required/);
   assert.doesNotMatch(approval,/<form|\/reject/);
   const end=await html('/samples?tab=pending&pg=7');
-  assert.equal(end.match(/form="sampleApproval"/g)?.length,1);
+  assert.equal(end.match(/type="checkbox" form="sampleApproval"/g)?.length,1);
   assert.match(end,/value="1:1"/);
 });
 
@@ -123,7 +125,7 @@ test('寄样处理中和已审不显示可通过项，解锁后的新表单带�
     VALUES (1,'lock','PENDING',1,1,1,1,5,NULL,'inflight'),(1,'old','PENDING',1,1,2,2,NULL,5,NULL),
       (1,'ready','PENDING',1,1,3,3,NULL,NULL,'new')`);
   const page=await html('/samples?tab=pending');
-  assert.equal(page.match(/form="sampleApproval"/g)?.length,1);
+  assert.equal(page.match(/type="checkbox" form="sampleApproval"/g)?.length,1);
   assert.match(page,/value="1:ready:new"/);
 });
 

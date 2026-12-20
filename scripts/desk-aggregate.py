@@ -4,7 +4,7 @@ from pathlib import Path
 
 def run():
     source=Path('scripts/desk-aggregate.json').read_bytes()
-    assert hashlib.sha256(source).hexdigest()=='2378186589c0c0bcde99814c0281d8b0249ca0bef189b3e5185f0a76eb33e7aa'
+    assert hashlib.sha256(source).hexdigest()=='5a213a7d4f7b46a3de4f649a4838e8d7513a3b02d340b419894ce566ff504cfd'
     cfg=tomllib.loads(Path('wrangler.toml').read_text())
     acc=cfg['account_id']
     db=cfg['d1_databases'][0]
@@ -13,7 +13,7 @@ def run():
     route='/client/v4/accounts/'+acc+'/d1/database/'+db['database_id']+'/query'
     token=os.environ.pop('CLOUDFLARE_API_TOKEN','').strip()
     assert token and token.isascii() and token.isprintable()
-    labels={'retention_stats': ['ts', 'db_kib', 'raw_rows', 'earliest', 'overdue', 'raw_day', 'raw_week', 'first_day', 'sync_over', 'runs_over', 'ai_over', 'cache_old', 'cache_old_biz', 'upload_records', 'cache_old_market', 'video_days', 'order_rows', 'item_rows', 'product_days', 'progress', 'progress_detail'], 'existing_space': ['ts', 'scanned', 'objects', 'all_mib', 'raw_mib', 'raw_objects_count', 'backup_mib', 'backup_objects', 'archive_mib', 'audited', 'residual', 'other'], 'rollout_health': ['store', 'ts', 'queued', 'good', 'bad', 'unfinished', 'checked', 'diffs', 'day_rows', 'sku_rows', 'product_rows', 'compared', 'sold', 'mismatched'], 'rule_health': ['slice', 'ts', 'ran', 'finished', 'ms', 'state', 'batches', 'removed', 'archived', 'pending', 'oldest', 'unknown'], 'archive_health': ['ts', 'versions', 'populated', 'hooks', 'clips', 'compacted', 'archived', 'verified', 'observing', 'audited', 'other_prefix', 'nights', 'migrations'], 'receipt_health': ['ts', 'planned', 'checked', 'verified', 'failure_accepted', 'parts', 'records', 'files', 'tables_seen'], 'storage_health': ['ts', 'report', 'warn', 'measured', 'db_kib', 'latest_scan', 'threshold_confirmed', 'backup_tables', 'backup_seconds', 'backup_kib', 'verified', 'used_mib', 'seen', 'rules']}
+    labels={'retention_stats': ['ts', 'db_kib', 'raw_rows', 'earliest', 'overdue', 'raw_day', 'raw_week', 'first_day', 'sync_over', 'runs_over', 'ai_over', 'cache_old', 'cache_old_biz', 'upload_records', 'cache_old_market', 'video_days', 'order_rows', 'item_rows', 'product_days', 'progress', 'progress_detail'], 'existing_space': ['ts', 'scanned', 'objects', 'all_mib', 'raw_mib', 'raw_objects_count', 'backup_mib', 'backup_objects', 'archive_mib', 'audited', 'residual', 'other'], 'rollout_health': ['store', 'ts', 'queued', 'good', 'bad', 'unfinished', 'checked', 'diffs', 'day_rows', 'sku_rows', 'product_rows', 'compared', 'sold', 'mismatched'], 'rule_health': ['slice', 'ts', 'ran', 'finished', 'ms', 'state', 'batches', 'removed', 'archived', 'pending', 'oldest', 'unknown'], 'archive_health': ['ts', 'versions', 'populated', 'hooks', 'clips', 'compacted', 'archived', 'verified', 'observing', 'audited', 'other_prefix', 'nights', 'migrations'], 'receipt_health': ['ts', 'planned', 'checked', 'verified', 'failure_accepted', 'parts', 'records', 'files', 'tables_seen'], 'storage_health': ['ts', 'report', 'warn', 'measured', 'db_kib', 'latest_scan', 'threshold_confirmed', 'backup_tables', 'backup_seconds', 'backup_kib', 'verified', 'used_mib', 'seen', 'rules', 'rule_ok', 'rule_observe', 'week_removed', 'week_archived', 'pending_active'], 'sample_parity': ['store', 'ts', 'expected', 'actual', 'missing', 'extra', 'due', 'events', 'samples', 'unexpected', 'sample_indexes']}
     failed=False
     for name,sql in json.loads(source).items():
         assert name in labels

@@ -2,6 +2,7 @@
 import type {Env,SessionUser} from '../env';
 import {canActAs,canSeeKol} from './rules';
 import {sampleCreatorIds,sampleScope} from './sample_review';
+import {progressKey,progressOwner} from './koc_samples';
 
 export type Work={
   area:string;task:string;shop_id:number;owner_id:number|null;deal:number|null;handle:string|null;
@@ -25,7 +26,7 @@ async function features(env:Env) {
   // 分支可独立审核。只从静态清单选已启用的业务来源，不把缺失的字段当成金额或日期。
   const items=(await env.DB.prepare(`SELECT name,sql FROM sqlite_schema WHERE name IN (
     'kol_events','kol_collabs','kol_deliverables','kol_versions','kol_samples','kol_sample_plans','kol_issues',
-    'kol_intake','kol_follow_queue','kol_koc_gate','kol_usage_rights','kol_review_due','kol_contact_rules','outreach_items','kol_sample_assignment')`)
+    'kol_intake','kol_follow_queue','kol_koc_gate','kol_usage_rights','kol_review_due','kol_contact_rules','outreach_items','kol_sample_assignment','kol_sample_progress_cache')`)
     .all<{name:string;sql:string}>()).results;
   const found=new Map(items.map(x=>[x.name,x.sql]));
   return (name:string,key='')=>!!found.get(name)?.includes(key);
@@ -113,9 +114,18 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
     `(SELECT a.comment FROM kol_approvals a WHERE a.collab_id=k.id AND a.step='sample' AND a.ref_id=p.id AND a.status='rejected' ORDER BY a.id DESC LIMIT 1)`);
   const held=has('kol_samples','review_started')?'(s.review_started IS NOT NULL OR s.reviewed_at IS NOT NULL)':'0';
   // 只展示经办人明确安排且已到日期的回访。跟随合作或达人交接，无负责人时归安排人，不进入升级通知。
-  if(has('kol_sample_assignment')) {
+  if(has('kol_sample_progress_cache')||has('kol_sample_assignment')) {
     const scope=sampleScope(has('kol_contact_rules')).replaceAll('?','w.uid');
-    add('samples','sampleVisit',`kol_sample_assignment p JOIN allowed b ON b.id=p.shop_id
+    // 0090 起只查当前到期的回访，旧日期和已清除的安排不会再按历史记录逐笔排除。
+    // 负责人和可见范围仍随合作、达人及账号交接实时判断。
+    if(has('kol_sample_progress_cache')) {
+      add('samples','sampleVisit',`allowed b
+        CROSS JOIN kol_sample_progress_cache p INDEXED BY kol_sample_progress_visit ON p.shop_id=b.id
+        CROSS JOIN kol_samples s ON ${progressKey} CROSS JOIN who w
+        WHERE p.next_on IS NOT NULL AND p.next_on<=date('now','+7 hours')
+          AND (w.manager OR (${progressOwner}=w.uid AND ${scope}))`,
+        's.id',end('p.next_on'),'s.product_title','NULL',`s.shop_id,${progressOwner},s.collab_id,s.creator_username`);
+    } else add('samples','sampleVisit',`kol_sample_assignment p JOIN allowed b ON b.id=p.shop_id
       JOIN kol_samples s ON s.shop_id=p.shop_id AND s.id=p.sample_id
       CROSS JOIN who w WHERE p.kind='remind' AND p.next_on<=date('now','+7 hours')
         AND NOT EXISTS(SELECT 1 FROM kol_sample_records newer WHERE newer.shop_id=p.shop_id AND newer.sample_id=p.sample_id

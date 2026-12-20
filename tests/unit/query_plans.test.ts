@@ -43,6 +43,10 @@ function watchPlans(db: any) {
         for (const m of sql.matchAll(/\b(orders|order_items|fin_transactions|after_sales|after_sale_items|kol_samples)\s+(?:AS\s+)?([a-z]\w*)/gi)) alias.set(m[2], m[1]);
         const records = new Set([...sql.matchAll(/\b(?:FROM|JOIN)\s+kol_sample_records\s+(?:AS\s+)?(\w+)/gi)].map(m => m[1]));
         const plan = prep('EXPLAIN QUERY PLAN ' + sql).all(...a) as any[];
+        if (sql.includes("SELECT 'samples','sampleVisit'") &&
+          (/FROM kol_sample_records\b|\bkol_sample_assignment\b/.test(sql) ||
+            !plan.some(r=>/SEARCH p USING (?:COVERING )?INDEX kol_sample_progress_visit \(shop_id=\? AND next_on/.test(r.detail))))
+          bad.push('待办回访未按店铺、当前日期读取寄样进度');
         if (/FROM video_samples WHERE origin\s*=\s*'monitor'/i.test(sql) && /MAX\(at\)/i.test(sql)
           && !plan.some(r=>/SEARCH video_samples USING (?:COVERING )?INDEX video_samples_last_monitor/.test(r.detail)))
           bad.push('主采集器最新回传未命中时间索引');

@@ -336,8 +336,8 @@ export async function watchCard(env: Env, L: Lang, u: SessionUser, tr: WatchTrac
   const canExtend = can && !tr.extended_at && tr.cycle_days < MAX_DAYS && start + MAX_DAYS * DAY > t;
   const acts = can
     ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">${
-        canExtend ? `<form method="post" action="/videos/${tr.id}/extend?back=${back}" onsubmit="return confirm(${esc(JSON.stringify(wt(L, 'extend_confirm')))})"><button>${esc(wt(L, 'extend'))}</button></form>` : ''
-      }${active ? `<form method="post" action="/videos/${tr.id}/stop?back=${back}" onsubmit="return confirm(${esc(JSON.stringify(wt(L, 'stop_confirm')))})"><button class="ghost">${esc(wt(L, 'stop'))}</button></form>` : ''}</div>`
+        canExtend ? `<form method="post" action="/videos/${tr.id}/extend?back=${back}" onsubmit="return (window.mgAsk?window.mgAsk(event,${esc(JSON.stringify(wt(L, 'extend_confirm')))}):confirm(${esc(JSON.stringify(wt(L, 'extend_confirm')))}))"><button>${esc(wt(L, 'extend'))}</button></form>` : ''
+      }${active ? `<form method="post" action="/videos/${tr.id}/stop?back=${back}" onsubmit="return (window.mgAsk?window.mgAsk(event,${esc(JSON.stringify(wt(L, 'stop_confirm')))}):confirm(${esc(JSON.stringify(wt(L, 'stop_confirm')))}))"><button class="ghost">${esc(wt(L, 'stop'))}</button></form>` : ''}</div>`
     : '';
   const link = (tr.collect_url ?? tr.url).replace(/#.*$/, '');
   return `<div class="card">${o.title === false ? '' : `<h3 style="margin-top:0">${esc(wt(L, 'title'))}</h3>`}

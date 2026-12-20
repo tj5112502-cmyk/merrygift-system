@@ -582,7 +582,7 @@ ${edit ? `<p><label style="display:inline"><input type="checkbox" name="done" va
 <td>${
           edit
             ? `<form method="post" action="/own/clips/${cl.id}" class="clipf">${cl.is_full ? '' : `<input name="start" value="${sec1(cl.start_s)}" style="width:64px" inputmode="decimal"> – <input name="end" value="${sec1(cl.end_s)}" style="width:64px" inputmode="decimal"><br>`}${tagBoxes(cl.tags, 'tag')}<div style="margin-top:4px">${esc(ft(L, 'clip_scent'))} ${scentSel(cl.scent)}</div><input name="quote" value="${esc(cl.quote ?? '')}" placeholder="${esc(ft(L, 'quote'))}" style="width:100%;margin-top:4px"><p style="margin:6px 0 0"><button class="ghost">${esc(ft(L, 'save'))}</button>${
-                cl.is_full ? '' : ` <button class="ghost" formaction="/own/clips/${cl.id}/delete" data-q="${esc(`${ft(L, 'del')} #${cl.id}（${clipRange(L, cl)}）？`)}" onclick="return confirm(this.dataset.q)">${esc(ft(L, 'del'))}</button>`
+                cl.is_full ? '' : ` <button class="ghost" formaction="/own/clips/${cl.id}/delete" data-q="${esc(`${ft(L, 'del')} #${cl.id}（${clipRange(L, cl)}）？`)}" onclick="return (window.mgAsk?window.mgAsk(event,this.dataset.q):confirm(this.dataset.q))">${esc(ft(L, 'del'))}</button>`
               }</p></form>`
             : `${esc(tagsLabel(L, cl.tags, ti))}${cl.scent ? ` · ${esc(cl.scent)}` : ''}${cl.quote ? `<div class="muted">“${esc(cl.quote)}”</div>` : ''}`
         }</td></tr>`,
@@ -889,7 +889,7 @@ ${cl.quote ? `<p class="muted">“${esc(cl.quote)}”</p>` : ''}<p>${esc(ft(L, '
         ([g, tags], gi) => `<tr><td style="white-space:nowrap;vertical-align:top"><b>${esc(g)}</b><br>${trio(L, i18n, g)}</td><td><div style="display:flex;flex-wrap:wrap;gap:6px 8px">${tags
           .map(
             (t, ti) =>
-              `<form method="post" action="/own/tags/remove" style="display:inline"><input type="hidden" name="g" value="${gi}"><input type="hidden" name="t" value="${ti}"><span class="pill">${esc(t)} ${tr(t)[0] || tr(t)[1] ? `<span class="muted">${esc(tr(t)[0] || '—')} · ${esc(tr(t)[1] || '—')}</span>` : `<span class="bad">${esc(ft(L, 'no_i18n'))}</span>`} <span class="muted">${used.get(t) ?? 0}</span> <button class="ghost" style="padding:0 6px;min-height:0;border:0" title="${esc(ft(L, 'del'))}" aria-label="${esc(ft(L, 'del'))} ${esc(t)}" onclick="return confirm('${esc(ft(L, 'del'))}：${esc(t)}？')">✕</button></span></form>`,
+              `<form method="post" action="/own/tags/remove" style="display:inline"><input type="hidden" name="g" value="${gi}"><input type="hidden" name="t" value="${ti}"><span class="pill">${esc(t)} ${tr(t)[0] || tr(t)[1] ? `<span class="muted">${esc(tr(t)[0] || '—')} · ${esc(tr(t)[1] || '—')}</span>` : `<span class="bad">${esc(ft(L, 'no_i18n'))}</span>`} <span class="muted">${used.get(t) ?? 0}</span> <button class="ghost" style="padding:0 6px;min-height:0;border:0" title="${esc(ft(L, 'del'))}" aria-label="${esc(ft(L, 'del'))} ${esc(t)}" data-q=+caption+ onclick="return (window.mgAsk?window.mgAsk(event,this.dataset.q):confirm(this.dataset.q))">✕</button></span></form>`,
           )
           .join('')}</div>
 <details style="margin-top:8px"><summary style="font-size:13px">${esc(ft(L, 'add_tag'))} · ${esc(ft(L, 'edit_i18n'))}</summary>

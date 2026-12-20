@@ -217,7 +217,7 @@ ${kpi(ct(L, 'last_sync'), lastRun ? `${esc(ago(L, lastRun.finished_at ?? lastRun
 ${kpi(ct(L, 'in_list'), n(listN), noUrlN ? `<span class="bad">${esc(ct(L, 'no_url'))} ${noUrlN}</span>` : '')}
 </div>
 <p class="meta" style="margin:0 0 12px">${esc(ct(L, 'freq_rule'))}</p>
-${isAdmin ? `<form method="post" action="/videos/collector/switch"${paused ? '' : ` onsubmit="return confirm(${esc(JSON.stringify(ct(L, 'pause_confirm')))})"`}><input type="hidden" name="on" value="${paused ? '1' : '0'}"><button${paused ? '' : ' class="ghost"'}>${esc(ct(L, paused ? 'start' : 'pause'))}</button> <span class="muted" style="font-size:12px">${esc(ct(L, 'sw_note'))}</span></form>` : `<p class="muted" style="font-size:12px;margin:0">${esc(ct(L, 'sw_note'))}</p>`}
+${isAdmin ? `<form method="post" action="/videos/collector/switch"${paused ? '' : ` onsubmit="return (window.mgAsk?window.mgAsk(event,${esc(JSON.stringify(ct(L, 'pause_confirm')))}):confirm(${esc(JSON.stringify(ct(L, 'pause_confirm')))}))"`}><input type="hidden" name="on" value="${paused ? '1' : '0'}"><button${paused ? '' : ' class="ghost"'}>${esc(ct(L, paused ? 'start' : 'pause'))}</button> <span class="muted" style="font-size:12px">${esc(ct(L, 'sw_note'))}</span></form>` : `<p class="muted" style="font-size:12px;margin:0">${esc(ct(L, 'sw_note'))}</p>`}
 </div>`;
 
     // ---- 添加 ----
@@ -417,7 +417,7 @@ ${pager(L, total, pgi, (n) => `/videos/collector?${qs({ pg: String(n) })}`)}</di
     if (pick) curve = `<div id="curve">${await d.watchCard(c.env, L, u, pick, { back: `/videos/collector?${qs({ v: String(pick.id) })}` })}</div>`;
 
     const picker = productPickerData(prods, { none: ct(L, 'no_product'), search: ct(L, 'search_product'), empty: '—', off: ct(L, 'off_sale') });
-    const confirmJs = `<script>(function(){var M=${JSON.stringify({ stop_confirm: ct(L, 'stop_confirm'), del_confirm: ct(L, 'del_confirm') }).replace(/</g, '\\u003c')};document.addEventListener('submit',function(e){var k=e.target&&e.target.dataset&&e.target.dataset.confirm;if(k&&M[k]&&!confirm(M[k]))e.preventDefault()},true)})()</script>`;
+    const confirmJs = `<script>(function(){var M=${JSON.stringify({ stop_confirm: ct(L, 'stop_confirm'), del_confirm: ct(L, 'del_confirm') }).replace(/</g, '\\u003c')};document.addEventListener('submit',function(e){var k=e.target&&e.target.dataset&&e.target.dataset.confirm;if(k&&M[k]&&!(window.mgAsk?window.mgAsk(e,M[k]):confirm(M[k])))e.preventDefault()},true)})()</script>`;
     const body = `${videoHead(L, 'collector')}${statusCard(warning)}${addCard}${curve}${listCard}${picker}${MENU_JS}${confirmJs}`;
     return c.html(page(u, L, '/video', ct(L, 'title'), body, q.m ? { msg: q.m, err: q.err === '1' } : undefined));
   });

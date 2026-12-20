@@ -236,7 +236,7 @@ media.get('/assets', async (c) => {
 <td style="font-size:12px">${a.products.map((p) => esc((pname.get(p) ?? p).slice(0, 40))).join('<br>') || '—'}</td><td>${sec(a.duration)}</td>
 <td>${n ? `${esc(mt(L, 'times', { n }))}${n >= warn ? ` <span class="pill bad">${esc(mt(L, 'homog'))}</span>` : ''}` : '0'}</td>
 <td class="muted" style="font-size:12px">${esc(a.uploader ?? '')}<br>${ts(a.created_at)}${a.shop_name ? ` · ${esc(a.shop_name)}` : ''}</td>
-<td>${canDel ? `<form method="post" action="/own/assets/own/${a.id}/delete" onsubmit="return confirm(this.dataset.q)" data-q="${esc(`${mt(L, 'del')}「${a.name}」？`)}"><button class="ghost" style="font-size:12px">${esc(mt(L, 'del'))}</button></form>` : ''}</td></tr>`;
+<td>${canDel ? `<form method="post" action="/own/assets/own/${a.id}/delete" onsubmit="return (window.mgAsk?window.mgAsk(event,this.dataset.q):confirm(this.dataset.q))" data-q="${esc(`${mt(L, 'del')}「${a.name}」？`)}"><button class="ghost" style="font-size:12px">${esc(mt(L, 'del'))}</button></form>` : ''}</td></tr>`;
     })
     .join('');
   const table = `<div class="card">${list.length ? `<div style="overflow-x:auto"><table><thead><tr><th>${esc(mt(L, 'name'))}</th><th>${esc(mt(L, 'source'))}</th><th>${esc(mt(L, 'product'))}</th><th>${esc(mt(L, 'dur'))}</th><th>${esc(mt(L, 'used'))}</th><th>${esc(mt(L, 'by'))}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="muted">${esc(mt(L, 'none'))}</p>`}
@@ -623,6 +623,7 @@ media.post('/cuts/:id{[0-9]+}/review', async (c) => {
   const path = `/own/cuts/${c.req.param('id')}`;
   if (!cut || !canReviewCut(u) || cut.status !== 'pending') return back(c, path, mt(L, 'no_perm'), true);
   const f = await c.req.parseBody();
+  if(f.decision!=='approve' && f.decision!=='reject') return back(c,path,t(L,'flow_conflict'),true);
   const approve = f.decision === 'approve';
   const note = String(f.note ?? '').trim().slice(0, 1000);
   if (!approve && !note) return back(c, path, mt(L, 'reject_note'), true);

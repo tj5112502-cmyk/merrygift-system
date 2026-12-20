@@ -1,3 +1,4 @@
+import {claimForm} from './actions';
 // 工作台（app.tobiahwork.com）：登录、角色权限、三语、店铺授权、订单、AI 大脑、设置、操作日志
 import { Hono } from 'hono';
 import { alert } from '../ops/alerts';
@@ -75,6 +76,11 @@ web.use('*', async (c, next) => {
   if (c.req.method === 'POST') {
     const origin = c.req.header('origin');
     if (origin && new URL(origin).host !== c.env.APP_HOST) return c.text('bad origin', 403);
+    const token=c.req.query('_mg_once');
+    if(user && token!==undefined && !await claimForm(c.env,user.id,token)){
+      const lang=c.get('lang'),msg=t(lang,'flow_conflict');
+      return c.html(page(user,lang,'',msg,`<div class="card"><h1>${esc(msg)}</h1><a href="/">${esc(t(lang,'today'))}</a></div>`),409);
+    }
   }
   // 管理员排查慢页面：带 x-mg-timing: 1 头时记 D1 查询次数和耗时，写进 Server-Timing 响应头
   const timing = user?.role === 'admin' && c.req.header('x-mg-timing') === '1' ? newTiming() : null;

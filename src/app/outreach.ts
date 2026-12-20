@@ -1,3 +1,5 @@
+import {invitationMode} from './actions';
+import {t as actionText} from './i18n';
 import { portrait } from './portraits';
 import { reconcile, reviewDelay } from '../kol/outreach_delivery';
 // 批量触达页面：达人广场全条件筛选 → 勾选或整批加入 → 批次里填邀约 / 私信内容 → 发送前检查 → 发起人确认一次 → 后台排队发送
@@ -501,8 +503,8 @@ ${await productPicker(c.env, L, shopId, [])}
 <label><input type="checkbox" name="sample_exempt" value="1"> ${esc(ot(L, 'sample_exempt'))}</label></div>
 <div class="inline" style="margin-top:8px"><label>${esc(ot(L, 'direct_want'))}<select name="want">${TPL_COUNTS.map((n) => opt(String(n), '50', String(n))).join('')}</select></label>
 <label><input type="checkbox" name="save_tpl" value="1"> ${esc(ot(L, 'direct_save'))}</label><label>${esc(ot(L, 'tpl_name'))}<input name="tpl_name" maxlength="60"></label></div>
-<p><button>${esc(ot(L, 'direct_go2'))}</button> <button class="ghost" name="save_only" value="1" formnovalidate>${esc(ot(L, 'save_only'))}</button></p></form></div>
-<script>(()=>{const d=document.getElementById('dir'),ff=document.getElementById('ff');d.addEventListener('submit',e=>{const so=e.submitter&&e.submitter.name==='save_only';if(!so&&!confirm(d.dataset.q)){e.preventDefault();return}d.querySelectorAll('.cp').forEach(x=>x.remove());for(const[k,v]of new FormData(ff)){if(k==='go')continue;const i=document.createElement('input');i.type='hidden';i.className='cp';i.name=k;i.value=String(v);d.appendChild(i)}if(!so){const b=d.querySelector('button');b.disabled=true;b.textContent='…'}})})()</script>`;
+<p><button name="send_now" value="1">${esc(ot(L, 'direct_go2'))}</button> <button class="ghost" name="save_only" value="1" formnovalidate>${esc(ot(L, 'save_only'))}</button></p></form></div>
+<script>(()=>{const d=document.getElementById('dir'),ff=document.getElementById('ff');d.addEventListener('submit',e=>{const so=e.submitter&&e.submitter.name==='save_only';if(!so&&!(window.mgAsk?window.mgAsk(e,d.dataset.q):confirm(d.dataset.q))){e.preventDefault();return}d.querySelectorAll('.cp').forEach(x=>x.remove());for(const[k,v]of new FormData(ff)){if(k==='go')continue;const i=document.createElement('input');i.type='hidden';i.className='cp';i.name=k;i.value=String(v);d.appendChild(i)}})})()</script>`;
 
     let results = '';
     if (c.req.query('go') === '1') {
@@ -708,7 +710,7 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
       content += `<div class="card"><h3>${esc(ot(L, 'dm_follow'))}</h3>${st}${
         fb
           ? `<div class="f12 or-msg">${esc(b.followup_dm ?? '')}</div>`
-          : `<form method="post" action="/kol/outreach/${b.id}/followup" data-q="${esc(ot(L, 'fu_q'))}" onsubmit="return this.dm_text.value.trim()==='' || this.dataset.go!=='1' || confirm(this.dataset.q)" ${b.status === 'done' ? 'data-go="1"' : ''}><textarea name="dm_text" rows="3" maxlength="1000" style="width:100%" placeholder="${esc(ot(L, 'dm_follow_ph'))}">${esc(b.followup_dm ?? '')}</textarea><p><button>${esc(ot(L, b.status === 'done' ? 'fu_send' : 'saved_btn'))}</button></p></form>`
+          : `<form method="post" action="/kol/outreach/${b.id}/followup" data-q="${esc(ot(L, 'fu_q'))}" onsubmit="return this.dm_text.value.trim()==='' || this.dataset.go!=='1' || (window.mgAsk?window.mgAsk(event,this.dataset.q):confirm(this.dataset.q))" ${b.status === 'done' ? 'data-go="1"' : ''}><textarea name="dm_text" rows="3" maxlength="1000" style="width:100%" placeholder="${esc(ot(L, 'dm_follow_ph'))}">${esc(b.followup_dm ?? '')}</textarea><p><button>${esc(ot(L, b.status === 'done' ? 'fu_send' : 'saved_btn'))}</button></p></form>`
       }</div>`;
     }
     if (mine && params)
@@ -922,8 +924,8 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
 <p class="muted f12">${esc(ot(L, 'tpl_shop'))} ${esc(shopName.get(t.shop_id) ?? String(t.shop_id))} · ${esc(t.who)} · ${esc(ot(L, 'tpl_max'))} ${t.max_creators} · ${esc(ot(L, 'filters_used'))} ${nf} · <a href="/kol/outreach/search?${filtersQs(f)}&shop=${t.shop_id}">${esc(ot(L, 'tpl_filters'))}</a>${t.last_used_at ? ` · ${esc(ot(L, 'tpl_used', { n: t.use_count }))} · ${ts(t.last_used_at)}` : ''}</p>
 ${detail}${t.dm_text ? `<div class="f12 muted">${esc(ot(L, 'dm_follow'))}</div><div class="f12 or-msg">${esc(t.dm_text)}</div>` : ''}
 ${t.kind === 'invite' ? autoBlock(L, t, canAuto(u)) : ''}
-<div class="or-tpl-act">${t.kind === 'invite' ? `<form method="post" action="/kol/outreach/templates/${t.id}/run" class="inline" onsubmit="return confirm(this.dataset.q)" data-q="${esc(ot(L, 'direct_q', { n: t.max_creators }))}"><button>${esc(ot(L, 'direct_go', { n: t.max_creators }))}</button></form>` : ''}
-${canDel ? `<form method="post" action="/kol/outreach/templates/${t.id}/delete" class="inline" onsubmit="return confirm(this.dataset.q)" data-q="${esc(ot(L, 'tpl_del_q'))}"><button class="ghost">${esc(ot(L, 'tpl_del'))}</button></form>` : ''}</div></div>`);
+<div class="or-tpl-act">${t.kind === 'invite' ? `<form method="post" action="/kol/outreach/templates/${t.id}/run" class="inline" onsubmit="return (window.mgAsk?window.mgAsk(event,this.dataset.q):confirm(this.dataset.q))" data-q="${esc(ot(L, 'direct_q', { n: t.max_creators }))}"><button>${esc(ot(L, 'direct_go', { n: t.max_creators }))}</button></form>` : ''}
+${canDel ? `<form method="post" action="/kol/outreach/templates/${t.id}/delete" class="inline" onsubmit="return (window.mgAsk?window.mgAsk(event,this.dataset.q):confirm(this.dataset.q))" data-q="${esc(ot(L, 'tpl_del_q'))}"><button class="ghost">${esc(ot(L, 'tpl_del'))}</button></form>` : ''}</div></div>`);
     }
     const paused = (await getSetting(c.env, 'outreach_auto_paused')) === '1';
     const cap = Number(await getSetting(c.env, 'outreach_auto_daily_cap')) || AUTO_CAP_DEFAULT;
@@ -1008,6 +1010,8 @@ ${canDel ? `<form method="post" action="/kol/outreach/templates/${t.id}/delete" 
     const b = await c.req.parseBody({ all: true });
     const shopId = Number(b.shop);
     const shops = await shopsOf(c.env, u);
+    const mode=invitationMode(b);
+    if(!mode) return back(c,'/kol/outreach/search',actionText(L,'flow_conflict'),true);
     const f = readFilters((k) => {
       const v = b[k];
       return Array.isArray(v) ? v.map(String).filter(Boolean) : v != null && String(v) !== '' ? [String(v)] : [];
@@ -1023,7 +1027,7 @@ ${canDel ? `<form method="post" action="/kol/outreach/templates/${t.id}/delete" 
     if ((own?.n ?? 0) !== params.products.length) return back(c, errPath, '商品和所选店铺对不上，换了店铺请先点「筛选」刷新', true);
     const want = Number(b.want);
     const tplName = String(b.tpl_name ?? '').trim();
-    if (b.save_tpl === '1' && tplName && b.save_only !== '1') {
+    if (b.save_tpl === '1' && tplName && mode==='send') {
       try {
         await saveTemplateRaw(c.env, u, { shopId, kind: 'invite', name: tplName, filters: f, params, max: want, from: 'search', dm: String(b.dm_text ?? '') });
       } catch (e) {
@@ -1031,7 +1035,7 @@ ${canDel ? `<form method="post" action="/kol/outreach/templates/${t.id}/delete" 
       }
     }
     // 只存模板不发（给自动邀约用）
-    if (b.save_only === '1') {
+    if (mode==='save') {
       if (!tplName) return back(c, errPath, ot(L, 'tpl_name_need'), true);
       try {
         await saveTemplateRaw(c.env, u, { shopId, kind: 'invite', name: tplName, filters: f, params, max: want, from: 'search', dm: String(b.dm_text ?? '') });

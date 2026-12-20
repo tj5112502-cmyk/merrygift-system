@@ -10,7 +10,7 @@ import { getSetting } from '../lib/db';
 import { loadShopCtx, ttsCall } from '../lib/tts';
 import { alert } from '../ops/alerts';
 import { activeShops } from './sync';
-import { automaticTarget, deleteTrack, POST_FROM_ID, watchVideo, TrackConflict, type WatchTrack } from './video_watch';
+import { automaticTarget, discoverable, deleteTrack, POST_FROM_ID, watchVideo, TrackConflict, type WatchTrack } from './video_watch';
 import { refreshStats } from './video_stats';
 
 const PATH = '/analytics/202509/shop_videos/performance';
@@ -165,8 +165,31 @@ export async function fixPostTimes(env: Env) {
   return removed;
 }
 
+type Discovered={ shop_id: number; video_id: string; kind: string; username: string | null; collab_id: number | null; products_json: string | null };
+function firstProduct(row:Discovered) {
+  let pid: string | null = null;
+  try {
+    const value=JSON.parse(row.products_json ?? '[]')[0]?.id;
+    if(typeof value==='string'||typeof value==='number') pid=String(value);
+  } catch {}
+  return pid;
+}
+
+// 插入及回指始终相邻并在同一事务内执行。已有任务只由 matchCreatorVideos 按原规则关联。
+function autoPair(env:Env,row:Discovered) {
+  if(!row.username) return [];
+  const pid=firstProduct(row);
+  return [
+    automaticTarget(env,{shop:row.shop_id,video:row.video_id,account:row.username,
+      kind:row.kind==='own'?'own':'kol',deal:row.kind==='own'?null:row.collab_id,product:pid,actor:null}),
+    env.DB.prepare(`UPDATE creator_videos SET track_id=(SELECT id FROM video_tracks WHERE video_id=?)
+      WHERE changes()=1 AND shop_id=? AND video_id=? AND track_id IS NULL AND username=? AND kind=? AND collab_id IS ?`)
+      .bind(row.video_id,row.shop_id,row.video_id,row.username,row.kind,row.collab_id),
+  ];
+}
+
 /** 把一条达人视频加入采集器（达人类型、自动来源，店铺 / 合作 / 商品带上） */
-export async function trackCreatorVideo(env: Env, row: { shop_id: number; video_id: string; kind: string; username: string | null; collab_id: number | null; products_json: string | null }, userId: number | null) {
+export async function trackCreatorVideo(env: Env, row: Discovered, userId: number | null) {
   if (!row.username || !/^[\w.]{1,64}$/.test(row.username) || !/^\d{8,25}$/.test(row.video_id)) return null;
   if (userId!==null && row.kind==='kol' && row.collab_id) {
     const valid=await env.DB.prepare(`SELECT 1 FROM creator_videos v JOIN kol_collabs k ON k.id=v.collab_id
@@ -175,25 +198,14 @@ export async function trackCreatorVideo(env: Env, row: { shop_id: number; video_
       .bind(row.shop_id,row.video_id,row.collab_id).first();
     if (!valid) return null;
   }
-  let pid: string | null = null;
-  try {
-    const value=JSON.parse(row.products_json ?? '[]')[0]?.id;
-    if(typeof value==='string'||typeof value==='number') pid=String(value);
-  } catch {}
   if(userId===null) {
-    // 两条自动路径均只插入。已有的兼容视频由 matchCreatorVideos 关联，不能抢写先到的任务。
-    const [created]=await env.DB.batch([
-      automaticTarget(env,{shop:row.shop_id,video:row.video_id,account:row.username,
-        kind:row.kind==='own'?'own':'kol',deal:row.kind==='own'?null:row.collab_id,product:pid,actor:null}),
-      env.DB.prepare(`UPDATE creator_videos SET track_id=(SELECT id FROM video_tracks WHERE video_id=?)
-        WHERE changes()=1 AND shop_id=? AND video_id=? AND track_id IS NULL AND username=? AND kind=? AND collab_id IS ?`)
-        .bind(row.video_id,row.shop_id,row.video_id,row.username,row.kind,row.collab_id),
-    ]);
+    const [created]=await env.DB.batch(autoPair(env,row));
     if(!created.meta.changes) return null;
     const id=Number(created.meta.last_row_id);
     await refreshStats(env,[id]);
     return id;
   }
+  const pid=firstProduct(row);
   const w = await watchVideo(env, {
     url: `https://www.tiktok.com/@${row.username}/video/${row.video_id}`,
     kind: row.kind === 'own' ? 'own' : 'kol',
@@ -213,15 +225,19 @@ export async function trackCreatorVideo(env: Env, row: { shop_id: number; video_
   return w.id;
 }
 
-// 只调整自动发现的排队次序。同店已寄样账号优先，不据此认领合作或确认交付。
-export async function collectDiscovered(env:Env) {
-  let tracked = 0;
-  if (await autotrackOn(env)) {
+// 每次选 100 条，同店已寄样优先。正常同步在时间预算内连续取批，不用 OFFSET 跳过排队中的新视频。
+// 每批分段提交，开关及归属在每次插入时复核，遇中断时下轮从尚未入队的继续。
+export async function collectDiscovered(env:Env, budgetMs=0) {
+  if(!await autotrackOn(env)) return 0;
+  const deadline=Date.now()+budgetMs;
+  let tracked=0;
+  do {
     const todo = (
       await env.DB.prepare(
         `SELECT shop_id, video_id, kind, username, collab_id, products_json FROM creator_videos v
-          WHERE track_id IS NULL AND username IS NOT NULL AND post_time >= ?
+          WHERE track_id IS NULL AND username IS NOT NULL AND post_time >= ? AND ${discoverable}
             AND NOT EXISTS(SELECT 1 FROM video_tracks t WHERE t.video_id=v.video_id)
+            AND NOT EXISTS(SELECT 1 FROM video_tracks t WHERE t.url='https://www.tiktok.com/@'||lower(v.username)||'/video/'||v.video_id)
             AND length(video_id) BETWEEN 8 AND 25 AND video_id NOT GLOB '*[^0-9]*'
             AND length(username) BETWEEN 1 AND 64 AND username NOT GLOB '*[^a-zA-Z0-9._]*'
           ORDER BY (v.kind='kol' AND EXISTS(SELECT 1 FROM kol_samples s INDEXED BY idx_samples_creator WHERE s.creator_username=v.username
@@ -230,13 +246,26 @@ export async function collectDiscovered(env:Env) {
             post_time DESC,first_seen,shop_id,video_id LIMIT 100`,
       )
         .bind(now() - 7 * 86400)
-        .all<{ shop_id: number; video_id: string; kind: string; username: string | null; collab_id: number | null; products_json: string | null }>()
+        .all<Discovered>()
     ).results;
-    for (const r of todo) {
-      try { if (await trackCreatorVideo(env, r, null)) tracked++; }
-      catch (e) { if (!(e instanceof TrackConflict)) throw e; }
+    const created:number[]=[];
+    try {
+      for(let i=0;i<todo.length;i+=20) {
+        const pairs=todo.slice(i,i+20).flatMap(row=>autoPair(env,row));
+        const results=await env.DB.batch(pairs);
+        for(let j=0;j<results.length;j+=2) {
+          if(results[j].meta.changes) created.push(Number(results[j].meta.last_row_id));
+        }
+        if(budgetMs>0 && Date.now()>=deadline) break;
+      }
+    } finally {
+      // 后面的分段失败也要为已提交的任务建汇总，否则它们下轮不再属于待入队清单。
+      if(created.length) await refreshStats(env,created);
     }
-  }
+    if(!created.length) break;
+    tracked+=created.length;
+    if(todo.length<100) break;
+  } while(Date.now()<deadline);
   return tracked;
 }
 
@@ -256,7 +285,7 @@ export async function runCreatorVideos(env: Env, notify: boolean, appUrl = 'http
   await creatorVideosFromOrders(env, 7);
   await fixPostTimes(env);
   await matchCreatorVideos(env);
-  const tracked=await collectDiscovered(env);
+  const tracked=await collectDiscovered(env,15_000);
   if (notify && (await notifyOn(env))) {
     const fresh = (
       await env.DB.prepare(

@@ -74,6 +74,12 @@ export async function trackByVideo(env: Env, videoId: string) {
   return env.DB.prepare('SELECT * FROM video_tracks WHERE video_id = ? ORDER BY id LIMIT 1').bind(videoId).first<WatchTrack>();
 }
 
+// 入队前后使用同一条归属校验。无效合作不能挤占待处理名额。
+export const discoverable=`(v.kind='own' OR (v.kind='kol' AND (v.collab_id IS NULL OR EXISTS(
+  SELECT 1 FROM kol_collabs k JOIN creators c ON c.id=k.creator_id
+  WHERE k.id=v.collab_id AND k.shop_id=v.shop_id AND k.creator_id=v.creator_id
+    AND c.handle=lower(v.username) AND k.kind='video' AND k.stage NOT IN ('cancelled','draft','list_review','rejected')))))`;
+
 // 店铺自动发现和寄样登记共用。同一个 ID 的占位与写入是一条语句，输掉竞争不补字段、
 // 不改归属、不重启已暂停或结束的周期。旧数据可能有重复 ID，不重建唯一索引或清理历史。
 export function automaticTarget(env:Env, v:{
@@ -84,10 +90,7 @@ export function automaticTarget(env:Env, v:{
   // 人工登记的申请已在同一事务内校验。定时发现的候选在插入时再核对平台记录与合作。
   const current=v.actor===null?`AND EXISTS(SELECT 1 FROM creator_videos v
     WHERE v.shop_id=? AND v.video_id=? AND v.username=? AND v.kind=? AND v.track_id IS NULL
-      AND (v.kind='own' OR (v.collab_id IS ? AND (v.collab_id IS NULL OR EXISTS(
-        SELECT 1 FROM kol_collabs k JOIN creators c ON c.id=k.creator_id
-        WHERE k.id=v.collab_id AND k.shop_id=v.shop_id AND k.creator_id=v.creator_id
-          AND c.handle=lower(v.username) AND k.kind='video' AND k.stage NOT IN ('cancelled','draft','list_review','rejected'))))))`:'';
+      AND (v.kind='own' OR v.collab_id IS ?) AND ${discoverable})`:'';
   return env.DB.prepare(`INSERT INTO video_tracks(shop_id,collab_id,source,url,video_id,creator_handle,
       started_at,track_until,created_by,created_at,kind,origin,account,collect_url,cycle_start,cycle_days,product_id)
     SELECT ?,?,?,?,?,?,unixepoch(),unixepoch()+?, ?,unixepoch(),?,'auto',?,?,unixepoch(),?,

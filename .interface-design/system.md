@@ -127,3 +127,5 @@
 - Creator desk uses one priority queue. Counted type filters share that queue and can overlap, such as a sample visit. Separate read-only history from the review form. Keep old detail and POST targets.
 
 - Group budget, video delivery and payment schedule under progress. Project-stage links drill into scoped collaborations. Preserve budget permissions and distinguish all deals from video delivery.
+
+- Creator results use a common breakdown for creators, projects and product bundles. Keep delivery and time-limited video cohorts labeled separately. Group selectors preserve filters and link back to the same authorized records.

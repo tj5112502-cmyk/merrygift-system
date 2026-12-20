@@ -1,3 +1,4 @@
+import {netSales} from './effect';
 // 确定性订单归属按店铺和内容/场次区分。达人+时间只能用于待核列表，不进任何一轮 ROI。
 import type { Env,SessionUser } from '../env';
 import { emptySamples,sampleTotals } from './sample_totals';
@@ -7,7 +8,7 @@ export type RoiInput={
   gross_minor?:number|null;is_koc?:number;created_at?:number;invited_at?:number|null;published_at?:number|null;
   ad_spend_minor?:number|null;views_manual?:number|null;shipping_minor?:number|null;
 };
-export type ReportRow=RoiInput&{handle:string;shop:string;bd:string|null;project:string|null;updated_at:number};
+export type ReportRow=RoiInput&{handle:string;shop:string;bd:string|null;project:string|null;products?:string|null;project_id?:number|null;updated_at:number};
 export type Filters={shop?:number;bd?:number;project?:number;kind?:string;start?:string;end?:string;handle?:string;product?:string};
 export type Roi={
   fee:number|null;feeIsGross:boolean;samples:number;sampleUnits:number;sampleMissing:number;sampleEstimated:number;
@@ -40,9 +41,9 @@ export async function reportRows(env:Env,u:SessionUser,f:Filters={}) {
   if (f.end) filter('c.created_at<?',Date.parse(f.end+'T00:00:00+07:00')/1000+86400);
   return (await env.DB.prepare(`SELECT c.id,c.shop_id,c.creator_id,c.kind,c.stage,c.currency,c.is_koc,c.quote_minor,c.gross_minor,
       c.ad_spend_minor,c.views_manual,c.shipping_minor,c.created_at,c.invited_at,c.published_at,c.updated_at,
-      r.handle,s.name shop,b.display_name bd,p.name project
+      r.handle,s.name shop,b.display_name bd,p.name project,c.project_id,c.products
     FROM kol_collabs c JOIN creators r ON r.id=c.creator_id JOIN shops s ON s.id=c.shop_id LEFT JOIN users b ON b.id=c.bd_user_id
-    LEFT JOIN kol_projects p ON p.id=c.project_id WHERE ${w.join(' AND ')}
+    LEFT JOIN kol_projects p ON p.id=c.project_id AND (p.shop_id IS NULL OR p.shop_id=c.shop_id) WHERE ${w.join(' AND ')}
     ORDER BY COALESCE(c.published_at,c.updated_at) DESC,c.id DESC`).bind(...binds).all<ReportRow>()).results;
 }
 
@@ -109,7 +110,7 @@ export async function roiBatch(env:Env,cols:RoiInput[]) {
       const shipping=s.packages && !s.unpricedShipping?s.freight:c.shipping_minor??(s.packages?null:0);
       const amount=shipping??s.freight;
       const cost=(fee??0)+s.cost+amount+(ad??0)+commission;
-      const gmv=o?.gmv??0,cancelled=o?.cancelled??0,refund=o?.refund??0,netGmv=gmv-cancelled-refund;
+      const gmv=o?.gmv??0,cancelled=o?.cancelled??0,refund=o?.refund??0,netGmv=netSales(gmv,cancelled,refund);
       const views=v?.views??c.views_manual??null;
       const missing:string[]=[];
       if (!v?.content) missing.push('content');

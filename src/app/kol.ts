@@ -222,25 +222,35 @@ async function userNames(env: Env) {
 // 达人联盟导航：待办 · 合作 · 达人 · 寄样 · 私信 · 回收（素材 / 数据 / 投入产出合在一起）
 const PROGRESS_TABS=['overview','projects','payments'];
 const WORK_TABS = ['approvals','koc','samples','inbox','follow','batch'];
-const RECOVER_TABS = ['roi', 'videos', 'assets'];
+const RECOVER_TABS = ['videos','assets'];
+const EFFECT_TABS=['roi','analytics','performance','renewal','week'];
 type NavCounts = { pending: number; unread: number|null; lead?:boolean } | number;
 const subnav = (L: Lang, on: string, counts: NavCounts) => {
   const lead=typeof counts!=='number'&&counts.lead;
   const pendingCount = typeof counts === 'number' ? counts : counts.pending;
   const unread = typeof counts === 'number' ? null : counts.unread;
-  const isOn = (key: string) => on === key || (key==='desk' && WORK_TABS.includes(on)) || (key === 'recover' && RECOVER_TABS.includes(on)) || (key === 'collabs' && on === 'quotes') || (key==='progress' && PROGRESS_TABS.includes(on));
+  const isOn = (key: string) => on === key || (key==='desk' && WORK_TABS.includes(on)) || (key === 'recover' && RECOVER_TABS.includes(on)) || (key === 'collabs' && on === 'quotes') || (key==='progress' && PROGRESS_TABS.includes(on)) || (key==='results' && EFFECT_TABS.includes(on));
   const tab = (href: string, key: string, label: string, badge = 0): NavItem => ({ href, label, on: isOn(key), badge });
   const main = segNav([
     tab('/kol/approvals', 'desk', k(L,'wd_title'), pendingCount),
     tab('/kol', 'collabs', k(L, 'collabs')),
     tab(lead?'/kol/progress/projects':'/kol/progress', 'progress', k(L,'progress')),
-    tab('/kol/analytics', 'analytics', k(L, 'board_analytics')),
+    tab('/kol/results', 'results', k(L,'effects')),
     tab('/kol/creators', 'creators', k(L, 'creators')),
     tab('/kol/radar', 'radar', k(L, 'radar')),
     tab('/kol/lives', 'lives', k(L, 'creator_lives')),
     tab('/kol/outreach', 'outreach', k(L, 'outreach')),
-    tab('/kol/roi', 'recover', k(L, 'recover')),
+    tab('/kol/assets', 'recover', k(L, 'recover')),
   ]);
+  if(EFFECT_TABS.includes(on))return main+segNav([
+    tab('/kol/results','roi',k(L,'roi')),
+    tab('/kol/results/content','analytics',k(L,'by_content')),
+    ...(unread==null?[]:[
+      tab('/kol/results/performance','performance',k(L,'df_title')),
+      tab('/kol/results/renewal','renewal',k(L,'rn_title')),
+      tab('/kol/results/week','week',k(L,'cw_title')),
+    ]),
+  ],2);
   if(PROGRESS_TABS.includes(on))return main+segNav([
     ...(lead?[tab('/kol/progress/projects','projects',k(L,'budget_tab'))]:[]),
     tab('/kol/progress','overview',k(L,'progress_tab')),
@@ -259,7 +269,6 @@ const subnav = (L: Lang, on: string, counts: NavCounts) => {
   if (!RECOVER_TABS.includes(on)) return main;
   const sub = segNav(
     [
-      ['/kol/roi', 'roi'],
       ['/video?src=kol', 'videos'],
       ['/kol/assets', 'assets'],
     ].map(([href, key]) => ({ href, label: k(L, key as any), on: on === key })),
@@ -281,12 +290,12 @@ registerBoard(kol, { nav: async (c, on) => subnav(c.get('lang'), on, await myPen
 registerLives(kol, { header: async (c) => subnav(c.get('lang'), 'lives', await myPending(c.env, c.get('user')!)), loadForOp: (c) => loadForOp(c), back: (c, p, m, e) => back(c, p, m, e) });
 import { conversionPanel } from './kol_conversions';
 import { canReport } from '../kol/conversions';
-kol.get('/week',async c=>{
+kol.on('GET',['/week','/results/week'],async c=>{
   const u=c.get('user')!,L=c.get('lang');
   if(!canReport(u)) return c.notFound();
   try {
     const content=await conversionPanel(c.env,u,L,await visibleShops(c.env,u),c.req.query());
-    return c.html(page(u,L,'/kol',k(L,'cw_title'),subnav(L,'analytics',await myPending(c.env,u))+content));
+    return c.html(page(u,L,'/kol',k(L,'cw_title'),subnav(L,'week',await myPending(c.env,u))+content));
   } catch(e) {
     if(e instanceof KolError) return back(c,'/kol/analytics',k(L,'cw_badDate'),true);
     throw e;
@@ -297,12 +306,12 @@ kol.get('/week',async c=>{
 kol.get('/videos/monitor', (c) => c.redirect('/videos?kind=kol'));
 
 import { performancePanel } from './kol_performance';
-kol.get('/performance',async c=>{
+kol.on('GET',['/performance','/results/performance'],async c=>{
   const u=c.get('user')!,L=c.get('lang');
   if(!['admin','supervisor','bd'].includes(u.role)) return c.notFound();
   try {
     const report=await performancePanel(c.env,u,L,await visibleShops(c.env,u),c.req.query());
-    return c.html(page(u,L,'/kol',k(L,'df_title'),subnav(L,'overview',await myPending(c.env,u))+report));
+    return c.html(page(u,L,'/kol',k(L,'df_title'),subnav(L,'performance',await myPending(c.env,u))+report));
   } catch(e) {
     if(e instanceof KolError) return back(c,'/kol/overview',k(L,'df_bad'),true);
     throw e;
@@ -2901,11 +2910,11 @@ kol.post('/c/:id/roi', async (c) => {
   }
 });
 
-kol.get('/roi', async (c) => {
+kol.on('GET',['/roi','/results'], async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
   const nav = subnav(L, 'roi', await myPending(c.env, u));
-  return c.html(page(u,L,'/kol',k(L,'roi'),nav+await roiReport(c.env,u,L,c.req.query()),flashOf(c)));
+  return c.html(page(u,L,'/kol',k(L,'effects'),nav+await roiReport(c.env,u,L,c.req.query(),c.req.path.endsWith('/results')),flashOf(c)));
 });
 
 // ---------- KOL-16 素材库 ----------
@@ -3308,12 +3317,12 @@ kol.post('/c/:id/close', async (c) => {
 
 import { assessmentPage,portfolio } from './kol_renewal';
 import { evaluate,investor } from '../kol/reinvestment';
-kol.get('/renewal',async c=>{
+kol.on('GET',['/renewal','/results/renewal'],async c=>{
   const u=c.get('user')!,L=c.get('lang');
   if(!investor(u)) return c.notFound();
   try {
     const panel=await portfolio(c.env,u,L,await visibleShops(c.env,u),c.req.query());
-    return c.html(page(u,L,'/kol',k(L,'rn_title'),subnav(L,'analytics',await myPending(c.env,u))+panel,flashOf(c)));
+    return c.html(page(u,L,'/kol',k(L,'rn_title'),subnav(L,'renewal',await myPending(c.env,u))+panel,flashOf(c)));
   } catch(e) {
     if(e instanceof KolError) return back(c,'/kol/analytics',k(L,'rn_filter'),true);
     throw e;
@@ -3332,7 +3341,7 @@ kol.on(['GET','POST'],'/renewal/:id',async c=>{
       if(f.commit) return back(c,'/kol/renewal/'+id,k(L,'rn_saved'));
     }
     const panel=await assessmentPage(c.env,u,L,id,f,preview);
-    return c.html(page(u,L,'/kol',k(L,'rn_title'),subnav(L,'analytics',await myPending(c.env,u))+panel,flashOf(c)));
+    return c.html(page(u,L,'/kol',k(L,'rn_title'),subnav(L,'renewal',await myPending(c.env,u))+panel,flashOf(c)));
   } catch(e) {
     if(e instanceof KolError && c.req.method==='POST') return back(c,'/kol/renewal/'+id,e.message,true);
     if(e instanceof KolError) return c.notFound();

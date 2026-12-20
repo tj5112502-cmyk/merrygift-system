@@ -1,3 +1,4 @@
+import {t as archiveT} from './i18n';
 import {t as actionText} from './i18n';
 // 工作台 · 达人联盟（第 1 期）：达人库、名单、审批、报价与合同、付款节点
 import { portrait, portraitResponse, withPortraits } from './portraits';
@@ -2746,7 +2747,8 @@ function colLetter(i: number) {
 const fmtN = (v: number | null | undefined) => (v == null ? '-' : Number(v).toLocaleString(numLocale()));
 
 async function trackCard(env: Env, L: Lang, tr: Track, canOp: boolean) {
-  const ss = await samplesOf(env, tr.id);
+  const ss = await samplesOf(env, tr.id).catch(()=>null);
+  if(!ss)return `<p class="card bad" role="alert">${esc(archiveT(L,'curve_offline'))}</p>`;
   const last = ss[ss.length - 1];
   const ended = tr.track_until <= Math.floor(Date.now() / 1000);
   const state = tr.paused ? k(L, 'curve_paused') : ended ? k(L, 'curve_ended') : `${k(L, 'curve_until')} ${ts(tr.track_until)}`;

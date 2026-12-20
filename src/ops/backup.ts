@@ -18,7 +18,7 @@ export const BACKUP_TABLES = [
   'cuts', 'cut_versions', 'cut_assets', 'cut_clips', 'cut_posts', 'post_metrics',
   'video_tracks', 'video_project_products', 'creator_videos', 'video_hot', 'video_samples', 'video_stats', 'video_stat_days',
   'kb_items', 'kb_versions', 'kb_files', 'kb_drafts',
-  'archive_parts', 'ai_months',
+  'archive_parts', 'ai_months', 'video_archive_state',
 ];
 
 // 独立 PR 可以按不同次序审核。启用标记与新表必须成组出现；不能因缺表就悄悄缩小备份。
@@ -298,6 +298,8 @@ export async function dailyBackup(env: Env, started = now()) {
     const tables = [];
     const files: Files = new Map();
     stage = '读取各表记录数失败';
+    const archiveVersion=()=>env.DB.prepare("SELECT value FROM settings WHERE key='archive_revision'").first<string>('value');
+    const initial=await archiveVersion();
     const names = await backupTables(env.DB);
     const bounds = await readBounds(env.DB, names);
     for (const [i, table] of names.entries()) {
@@ -326,6 +328,8 @@ export async function dailyBackup(env: Env, started = now()) {
     if (await env.DB.prepare(`SELECT 1 FROM kol_sample_records r CROSS JOIN kol_sample_progress_cache p
         WHERE r.id>? AND p.shop_id=r.shop_id AND p.sample_id=r.sample_id AND p.rowid<=? LIMIT 1`)
       .bind(last('kol_sample_records'),last('kol_sample_progress_cache')).first()) throw new Error(stage);
+    stage = '视频归档状态在备份期间改变，请重跑备份';
+    if(await archiveVersion()!==initial)throw new Error(stage);
     stage = '发布清单失败';
     const manifest = { version: 1, day, started, finished: now(), attachments, attachmentDigest: fp.hash, tables };
     await putVerified(env.RAW, `${root}/manifest.json`, JSON.stringify(manifest), true);

@@ -1,3 +1,4 @@
+import {fullCurve} from '../ops/video_archive';
 // 视频监测周期（用户需求 2026-11-27）
 // - 自营成片贴发布链接、达人合作贴发布链接 → 自动加入（origin=auto）；监测页可手动加入（origin=manual，加入时选自营 / 达人）。
 // - 周期从加入起 7 天；「爆款延长」+7 天，只能一次，最长 14 天（手动；系统判断爆款的规则以后在 autoHot() 里补）。
@@ -196,6 +197,7 @@ export async function deleteTrack(env: Env, tr: WatchTrack) {
     env.DB.prepare(`INSERT INTO audit_log(at,actor_type,action,target)
       SELECT NULL,'system','video.protected',CAST(id AS TEXT) FROM video_tracks
         WHERE id=? AND (deliverable_id IS NOT NULL OR collab_id IS NOT NULL)`).bind(tr.id),
+    env.DB.prepare('DELETE FROM video_archive_state WHERE track_id=?').bind(tr.id),
     env.DB.prepare('DELETE FROM video_samples WHERE track_id = ?').bind(tr.id),
     env.DB.prepare('DELETE FROM video_monitor_conflicts WHERE track_id = ?').bind(tr.id),
     env.DB.prepare('DELETE FROM video_stats WHERE track_id = ?').bind(tr.id),
@@ -262,13 +264,7 @@ const snap = (p: Pt | undefined) => (p ? { at: p.at, plays: p.views, likes: p.li
 
 /** 周期快照：第 1 / 3 / 7 / 14 天末（不晚于该时刻的最后一个有效点）和最终值 */
 export async function summaryOf(env: Env, tr: { id: number; cycle_start: number | null; track_until: number }) {
-  const pts = (
-    await env.DB.prepare(
-      `SELECT at, views, likes, comments, shares FROM video_samples WHERE track_id = ? AND views IS NOT NULL AND (status IS NULL OR status = 'ok') ORDER BY at`,
-    )
-      .bind(tr.id)
-      .all<Pt>()
-  ).results;
+  const pts=(await fullCurve(env,tr.id)).filter(p=>p.views!=null&&(p.status===null||p.status==='ok'));
   const start = tr.cycle_start ?? pts[0]?.at ?? 0;
   const endT = Math.min(now(), tr.track_until);
   // 只给周期里真正走到的那几天（7 天周期没有第 14 天）

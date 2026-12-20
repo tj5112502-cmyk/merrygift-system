@@ -38,7 +38,7 @@ export function storageMessage(s:Stats,prev:Stats|undefined,limits:StorageLimits
     lines.push(name+'  '+num(n)+(old!=null?'  ('+delta(n-old)+')':''));
   }
   lines.push('近 7 天 · 清理 / 归档或压缩 / 仍待处理');
-  for(const r of s.rules) lines.push(`${r.name}  ${r.removed} / ${r.archived} / ${r.pending??'未知'}${r.state==='observe'?'（观察期）':r.state!=='ok'?'（异常）':''}`);
+  for(const r of s.rules) lines.push(`${r.name}  ${r.removed} / ${r.archived} / ${r.pending??'未知'}${r.name==='video_samples'?' 条视频':''}${r.state==='observe'?'（观察期）':r.state!=='ok'?'（异常）':''}`);
   return lines.join('\n');
 }
 

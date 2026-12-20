@@ -145,3 +145,5 @@
 - Count priority work rather than all leads. Only show a badge for readable, nonzero results and use the same scope as the destination. Keep previous results out of a new account.
 
 - Reserve .bar for a six-pixel chart track. Use .page-tools for read actions, drilling into details, report links and timestamps. Every link must be fully visible and tappable.
+
+- The command dialog opens authorized pages or existing forms, never writes. Use arrow keys, Enter or Escape, avoid composition events, and only keep recent static pages in the current tab.

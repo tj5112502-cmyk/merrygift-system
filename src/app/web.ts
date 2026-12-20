@@ -304,7 +304,7 @@ web.post('/products/cost',requireUser,async c=>{
   const f=await c.req.parseBody({all:true});
   const r=await saveUnitCost(c.env,c.get('user')!,c.get('lang'),f);
   const params=new URLSearchParams(),back=new URLSearchParams(typeof f.back==='string'?f.back:'');
-  for(const k of ['shop','status','pg','all','q','trend','stock']){
+  for(const k of ['shop','status','pg','all','q','trend','stock','full','product']){
     const v=back.get(k);
     if(v)params.set(k,v.slice(0,100));
   }
@@ -375,7 +375,7 @@ web.get('/products/p/:shop/:pid',requireUser,async c=>{
   if(!/^[\w.-]{1,60}$/.test(pid)||pid==='.'||pid==='..'||!inShopScope(u.shop_scope,id))return c.notFound();
   const shop=await c.env.DB.prepare('SELECT id,name FROM shops WHERE id=?').bind(id).first<{id:number;name:string}>();
   if(!shop)return c.notFound();
-  const body=await productTrendPage(c.env,L,shop,pid,c.req.query());
+  const body=await productTrendPage(c.env,L,shop,pid,c.req.query(),u);
   return c.html(page(u,L,'/products',t(L,'products'),`<h1>${t(L,'products')}</h1>${catalogNav(u,L,'funnel',{...c.req.query(),shop:String(id)})}${body}`,flashQ(c)));
 });
 // 自营：短视频、直播场次、组员产出、直播排班

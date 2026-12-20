@@ -121,3 +121,5 @@
 - Product management owns the catalog, full sales ranking, traffic, changes in volume and cost tools. Business shows a top-ten SKU summary using the same ranking function. Keep filters on deep links, including bookmarked reports.
 
 - Allow inline IDR edits only on single-currency SKUs. Show shop, SKU, old amount and proposed amount in the confirmation. Link split costs to the existing cost breakdown.
+
+- Default to key SKU fields. Keep every comparison column in the full view. Put trend labels next to the product and distinguish current stock and cost from period sales in details.

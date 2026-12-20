@@ -1,3 +1,5 @@
+import type {SessionUser} from '../env';
+import {productContext} from './product_context';
 import {dailyBatch} from '../hub/daily';
 // 商品流量漏斗 › 单个商品的走势（2026-12-14 机主要求）：点商品名进来，按 日 / 周 / 月 看各项指标的曲线，
 // 可切渠道（全部 / 短视频 / 商品卡 / 直播 / 三个渠道对比）、选指标。口径同漏斗页：流量和订单 = TikTok 数据分析
@@ -77,7 +79,7 @@ const T = {
 } as const;
 const tt = (L: Lang, k: keyof typeof T) => T[k][L === 'en' ? 1 : L === 'id' ? 2 : 0] as string;
 
-export async function productTrendPage(env: Env, L: Lang, shop: { id: number; name: string }, pid: string, q: Record<string, string | undefined>) {
+export async function productTrendPage(env: Env, L: Lang, shop: { id: number; name: string }, pid: string, q: Record<string, string | undefined>,user?:SessionUser) {
   const g: Gran = q.g === 'week' || q.g === 'month' ? q.g : 'day';
   const view: View = q.ch === 'cmp' || (CHS as readonly string[]).includes(q.ch ?? '') ? (q.ch as View) : 'all';
   const latest =
@@ -214,7 +216,9 @@ export async function productTrendPage(env: Env, L: Lang, shop: { id: number; na
   const head = `<p style="margin:0 0 12px"><a href="/products/funnel?shop=${shop.id}#fprod">${esc(tt(L, 'back'))}</a></p>
 <div class="card"><div class="rk-name">${imgTag(coverOf(p.images_json ?? null), 56)}<div><div class="t" style="font-size:17px;font-weight:600">${esc(title)}</div><div class="s">${esc(shop.name)} · ${esc(pid)} · TikTok ${esc(L === 'en' ? 'data through' : L === 'id' ? 'data s/d' : '数据到')} ${esc(latest)}</div></div></div>
 <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:14px">${gSeg}${chSeg}${dateForm}</div><div style="margin-top:12px">${mChips}</div></div>`;
-  if (!haveDays && !(sys.results as any[]).length) return `${head}<div class="card"><p class="empty">${esc(tt(L, 'none'))}</p></div>`;
+  const totalsOfOrders=(sys.results as {n:number;signed:number}[]).reduce((a,r)=>({n:a.n+r.n,signed:a.signed+r.signed}),{n:0,signed:0});
+  const context=user?await productContext(env,user,L,shop.id,pid,from,to,totalsOfOrders.n,totalsOfOrders.signed):'';
+  if (!haveDays && !(sys.results as any[]).length) return `${head}${context}<div class="card"><p class="empty">${esc(tt(L, 'none'))}</p></div>`;
 
   const sum = (m: Met, a: Agg[], ks: string[]) => {
     if (m === 'sign') {
@@ -260,5 +264,5 @@ export async function productTrendPage(env: Env, L: Lang, shop: { id: number; na
     .reverse()
     .map((k) => `<tr><td class="nowrap">${esc(g === 'week' ? `${k} ~ ${iso(Date.parse(k) + 6 * DAY)}` : k)}</td>${tMet.map((m) => `<td>${esc(fmtV(m, view === 'cmp' && m !== 'ord' && m !== 'sign' ? val(tot.get(k)!, m, k, false) : val(rowsAgg(k), m, k, single)))}</td>`).join('')}</tr>`)
     .join('')}</tbody></table></div></div>`;
-  return `${head}${chartCard}${tbl}`;
+  return `${head}${chartCard}${context}${tbl}`;
 }

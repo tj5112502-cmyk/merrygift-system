@@ -4,7 +4,7 @@ from pathlib import Path
 
 def run():
     source=Path('scripts/desk-aggregate.json').read_bytes()
-    assert hashlib.sha256(source).hexdigest()=='858dafa01293da8eb74c36d7c5d1b6efbdc7e0319c9a6aa35d8fccd6779fdb01'
+    assert hashlib.sha256(source).hexdigest()=='14fffd6051afe79fbc6cec4dc710834dc2125edde3e54925fe948201a124fd9b'
     cfg=tomllib.loads(Path('wrangler.toml').read_text())
     acc=cfg['account_id']
     db=cfg['d1_databases'][0]
@@ -13,7 +13,7 @@ def run():
     route='/client/v4/accounts/'+acc+'/d1/database/'+db['database_id']+'/query'
     token=os.environ.pop('CLOUDFLARE_API_TOKEN','').strip()
     assert token and token.isascii() and token.isprintable()
-    labels={'rotation': ['ts', 'at_time', 'supplied', 'due', 'capacity', 'paused', 'wrapped', 'active'], 'evidence': ['store', 'slice', 'ts', 'total', 'normal_id', 'rounded_id', 'exact_time', 'titled', 'with_traffic', 'with_orders', 'analytics_affiliate', 'self_account', 'registered', 'sample_links', 'affiliate_known', 'sales_known', 'refreshed', 'expired', 'first_deadline', 'by_auto', 'old_failure', 'oldest', 'ongoing', 'first_ending'], 'origin_totals': ['store', 'ts', 'total', 'rows_received', 'primary_rows', 'primary_valid', 'public_rows', 'public_valid', 'first_success', 'valid_tasks']}
+    labels={'partner': ['store', 'ts', 'candidates', 'sent_handles', 'kol_handles', 'five', 'matched', 'samples_only', 'deals_only', 'both', 'absent', 'pending', 'changed', 'exactly', 'outdated', 'visible', 'hidden', 'stored', 'last_qualified'], 'rotation': ['ts', 'at_time', 'supplied', 'due', 'capacity', 'paused', 'wrapped', 'active'], 'potential': ['store', 'ts', 'active', 'visible', 'matched', 'excess', 'ten', 'twenty', 'monthly', 'month_five', 'applied', 'identity_ok', 'overlap', 'promoted', 'stale', 'month_changed', 'first_at', 'all_five', 'repeat_eligible', 'repeat_visible', 'eligible', 'live_ten', 'absent'], 'schema_health': ['ts', 'named', 'tables', 'views', 'indices', 'business_tables']}
     failed=False
     for name,sql in json.loads(source).items():
         assert name in labels

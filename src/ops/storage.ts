@@ -66,27 +66,34 @@ export function storageWarnings(s:Stats,l:StorageLimits) {
 
 type Run={rule:string;scheduled_at:number;status:string;removed:number;archived:number;pending:number|null;oldest:number|null};
 async function retentionStats(env:Env,at:number) {
-  // 每日 20:23 UTC 的执行时间。首次启用之前不推算失败天数。
-  const end=Math.floor(at/DAY)*DAY+20*3600+23*60;
-  const start=end-29*DAY;
+  // Cron 的调度时间可带秒数。以雅加达自然日划分，读取截至本次采样的记录，
+  // 不把 03:23:17 的成功误判为 03:23:00 漏跑，也不把上周同一天算进本周。
+  const offset=7*3600;
+  const localDay=(ts:number)=>Math.floor((ts+offset)/DAY);
+  const today=localDay(at);
   const runs=(await env.DB.prepare(`SELECT rule,scheduled_at,status,removed,archived,pending,oldest
-    FROM retention_runs WHERE scheduled_at BETWEEN ? AND ? ORDER BY scheduled_at DESC`)
-    .bind(start,end).all<Run>()).results;
+    FROM retention_runs WHERE scheduled_at BETWEEN ? AND ? ORDER BY scheduled_at`)
+    .bind((today-29)*DAY-offset,at).all<Run>()).results;
   return Object.entries(retentionDays()).map(([name,days])=>{
-    const byDay=new Map(runs.filter(r=>r.rule===name).map(r=>[dayOf(r.scheduled_at),r]));
-    const last=byDay.get(dayOf(end));
+    // 同日多次运行按最后状态判断，实际清理量则逐次累计。启用前不计为漏跑。
+    const byDay=new Map<number,Run>();
     let removed=0,archived=0,failures=0;
-    for(const r of byDay.values())if(r.scheduled_at>end-7*DAY) {
-      removed+=r.removed; archived+=r.archived;
+    for(const r of runs)if(r.rule===name){
+      const day=localDay(r.scheduled_at);
+      byDay.set(day,r);
+      if(day>=today-6) {
+        removed+=r.removed; archived+=r.archived;
+      }
     }
-    const oldest=Math.min(...[...byDay.values()].map(r=>r.scheduled_at));
-    for(let t=end;t>=oldest;t-=DAY){
-      const state=byDay.get(dayOf(t))?.status;
+    const last=byDay.get(today);
+    const oldest=Math.min(...byDay.keys());
+    for(let day=today;day>=oldest;day--){
+      const state=byDay.get(day)?.status;
       if(state==='ok'||state==='observe')break;
       failures++;
     }
     return {name,removed,archived,pending:last?.pending??null,failures,
-      lag:last?.oldest==null?0:Math.max(0,(end-last.oldest)/DAY-days),state:last?.status??'missing'};
+      lag:last?.oldest==null?0:Math.max(0,(last.scheduled_at-last.oldest)/DAY-days),state:last?.status??'missing'};
   });
 }
 

@@ -4,7 +4,7 @@ from pathlib import Path
 
 def run():
     source=Path('scripts/desk-aggregate.json').read_bytes()
-    assert hashlib.sha256(source).hexdigest()=='3f04b39cfc5032e5b8d31bde221f49a58e01d0d5457d0b5fac5e4efa9f6723f1'
+    assert hashlib.sha256(source).hexdigest()=='95a7a3c03c11cc3dc0dff24fd8e4642851310b9bb9eea8c3df762d6376664ab6'
     cfg=tomllib.loads(Path('wrangler.toml').read_text())
     acc=cfg['account_id']
     db=cfg['d1_databases'][0]
@@ -13,7 +13,7 @@ def run():
     route='/client/v4/accounts/'+acc+'/d1/database/'+db['database_id']+'/query'
     token=os.environ.pop('CLOUDFLARE_API_TOKEN','').strip()
     assert token and token.isascii() and token.isprintable()
-    labels={'monitor': ['ts', 'pulls_day', 'ok_day', 'error_day', 'skipped_day', 'running', 'pulls', 'ok', 'errors', 'skipped', 'added', 'invalid', 'conflicts', 'invalid_day', 'conflicts_day', 'last_pull', 'last_added', 'last_repeat_read', 'last_rows', 'compared', 'same', 'disagree', 'remote_only', 'local_only', 'no_data'], 'rotation': ['ts', 'at_time', 'supplied', 'due', 'capacity', 'paused', 'wrapped', 'active'], 'cross_round': ['ts', 'videos', 'observations', 'repeated_slot', 'complete', 'first_batch', 'added_second', 'later', 'latest', 'rounds'], 'origin_totals': ['store', 'ts', 'total', 'rows_received', 'primary_rows', 'primary_valid', 'public_rows', 'public_valid', 'first_success', 'valid_tasks'], 'lag_state': ['ts', 'at_time', 'capacity', 'due', 'assigned', 'active', 'retrying', 'waiting'], 'combined': ['ts', 'seen', 'videos', 'total', 'main_videos', 'monitor_rows', 'valid_main', 'main_readings', 'public_videos', 'public_rows', 'extra_videos', 'both_valid', 'first_valid', 'combined_ok', 'wrong_alt'], 'flow_quality': ['ts', 'rounds', 'first_slot', 'last_slot', 'reports', 'complete', 'duplicate_batches', 'above_cap', 'at_capacity', 'busiest', 'smallest', 'empty_rounds'], 'portrait_sources': ['slice', 'ts', 'n', 'distinct_users', 'have', 'tls', 'with_url', 'primary_cdn', 'alternate_cdn', 'other_cdn', 'bytedance', 'signed', 'resized', 'longest'], 'portrait_users': ['store', 'slice', 'ts', 'n', 'linked', 'named', 'profiles', 'conversations', 'either']}
+    labels={'portrait_time': ['slice', 'ts', 'total', 'undocumented', 'usable', 'over_day', 'over_week', 'first', 'last'], 'portrait_volume': ['store', 'ts', 'sample_handles', 'uncertain', 'review', 'active', 'certified', 'with_open', 'cached', 'bytes']}
     failed=False
     for name,sql in json.loads(source).items():
         assert name in labels

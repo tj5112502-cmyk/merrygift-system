@@ -1,3 +1,4 @@
+import {saveUnitCost} from './unit_cost';
 import { subnav as productTabs } from './layout';
 import {orderList} from './order_list';
 import {prefetchAllowed,speculative} from './quick_pages';
@@ -298,6 +299,18 @@ web.get('/orders', requireUser, async (c) => {
     tab==='weekly'?await weeklyPage(c.env,u,L,q):await bizPage(c.env,u,L,q);
   const name=tab==='daily'?bt(L,'daily'):tab==='weekly'?weeklyTitle(L):t(L,'orders');
   return c.html(page(u,L,'/orders',name,`<h1>${t(L,'orders')}</h1>${bizSubnav(L,u,tab)}${content}`,flashQ(c)));
+});
+web.post('/products/cost',requireUser,async c=>{
+  const f=await c.req.parseBody({all:true});
+  const r=await saveUnitCost(c.env,c.get('user')!,c.get('lang'),f);
+  const params=new URLSearchParams(),back=new URLSearchParams(typeof f.back==='string'?f.back:'');
+  for(const k of ['shop','status','pg','all','q','trend','stock']){
+    const v=back.get(k);
+    if(v)params.set(k,v.slice(0,100));
+  }
+  params.set('m',r.msg);
+  if(r.err)params.set('err','1');
+  return c.redirect('/products?'+params);
 });
 web.post('/orders/costs', requireUser, async (c) => {
   const u = c.get('user')!;

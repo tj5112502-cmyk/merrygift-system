@@ -773,12 +773,12 @@ async function adSpendForm(env: Env, L: Lang, shops: Array<{ id: number; name: s
     ? `<table style="margin-top:8px"><thead><tr><th>${esc(bt(L, 'shop'))}</th><th>${esc(bt(L, 'ad_kind'))}</th><th>${esc(bt(L, 'ad_range'))}</th><th>${esc(bt(L, 'ad_amount'))}</th><th>IDR</th><th></th></tr></thead><tbody>${rows
         .map(
           (r) =>
-            `<tr><td>${esc(name(r.shop_id))}</td><td>${esc(bt(L, `ad_k_${r.kind}` as BK))}</td><td>${esc(range(r))}</td><td>${esc(orig(r))}</td><td>${money(Math.round((r.currency === 'USD' ? r.amount_minor * fx : r.amount_minor) / 100) * 100, 'IDR')}</td><td><form method="post" action="/orders/adspend/del" style="display:inline"><input type="hidden" name="id" value="${r.id}"><input type="hidden" name="back" value="${esc(back)}"><button class="link" data-q=+caption+ onclick="return (window.mgAsk?window.mgAsk(event,this.dataset.q):confirm(this.dataset.q))">${esc(bt(L, 'ad_del'))}</button></form></td></tr>`,
+            `<tr><td>${esc(name(r.shop_id))}</td><td>${esc(bt(L, `ad_k_${r.kind}` as BK))}</td><td>${esc(range(r))}</td><td>${esc(orig(r))}</td><td>${money(Math.round((r.currency === 'USD' ? r.amount_minor * fx : r.amount_minor) / 100) * 100, 'IDR')}</td><td><form method="post" action="/orders/adspend/del" style="display:inline" data-q="${esc(bt(L,'ad_del'))} · ${esc(name(r.shop_id))} · ${esc(range(r))} · ${esc(orig(r))}?" onsubmit="return (window.mgAsk?window.mgAsk(event,this.dataset.q):confirm(this.dataset.q))"><input type="hidden" name="id" value="${r.id}"><input type="hidden" name="back" value="${esc(back)}"><button class="link">${esc(bt(L, 'ad_del'))}</button></form></td></tr>`,
         )
         .join('')}</tbody></table>`
     : '';
   return `<details class="more" style="margin-top:10px"${rows.length ? '' : ''}><summary>${esc(bt(L, 'ad_title'))}${rows.length ? ` · ${esc(bt(L, 'ad_n').replace('{n}', String(rows.length)))}` : ''} · 1 USD = ${fx.toLocaleString('en-US')} IDR</summary>
-${list}
+${list?`<div class="tbl-scroll">${list}</div>`:''}
 <form method="post" action="/orders/adspend" class="fgrid" style="margin-top:10px"><input type="hidden" name="back" value="${esc(back)}">
 <label>${esc(bt(L, 'shop'))}<select name="shop">${shops.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>
 <label>${esc(bt(L, 'ad_kind'))}<select name="kind">${AD_KINDS.map((k) => `<option value="${k}">${esc(bt(L, `ad_k_${k}` as BK))}</option>`).join('')}</select></label>

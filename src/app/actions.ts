@@ -40,13 +40,14 @@ var active=null,locks=new Map();
 window.mgAsk=function(event,message){
   var byClick=event.type==='click',b=byClick?event.target.closest('button'):event.submitter;
   var f=b?b.form:event.target;
+  if(typeof message!=='string'||!message.trim())return false;
   if(active && active.f===f && active.b===b){active=null;return true}
   if(!ask.showModal||!f||!f.requestSubmit||!b)return window.confirm(message);
   if(ask.open||locks.has(f))return false;
   var count=f.querySelector('[name=want]');
   var detail=count&&f.id==='dir'&&count.value?'\\n'+ask.dataset.count+' '+count.value:'';
   ask.querySelector('p').textContent=message+detail;
-  yes.textContent=b.textContent.trim()||ask.dataset.ok;
+  yes.textContent=b.dataset.confirmLabel||b.textContent.trim()||ask.dataset.ok;
   no.onclick=function(){ask.close()};
   yes.onclick=function(){
     ask.close();

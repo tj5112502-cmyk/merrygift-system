@@ -1,3 +1,4 @@
+import {readFileSync,readdirSync} from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -30,5 +31,19 @@ test('三语操作反馈保留无脚本提示和错误语义，未信任文本�
     assert.match(html,/data-no autofocus/);
     assert.match(page(null,lang,'/','title','body',{msg}),/role="status" aria-live="polite"/);
     assert.ok(html.includes(({zh:'处理中…',en:'Working…',id:'Memproses…'})[lang]));
+  }
+});
+test('确认提示是带引号的 HTML 属性，三类删除在表单提交时确认具体对象',()=>{
+  const root=new URL('../../src/app/',import.meta.url);
+  for(const name of readdirSync(root).filter(n=>n.endsWith('.ts'))){
+    const s=readFileSync(new URL(name,root),'utf8');
+    assert.doesNotMatch(s,/\bdata-q=(?!["'])/,name);
+  }
+  for(const [file,path,field] of [['biz','/orders/adspend/del','orig(r)'],['footage','/own/tags/remove','esc(t)'],['kol','/kol/assets/${a.id}/delete','esc(a.name)']]){
+    const s=readFileSync(new URL(file+'.ts',root),'utf8');
+    const at=s.indexOf('action="'+path+'"');
+    assert.ok(at>=0);
+    const tag=s.slice(at,s.indexOf('>',at));
+    assert.ok(tag.includes('data-q="')&&tag.includes(field)&&tag.includes('onsubmit=')&&tag.includes('mgAsk'),file);
   }
 });

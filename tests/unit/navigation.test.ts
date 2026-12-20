@@ -116,3 +116,22 @@ test('小屏只合并顶栏完整显示的同名纯文本标题，保留标题�
   assert.ok(navJS.includes('title.scrollWidth<=title.clientWidth'));
   assert.doesNotThrow(()=>new Function(navJS.slice(8,-9)));
 });
+test('选中项与警示数字在浅色叠底上保留普通文字对比度，深色跟随原主题',()=>{
+  const html=page(user('admin'),'zh','/kol','Test','');
+  function luminance(rgb:number[]){
+    const [r,g,b]=rgb.map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);
+    return .2126*r+.7152*g+.0722*b;
+  }
+  // 覆盖选中底、警示底在分段控件与浅背景叠加时的实际采样色。
+  for(const [token,backgrounds] of [
+    ['sel-text',[[226,235,246],[235,244,253]]],
+    ['bad-on-tint',[[237,217,217],[246,226,227],[229,217,226]]],
+  ] as const){
+    const hit=themeCSS.match(new RegExp('--'+token+':#([0-9a-f]{6})'));
+    assert.ok(hit);
+    const fg=luminance(hit[1].match(/../g)!.map(s=>parseInt(s,16)));
+    for(const bg of backgrounds)assert.ok((luminance([...bg])+.05)/(fg+.05)>=4.5,token);
+    assert.ok(html.includes('color:var(--'+token+')'));
+  }
+  assert.ok(themeCSS.includes('--sel-text:var(--accent);--bad-on-tint:var(--bad)'));
+});

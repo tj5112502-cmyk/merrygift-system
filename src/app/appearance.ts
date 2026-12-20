@@ -28,6 +28,7 @@ try{
 const dark=`color-scheme:dark;--bg:#101113;--surface:#1c1d20;--hover:#26272b;--text:#f5f5f7;--text-body:#e1e1e5;
 --text-2:#bebfc6;--text-3:#abacb5;--text-4:#9b9da6;--faint:#565861;--hairline:rgba(255,255,255,.14);
 --accent:#72baff;--accent-link:#7bbfff;--heat:#ffae69;--heat-bg:rgba(255,159,72,.15);--live:#56de81;--track:#35363b;
+--sel-text:var(--accent);--bad-on-tint:var(--bad);
 --bad:#ff8990;--bad-bg:rgba(255,85,95,.16);--ok:#68de90;--ok-bg:rgba(82,217,123,.14);--sel:rgba(64,156,255,.17);
 --control:rgba(255,255,255,.29);--wash:rgba(255,255,255,.07);--button:#0867c7;--button-hover:#075bb2;
 --glass:rgba(16,17,19,.86);--floating:rgba(33,34,38,.96);--shine:rgba(255,255,255,.08);
@@ -36,6 +37,7 @@ const dark=`color-scheme:dark;--bg:#101113;--surface:#1c1d20;--hover:#26272b;--t
 export const themeCSS=`
 :root{color-scheme:light;--control:rgba(0,0,0,.16);--wash:rgba(0,0,0,.045);--button:#0066cc;--button-hover:#005fbf;
   --glass:rgba(245,245,247,.82);--floating:rgba(255,255,255,.96);--shine:rgba(255,255,255,.55);
+  --sel-text:#005bb7;--bad-on-tint:#b80014;
   --text-2:#5f5f65;--text-3:#66666d;--ok:#167337;--heat:#a44400}
 @media screen and (prefers-color-scheme:dark){:root:not([data-theme=light]){${dark}}}
 @media screen{:root[data-theme=dark]{${dark}}}

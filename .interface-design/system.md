@@ -171,3 +171,5 @@
 - On phones the product search and filters collapse into a summary with the active choices and total SKU count. History and the column selector stay accessible without expanding the form. Desktop and script-free use keep all filters visible.
 
 - Keep a single visible page title on phones when the app bar already shows it in full. Preserve the page heading for assistive technology, print, long titles and all inline actions.
+
+- Selected text and warning counts over tinted backgrounds use `--sel-text` and `--bad-on-tint`. Aim for at least 4.5 to 1 contrast for small text, including nested segments. Keep plain links and primary actions unchanged.

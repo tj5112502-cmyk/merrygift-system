@@ -9,7 +9,7 @@ import { retainAI, retainHooks, retainRadar } from './retention_data';
 export const DAY = 86400;
 const BATCH = 500;
 type Rule = {
-  table: string; time: string; days: number; unit?: number; eligible?: string;
+  table: string; name?:string; time: string; days: number; unit?: number; eligible?: string;
   observe?: boolean; limit?: number;
 };
 export type Totals = { removed: number; archived: number; batches: number; pending: number | null; oldest: number | null };
@@ -31,6 +31,13 @@ const rules: Rule[] = [
      (SELECT 1 FROM video_monitor_runs n WHERE n.source IS video_monitor_runs.source AND n.status='ok'
        AND n.content_sha IS NOT NULL AND n.id>video_monitor_runs.id)` },
   { table: 'raw_objects', time: 'fetched_at', days: 180 },
+  // searchPage 只复用 10 分钟，但 reuseMarketImages 还要回看整整 7 天。
+  // 限定本店 + hashText 的完整键形状。api_cache 还有其他用途，不能按表统一清。
+  { table: 'api_cache', name: 'market_pages', time: 'at', days: 7, observe: true, eligible:
+    `key GLOB 'mkt:[1-9]*' AND length(key) BETWEEN 30 AND 45
+     AND substr(key,-24) NOT GLOB '*[^0-9a-f]*'
+     AND EXISTS (SELECT 1 FROM shops s WHERE s.id=CAST(substr(api_cache.key,5,length(api_cache.key)-29) AS INTEGER)
+       AND api_cache.key='mkt:'||s.id||':'||substr(api_cache.key,-24)) AND json_valid(body)` },
 ];
 
 // 只有 keepRaw 生成的确定路径才允许删除，不能让索引里的任意字符串变成 R2 删除指令。
@@ -68,7 +75,7 @@ async function clean(env: Env, rule: Rule, at: number, t: Totals, until: number)
   const {time,table,unit=1,days,eligible='1',limit=20} = rule;
   const cutoff = Math.floor((at-days*DAY)/unit);
   const cond = `${time} < ? AND (${eligible})`;
-  const observe = !!rule.observe && await observing(env,table,at);
+  const observe = !!rule.observe && await observing(env,rule.name??table,at);
   if (!observe) {
     const sql = `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${cond} ORDER BY ${time},rowid LIMIT ${BATCH})`;
     for (let i=0; i<limit && Date.now()<until; i++) {
@@ -140,14 +147,14 @@ const extra=[
     ['webhook_events',30,retainHooks],['ai_calls',180,retainAI],['creator_radar',90,retainRadar],['video_samples',30,retainVideos],
   ] as const;
 export function retentionDays():Record<string,number> {
-  return Object.fromEntries([...rules.map(r=>[r.table,r.days]),...extra.map(([name,days])=>[name,days])]);
+  return Object.fromEntries([...rules.map(r=>[r.name??r.table,r.days]),...extra.map(([name,days])=>[name,days])]);
 }
 
 export async function retention(env: Env, at=now()) {
   const results:Result[]=[];
   const {lag}=await storageLimits(env).catch(()=>defaultLimits);
   for (const r of rules) {
-    const result=await runRule(env,at,{name:r.table,days:r.days,run:(totals,until)=>clean(env,r,at,totals,until)}, lag);
+    const result=await runRule(env,at,{name:r.name??r.table,days:r.days,run:(totals,until)=>clean(env,r,at,totals,until)}, lag);
     if(result) results.push(result);
   }
   for (const [name,days,execute] of extra) {

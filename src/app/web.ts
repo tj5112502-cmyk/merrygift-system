@@ -1,3 +1,4 @@
+import {prefetchAllowed,speculative} from './quick_pages';
 import {claimForm} from './actions';
 // 工作台（app.tobiahwork.com）：登录、角色权限、三语、店铺授权、订单、AI 大脑、设置、操作日志
 import { Hono } from 'hono';
@@ -61,6 +62,8 @@ const storedRole = (r: Role) => (r === 'warehouse' ? { role: 'ops', ext: 'wareho
 
 // ---------- 会话、语言、CSRF ----------
 web.use('*', async (c, next) => {
+  const prefetch=speculative(c.req.raw);
+  if(prefetch && (c.req.method!=='GET'||!prefetchAllowed(new URL(c.req.url)))) return c.body(null,204,{'Cache-Control':'no-store'});
   let user: SessionUser | null = null;
   const tok = getCookie(c, SESSION_COOKIE);
   if (tok) {
@@ -71,6 +74,7 @@ web.use('*', async (c, next) => {
       .bind(await sha256Hex(tok), now())
       .first<SessionUser>();
   }
+  if(prefetch&&!user)return c.body(null,204,{'Cache-Control':'no-store'});
   c.set('user', user);
   c.set('lang', ((getCookie(c, 'mg_lang') as Lang) || user?.lang || 'zh') as Lang);
   // 写操作只接受本站来源的请求（防 CSRF）
@@ -88,6 +92,11 @@ web.use('*', async (c, next) => {
   const t0 = Date.now();
   if (timing) c.env = { ...c.env, DB: timedDb(c.env.DB, timing) };
   await runWithLang(c.get('lang'), next); // 数字格式跟着界面语言（lib/fmt.ts）
+  if(prefetch){
+    c.res = new Response(c.res.body, c.res);
+    c.res.headers.set('Cache-Control','private, no-store');
+    c.res.headers.append('Vary','Cookie');
+  }
   if (timing) {
     c.res = new Response(c.res.body, c.res);
     c.res.headers.set('Server-Timing', serverTiming(timing, Date.now() - t0));

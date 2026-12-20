@@ -48,6 +48,53 @@ function counts(data:Record<string,unknown>|undefined,strings:boolean) {
   return numbers;
 }
 
+const unavailable=(detail:Detail): Evidence=>({reason:'unavailable',detail});
+const conflict=(detail:Detail): Evidence=>({reason:'conflict',detail});
+type Visibility = {privateItem?:boolean;isPrivate?:boolean;secret?:boolean;forFriend?:boolean;
+  isProhibited?:boolean;isReviewing?:boolean;privateAccount?:boolean};
+const restricted=(p?:Visibility)=>p?.privateItem||p?.isPrivate||p?.secret||p?.forFriend||p?.isProhibited||p?.isReviewing||p?.privateAccount;
+
+function publicItem(html:string,video:string,canonical:string|null):Evidence {
+  const main=/<script\b[^>]*\sid\s*=\s*["']__UNIVERSAL_DATA_FOR_REHYDRATION__["'][^>]*>([\s\S]*?)<\/script>/i.exec(html);
+  let item,account:string|null;
+  try{
+    if(main){
+      const detail=JSON.parse(main[1]!)?.__DEFAULT_SCOPE__?.['webapp.video-detail'];
+      item=detail?.itemInfo?.itemStruct;
+      if(restricted(item)||restricted(item?.author)) return unavailable('private');
+      if(detail?.statusCode!==0||!item) return unavailable(detail?.statusCode?'unlisted':'metadata');
+      if(item.id!==video) return conflict('identity');
+      account=handle(item.author?.uniqueId);
+    }else{
+      // 兼容视频曲线插件识别的另一种首屏数据。只读指定视频，拒绝推荐内容和缺少作者交叉核验的记录。
+      if(/__UNIVERSAL_DATA_FOR_REHYDRATION__/i.test(html)) return unavailable('metadata');
+      const legacy=/<script\b[^>]*\sid\s*=\s*["']SIGI_STATE["'][^>]*>([\s\S]*?)<\/script>/i.exec(html);
+      if(!legacy) return unavailable('metadata');
+      const sigi=JSON.parse(legacy[1]!);
+      const page=sigi?.VideoPage;
+      if(page?.statusCode!==0) return unavailable(page?.statusCode?'unlisted':'metadata');
+      if((page.itemId!=null&&page.itemId!==video)||(page.videoId!=null&&page.videoId!==video)) return conflict('identity');
+      item=sigi?.ItemModule?.[video];
+      if(!item) return unavailable('unlisted');
+      if(page.itemId==null&&page.videoId==null&&Object.keys(sigi.ItemModule).length!==1) return conflict('identity');
+      if(item.id!==video) return conflict('identity');
+      if(restricted(item)) return unavailable('private');
+      account=handle(item.author);
+      if(!account||typeof item.authorId!=='string'||!idOk(item.authorId)) return unavailable('author');
+      const users=sigi?.UserModule?.users;
+      if(!users||!Object.hasOwn(users,item.author)) return unavailable('author');
+      const user=users[item.author];
+      if(restricted(user)) return unavailable('private');
+      if(item.privateItem!==false||user?.privateAccount!==false) return unavailable('metadata');
+      if(user.id!==item.authorId||account!==handle(user.uniqueId)) return conflict('conflict');
+    }
+  }catch{return unavailable('metadata');}
+  if(!account) return unavailable('author');
+  if(canonical&&canonical!==account) return conflict('conflict');
+  const metrics=counts(item.stats,false)??counts(item.statsV2,true);
+  return metrics?{account,metrics}:{account};
+}
+
 export async function readVideo(video: string, request: typeof fetch = fetch, expected?:string|null): Promise<Evidence> {
   const known=handle(expected);
   if (!idOk(video) || (expected!=null&&!known)) return { reason: 'conflict',detail:'identity' };
@@ -77,21 +124,7 @@ export async function readVideo(video: string, request: typeof fetch = fetch, ex
       const detail=[404,410].includes(res.status)?'unlisted':res.status>=300&&res.status<400?'redirect':'response';
       return {reason:'unavailable',detail};
     }
-    const html = await limitedBody(res);
-    const json = /<script\b[^>]*\bid=["']__UNIVERSAL_DATA_FOR_REHYDRATION__["'][^>]*>([\s\S]*?)<\/script>/i.exec(html)?.[1];
-    if (!json) return { reason: 'unavailable',detail:'metadata' };
-    let detail;
-    try { detail=JSON.parse(json)?.__DEFAULT_SCOPE__?.['webapp.video-detail']; }
-    catch { return {reason:'unavailable',detail:'metadata'}; }
-    const item = detail?.itemInfo?.itemStruct;
-    if (item?.privateItem || item?.isPrivate || item?.author?.privateAccount) return { reason:'unavailable',detail:'private' };
-    if (detail?.statusCode !== 0 || !item) return { reason: 'unavailable',detail:detail?.statusCode?'unlisted':'metadata' };
-    const account = handle(item.author?.uniqueId);
-    if (item.id !== video) return { reason:'conflict',detail:'identity' };
-    if (!account) return { reason:'unavailable',detail:'author' };
-    if (canonical && canonical!==account) return {reason:'conflict',detail:'conflict'};
-    const metrics=counts(item.stats,false)??counts(item.statsV2,true);
-    return metrics?{account,metrics}:{account};
+    return publicItem(await limitedBody(res),video,canonical);
   } catch { return { reason: 'error',detail:'network' }; }
 }
 

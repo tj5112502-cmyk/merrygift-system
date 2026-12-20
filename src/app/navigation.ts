@@ -1,3 +1,4 @@
+import {appearanceControl} from './appearance';
 import {fulfillmentTitle} from './fulfillment';
 import type { SessionUser } from '../env';
 import { canSeeKol, canActAs } from '../kol/rules';
@@ -97,7 +98,7 @@ export function workspaceNav(u:SessionUser,L:Lang,active:string,title:string,lan
   const bottom=(name:keyof typeof paths,href:string,text:string)=>`<a href="${esc(href)}" data-tab="${name}"${name==='more'?' aria-controls="workspace-nav" aria-expanded="false"':''}>${navIcon(name)}<span>${esc(text)}</span></a>`;
   const own=seesOwn(u);
   const profile=`<details class="profile"><summary aria-label="${say('account')} · ${esc(u.display_name)}"><b>${esc([...String(u.display_name||'M')][0].toUpperCase())}</b></summary><div class="profile-sheet">
-    <strong>${esc(u.display_name)}</strong><div class="profile-langs">${langs}</div>
+    <strong>${esc(u.display_name)}</strong><div class="profile-langs">${langs}</div>${appearanceControl(L)}
     <a href="/logout">${esc(t(L,'logout'))}</a></div></details>`;
   return `<nav id="workspace-nav" data-viewer="${esc(viewerKey(u))}" data-main-nav aria-label="${label}" tabindex="-1">
     <div class="rail-head">${brand}<a class="rail-close" href="#main" aria-label="${say('close')}">${navIcon('close')}</a></div>

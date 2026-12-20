@@ -15,7 +15,7 @@ export function invitationMode(fields:Record<string,unknown>) {
 }
 export const flowCSS=`
 .flow-dialog{background:var(--surface);color:var(--text);border:none;border-radius:var(--r-panel);box-shadow:var(--sh-panel);padding:24px;width:min(420px,calc(100% - 32px))}
-.flow-dialog::backdrop{background:color-mix(in srgb,var(--text) 32%,transparent)}
+.flow-dialog::backdrop{background:var(--veil,rgba(0,0,0,.32))}
 .flow-dialog h2{margin:0 0 10px}
 .flow-dialog p{margin:0 0 20px;white-space:pre-line;overflow-wrap:anywhere}
 .flow-dialog footer{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap}

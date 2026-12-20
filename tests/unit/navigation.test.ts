@@ -1,3 +1,4 @@
+import {themeInit,themeJS,themeCSS} from '../../src/app/appearance';
 import {readFileSync} from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -39,4 +40,13 @@ test('经营日报和商品操作链接不能套用六像素进度条样式',()=
     assert.match(source,/class="page-tools"/);
     assert.doesNotMatch(source,/class="bar"/);
   }
+});
+test('外观用系统偏好，登录页和账号菜单共用颜色并保留打印浅色',()=>{
+  for(const js of [themeInit,themeJS])assert.doesNotThrow(()=>new Function(js.slice(8,-9)));
+  const anon=page(null,'zh','','登录','');
+  assert.ok(anon.indexOf('mg.appearance')<anon.indexOf('<style>'));
+  assert.ok(themeCSS.includes('prefers-color-scheme:dark'));
+  assert.ok(themeCSS.includes('@media print'));
+  assert.ok(page(user('warehouse'),'id','/','Home','').includes('Ikuti sistem'));
+  assert.ok(!anon.includes('id="ui-theme"'));
 });

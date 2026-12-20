@@ -1,3 +1,4 @@
+import {reportTheme} from './appearance';
 import {assetTools,canDeleteAsset} from './asset_library';
 import {findTabs,findForm,filterCreators,searchUrl} from './creator_search';
 import {t as archiveT} from './i18n';
@@ -1966,7 +1967,7 @@ kol.get('/inbox/:shop/:id', async (c) => {
   const bubbles = msgs
     .map((m) => {
       const mine = !m.from_creator;
-      return `<div style="display:flex;justify-content:${mine ? 'flex-end' : 'flex-start'};margin:6px 0"><div style="max-width:72%;padding:8px 12px;border-radius:12px;background:${mine ? 'var(--sel)' : '#f3f4f6'}">
+      return `<div style="display:flex;justify-content:${mine ? 'flex-end' : 'flex-start'};margin:6px 0"><div style="max-width:72%;padding:8px 12px;border-radius:12px;background:${mine ? 'var(--sel)' : 'var(--track)'}">
 ${renderMsg(m.type, m.content)}<div class="muted" style="font-size:11px;margin-top:2px">${mine ? esc(m.sent_by ? names.get(m.sent_by) ?? k(L, 'from_us') : k(L, 'from_us')) : k(L, 'from_creator')} · ${ts(m.create_time)}</div></div></div>`;
     })
     .join('');
@@ -2075,7 +2076,7 @@ kol.post('/score-batch', async (c) => {
   const w = writable.getWriter();
   const enc = new TextEncoder();
   const work = (async () => {
-    await w.write(enc.encode(`<!doctype html><html><head><meta charset="utf-8"></head><body style="font:15px sans-serif;padding:40px;color:#333"><p>${esc(k(L, 'scoring'))}</p>`));
+    await w.write(enc.encode(`<!doctype html><html><head><meta charset="utf-8">${reportTheme}</head><body style="font:15px sans-serif;padding:40px"><p>${esc(k(L, 'scoring'))}</p>`));
     let ok = 0;
     let lastErr = '';
     for (const id of ids) {
@@ -2085,7 +2086,7 @@ kol.post('/score-batch', async (c) => {
         await w.write(enc.encode(`<div>#${id} → ${r.total ?? '—'}</div>`));
       } catch (e) {
         lastErr = (e as Error).message;
-        await w.write(enc.encode(`<div style="color:#c0392b">#${id} ✗ ${esc(lastErr)}</div>`));
+        await w.write(enc.encode(`<div style="color:var(--bad)">#${id} ✗ ${esc(lastErr)}</div>`));
         if (/HTTP 4\d\d|Key|数据分级/.test(lastErr)) break; // 配置问题不再继续
       }
     }
@@ -2302,8 +2303,8 @@ kol.get('/c/:id/review/:rid/print', async (c) => {
   const sev: Record<string, string> = { high: '高 / Tinggi', medium: '中 / Sedang', low: '低 / Rendah' };
   const issues = [...(pr.issues ?? [])].sort((a, b) => ['high', 'medium', 'low'].indexOf(a.severity) - ['high', 'medium', 'low'].indexOf(b.severity));
   return c.html(`<!doctype html><html><head><meta charset="utf-8"><title>合同审核 · @${esc(cr?.handle)}</title>
-<style>${portraitCss}body{font:13px/1.6 -apple-system,"PingFang SC","Noto Sans",sans-serif;max-width:900px;margin:30px auto;padding:0 20px;color:#222}
-table{width:100%;border-collapse:collapse}td,th{border:1px solid #ccc;padding:6px 8px;vertical-align:top;text-align:left}th{background:#f3f4f6}.m{color:#666}
+${reportTheme}<style>${portraitCss}body{font:13px/1.6 -apple-system,"PingFang SC","Noto Sans",sans-serif;max-width:900px;margin:30px auto;padding:0 20px;color:var(--text)}
+table{width:100%;border-collapse:collapse}td,th{border:1px solid var(--hairline);padding:6px 8px;vertical-align:top;text-align:left}th{background:var(--track)}.m{color:var(--text-2)}
 @media print{.np{display:none}}</style></head><body>
 <p class="np"><button onclick="print()">打印 / 存为 PDF · Cetak / simpan PDF</button></p>
 <h2>达人合同审核报告 · Laporan Tinjauan Kontrak Kreator</h2>

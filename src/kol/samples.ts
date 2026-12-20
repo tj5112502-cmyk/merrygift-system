@@ -1,4 +1,5 @@
 // 寄样（KOL-11）：同步达人在 TikTok 的样品申请；在系统里通过 / 拒绝（拒绝要选原因）；登记我们主动寄的样品
+import { rememberAvatars } from './avatars';
 import type { Env, SessionUser } from '../env';
 import { now, toMinor } from '../env';
 import { inShopScope } from '../lib/db';
@@ -113,6 +114,7 @@ export async function syncSamples(env: Env, shopId: number, statuses: string[] |
         await upsertSample(env, shopId, a, accounts);
         n++;
       }
+      await rememberAvatars(env,shopId,(d.sample_applications??[]).map(a=>a.creator),'sample');
       pageToken = d.next_page_token || undefined;
       if (!pageToken) break;
     }

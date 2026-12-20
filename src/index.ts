@@ -37,6 +37,7 @@ import { runAutoInvites, runBatches } from './kol/outreach';
 import { liveReminders } from './kol/lives';
 import { scanTickets } from './hub/tickets';
 import { kolDailyReminders } from './kol/reminders';
+import { refreshAvatars } from './kol/avatars';
 import { syncAllSamples } from './kol/samples';
 import { refreshUnread } from './kol/messages';
 import { checkBackup, dailyBackup, retention } from './ops/backup';
@@ -97,8 +98,12 @@ export default {
             // 下面这些共用 TikTok 应用组额度、可以晚一点：刚被限流（冷却中）就跳过这一轮，把额度让给页面上的操作
             if (await ttsCooling(env)) return;
             await refreshUnread(env);
-            if (!(await ttsCooling(env, 'mkt'))) await processEnrichQueue(env, 5); // 达人广场补全：每 10 分钟补 5 个（原来每小时一次补 30 个，集中调用容易撞限流）
+            const idle = !(await ttsCooling(env, 'mkt')) && await processEnrichQueue(env, 5) === 0; // 达人广场补全：每 10 分钟补 5 个（原来每小时一次补 30 个，集中调用容易撞限流）
             await runBatches(env, 240_000); // 批量邀约 / 私信排队发送（定时任务可以跑几分钟，私信按 1.2 秒间隔发）
+            // 仅使用档案补全空闲轮次。排队发送、令牌和业务同步始终优先。
+            if(idle && !(await ttsCooling(env,'mkt'))) {
+              await refreshAvatars(env,jm===20 && jh%6===0).catch(()=>console.warn('[avatars] skipped'));
+            }
           })(),
         );
         break;

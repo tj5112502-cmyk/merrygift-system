@@ -1,6 +1,7 @@
 // 批量触达：达人广场全条件筛选 → 批量定向邀约 / 批量私信。
 // 规则（用户确认 2026-11-27）：发起人核对名单和内容后确认一次，整批进队列；TikTok 写接口不自动重试；
 // 发之前去掉已有同商品邀约（冲突检查）和近期已触达的达人；私信每店每天有上限（设置可调）。
+import { rememberAvatars } from './avatars';
 import { alert } from '../ops/alerts';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
@@ -125,6 +126,7 @@ export async function searchPage(env: Env, shopId: number, f: Filters, pageToken
       .run();
   }
   const all = d.creators ?? [];
+  if(!hit) await rememberAvatars(env,shopId,all,'market');
   const rate = await usdIdr(env);
   return { rate, creators: all.filter((x) => localPass(f, x, rate)), scanned: all.length, next: d.next_page_token || undefined, searchKey: d.search_key };
 }

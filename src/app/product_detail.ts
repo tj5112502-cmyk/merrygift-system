@@ -180,7 +180,7 @@ export async function productTrendPage(env: Env, L: Lang, shop: { id: number; na
   if (!sel.size) DEF.forEach((m) => sel.add(m));
 
   // 链接：只改一个参数，其余保留
-  const base = `/orders/funnel/p/${shop.id}/${encodeURIComponent(pid)}`;
+  const base = `/products/p/${shop.id}/${encodeURIComponent(pid)}`;
   const href = (o: Record<string, string | null>) => {
     const m: Record<string, string> = {};
     for (const k of ['g', 'ch', 'm', 'from', 'to']) if (q[k]) m[k] = String(q[k]);
@@ -211,7 +211,7 @@ export async function productTrendPage(env: Env, L: Lang, shop: { id: number; na
   }).join('')}</div>`;
   const dateForm = `<form data-live-filter method="get" action="${esc(base)}" class="inline" style="margin:0">${['g', 'ch', 'm'].filter((k) => q[k]).map((k) => `<input type="hidden" name="${k}" value="${esc(q[k])}">`).join('')}<label>${esc(tt(L, 'period'))} <input type="date" name="from" value="${from}"></label><input type="date" name="to" value="${to}" aria-label="to"><button class="ghost">OK</button></form>`;
 
-  const head = `<p style="margin:0 0 12px"><a href="/orders/funnel?shop=${shop.id}#fprod">${esc(tt(L, 'back'))}</a></p>
+  const head = `<p style="margin:0 0 12px"><a href="/products/funnel?shop=${shop.id}#fprod">${esc(tt(L, 'back'))}</a></p>
 <div class="card"><div class="rk-name">${imgTag(coverOf(p.images_json ?? null), 56)}<div><div class="t" style="font-size:17px;font-weight:600">${esc(title)}</div><div class="s">${esc(shop.name)} · ${esc(pid)} · TikTok ${esc(L === 'en' ? 'data through' : L === 'id' ? 'data s/d' : '数据到')} ${esc(latest)}</div></div></div>
 <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:14px">${gSeg}${chSeg}${dateForm}</div><div style="margin-top:12px">${mChips}</div></div>`;
   if (!haveDays && !(sys.results as any[]).length) return `${head}<div class="card"><p class="empty">${esc(tt(L, 'none'))}</p></div>`;

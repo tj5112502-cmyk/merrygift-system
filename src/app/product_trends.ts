@@ -1,4 +1,4 @@
-// 商品起量 / 掉量页 /orders/trends（2026-12-09）：规则和归因在 hub/product_trends.ts
+// 商品起量 / 掉量页 /products/trends（2026-12-09）：规则和归因在 hub/product_trends.ts
 import type { Env } from '../env';
 import { numLocale } from '../lib/fmt';
 import { B_DAYS, DOWN_BASE, DOWN_RATIO, productTrends, R_DAYS, reasonText, UP_MIN, UP_RATIO, type TrendRow } from '../hub/product_trends';
@@ -55,7 +55,7 @@ export async function trendsPage(env: Env, L: Lang, shops: Array<{ id: number; n
   const data = await cached(env, `ptrend:${shopIds.join('.')}:${end}`, () => productTrends(env, shopIds, end));
   const nf = (v: number, d = 0) => v.toLocaleString(numLocale(), { maximumFractionDigits: d, minimumFractionDigits: d });
   const shopName = new Map(shops.map((s) => [s.id, s.name]));
-  const filter = `<div class="card"><form data-live-filter class="fgrid" method="get" action="/orders/trends" style="grid-template-columns:repeat(auto-fill,minmax(160px,200px))">
+  const filter = `<div class="card"><form data-live-filter class="fgrid" method="get" action="/products/trends" style="grid-template-columns:repeat(auto-fill,minmax(160px,200px))">
 <label>${esc(t(L, 'shop'))}<select name="shop"><option value="0">${esc(t(L, 'all'))}</option>${shops.map((s) => `<option value="${s.id}"${s.id === shopId ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
 <label>${esc(t(L, 'end'))}<input type="date" name="end" value="${end}" max="${jakDay(0)}"></label><label>&nbsp;<button class="ghost">OK</button></label></form>
 <p class="meta" style="margin:8px 0 0;max-width:980px;line-height:1.7">${esc(t(L, 'rule', V))} ${esc(`${data.bFrom} ~ ${data.bTo} → ${data.rFrom} ~ ${data.end}`)}</p></div>`;
@@ -64,7 +64,7 @@ export async function trendsPage(env: Env, L: Lang, shops: Array<{ id: number; n
   const kpi = (label: string, v: string, sub = '') => `<div class="card kpi"><div class="l">${esc(label)}</div><div class="v">${v}</div><div class="meta">${sub || '&nbsp;'}</div></div>`;
   const kpis = `<div class="grid">${kpi(t(L, 'k_up'), nf(ups.length), `${esc(t(L, 'k_new'))} ${nf(ups.filter((x) => x.trend === 'new').length)}`)}${kpi(t(L, 'k_down'), nf(downs.length))}${kpi(t(L, 'k_tracked'), nf(data.list.filter((x) => x.r_ord || x.b_ord).length))}</div>`;
   const name = (x: TrendRow) =>
-    `<div class="rk-name">${imgTag(coverOf(x.images_json), 44)}<div><div class="t" title="${esc(x.name ?? x.product_id)}">${esc(x.name ?? x.product_id)}</div><div class="s">${shopIds.length > 1 ? `${esc(shopName.get(x.shop_id) ?? '')} · ` : ''}${esc(x.product_id)}</div></div></div>`;
+    `<div class="rk-name">${imgTag(coverOf(x.images_json), 44)}<div><div class="t" title="${esc(x.name ?? x.product_id)}"><a href="/products/p/${x.shop_id}/${encodeURIComponent(x.product_id)}">${esc(x.name ?? x.product_id)}</a></div><div class="s">${shopIds.length > 1 ? `${esc(shopName.get(x.shop_id) ?? '')} · ` : ''}${esc(x.product_id)}</div></div></div>`;
   const ratio = (x: TrendRow) => (x.trend === 'new' ? `<span class="pill ok">${esc(t(L, 'new_tag'))}</span>` : x.ratio == null ? '—' : `<span class="${x.ratio >= 1 ? 'ok' : 'bad'}">×${x.ratio.toFixed(1)}</span>`);
   const td = (html: string, v: string | number) => `<td data-v="${esc(v)}">${html}</td>`;
   const creators = (x: TrendRow) =>

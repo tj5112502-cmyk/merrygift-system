@@ -117,3 +117,5 @@
 - Underline drill-down metrics with a fine divider. Carry the shop, date range and measure into the paginated order list. Preserve the original filter context when returning from an order.
 
 - Open the daily copy form in Business. Label local order totals separately from delayed TikTok analytics. Weekly business rows link to exact orders and preserve the editable platform report below.
+
+- Product management owns the catalog, full sales ranking, traffic, changes in volume and cost tools. Business shows a top-ten SKU summary using the same ranking function. Keep filters on deep links, including bookmarked reports.

@@ -1,3 +1,4 @@
+import { subnav as productTabs } from './layout';
 import {orderList} from './order_list';
 import {prefetchAllowed,speculative} from './quick_pages';
 import {claimForm} from './actions';
@@ -46,7 +47,7 @@ import { readR2Usage, usageCard } from '../ops/r2usage';
 import { saveWeekly, weeklyPage, weeklyTitle } from './weekly';
 import { fulfillmentSection, sortScript } from './fulfillment';
 import { registerCollabPurge, registerEnrichMissing, registerKolImport, registerSeptBackfill } from './kol_import';
-import { bizPage, bizSubnav, bt, canSeeBiz, costsPage, insightsCard, profitSection, dailyReportPage, financeCheckPage, homeDigest, insightsPage, deleteAdSpend, saveAdSpend, saveCosts, saveUsdRate } from './biz';
+import { rankingPage, bizPage, bizSubnav, bt, canSeeBiz, costsPage, insightsCard, profitSection, dailyReportPage, financeCheckPage, homeDigest, insightsPage, deleteAdSpend, saveAdSpend, saveCosts, saveUsdRate } from './biz';
 import { funnelPage, it } from './biz_insights';
 import { productTrendPage } from './product_detail';
 import { esc, money, page, ts } from './layout';
@@ -291,24 +292,19 @@ web.get('/orders', requireUser, async (c) => {
   const L = c.get('lang');
   if (!canSeeBiz(u)) return c.redirect('/orders/list');
   const q=c.req.query(),report=q.report;
+  if(!report&&(q.pall==='1'||q.pq||q.ppg))return c.redirect('/products/ranking'+new URL(c.req.url).search);
   const tab=report==='daily'||report==='weekly'?report:'biz';
   const content=tab==='daily'?await dailyReportPage(c.env,u,L,q):
     tab==='weekly'?await weeklyPage(c.env,u,L,q):await bizPage(c.env,u,L,q);
   const name=tab==='daily'?bt(L,'daily'):tab==='weekly'?weeklyTitle(L):t(L,'orders');
   return c.html(page(u,L,'/orders',name,`<h1>${t(L,'orders')}</h1>${bizSubnav(L,u,tab)}${content}`,flashQ(c)));
 });
-web.get('/orders/costs', requireUser, async (c) => {
-  const u = c.get('user')!;
-  const L = c.get('lang');
-  if (!canSeeBiz(u)) return c.html(page(u, L, '/orders', t(L, 'orders'), `<div class="card">${esc(bt(L, 'no_access'))}</div>`), 403);
-  return c.html(page(u, L, '/orders', bt(L, 'costs'), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'costs')}${await costsPage(c.env, u, L, c.req.query())}`, flashQ(c)));
-});
 web.post('/orders/costs', requireUser, async (c) => {
   const u = c.get('user')!;
   const f = await c.req.parseBody();
   const r = await saveCosts(c.env, u, c.get('lang'), f);
   // 保存后回到原来的筛选
-  const b = typeof f.back === 'string' && /^\/orders\/costs(\?[\w=&%.\-+]*)?$/.test(f.back) ? f.back : '/orders/costs';
+  const b = typeof f.back === 'string' && /^\/(?:orders|products)\/costs(\?[\w=&%.\-+]*)?$/.test(f.back) ? f.back : '/orders/costs';
   return c.redirect(`${b}${b.includes('?') ? '&' : '?'}m=${encodeURIComponent(r.msg)}${r.err ? '&err=1' : ''}`);
 });
 // 手填广告费：保存 / 删除 / 美金汇率
@@ -327,10 +323,47 @@ web.get('/img/:f{[a-f0-9]{24}(_t)?\\.jpg}', requireUser, async (c) => {
   if (!obj) return c.notFound();
   return new Response(obj.body, { headers: { 'content-type': obj.httpMetadata?.contentType ?? 'image/jpeg', 'cache-control': 'private, max-age=604800, immutable', 'x-content-type-options': 'nosniff' } });
 });
-web.get('/products', requireUser, async (c) => {
-  const u = c.get('user')!;
-  const L = c.get('lang');
-  return c.html(page(u, L, '/products', t(L, 'products'), `<h1>${t(L, 'products')}</h1>${await productsPage(c.env, u, L, c.req.query())}`, flashQ(c)));
+const productViews=['catalog','ranking','funnel','trends','costs'] as const;
+type ProductView=typeof productViews[number];
+function catalogNav(u:SessionUser,L:Lang,active:ProductView,q:Record<string,string|undefined>){
+  const labels={catalog:t(L,'products'),ranking:bt(L,'products_h'),funnel:it(L,'fn_title'),trends:trendsTitle(L),costs:bt(L,'costs')};
+  return productTabs(productViews.filter(k=>k==='catalog'||canSeeBiz(u)).map(k=>{
+    const p=new URLSearchParams();
+    if(q.shop&&inShopScope(u.shop_scope,Number(q.shop)))p.set('shop',q.shop);
+    if((k==='funnel'||k==='ranking')&&q.from&&q.to){p.set('from',q.from);p.set('to',q.to)}
+    return {label:labels[k],href:'/products'+(k==='catalog'?'':'/'+k)+(p.size?'?'+p:''),on:k===active};
+  }));
+}
+for(const view of ['costs','trends','funnel'] as const)web.get('/orders/'+view,requireUser,c=>
+  canSeeBiz(c.get('user')!)?c.redirect('/products/'+view+new URL(c.req.url).search):c.redirect('/orders/list'));
+web.get('/orders/funnel/p/:shop/:pid',requireUser,c=>{
+  const u=c.get('user')!,{shop,pid}=c.req.param();
+  if(!canSeeBiz(u))return c.redirect('/orders/list');
+  if(!/^\d{1,30}$/.test(pid)||!inShopScope(u.shop_scope,Number(shop)))return c.notFound();
+  return c.redirect(`/products/p/${Number(shop)}/${encodeURIComponent(pid)}${new URL(c.req.url).search}`);
+});
+for(const view of productViews)web.get(view==='catalog'?'/products':'/products/'+view,requireUser,async c=>{
+  const u=c.get('user')!,L=c.get('lang'),q=c.req.query();
+  if(view!=='catalog'&&!canSeeBiz(u))return c.redirect('/orders/list');
+  let body:string;
+  if(view==='catalog')body=await productsPage(c.env,u,L,q);
+  else if(view==='costs')body=await costsPage(c.env,u,L,q);
+  else {
+    const shops=(await c.env.DB.prepare("SELECT id,name FROM shops WHERE status='active' ORDER BY id")
+      .all<{id:number;name:string}>()).results.filter(s=>inShopScope(u.shop_scope,s.id));
+    body=view==='ranking'?await rankingPage(c.env,L,shops,q):
+      (view==='funnel'?await funnelPage(c.env,L,shops,q):await trendsPage(c.env,L,shops,q))+sortScript;
+  }
+  return c.html(page(u,L,'/products',t(L,'products'),`<h1>${t(L,'products')}</h1>${catalogNav(u,L,view,q)}${body}`,flashQ(c)));
+});
+web.get('/products/p/:shop/:pid',requireUser,async c=>{
+  const u=c.get('user')!,L=c.get('lang'),id=Number(c.req.param('shop')),pid=c.req.param('pid');
+  if(!canSeeBiz(u))return c.redirect('/orders/list');
+  if(!/^[\w.-]{1,60}$/.test(pid)||pid==='.'||pid==='..'||!inShopScope(u.shop_scope,id))return c.notFound();
+  const shop=await c.env.DB.prepare('SELECT id,name FROM shops WHERE id=?').bind(id).first<{id:number;name:string}>();
+  if(!shop)return c.notFound();
+  const body=await productTrendPage(c.env,L,shop,pid,c.req.query());
+  return c.html(page(u,L,'/products',t(L,'products'),`<h1>${t(L,'products')}</h1>${catalogNav(u,L,'funnel',{...c.req.query(),shop:String(id)})}${body}`,flashQ(c)));
 });
 // 自营：短视频、直播场次、组员产出、直播排班
 web.get('/own', requireUser, (c) => c.redirect('/own/lives'));
@@ -406,32 +439,6 @@ web.get('/orders/insights', requireUser, async (c) => {
   const L = c.get('lang');
   if (!canSeeBiz(u)) return c.redirect('/orders/list');
   return c.html(page(u, L, '/orders', it(L, 'in_title'), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'insights')}${await insightsPage(c.env, u, L, c.req.query())}`));
-});
-web.get('/orders/funnel', requireUser, async (c) => {
-  const u = c.get('user')!;
-  const L = c.get('lang');
-  if (!canSeeBiz(u)) return c.redirect('/orders/list');
-  const shops = (await c.env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
-  return c.html(page(u, L, '/orders', it(L, 'fn_title'), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'funnel')}${await funnelPage(c.env, L, shops, c.req.query())}${sortScript}`));
-});
-// 商品流量漏斗 › 单个商品走势（日 / 周 / 月，渠道、指标可选）
-web.get('/orders/funnel/p/:shop/:pid', requireUser, async (c) => {
-  const u = c.get('user')!;
-  const L = c.get('lang');
-  if (!canSeeBiz(u)) return c.redirect('/orders/list');
-  const shopId = Number(c.req.param('shop'));
-  const pid = c.req.param('pid');
-  if (!/^\d{1,30}$/.test(pid) || !inShopScope(u.shop_scope, shopId)) return c.text('not found', 404);
-  const shop = await c.env.DB.prepare(`SELECT id, name FROM shops WHERE id = ?`).bind(shopId).first<{ id: number; name: string }>();
-  if (!shop) return c.text('not found', 404);
-  return c.html(page(u, L, '/orders', it(L, 'fn_title'), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'funnel')}${await productTrendPage(c.env, L, shop, pid, c.req.query())}`));
-});
-web.get('/orders/trends', requireUser, async (c) => {
-  const u = c.get('user')!;
-  const L = c.get('lang');
-  if (!canSeeBiz(u)) return c.redirect('/orders/list');
-  const shops = (await c.env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
-  return c.html(page(u, L, '/orders', trendsTitle(L), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'trends')}${await trendsPage(c.env, L, shops, c.req.query())}${sortScript}`));
 });
 // 旧收藏保留原参数、平台日报默认值和角色检查。新经营入口提供统一销售单口径。
 for(const report of ['daily','weekly'] as const)web.get('/orders/'+report,requireUser,c=>{

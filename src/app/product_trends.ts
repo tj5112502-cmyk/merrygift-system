@@ -55,7 +55,7 @@ export async function trendsPage(env: Env, L: Lang, shops: Array<{ id: number; n
   const data = await cached(env, `ptrend:${shopIds.join('.')}:${end}`, () => productTrends(env, shopIds, end));
   const nf = (v: number, d = 0) => v.toLocaleString(numLocale(), { maximumFractionDigits: d, minimumFractionDigits: d });
   const shopName = new Map(shops.map((s) => [s.id, s.name]));
-  const filter = `<div class="card"><form class="fgrid" method="get" action="/orders/trends" style="grid-template-columns:repeat(auto-fill,minmax(160px,200px))">
+  const filter = `<div class="card"><form data-live-filter class="fgrid" method="get" action="/orders/trends" style="grid-template-columns:repeat(auto-fill,minmax(160px,200px))">
 <label>${esc(t(L, 'shop'))}<select name="shop"><option value="0">${esc(t(L, 'all'))}</option>${shops.map((s) => `<option value="${s.id}"${s.id === shopId ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
 <label>${esc(t(L, 'end'))}<input type="date" name="end" value="${end}" max="${jakDay(0)}"></label><label>&nbsp;<button class="ghost">OK</button></label></form>
 <p class="meta" style="margin:8px 0 0;max-width:980px;line-height:1.7">${esc(t(L, 'rule', V))} ${esc(`${data.bFrom} ~ ${data.bTo} → ${data.rFrom} ~ ${data.end}`)}</p></div>`;

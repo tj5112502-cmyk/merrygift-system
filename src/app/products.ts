@@ -157,7 +157,7 @@ export async function productsPage(env: Env, u: SessionUser, L: Lang, q: Record<
   const biz = canSeeBiz(u);
   const edit = canEditProducts(u);
   const opt = (v: string, cur: string, label: string) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
-  const filter = `<div class="card"><form class="inline">
+  const filter = `<div class="card"><form data-live-filter class="inline">
 <label>${esc(pt(L, 'shop'))}<select name="shop">${opt('0', String(shopId || 0), pt(L, 'all'))}${shops.map((s) => opt(String(s.id), String(shopId), s.name)).join('')}</select></label>
 <label>${esc(pt(L, 'status'))}<select name="status">${opt('', st, pt(L, 'all'))}${opt('active', st, pt(L, 'active'))}${opt('inactive', st, pt(L, 'inactive'))}</select></label>
 <button class="ghost">OK</button> <a href="/products/changes">${esc(pc(L, 'history'))}</a>${rows.length ? ` <span class="muted">${esc(pt(L, 'synced'))} ${ts(Math.max(...rows.map((r) => r.synced_at)))}</span>` : ''}</form></div>`;

@@ -314,7 +314,7 @@ videoHub.get('/', async (c) => {
     ...(flag ? [{ label: flagLabel[flag], href: link({ flag: '' }) }] : []),
     ...(kw ? [{ label: `“${kw}”`, href: link({ q: '' }) }] : []),
   ];
-  const form = `<div class="card"><form method="get" action="/video"><div class="fgrid">
+  const form = `<div class="card"><form data-live-filter method="get" action="/video"><div class="fgrid">
 <label>${esc(ht(L, 'shop'))}<select name="shop"><option value="">${esc(ht(L, 'all_shops'))}</option>${shops.map((s) => opt(String(s.id), String(shopId || ''), s.name)).join('')}</select></label>
 <label>${esc(ht(L, 'range'))}<select name="range">${[7, 14, 30, 90].map((n) => opt(String(n), String(range), ht(L, 'last_n', { n }))).join('')}</select></label>
 <label>${esc(ht(L, 'src'))}<select name="src">${srcOpts.map(([v, l]) => opt(v, src, l)).join('')}</select></label>

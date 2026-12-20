@@ -46,7 +46,7 @@ export async function taskPanel(env:Env,u:SessionUser,L:Lang,shops:{id:number;na
   const html=`<section class="card kol-desk">
     ${panelHead(label(filter)+' · '+num(result.total),label(hint),actions)}
     ${tabs}
-    <form action="/kol/approvals" method="get" class="inline">
+    <form data-live-filter action="/kol/approvals" method="get" class="inline">
       <label>${esc(k(L,'shop'))}<select name="store"><option value="0">${esc(label('allShops'))}</option>
       ${shops.map(s=>`<option value="${s.id}" ${s.id===shop?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label>
       <label>${esc(label('category'))}<select name="task">${options.map(f=>`<option value="${f}" ${f===filter?'selected':''}>${esc(label(f))}${f==='kocTasks'?' · '+num(counts.koc):f==='all'?' · '+num(counts.priority+counts.later):''}</option>`).join('')}</select></label>

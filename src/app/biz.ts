@@ -294,7 +294,7 @@ export function periodFilter(L: Lang, path: string, shops: Array<{ id: number; n
   const cur = q.p ?? (custom ? '' : '7');
   const quick = (p: string, label: string) => `<a class="pill${cur === p ? ' on' : ''}" href="${path}?shop=${shopId}&p=${p}">${esc(label)}</a>`;
   return `<div class="card"><details class="mf" open><summary>${esc(bt(L, 'filters'))} <span class="muted">${esc(shops.find((s) => s.id === shopId)?.name ?? bt(L, 'all'))} · ${P.from} ~ ${P.to}</span></summary>
-<form class="fgrid" method="get" action="${path}" style="grid-template-columns:repeat(auto-fill,minmax(160px,200px))">${extra}
+<form data-live-filter class="fgrid" method="get" action="${path}" style="grid-template-columns:repeat(auto-fill,minmax(160px,200px))">${extra}
 <label>${esc(bt(L, 'shop'))}<select name="shop"><option value="0">${esc(bt(L, 'all'))}</option>${shops.map((s) => `<option value="${s.id}" ${s.id === shopId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
 <label>${esc(bt(L, 'period'))}<input type="date" name="from" value="${P.from}"></label><label>&nbsp;<input type="date" name="to" value="${P.to}" aria-label="to"></label>
 <label>&nbsp;<button class="ghost">OK</button></label></form>
@@ -1193,7 +1193,7 @@ export async function costsPage(env: Env, u: SessionUser, L: Lang, q: Record<str
     return `/orders/costs${p.size ? `?${p}` : ''}`;
   };
   const curQs = qsWithout('');
-  const filterForm = `<form method="get" action="/orders/costs" style="margin-bottom:14px"><div class="fgrid">
+  const filterForm = `<form data-live-filter method="get" action="/orders/costs" style="margin-bottom:14px"><div class="fgrid">
 <label>${esc(bt(L, 'shop'))}<select name="shop"><option value="">${esc(bt(L, 'f_all_shops'))}</option>${allShops.map((s) => `<option value="${s.id}"${s.id === fShop ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
 <label>${esc(bt(L, 'f_sku'))}<input name="sku" value="${esc(q.sku ?? '')}" placeholder="${esc(bt(L, 'f_sku_ph'))}" autocomplete="off"></label>
 <label>${esc(bt(L, 'f_product'))}<input name="product" value="${esc(fProd)}" placeholder="1729384756001" inputmode="numeric" autocomplete="off"></label>

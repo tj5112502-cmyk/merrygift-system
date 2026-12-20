@@ -209,7 +209,7 @@ export async function productTrendPage(env: Env, L: Lang, shop: { id: number; na
     const h = toggle(m);
     return h ? `<a class="pill${on ? ' ok' : ''}" href="${esc(h)}" aria-pressed="${on}">${on ? '✓ ' : ''}${esc(label(m, single))}</a>` : `<span class="pill ok" aria-pressed="true">✓ ${esc(label(m, single))}</span>`;
   }).join('')}</div>`;
-  const dateForm = `<form method="get" action="${esc(base)}" class="inline" style="margin:0">${['g', 'ch', 'm'].filter((k) => q[k]).map((k) => `<input type="hidden" name="${k}" value="${esc(q[k])}">`).join('')}<label>${esc(tt(L, 'period'))} <input type="date" name="from" value="${from}"></label><input type="date" name="to" value="${to}" aria-label="to"><button class="ghost">OK</button></form>`;
+  const dateForm = `<form data-live-filter method="get" action="${esc(base)}" class="inline" style="margin:0">${['g', 'ch', 'm'].filter((k) => q[k]).map((k) => `<input type="hidden" name="${k}" value="${esc(q[k])}">`).join('')}<label>${esc(tt(L, 'period'))} <input type="date" name="from" value="${from}"></label><input type="date" name="to" value="${to}" aria-label="to"><button class="ghost">OK</button></form>`;
 
   const head = `<p style="margin:0 0 12px"><a href="/orders/funnel?shop=${shop.id}#fprod">${esc(tt(L, 'back'))}</a></p>
 <div class="card"><div class="rk-name">${imgTag(coverOf(p.images_json ?? null), 56)}<div><div class="t" style="font-size:17px;font-weight:600">${esc(title)}</div><div class="s">${esc(shop.name)} · ${esc(pid)} · TikTok ${esc(L === 'en' ? 'data through' : L === 'id' ? 'data s/d' : '数据到')} ${esc(latest)}</div></div></div>

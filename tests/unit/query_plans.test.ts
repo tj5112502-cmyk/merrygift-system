@@ -1,3 +1,4 @@
+import {orderList} from '../../src/app/order_list';
 import { drainDays } from '../../src/hub/daily';
 import {jakartaDay,now} from '../../src/env';
 import {dbAgg} from '../../src/app/weekly';
@@ -76,6 +77,10 @@ function watchPlans(db: any) {
             bad.push(`寄样档案全扫描：${r.detail}`);
           if (/^SEARCH \w+ USING (?:COVERING )?INDEX kol_sample_records_\w+ \(shop_id=\? AND sample_id=\?/.test(r.detail)) history++;
           if (/^SEARCH \w+ USING (?:COVERING )?INDEX kol_sample_progress_visit \(shop_id=\? AND next_on/.test(r.detail)) visits++;
+          // 单店时 SQLite 可能对外层的每一单重读整店某一类售后，原 BAD 只识别 shop_id。
+          const byKind=r.detail.match(/^SEARCH (\w+) USING (?:COVERING )?INDEX \w+ \(shop_id=\? AND kind=\?\)$/);
+          if(byKind && (byKind[1]==='after_sales'||alias.get(byKind[1])==='after_sales'))
+            bad.push(`逐单重读同类售后：${r.detail}\n    in: ${sql.replace(/\s+/g, ' ').slice(0, 160)}`);
           const m = r.detail.match(BAD);
           if (!m) continue;
           const tbl = m[2] && m[2].length === 1 ? alias.get(m[2]) : m[2] ?? m[4];
@@ -98,6 +103,10 @@ test('经营 / 商品 / 利润 / 经营分析的每条 SQL 都不做全店历史
   const finish = watchPlans(db);
   const env: any = { DB: d1(db), MASTER_KEY: 'x'.repeat(44) };
   const u: any = { id: 1, role: 'admin', shop_scope: '*', lang: 'zh' };
+  const single={shop:'1',from:'2026-11-10',to:'2026-12-09'};
+  await bizPage(env,u,'zh',single);
+  await dbAgg(env,[1],single.from,single.to);
+  await orderList(env,u,'zh',{...single,type:'sale',fate:'refund'},true);
   await bizPage(env, u, 'zh', { p: '30' });
   for (const card of ['fee', 'creator', 'reorder', 'island', 'sample']) await insightsCard(env, u, 'zh', { card, rh: '72' });
   await profitSection(env, u, 'zh', { p: '30' });
@@ -114,6 +123,7 @@ test('经营 / 商品 / 利润 / 经营分析的每条 SQL 都不做全店历史
     await drainDays(env,id,90);
     for(let i=0;i<7;i++)db.prepare('INSERT INTO summary_checks VALUES(?,?,0,0)').run(id,jakartaDay(now()-193*60-i*86400));
   }
+  await bizPage(env,u,'zh',single);
   await bizPage(env,u,'zh',{from:'2026-11-10',to:'2026-12-09'});
   await skuRows(env,[1,2]);
   await dbAgg(env,[1,2],'2026-11-10','2026-12-09');

@@ -1,4 +1,4 @@
-import {orderLink} from './order_list';
+import {orderLink,refundDone} from './order_list';
 import {dailyBatch,saleTotals} from '../hub/daily';
 // 周报（/orders/weekly，2026-12-07，按机主周报表格的行和列）：
 // 每月一张：目标（手填）、动态达成率、整月、W1–W5（周一到周日，W1 从包含 1 号的那周周一开始，最后一周截到月底）
@@ -277,12 +277,13 @@ export async function dbAgg(env: Env, shopIds: number[], from: string, to: strin
   const o = fast?fast[0].results[0] as Counts:await env.DB.prepare(
     `WITH po AS (SELECT o.shop_id, o.order_id, o.total_minor, ${FATE_SQL.preCancel} AS f_pre, ${FATE_SQL.shipped} AS f_shp, ${FATE_SQL.delivered} AS f_dlv,
                         ${FATE_SQL.rejected} AS f_rej, ${FATE_SQL.postCancel} AS f_post
-                   FROM orders o WHERE o.shop_id IN (${ph}) AND o.order_type = 'sale' AND o.day BETWEEN ? AND ?),
-          rt AS (SELECT DISTINCT a.shop_id, a.order_id FROM after_sales a JOIN po ON po.shop_id = a.shop_id AND po.order_id = a.order_id
-                  WHERE a.kind = 'return' AND (a.status LIKE '%COMPLETE%' OR a.status LIKE '%SUCCESS%'))
+                   FROM orders o WHERE o.shop_id IN (${ph}) AND o.order_type = 'sale' AND o.day BETWEEN ? AND ?)
      SELECT ${saleTotals('orders')}, SUM(o.f_pre) AS c, SUM(o.f_shp) AS shp, SUM(o.f_rej) AS rej, SUM(o.f_post) AS post,
-            SUM(CASE WHEN o.f_dlv = 1 AND rt.order_id IS NOT NULL THEN 1 ELSE 0 END) AS ret, SUM(o.f_dlv) AS dlv
-       FROM po o LEFT JOIN rt ON rt.shop_id = o.shop_id AND rt.order_id = o.order_id`,
+            SUM(CASE WHEN o.f_dlv = 1 AND EXISTS (
+              SELECT 1 FROM after_sales a INDEXED BY idx_after_sales_order
+               WHERE a.shop_id=o.shop_id AND a.order_id=o.order_id AND ${refundDone}
+            ) THEN 1 ELSE 0 END) AS ret, SUM(o.f_dlv) AS dlv
+       FROM po o`,
   ).bind(...shopIds, from, to).first<Counts>();
   // 预估签收率（机主 12-08 定，第二版）：去掉样品单（寄样记录里的订单号），分母 = 全部订单（含发货前取消）
   // 已有结果的用实际；未定的按「来源（达人单 / 非达人单）× 状态（已发货在途 / 未发货）」用历史比例估：

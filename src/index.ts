@@ -41,6 +41,7 @@ import { refreshAvatars } from './kol/avatars';
 import { syncAllSamples } from './kol/samples';
 import { refreshUnread } from './kol/messages';
 import { checkBackup, dailyBackup } from './ops/backup';
+import {storageReport} from './ops/storage';
 import { retention } from './ops/retention';
 import { esc } from './app/layout';
 
@@ -174,6 +175,9 @@ export default {
             await syncAllOwn(env, 7); // 自营数据偶尔晚几天补
           })(),
         );
+        break;
+      case '17 22,23 * * *': // 雅加达 05:17，每日监测、周一报告。06:17 仅重试缺少回执的项目。
+        ctx.waitUntil(storageReport(env,Math.floor(event.scheduledTime / 1000)));
         break;
       case '23 20 * * *': // 雅加达 03:23，错开平台同步、整点任务与备份
         ctx.waitUntil(retention(env, Math.floor(event.scheduledTime / 1000)));

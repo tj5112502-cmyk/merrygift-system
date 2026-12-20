@@ -290,7 +290,12 @@ web.get('/orders', requireUser, async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
   if (!canSeeBiz(u)) return c.redirect('/orders/list');
-  return c.html(page(u, L, '/orders', t(L, 'orders'), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'biz')}${await bizPage(c.env, u, L, c.req.query())}`, flashQ(c)));
+  const q=c.req.query(),report=q.report;
+  const tab=report==='daily'||report==='weekly'?report:'biz';
+  const content=tab==='daily'?await dailyReportPage(c.env,u,L,q):
+    tab==='weekly'?await weeklyPage(c.env,u,L,q):await bizPage(c.env,u,L,q);
+  const name=tab==='daily'?bt(L,'daily'):tab==='weekly'?weeklyTitle(L):t(L,'orders');
+  return c.html(page(u,L,'/orders',name,`<h1>${t(L,'orders')}</h1>${bizSubnav(L,u,tab)}${content}`,flashQ(c)));
 });
 web.get('/orders/costs', requireUser, async (c) => {
   const u = c.get('user')!;
@@ -428,23 +433,19 @@ web.get('/orders/trends', requireUser, async (c) => {
   const shops = (await c.env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
   return c.html(page(u, L, '/orders', trendsTitle(L), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'trends')}${await trendsPage(c.env, L, shops, c.req.query())}${sortScript}`));
 });
-web.get('/orders/daily', requireUser, async (c) => {
-  const u = c.get('user')!;
-  const L = c.get('lang');
-  if (!canSeeBiz(u)) return c.redirect('/orders/list');
-  return c.html(page(u, L, '/orders', bt(L, 'daily'), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'daily')}${await dailyReportPage(c.env, u, L, c.req.query())}`));
-});
-web.get('/orders/weekly', requireUser, async (c) => {
-  const u = c.get('user')!;
-  const L = c.get('lang');
-  if (!canSeeBiz(u)) return c.redirect('/orders/list');
-  return c.html(page(u, L, '/orders', weeklyTitle(L), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'weekly')}${await weeklyPage(c.env, u, L, c.req.query())}`, flashQ(c)));
+// 旧收藏保留原参数、平台日报默认值和角色检查。新经营入口提供统一销售单口径。
+for(const report of ['daily','weekly'] as const)web.get('/orders/'+report,requireUser,c=>{
+  if(!canSeeBiz(c.get('user')!))return c.redirect('/orders/list');
+  const p=new URL(c.req.url).searchParams;
+  p.set('report',report);
+  if(report==='daily'&&!p.has('basis'))p.set('basis','platform');
+  return c.redirect('/orders?'+p);
 });
 web.post('/orders/weekly', requireUser, async (c) => {
   const u = c.get('user')!;
   if (!canSeeBiz(u)) return c.redirect('/orders/list');
   const r = await saveWeekly(c.env, u, c.get('lang'), await c.req.parseBody());
-  return c.redirect(`/orders/weekly?shop=${encodeURIComponent(r.shop)}&month=${encodeURIComponent(r.month)}&m=${encodeURIComponent(r.msg)}${r.err ? '&err=1' : ''}`);
+  return c.redirect(`/orders?report=weekly&shop=${encodeURIComponent(r.shop)}&month=${encodeURIComponent(r.month)}&m=${encodeURIComponent(r.msg)}${r.err ? '&err=1' : ''}`);
 });
 web.get('/orders/finance-check', requireAdmin, async (c) => {
   const u = c.get('user')!;

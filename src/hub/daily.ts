@@ -3,6 +3,9 @@ import {jakartaDay,now,type Env} from '../env';
 import {FATE_SQL as f} from '../app/fulfillment';
 import {notifyOnce} from '../ops/retention';
 
+export const saleTotals=(source:'orders'|'days')=>source==='days'
+  ?'SUM(n) AS n,SUM(gmv) AS gmv'
+  :'COUNT(*) AS n,SUM(IFNULL(o.total_minor,0)) AS gmv';
 const scope="o.shop_id=?1 AND o.day BETWEEN ?2 AND ?3 AND o.order_type='sale'";
 const range='shop_id=?1 AND day BETWEEN ?2 AND ?3';
 const lines='FROM orders o CROSS JOIN order_items i ON i.shop_id=o.shop_id AND i.order_id=o.order_id';

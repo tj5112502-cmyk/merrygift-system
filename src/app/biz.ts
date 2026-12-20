@@ -1,5 +1,5 @@
 import {orderLink,refundDone as REFUND_DONE,orderSource} from './order_list';
-import {dailyBatch} from '../hub/daily';
+import {dailyBatch,saleTotals} from '../hub/daily';
 // 订单与经营：经营看板（趋势、来源、商品、达人、地区、利润）+ SKU 成本录入
 // 口径：GMV = 买家实付、不含平台补贴、含取消单（与 Seller Center 一致）；样品（0 元单）不算。
 // 取消 / 拒收 / 签收用 fulfillment.ts 的 FATE_SQL，和履约看板同一套。
@@ -159,6 +159,12 @@ const T = {
   readonly: ['只有管理员和电商主管能改成本', 'Only admin and supervisor can edit costs', 'Hanya admin dan supervisor yang bisa mengubah biaya'],
   none: ['—', '—', '—'],
   digest: ['昨日小结', 'Yesterday', 'Kemarin'],
+  dr_open:['复制成日报','Create daily report','Buat laporan harian'],
+  dr_source:['GMV 和订单来源','GMV and orders','GMV dan pesanan'],
+  dr_basis:['经营销售单','Business orders','Pesanan penjualan'],
+  dr_analytics:['TikTok 数据分析','TikTok analytics','Analitik TikTok'],
+  dr_fallback:['平台暂缺，使用经营销售单','Platform unavailable. Using business orders.','Data platform belum tersedia. Menggunakan pesanan penjualan.'],
+  dr_compare:['经营页实付含取消销售单。直播、视频和曝光按 TikTok 报表。','Business totals include cancelled sales. LIVE, video and impressions use TikTok reports.','Total termasuk pesanan batal. LIVE, video dan impresi dari TikTok.'],
   daily: ['日报', 'Daily report', 'Laporan harian'],
   dr_day: ['订单 / 曝光 / 短视频日期', 'Orders / traffic / video date', 'Tanggal pesanan / trafik / video'],
   dr_live: ['直播日期', 'LIVE date', 'Tanggal LIVE'],
@@ -248,18 +254,17 @@ export const canEditCosts = (u: SessionUser) => ['admin', 'supervisor'].includes
 export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'costs' | 'daily' | 'weekly' | 'funnel' | 'insights' | 'trends') {
   const items: Array<[string, string, string]> = [];
   if (canSeeBiz(u)) items.push(['biz', '/orders', bt(L, 'biz')]);
-  if (canSeeBiz(u)) items.push(['daily', '/orders/daily', bt(L, 'daily')]);
-  if (canSeeBiz(u)) items.push(['weekly', '/orders/weekly', weeklyTitle(L)]);
+  if (canSeeBiz(u)) items.push(['weekly', '/orders?report=weekly', weeklyTitle(L)]);
   if (canSeeBiz(u)) items.push(['insights', '/orders/insights', it(L, 'in_title')]);
   if (canSeeBiz(u)) items.push(['funnel', '/orders/funnel', it(L, 'fn_title')]);
   if (canSeeBiz(u)) items.push(['trends', '/orders/trends', trendsTitle(L)]);
   items.push(['list', '/orders/list', bt(L, 'list')]);
   if (canSeeBiz(u)) items.push(['costs', '/orders/costs', bt(L, 'costs')]);
-  return subnav(items.map(([k, href, label]) => ({ href, label, on: k === active })));
+  return subnav(items.map(([k, href, label]) => ({ href, label, on: k === (active==='daily'?'biz':active) })));
 }
 
 // ---------- 日期 ----------
-const isDay = (v?: string) => /^\d{4}-\d{2}-\d{2}$/.test(v ?? '');
+const isDay = (v?: string) => /^\d{4}-\d{2}-\d{2}$/.test(v ?? '') && Number.isFinite(Date.parse(v!)) && new Date(v!).toISOString().slice(0,10)===v;
 const jakToday = () => new Date((now() + 7 * 3600) * 1000).toISOString().slice(0, 10);
 export const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400_000);
@@ -268,7 +273,7 @@ export function periodOf(q: Record<string, string | undefined>) {
   const today = jakToday();
   let from: string, to: string;
   if (isDay(q.from) && isDay(q.to) && q.from! <= q.to!) {
-    from = q.from!;
+    from = q.from! > today ? today : q.from!;
     to = q.to! > today ? today : q.to!;
   } else if (q.p === 'today') {
     from = to = today;
@@ -360,7 +365,7 @@ async function afterSalesAgg(env: Env, shopIds: number[], from: string, to: stri
 
 type DayRow={day:string;n:number;gmv:number;cur:string|null;cancel:number;rejected:number;post:number;creator_gmv:number;cod:number};
 type RegionRow={prov:string|null;n:number;gmv:number;rejected:number;cod:number};
-const dailySQL=(ph:string)=>`SELECT day,SUM(n) n,SUM(gmv) gmv,MAX(cur) cur,SUM(cancel) cancel,SUM(rejected) rejected,
+const dailySQL=(ph:string)=>`SELECT day,${saleTotals('days')},MAX(cur) cur,SUM(cancel) cancel,SUM(rejected) rejected,
     SUM(post) post,SUM(creator_gmv) creator_gmv,SUM(cod) cod FROM order_days
     WHERE shop_id IN (${ph}) AND day BETWEEN ? AND ? GROUP BY day ORDER BY day`;
 export async function dailyAgg(env:Env,ids:number[],from:string,to:string):Promise<DayRow[]>{
@@ -406,7 +411,7 @@ async function dailyDetails(env: Env, shopIds: number[], from: string, to: strin
   const ph = shopIds.map(() => '?').join(',');
   return (
     await env.DB.prepare(
-      `SELECT o.day, COUNT(*) AS n, SUM(IFNULL(o.total_minor, 0)) AS gmv, MAX(o.currency) AS cur,
+      `SELECT o.day, ${saleTotals('orders')}, MAX(o.currency) AS cur,
               SUM(${FATE_SQL.preCancel}) AS cancel, SUM(${FATE_SQL.rejected}) AS rejected, SUM(${FATE_SQL.postCancel}) AS post,
               SUM(CASE WHEN o.creator_username IS NOT NULL THEN IFNULL(o.total_minor, 0) ELSE 0 END) AS creator_gmv,
               SUM(o.is_cod = 1) AS cod
@@ -990,7 +995,9 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
   const secnav = `<nav class="secnav" aria-label="${esc(bt(L, 'biz'))}">${secs.map(([id, label], i) => `<a href="#${id}"${i === 0 ? ' class="on"' : ''}>${esc(label.replace(/（.*）$/, ''))}</a>`).join('')}</nav>`;
   // 利润先出骨架屏，单独取（每店要扫本期全部订单和结算明细，约 0.3–0.4 秒）
   const profitFrag = skeleton(`/orders/frag/profit?${new URLSearchParams({ shop: String(shopId), from: P.from, to: P.to }).toString()}`, 'profit', 9);
-  return `${timing}${filter}${secnav}<div class="anim">${kpis}${trend}${profitFrag}${afterSalesCard}${sources}${products}${regionsCard}</div><p class="muted">${esc(it(L, 'more_link'))} <a href="/orders/insights?shop=${shopId}&from=${P.from}&to=${P.to}">${esc(it(L, 'in_title'))} →</a></p>${sortScript}${FRAG_JS}${COUNTUP_JS}${SECNAV_JS}${MF_JS}`;
+  const reportDay=P.len===1?P.from:addDays(jakToday(),-1);
+  const daily=`<div class="bar"><a class="pill on" href="/orders?report=daily&amp;shop=${scope||shopIds[0]}&amp;day=${reportDay}&amp;live=${reportDay}">${esc(bt(L,'dr_open'))} · ${reportDay}</a></div>`;
+  return `${timing}${filter}${daily}${secnav}<div class="anim">${kpis}${trend}${profitFrag}${afterSalesCard}${sources}${products}${regionsCard}</div><p class="muted">${esc(it(L, 'more_link'))} <a href="/orders/insights?shop=${shopId}&from=${P.from}&to=${P.to}">${esc(it(L, 'in_title'))} →</a></p>${sortScript}${FRAG_JS}${COUNTUP_JS}${SECNAV_JS}${MF_JS}`;
 }
 
 /** 利润块（按店铺）：经营主页先出骨架屏，再从 /orders/frag/profit 单独取（2026-12-09），每店依次算、缓存 10 分钟 */
@@ -1528,13 +1535,16 @@ export async function dailyReportPage(env: Env, u: SessionUser, L: Lang, q: Reco
   const liveDay = isDay(q.live) ? q.live! : addDays(today, -1);
   const kocDay = isDay(q.koc) ? q.koc! : today;
   const [a, koc] = await Promise.all([
-    dayAnalytics(env, shopId, day, liveDay),
+    dayAnalytics(env,shopId,day,liveDay).catch(()=>({
+      latest:null,shop:null,video:null,live:null,errors:[bt(L,'dr_fallback')]
+    })),
     env.DB.prepare(`SELECT COUNT(*) AS n FROM orders o WHERE o.shop_id = ? AND o.order_type != 'sale' AND o.day = ?`).bind(shopId, kocDay).first<{ n: number }>(),
   ]);
   // 接口没出数时用系统订单兜底（GMV / 订单数口径一致）
   const own = sumDays(await dailyAgg(env, [shopId], day, day));
-  const gmv = a.shop?.gmv ?? own.gmv;
-  const orders = a.shop?.orders ?? own.n;
+  const platform=q.basis==='platform';
+  const gmv = platform ? a.shop?.gmv ?? own.gmv : own.gmv;
+  const orders = platform ? a.shop?.orders ?? own.n : own.n;
   const tag = SHOP_TAG[shopId] ?? shops.find((s) => s.id === shopId)!.name;
   const v = a.video;
   const cvr = v && v.clicks ? v.orders / v.clicks : null;
@@ -1551,18 +1561,22 @@ export async function dailyReportPage(env: Env, u: SessionUser, L: Lang, q: Reco
   const lag = a.latest && liveDay > a.latest ? `<p class="bad">${esc(bt(L, 'dr_lag'))}${esc(a.latest)}</p>` : '';
   const errs = a.errors.length ? `<p class="bad" style="font-size:12px">${a.errors.map(esc).join('<br>')}</p>` : '';
   const inp = (id: string, label: string, ph = '') => `<label>${esc(label)}<input id="${id}" inputmode="decimal" placeholder="${esc(ph)}" oninput="dr()"></label>`;
-  return `<div class="card"><form class="fgrid">
-<label>${esc(bt(L, 'shop'))}<select name="shop">${shops.map((s) => opt(s.id, s.name)).join('')}</select></label>
+  const basis=`<label>${esc(bt(L,'dr_source'))}<select name="basis"><option value="business">${esc(bt(L,'dr_basis'))}</option><option value="platform" ${platform?'selected':''}>${esc(bt(L,'dr_analytics'))}</option></select></label>`;
+  return `<div class="card">${panelHead(bt(L,'daily'),bt(L,'dr_compare'),`<a href="/orders?shop=${shopId}&amp;from=${day}&amp;to=${day}">${esc(bt(L,'biz'))} ↗</a>`)}
+<form class="fgrid" action="/orders"><input type="hidden" name="report" value="daily">
+<label>${esc(bt(L, 'shop'))}<select name="shop">${shops.map((s) => opt(s.id, s.name)).join('')}</select></label>${basis}
 <label>${esc(bt(L, 'dr_day'))}<input type="date" name="day" value="${day}"></label>
 <label>${esc(bt(L, 'dr_live'))}<input type="date" name="live" value="${liveDay}"></label>
 <label>${esc(bt(L, 'dr_koc'))}<input type="date" name="koc" value="${kocDay}"></label>
-<label>&nbsp;<button class="ghost">OK</button></label></form>${lag}${errs}</div>
+<label>&nbsp;<button class="ghost">OK</button></label></form>${lag}${errs}
+<p class="note">${esc(bt(L,'dr_basis'))} · ${orderLink('GMV '+idr(own.gmv)+' · '+esc(bt(L,'orders'))+' '+own.n,shopId,day,day)}
+${a.shop?' · TikTok GMV '+idr(a.shop.gmv)+' · '+esc(bt(L,'orders'))+' '+a.shop.orders:platform&&!a.errors.includes(bt(L,'dr_fallback'))?' · '+esc(bt(L,'dr_fallback')):''}</p></div>
 <div class="card"><h2>${esc(bt(L, 'dr_manual'))}</h2><div class="fgrid">
 ${inp('visitors', bt(L, 'dr_visitors'))}${inp('adSpend', bt(L, 'dr_ad_spend'), 'USD')}${inp('adRev', bt(L, 'dr_ad_rev'), 'USD')}${inp('liveRoas', bt(L, 'dr_live_roas'))}${inp('score', bt(L, 'dr_score'))}</div>
 <p class="muted" style="font-size:12px">${esc(bt(L, 'dr_manual_note'))}</p></div>
 <div class="card"><h2>${esc(bt(L, 'dr_title'))}</h2><textarea id="drText" rows="16" style="width:100%;font-family:inherit;line-height:1.7;font-size:14px;padding:14px 16px"></textarea>
 <button type="button" style="margin-top:12px" onclick="navigator.clipboard.writeText(document.getElementById('drText').value).then(()=>{this.textContent='✓ ${esc(bt(L, 'dr_copied'))}'})">${esc(bt(L, 'dr_copy'))}</button>
-<p class="muted" style="font-size:12px">${esc(bt(L, 'dr_note'))}</p></div>
+<p class="muted" style="font-size:12px">${esc(bt(L,platform?'dr_note':'dr_compare'))}</p></div>
 ${a.live?.list.length ? `<div class="card"><h2>${esc(bt(L, 'dr_sessions'))}</h2><div style="overflow-x:auto"><table class="list"><tr><th>${esc(bt(L, 'dr_count'))}</th><th>${esc(bt(L, 'dr_session'))}</th><th>${esc(bt(L, 'dr_start'))}</th><th>${esc(bt(L, 'dr_end'))}</th><th class="num">${esc(bt(L, 'dr_hours'))}</th><th class="num">GMV</th><th class="num">${esc(bt(L, 'orders'))}</th></tr>${a.live.list
     .map((x, i) => `<tr><td><input type="checkbox" class="drS" data-i="${i}" ${x.orders > 0 ? 'checked' : ''} onchange="dr()"></td><td>${esc(x.title)}</td><td class="nowrap meta">${ts(x.start)}</td><td class="nowrap meta">${ts(x.end)}</td><td class="num">${((x.end - x.start) / 3600).toFixed(1)}</td><td class="num">${money(x.gmv, 'IDR')}</td><td class="num">${x.orders}</td></tr>`)
     .join('')}</table></div><p class="muted" style="font-size:12px">${esc(bt(L, 'dr_hours_note'))}</p></div>` : ''}

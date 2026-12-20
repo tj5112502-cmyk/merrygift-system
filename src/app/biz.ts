@@ -1,3 +1,4 @@
+import { canSeeBiz } from './section_access';
 import {orderLink,refundDone as REFUND_DONE,orderSource} from './order_list';
 import {dailyBatch,saleTotals} from '../hub/daily';
 // 订单与经营：经营看板（趋势、来源、商品、达人、地区、利润）+ SKU 成本录入
@@ -247,7 +248,7 @@ type K = keyof typeof T;
 type BK = K;
 export const bt = (L: Lang, key: K) => T[key][L === 'en' ? 1 : L === 'id' ? 2 : 0];
 
-export const canSeeBiz = (u: SessionUser) => ['admin', 'supervisor', 'brand_manager'].includes(u.role);
+export { canSeeBiz } from './section_access';
 export const canEditCosts = (u: SessionUser) => ['admin', 'supervisor'].includes(u.role);
 
 export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'costs' | 'daily' | 'weekly' | 'funnel' | 'insights' | 'trends') {

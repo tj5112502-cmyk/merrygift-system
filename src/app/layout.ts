@@ -6,8 +6,9 @@ import { numLocale } from '../lib/fmt';
 import { t, type Lang } from './i18n';
 import { trMsg } from './msg_i18n';
 
-export const esc = (v: unknown) =>
-  String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+export { esc } from './escape';
+import { esc } from './escape';
+import { workspaceNav, navCSS, navJS } from './navigation';
 
 export const portraitCss=`.kol-face{position:relative;display:inline-grid;place-items:center;flex:none;width:30px;height:30px;vertical-align:middle;margin-inline-end:8px;border-radius:50%;overflow:hidden;background:var(--track);box-shadow:inset 0 0 0 1px var(--hairline);isolation:isolate;user-select:none}
 .kol-face:before{content:attr(data-initial);font:600 11px/1 var(--font);letter-spacing:.15px;color:var(--text-2)}
@@ -48,11 +49,6 @@ background:rgba(245,245,247,0.72);backdrop-filter:saturate(180%) blur(20px);-web
 border-bottom:1px solid transparent;transition:border-color .3s,box-shadow .3s}
 header.scrolled{border-bottom-color:var(--hairline);box-shadow:0 1px 12px rgba(0,0,0,0.04)}
 header .brand{font-size:15px;font-weight:650;letter-spacing:-0.01em;color:var(--text)}
-header nav{display:flex;gap:2px;flex-wrap:wrap;flex:1;padding:6px 0}
-header nav a{padding:6px 12px;border-radius:var(--r-pill);color:var(--text-2);font-size:13px;font-weight:500;transition:background .2s var(--ease-out-quart),color .2s}
-header nav a:hover{text-decoration:none;color:var(--text);background:rgba(0,0,0,0.04)}
-header nav a.on{background:var(--text);color:#fff;font-weight:600}
-header nav a .soon{font-size:11px;color:var(--text-3);margin-left:4px}header nav a.on .soon{color:rgba(255,255,255,0.7)}
 .right{display:flex;gap:8px;align-items:center;color:var(--text-3);font-size:12.5px}
 main{max-width:1180px;margin:0 auto;padding:clamp(20px,3vw,32px) 22px 56px}
 .card{background:var(--surface);border-radius:var(--r-card);box-shadow:var(--sh-card);padding:clamp(16px,2.4vw,22px);margin-bottom:16px}
@@ -319,9 +315,6 @@ button.link{background:none;border:none;box-shadow:none;padding:4px 2px;min-heig
   .koc-panel form.koc-filters{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
   .koc-panel .koc-filters label:nth-child(n+3){grid-column:1/-1}
   .koc-panel .koc-filters button{grid-column:1/-1}
-  body:has(.koc-panel) header{position:static;row-gap:0}
-  body:has(.koc-panel) header nav{flex:1 0 100%;flex-wrap:nowrap;overflow-x:auto}
-  body:has(.koc-panel) header nav a{white-space:nowrap;display:flex;align-items:center;min-height:44px}
   main form[action^="/kol/"] button:is(.sm,.link){min-width:44px;min-height:44px}
 }
 @media(max-width:680px){button,input,select{min-height:44px}main label{min-width:0;max-width:100%}main .card>table,.split-aside table{display:block;overflow-x:auto}.seg{flex-wrap:nowrap;overflow-x:auto;max-width:100%;scrollbar-width:none;-webkit-overflow-scrolling:touch}.seg::-webkit-scrollbar{display:none}.seg a{min-height:40px}.seg.sub a,a.chip,a.pill{min-height:36px;display:inline-flex;align-items:center}.fgrid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}main{padding:16px 14px 40px}header{padding:0 14px}th,td{padding:7px 6px;font-size:13px}.right{width:100%;padding-bottom:6px}}
@@ -329,42 +322,18 @@ button.link{background:none;border:none;box-shadow:none;padding:4px 2px;min-heig
 @media(prefers-reduced-transparency:reduce){header{background:var(--bg);backdrop-filter:none;-webkit-backdrop-filter:none}}
 `;
 
-const menu: Array<{ href: string; key: Parameters<typeof t>[1]; soon?: boolean; adminOnly?: boolean; roles?: string[] }> = [
-  { href: '/', key: 'today' },
-  { href: '/kol', key: 'kol' },
-  { href: '/own', key: 'own' },
-  { href: '/video', key: 'videos', roles: ['admin', 'supervisor', 'brand_manager', 'bd', 'editor', 'live', 'ops'] },
-  { href: '/products', key: 'products' },
-  { href: '/orders', key: 'orders' },
-  { href: '/tickets', key: 'tickets', roles: ['admin', 'supervisor', 'ops', 'warehouse'] },
-  { href: '/ads', key: 'ads', roles: ['admin', 'supervisor', 'brand_manager'] },
-  { href: '/kb', key: 'kb' },
-  { href: '/brain', key: 'brain' },
-  { href: '/admin', key: 'settings', adminOnly: true },
-];
-
 export function page(user: SessionUser | null, lang: Lang, active: string, title: string, body: string, flash?: { msg: string; err?: boolean }) {
-  const nav = user
-    ? menu
-        .filter((m) => (!m.adminOnly || user.role === 'admin') && (!m.roles || m.roles.includes(user.role)))
-        .map(
-          (m) =>
-            `<a href="${m.href}" class="${active === m.href ? 'on' : ''}">${esc(t(lang, m.key))}${m.soon ? `<span class="soon">${esc(t(lang, 'coming_soon'))}</span>` : ''}</a>`,
-        )
-        .join('')
-    : '';
   const langs = (['zh', 'en', 'id'] as Lang[])
     .map((l) => (l === lang ? `<b>${l.toUpperCase()}</b>` : `<a href="/lang/${l}">${l.toUpperCase()}</a>`))
     .join(' · ');
-  return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#f5f5f7">
-<title>${esc(title)} · ${esc(t(lang, 'app_name'))}</title><style>${css}</style></head><body>
+  return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#f5f5f7">
+<title>${esc(title)} · ${esc(t(lang, 'app_name'))}</title><style>${css}${user?navCSS:''}</style></head><body${user?' class="workspace"':''}>
 <a class="skip" href="#main">${esc(t(lang, 'skip_main'))}</a>
-<header><span class="brand">${esc(t(lang, 'app_name'))}</span><nav>${nav}</nav>
-<span class="right">${langs}${user ? ` · ${esc(user.display_name)} · <a href="/logout">${esc(t(lang, 'logout'))}</a>` : ''}</span></header>
+${user?workspaceNav(user,lang,active,title,langs):`<header><span class="brand">${esc(t(lang,'app_name'))}</span><span class="right">${langs}</span></header>`}
 <main id="main" tabindex="-1">${flash ? `<div class="flash ${flash.err ? 'err' : ''}" role="${flash.err?'alert':'status'}" aria-live="${flash.err?'assertive':'polite'}">${esc(trMsg(lang, flash.msg))}</div>` : ''}${body}</main>
 <dialog class="flow-dialog" id="flow-confirm" aria-labelledby="flow-title" aria-describedby="flow-message" data-busy="${esc(t(lang,'flow_busy'))}" data-count="${esc(t(lang,'flow_count'))}" data-close="${esc(t(lang,'flow_close'))}" data-ok="${esc(t(lang,'flow_yes'))}">
 <h2 id="flow-title">${esc(t(lang,'flow_title'))}</h2><p id="flow-message"></p><footer><button type="button" class="ghost" data-no autofocus>${esc(t(lang,'flow_no'))}</button><button type="button" data-yes>${esc(t(lang,'flow_yes'))}</button></footer></dialog>
-${flowJS}${filterJS}${user?quickJS+motionJS:''}<script>(function(){var h=document.querySelector('header');if(!h)return;var f=function(){h.classList.toggle('scrolled',scrollY>8)};addEventListener('scroll',f,{passive:true});f();var tl=document.querySelectorAll('.toc a');if(tl.length&&'IntersectionObserver' in window){var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){tl.forEach(function(a){a.classList.toggle('on',a.getAttribute('href')==='#'+e.target.id)})}})},{rootMargin:'-80px 0px -70% 0px'});tl.forEach(function(a){var t=document.querySelector(a.getAttribute('href'));if(t)io.observe(t)})}document.querySelectorAll('.seg a.on').forEach(function(a){var n=a.parentNode;if(n.scrollWidth>n.clientWidth)n.scrollLeft=a.offsetLeft-n.clientWidth/2+a.offsetWidth/2})})()</script></body></html>`;
+${flowJS}${filterJS}${user?navJS+quickJS+motionJS:''}<script>(function(){var h=document.querySelector('header');if(!h)return;var f=function(){h.classList.toggle('scrolled',scrollY>8)};addEventListener('scroll',f,{passive:true});f();var tl=document.querySelectorAll('.toc a');if(tl.length&&'IntersectionObserver' in window){var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){tl.forEach(function(a){a.classList.toggle('on',a.getAttribute('href')==='#'+e.target.id)})}})},{rootMargin:'-80px 0px -70% 0px'});tl.forEach(function(a){var t=document.querySelector(a.getAttribute('href'));if(t)io.observe(t)})}document.querySelectorAll('.seg a.on').forEach(function(a){var n=a.parentNode;if(n.scrollWidth>n.clientWidth)n.scrollLeft=a.offsetLeft-n.clientWidth/2+a.offsetWidth/2})})()</script></body></html>`;
 }
 
 /** 子菜单：一级（level 1）放页面顶，二级（2）放一级下面；badge>0 显示红色数字 */

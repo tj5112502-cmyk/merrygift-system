@@ -105,6 +105,9 @@ test('潜力库在汇总前按店铺、身份和当前负责人隔离，商品�
   assert.deepEqual(await list({q:'@ALPHA',product:'Orange',application:'applied',identity:'hold',days:'7'}),['alpha']);
   assert.deepEqual(await list({product:'c3',store:'1'}),[]);
   assert.deepEqual(await list({product:'gift'}),[]);
+  assert.deepEqual(await list({monthly:'6',sort:'month'}),['draft','alpha']);
+  assert.deepEqual(await list({monthly:'5',min:'10'}),[]);
+  assert.deepEqual(await list({monthly:'5',product:'rose',identity:'hold',application:'applied'},bd),['alpha']);
   assert.deepEqual(await list({store:'1',identity:'verified',min:'10'}),['beta']);
   assert.deepEqual(await list({store:'1',identity:'verify',application:'noRecord'}),['draft']);
   assert.deepEqual(await list({q:'garden'},sup),['alpha']);
@@ -140,10 +143,14 @@ test('潜力库页面三语只读，拒绝越权、转义昵称，不呈现其�
   assert.match(page,/自然出单潜力库/);
   assert.match(page,/Blue &lt;Garden&gt;/);
   assert.match(page,/停止联系/);
+  assert.match(page,/\/kol\/koc\?stage=all&amp;src=tiktok&amp;store=1&amp;q=alpha/);
+  assert.doesNotMatch(page,/keyword=alpha/);
   assert.match(page,/\/kol\/identities\/1\?shop=1/);
   assert.doesNotMatch(page,/id-a|@beta|<Garden>|id-b|\/kol\/propose|phone_enc/);
   const second=await (await get(sup,'?store=2&q=alpha')).text();
   assert.match(second,/身份待核实/);
+  assert.match(second,/\/kol\/outreach\/search\?shop=2&amp;keyword=alpha"/);
+  assert.doesNotMatch(second,/go=1|keyword=beta|store=2&amp;q=alpha/);
   assert.doesNotMatch(second,/Blue|\/kol\/identities\/1|id-a/);
   assert.match(await (await get(sup,'?product=%22%3E%3Cscript%3E','en')).text(),/Sales prospects/);
   assert.match(await (await get(sup,'?min=10','id')).text(),/Kreator potensial/);
@@ -177,13 +184,14 @@ test('潜力库列表不扫订单和寄样明细，按商品查询走账号和�
   assert.equal(seen.size,107);
   await naturalList(env,bd,{store:'1'});
   assert.equal((await naturalList(env,boss,{product:'perfume'})).total,107);
-  assert.equal(plans.length,5);
+  assert.equal((await naturalList(env,boss,{monthly:'1'})).total,0);
+  assert.equal(plans.length,6);
   for(const plan of plans) {
     assert.match(plan,/kol_natural_application \(shop_id=\? AND <expr>=\?\)/);
     assert.match(plan,/kol_partner_shipped \(shop_id=\? AND <expr>=\?\)/);
     assert.doesNotMatch(plan,/SCAN s\b|SCAN i\b|SCAN o\b|kol_sample_records/);
   }
-  assert.doesNotMatch(plans.slice(0,4).join('\n'),/idx_kol_order_by_handle|affiliate_orders|order_items/);
+  assert.doesNotMatch(plans.filter((_,index)=>index!==4).join('\n'),/idx_kol_order_by_handle|affiliate_orders|order_items/);
   assert.match(plans[4],/idx_kol_order_by_handle \(shop_id=\? AND <expr>=\?\)/);
   assert.match(plans[4],/order_items_1 \(shop_id=\? AND order_id=\?\)/);
 });

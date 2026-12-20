@@ -114,6 +114,9 @@ const otherFiles = [
 
 function seedOtherModules({ db, files }: ReturnType<typeof setup>) {
   db.exec(`
+    INSERT INTO archive_parts(kind,digest,month,track,first_at,last_at,records,manifest,verified_at)
+      VALUES ('webhook_events','fixture','2026-12',0,1796388000,1796388200,2,'{"version":1,"rows":2}',1796580000);
+    INSERT INTO ai_months VALUES ('2026-01','review','demo','fixture','ok',10,1000,500);
     INSERT INTO shop_credentials(shop_id,access_token_enc,access_expires_at,refresh_token_enc,refresh_expires_at,refreshed_at)
       VALUES (1,'opaque-a',1,'opaque-r',2,0);
     INSERT INTO products(shop_id,product_id,synced_at,images_json)

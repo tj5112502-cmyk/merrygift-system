@@ -47,6 +47,7 @@ const LABEL: Record<string, [string, string, string]> = {
   kb: ['知识库附件', 'Knowledge base files', 'Lampiran basis pengetahuan'],
   kol: ['合同 / 凭证', 'Contracts & proofs', 'Kontrak & bukti'],
   raw: ['TikTok 原始数据', 'TikTok raw data', 'Data mentah TikTok'],
+  archive: ['长期归档', 'Cold archives', 'Arsip jangka panjang'],
   backup: ['数据库备份', 'Database backups', 'Cadangan database'],
 };
 const gb = (b: number) => (b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(2)} GB` : `${(b / 1024 ** 2).toFixed(1)} MB`);

@@ -2,6 +2,7 @@
 import { now, type Env } from '../env';
 import { getSetting, setSetting } from '../lib/db';
 import { sendLark } from './alerts';
+import { retainAI, retainHooks, retainRadar } from './retention_data';
 
 export const DAY = 86400;
 const BATCH = 500;
@@ -137,6 +138,16 @@ export async function retention(env: Env, at=now()) {
   const results:Result[]=[];
   for (const r of rules) {
     const result=await runRule(env,at,{name:r.table,days:r.days,run:(totals,until)=>clean(env,r,at,totals,until)});
+    if(result) results.push(result);
+  }
+  for (const [name,days,execute] of [
+    ['webhook_events',30,retainHooks],['ai_calls',180,retainAI],['creator_radar',90,retainRadar],
+  ] as const) {
+    const result=await runRule(env,at,{name,days,run:async (totals,until)=>{
+      const observe=await observing(env,name,at);
+      await execute(env,at,observe,totals,until);
+      return observe;
+    }});
     if(result) results.push(result);
   }
   if (results.length) {

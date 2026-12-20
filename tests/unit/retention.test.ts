@@ -41,7 +41,7 @@ test('5,000 条过期原始对象、各类日志、凭据按批处理，边界�
     INSERT INTO api_cache VALUES ('mkt:x','',1),('up:1','',1),('fx:usd_idr','',1);
     INSERT INTO tts_usage VALUES(${Math.floor(at/60)},'b',1,1,0);`);
   const results=await retention(env,at);
-  assert.equal(results.length,10);
+  assert.equal(results.length,11);
   assert.ok(results.every(r=>r.status!=='error'));
   assert.equal(keys.length,10);
   assert.equal(new Set(keys.flat()).size,5000);
@@ -53,7 +53,7 @@ test('5,000 条过期原始对象、各类日志、凭据按批处理，边界�
   assert.equal(count('sync_runs'),3);
   assert.equal(count('api_cache'),1203);
   assert.equal(count('video_monitor_runs'),1202);
-  assert.equal(count('retention_runs'),10);
+  assert.equal(count('retention_runs'),11);
   assert.deepEqual(JSON.parse(db.prepare("SELECT value FROM settings WHERE key='retention_last'").get().value),{at,results});
   assert.deepEqual(await retention(env,at),[]);
   assert.equal(keys.length,10);
@@ -96,7 +96,7 @@ test('规则中断与告警失败均隔离，Lark 接受后才去重',async t=>{
   db.exec("DROP TABLE sessions; INSERT INTO oauth_states VALUES('expired',1,1,1)");
   await retention(env,at);
   assert.equal(count('oauth_states'),0);
-  assert.equal(count('retention_runs'),10);
+  assert.equal(count('retention_runs'),11);
   assert.equal(n,1);
   const r=await Promise.all([notifyOnce(env,'sessions','alert'),notifyOnce(env,'sessions','alert')]);
   assert.equal(n,2);

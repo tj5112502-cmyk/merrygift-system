@@ -1,3 +1,5 @@
+import {t as archiveT} from './i18n';
+import {fullCurve} from '../ops/video_archive';
 // 视频监测（/videos）：自营 + 达人视频统一由 Vultr 采集器每 15 分钟采集（周期规则见 hub/video_watch.ts）。
 // - 板块：全部 / 自营 / 达人；筛选：自营按店铺、账号；达人按等级、粉丝量段、主营类目、合作方式（付费 / 寄样）、种草 / 带货；状态；时间段。
 // - 列表显示最新计数和所选时间段内的增量；点一条看四条累计曲线（失败 / 缺失处断开）。
@@ -279,9 +281,8 @@ export async function watchCard(env: Env, L: Lang, u: SessionUser, tr: WatchTrac
   const end = Math.min(t, tr.track_until);
   const t0 = o.t0 ?? start - 3600;
   const t1 = o.t1 ?? Math.max(end, t0 + 3600);
-  const rows = (
-    await env.DB.prepare(`SELECT at, views, likes, comments, shares, status FROM video_samples WHERE track_id = ? AND at BETWEEN ? AND ? ORDER BY at`).bind(tr.id, t0, t1).all<Sample>()
-  ).results;
+  const curve=await fullCurve(env,tr.id).catch(()=>null);
+  const rows=(curve??[]).filter(r=>r.at>=t0&&r.at<=t1);
   const active = isActive(tr, t);
   const pills = [
     `<span class="pill">${esc(wt(L, tr.kind === 'own' ? 'own_s' : 'kol_s'))}</span>`,
@@ -295,7 +296,7 @@ export async function watchCard(env: Env, L: Lang, u: SessionUser, tr: WatchTrac
   const kpis = lastValid
     ? `<div class="stats" style="margin:10px 0 16px">${METRICS.map((m, i) => `<div><div class="l"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${COLORS[i]};margin-right:6px"></span>${esc(wt(L, MLABEL[i]))}</div><div class="v">${n(lastValid[m])}</div></div>`).join('')}</div>`
     : '';
-  const charts = rows.length
+  const charts = !curve ? `<p class="bad" role="alert">${esc(archiveT(L,'curve_offline'))}</p>` : rows.length
     ? `<div class="lc-grid">${METRICS.map((m, i) =>
         chart(wt(L, MLABEL[i]), rows.map((r) => ({ at: r.at, v: r[m], ok: okRow(r) })), COLORS[i], t0, t1),
       ).join('')}</div><p class="meta" style="margin:12px 0 0">${esc(wt(L, 'points'))} ${rows.length} · ${esc(wt(L, 'failed'))} ${rows.filter((r) => !okRow(r) || r.views == null).length} · ${esc(wt(L, 'gap_note'))}</p>`

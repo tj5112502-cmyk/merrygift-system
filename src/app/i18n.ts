@@ -10,6 +10,7 @@ const dict = {
   flow_yes: { zh:'确认', en:'Confirm', id:'Konfirmasi' },
   flow_no: { zh:'取消', en:'Cancel', id:'Batal' },
   flow_close: { zh:'关闭提示', en:'Dismiss message', id:'Tutup pesan' },
+  curve_offline: {zh:'暂时无法核对完整曲线，请稍后重试。',en:'The full curve could not be verified. Try again later.',id:'Kurva lengkap belum dapat diverifikasi. Coba lagi nanti.'},
   storage_title: { zh:'存储与告警', en:'Storage and alerts', id:'Penyimpanan dan peringatan' },
   storage_capacity: { zh:'容量上限 (GB)', en:'Capacity (GB)', id:'Kapasitas (GB)' },
   storage_warn: { zh:'D1 提醒 (GB)', en:'D1 warning (GB)', id:'Peringatan D1 (GB)' },

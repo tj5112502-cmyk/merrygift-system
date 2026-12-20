@@ -1,3 +1,4 @@
+import {beforeSamples} from '../ops/video_archive';
 // TikTok 视频监测接入（用户需求 2026-11-27）：同步 Vultr 采集器的结果（/var/lib/dtk-trends/public/history.csv），不重新抓 TikTok、不用 Cookie。
 // 源字段：url, slot_unix, observed_jakarta, plays, likes, comments, shares, status（采集器 collect.py 写出，UTF-8 BOM）。
 // 规则：
@@ -187,7 +188,15 @@ export async function ingest(env: Env, text: string, trigger: string, source: st
     const since = tail.reduce((m, r) => Math.min(m, r.at), Number.MAX_SAFE_INTEGER);
     // 已入库的键（只取监测视频），用来判断新增 / 重复 / 冲突
     const existing = new Map<string, { plays: number | null; likes: number | null; comments: number | null; shares: number | null; status: string | null }>();
-    const ids = [...trackOf.values()];
+    const needed=new Map<number,Set<number>>();
+    for(const r of tail){
+      const id=trackOf.get(r.videoId)!;
+      if(!needed.has(id))needed.set(id,new Set());
+      needed.get(id)!.add(r.at);
+    }
+    await beforeSamples(env,needed,r=>existing.set(`${r.track_id}|${r.at}`,
+      {plays:r.views,likes:r.likes,comments:r.comments,shares:r.shares,status:r.status}));
+    const ids = [...needed.keys()];
     for (let i = 0; tail.length && i < ids.length; i += 50) {
       const part = ids.slice(i, i + 50);
       const rs = (
@@ -294,7 +303,7 @@ async function verifyAgainst(env: Env, rows: MonitorRow[], list: string[], track
         .all<any>()
     ).results;
     for (const x of l) dbLatest.set(x.track_id, { at: x.at, plays: x.plays, likes: x.likes, comments: x.comments, shares: x.shares });
-    const g = (await env.DB.prepare(`SELECT track_id, MIN(at) AS first, COUNT(*) AS n FROM video_samples WHERE track_id IN (${q}) GROUP BY track_id`).bind(...part).all<any>()).results;
+    const g = (await env.DB.prepare(`SELECT track_id, MIN(at) AS first, SUM(COALESCE(bucket_n,1)) AS n FROM video_samples WHERE track_id IN (${q}) GROUP BY track_id`).bind(...part).all<any>()).results;
     for (const x of g) agg.set(x.track_id, { first: x.first, n: x.n });
   }
   return list.map((url) => {

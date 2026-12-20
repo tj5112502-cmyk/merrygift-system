@@ -116,6 +116,7 @@ function seedOtherModules({ db, files }: ReturnType<typeof setup>) {
   db.exec(`
     INSERT INTO archive_parts(kind,digest,month,track,first_at,last_at,records,manifest,verified_at)
       VALUES ('webhook_events','fixture','2026-12',0,1796388000,1796388200,2,'{"version":1,"rows":2}',1796580000);
+    INSERT INTO video_archive_state(track_id,video_id,version,stage,attempted) VALUES(1,'v','fixture','reading',1);
     INSERT INTO ai_months VALUES ('2026-01','review','demo','fixture','ok',10,1000,500);
     INSERT INTO shop_credentials(shop_id,access_token_enc,access_expires_at,refresh_token_enc,refresh_expires_at,refreshed_at)
       VALUES (1,'opaque-a',1,'opaque-r',2,0);
@@ -709,4 +710,22 @@ test('原申请在备份中变化时不发布混合清单，跟进档案被篡�
   await checkBackup(env,at+32*60);
   assert.equal(send.mock.callCount(),3);
   assert.doesNotMatch(JSON.stringify(send.mock.calls.map(c=>c.arguments[1]!.body)),/private-record/);
+});
+
+test('视频压缩与备份交错时拒绝发布混合清单，之前的备份保留',async()=>{
+  const f=setup(); seed(f,false);
+  const {env,db,files}=f;
+  await dailyBackup(env,at);
+  const good=files.get(manifest),put=env.RAW.put;
+  env.RAW.put=async(key:string,...args:unknown[])=>{
+    if(key.endsWith('/users.000.ndjson')){
+      db.exec(`INSERT INTO video_archive_state(track_id,video_id,version,stage,attempted,records,kept,manifests)
+        VALUES(1,'v','ver','moving',1,1,1,'[]');
+        UPDATE video_archive_state SET stage='cold' WHERE track_id=1`);
+    }
+    return put(key,...args);
+  };
+  await assert.rejects(dailyBackup(env,at),/视频归档状态/);
+  assert.deepEqual(files.get(manifest),good);
+  db.close();
 });

@@ -1,3 +1,4 @@
+import {fullCurve} from '../ops/video_archive';
 // 中台内部 API（/v1/*）：其他模块用自己的密钥读取，只读为主
 import { Hono } from 'hono';
 import type { Env } from '../env';
@@ -175,6 +176,8 @@ hubApi.get('/videos/:videoId{[0-9]+}/samples', async (c) => {
   const f = videoScope(c);
   const v = await c.env.DB.prepare(`SELECT track_id FROM video_stats WHERE video_id = ?${f.sql}`).bind(c.req.param('videoId'), ...f.args).first<{ track_id: number }>();
   if (!v) return c.json({ error: 'not found' }, 404);
-  const r = await c.env.DB.prepare('SELECT at, observed, views AS plays, likes, comments, shares, status, origin FROM video_samples WHERE track_id = ? ORDER BY at').bind(v.track_id).all();
-  return c.json({ samples: r.results });
+  const rows=await fullCurve(c.env,v.track_id).catch(()=>null);
+  if(!rows)return c.json({error:'curve temporarily unavailable'},503);
+  return c.json({ samples:rows.map(({at,observed,views,likes,comments,shares,status,origin})=>
+    ({at,observed,plays:views,likes,comments,shares,status,origin})) });
 });

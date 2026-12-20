@@ -1,3 +1,4 @@
+import {retainVideos} from './video_archive';
 // 只有这里定义的常量可以插入 SQL。各规则的查询、删除、告警互相隔离。
 import { now, type Env } from '../env';
 import { getSetting, setSetting } from '../lib/db';
@@ -136,7 +137,7 @@ export async function runRule(env:Env, at:number, task:Task, lag=defaultLimits.l
 }
 
 const extra=[
-    ['webhook_events',30,retainHooks],['ai_calls',180,retainAI],['creator_radar',90,retainRadar],
+    ['webhook_events',30,retainHooks],['ai_calls',180,retainAI],['creator_radar',90,retainRadar],['video_samples',30,retainVideos],
   ] as const;
 export function retentionDays():Record<string,number> {
   return Object.fromEntries([...rules.map(r=>[r.table,r.days]),...extra.map(([name,days])=>[name,days])]);

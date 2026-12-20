@@ -1,3 +1,4 @@
+import {fullCurve,beforeSamples} from '../ops/video_archive';
 import { retryDueSql } from '../hub/monitor_retry';
 import { lineChart, PALETTE } from '../app/charts';
 // KOL-14 / DATA-03：视频发布后的 15 分钟曲线追踪
@@ -60,7 +61,7 @@ export async function getTrack(env: Env, id: number) {
 }
 
 export async function samplesOf(env: Env, trackId: number): Promise<Sample[]> {
-  return (await env.DB.prepare('SELECT at, views, likes, comments, shares, saves FROM video_samples WHERE track_id = ? ORDER BY at').bind(trackId).all<Sample>()).results;
+  return (await fullCurve(env,trackId)).map(({at,views,likes,comments,shares,saves})=>({at,views,likes,comments,shares,saves}));
 }
 
 /** 标记爆款：采集周期 +7 天（最长 14 天，只能一次），并发一条通知 */
@@ -106,6 +107,11 @@ export async function recordSample(env: Env, tr: Track, body: any) {
   const at = Math.min(t, num(body?.at) ?? t);
   const s = { views: num(body?.views), likes: num(body?.likes), comments: num(body?.comments), shares: num(body?.shares), saves: num(body?.saves) };
   if (s.views == null && s.likes == null) throw new Error('views / likes 至少要有一个');
+  if(tr.track_until<t-30*DAY) {
+    let duplicate=false;
+    await beforeSamples(env,new Map([[tr.id,new Set([at])]]),()=>{duplicate=true});
+    if(duplicate)return;
+  }
   await env.DB.batch([
     env.DB.prepare('INSERT INTO video_samples (track_id, at, views, likes, comments, shares, saves) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(track_id, at) DO NOTHING').bind(
       tr.id,

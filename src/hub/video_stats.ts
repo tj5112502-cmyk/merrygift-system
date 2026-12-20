@@ -21,7 +21,7 @@ export async function refreshStats(env: Env, trackIds: number[], sinceDay?: stri
       env.DB.prepare(
         `WITH lv AS (SELECT * FROM (SELECT track_id, at, views, likes, comments, shares, ROW_NUMBER() OVER (PARTITION BY track_id ORDER BY at DESC) AS rn
                        FROM video_samples WHERE track_id IN (${list}) AND ${VALID}) WHERE rn = 1),
-              agg AS (SELECT track_id, MIN(at) AS first_at, COUNT(*) AS n, SUM(CASE WHEN ${VALID} THEN 0 ELSE 1 END) AS failed
+              agg AS (SELECT track_id, MIN(at) AS first_at, SUM(COALESCE(bucket_n,1)) AS n, SUM(COALESCE(bucket_failed,CASE WHEN ${VALID} THEN 0 ELSE 1 END)) AS failed
                        FROM video_samples WHERE track_id IN (${list}) GROUP BY track_id)
          INSERT INTO video_stats (video_id, track_id, kind, origin, shop_id, account, url, collab_id, cut_id, cycle_start, cycle_days, cycle_end, extended, state,
                                   first_at, last_at, samples, failed, plays, likes, comments, shares, d1_json, d3_json, d7_json, d14_json, updated_at)
@@ -41,10 +41,10 @@ export async function refreshStats(env: Env, trackIds: number[], sinceDay?: stri
       ).bind(t),
       env.DB.prepare(
         `WITH d AS (SELECT track_id, date(at + 25200, 'unixepoch') AS day, at, views, likes, comments, shares,
-                           CASE WHEN ${VALID} THEN 1 ELSE 0 END AS ok FROM video_samples WHERE track_id IN (${list})),
+                           bucket_n,bucket_failed,CASE WHEN ${VALID} THEN 1 ELSE 0 END AS ok FROM video_samples WHERE track_id IN (${list})),
               lastd AS (SELECT * FROM (SELECT track_id, day, views, likes, comments, shares, ROW_NUMBER() OVER (PARTITION BY track_id, day ORDER BY at DESC) AS rn FROM d WHERE ok = 1) WHERE rn = 1),
               fv AS (SELECT * FROM (SELECT track_id, views, likes, comments, shares, ROW_NUMBER() OVER (PARTITION BY track_id ORDER BY at) AS rn FROM d WHERE ok = 1) WHERE rn = 1),
-              cnt AS (SELECT track_id, day, COUNT(*) AS n, SUM(1 - ok) AS f FROM d GROUP BY track_id, day),
+              cnt AS (SELECT track_id, day, SUM(COALESCE(bucket_n,1)) AS n, SUM(COALESCE(bucket_failed,1 - ok)) AS f FROM d GROUP BY track_id, day),
               lg AS (SELECT l.*, LAG(views) OVER w AS pv, LAG(likes) OVER w AS pl, LAG(comments) OVER w AS pc, LAG(shares) OVER w AS ps
                        FROM lastd l WINDOW w AS (PARTITION BY track_id ORDER BY day))
          INSERT INTO video_stat_days (video_id, day, plays, likes, comments, shares, gain_plays, gain_likes, gain_comments, gain_shares, samples, failed, updated_at)

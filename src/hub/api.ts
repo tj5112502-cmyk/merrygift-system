@@ -1,12 +1,10 @@
 // 中台内部 API（/v1/*）：其他模块用自己的密钥读取，只读为主
 import { Hono } from 'hono';
 import type { Env } from '../env';
-import { now } from '../env';
 import { sha256Hex } from '../lib/crypto';
-import { inShopScope, setSetting } from '../lib/db';
+import { inShopScope } from '../lib/db';
 import { dueTracks, getTrack, recordSample } from '../kol/tracking';
-import { targets as monitorTargets } from './video_monitor';
-import { monitorPaused } from './video_watch';
+import { dispatchMonitor } from './monitor_queue';
 
 type Client = { id: number; name: string; scopes: string; shop_scope: string };
 export const hubApi = new Hono<{ Bindings: Env; Variables: { client: Client } }>();
@@ -128,10 +126,8 @@ hubApi.post('/tracks/:id/samples', async (c) => {
 // ---------- 视频监测采集器（Vultr）每轮开始前取最新清单：纯文本，一行一个视频链接（需要密钥带 monitor 权限） ----------
 hubApi.get('/monitor/targets', async (c) => {
   if (!c.get('client').scopes.split(',').map((s) => s.trim()).includes('monitor')) return c.json({ error: 'scope monitor required' }, 403);
-  // 总开关暂停时给空清单（采集器取到空清单这一轮就不采）；记一次心跳，管理页据此判断采集器在不在跑、是不是新版
-  const paused = await monitorPaused(c.env);
-  const list = paused ? [] : await monitorTargets(c.env);
-  await setSetting(c.env, 'monitor_heartbeat', JSON.stringify({ at: now(), n: list.length, paused }));
+  const client = c.get('client');
+  const list = await dispatchMonitor(c.env, client.id, scopeIds(client.shop_scope), c.req.header('X-DTK-Capacity'));
   return c.text(list.join('\n') + (list.length ? '\n' : ''), 200, { 'cache-control': 'no-store' });
 });
 

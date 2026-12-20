@@ -8,12 +8,13 @@ public = state/'public'
 # 成功就存一份到 targets.txt；取不到（网络、中台故障）就用上次存的 targets.txt 继续采，不中断。
 import os, urllib.request
 URL_RE = r'https://www\.tiktok\.com/@[\w.]+/video/\d+'
-MAX_TARGETS = 100
 def clean(lines):
-    out = []
+    # 接收 Worker 分配的整个批次；同一视频更换账号名也只保留第一条。
+    urls = {}
     for u in (x.strip() for x in lines):
-        if re.fullmatch(URL_RE, u) and u not in out: out.append(u)
-    return out[:MAX_TARGETS]
+        if re.fullmatch(URL_RE, u):
+            urls.setdefault(u.rsplit('/', 1)[1], u)
+    return list(urls.values())
 def env_file():
     # 2026-12-08：定时器启动时 systemd 没把 /etc/dtk-trends.env 传进来（手动 source 能取到清单，定时跑却从没来取），
     # 所以环境变量缺的时候脚本自己读这个文件，不再依赖 EnvironmentFile。
@@ -27,12 +28,14 @@ def env_file():
         if k and v and not os.environ.get(k): os.environ[k] = v
 def load_targets():
     env_file()
+    size = os.environ.get('DTK_BATCH_SIZE', '')
+    capacity = min(1000, int(size)) if re.fullmatch(r'[1-9][0-9]{0,3}', size) else 200
     cache = app/'targets.txt'
     src, key = os.environ.get('DTK_TARGETS_URL'), os.environ.get('DTK_API_KEY')
     if not (src and key): print('targets: DTK_TARGETS_URL / DTK_API_KEY missing, use cached list', flush=True)
     if src and key:
         try:
-            req = urllib.request.Request(src, headers={'Authorization': 'Bearer ' + key, 'User-Agent': 'dtk-trends'})
+            req = urllib.request.Request(src, headers={'Authorization': 'Bearer ' + key, 'User-Agent': 'dtk-trends', 'X-DTK-Capacity': str(capacity)})
             with urllib.request.urlopen(req, timeout=15) as r:
                 body = r.read().decode('utf-8')
             fresh = clean(body.splitlines())
@@ -100,11 +103,15 @@ def fetch(url):
     except (ValueError,KeyError,TypeError,AttributeError,IndexError): values=[None]*4;status='invalid_response'
     return values,status
 
+# 按视频 ID 避免同一时段改名重采，按本机最后采集时段排序，超时未执行的下轮优先。
+db.execute('create index if not exists samples_by_slot on samples(slot)')
+seen = {r[0].rsplit('/', 1)[-1] for r in db.execute('select video from samples where slot=?', (slot,))}
 todo=[]
 for url in urls:
     if original_slot!=slot and not db.execute("select 1 from samples where slot=? and video=? and status!='ok'",(original_slot,url)).fetchone(): continue
-    if db.execute('select 1 from samples where video=? and slot=?',(url,slot)).fetchone(): continue
-    todo.append(url)
+    if url.rsplit('/', 1)[-1] not in seen:
+        todo.append(url)
+todo.sort(key=lambda u: db.execute('select max(slot) from samples where video=?', (u,)).fetchone()[0] or 0)
 
 # 并行采集（视频多时一轮也能在 15 分钟内采完）；并发数 DTK_WORKERS，默认 4。
 # 写库只在主线程，采集时间（observed）在写入那一刻取，所以 CSV 按 observed 排序后新行总在末尾。
@@ -116,11 +123,11 @@ done=0; last_pub=time.time()
 with ThreadPoolExecutor(max_workers=WORKERS) as pool:
     it=iter(todo); running={}
     def submit_next():
-        if time.time()>DEADLINE: return False
+        if time.time()>=DEADLINE: return False
         u=next(it,None)
         if u is None: return False
         running[pool.submit(fetch,u)]=u; return True
-    for _ in range(WORKERS*2):
+    for _ in range(WORKERS):
         if not submit_next(): break
     while running:
         fut=next(as_completed(list(running)))

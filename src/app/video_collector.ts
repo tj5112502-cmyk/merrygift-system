@@ -49,6 +49,7 @@ const C = {
   ],
   h_sync: ['工作台同步出错', 'Workbench sync failing', 'Sinkronisasi gagal'],
   beat: ['采集器最近取清单', 'Last list fetch', 'Ambil daftar terakhir'],
+  beat_queue: ['已发 {n} 条 · 余 {q} 条轮转', '{n} sent · {q} queued', '{n} dikirim · {q} menunggu'],
   beat_n: ['给了 {n} 条', '{n} videos', '{n} video'],
   never: ['从没来过', 'Never', 'Belum pernah'],
   newest: ['库里最新数据', 'Newest data', 'Data terbaru'],
@@ -170,7 +171,7 @@ export function registerCollector(videos: Hono<{ Bindings: Env; Variables: any }
 
     // ---- 状态 ----
     const paused = await monitorPaused(c.env);
-    let beat: { at: number; n: number; paused?: boolean } | null = null;
+    let beat: { at: number; n: number; due?: number; paused?: boolean } | null = null;
     try {
       beat = JSON.parse((await getSetting(c.env, 'monitor_heartbeat')) ?? 'null');
     } catch {}
@@ -197,7 +198,7 @@ export function registerCollector(videos: Hono<{ Bindings: Env; Variables: any }
 ${health.tip ? `<p class="bad" style="font-size:13px">${esc(ct(L, health.tip))}</p>` : ''}
 <div class="grid" style="margin-bottom:12px">
 ${kpi(ct(L, 'sw'), esc(ct(L, paused ? 'paused' : 'running')), '', paused)}
-${kpi(ct(L, 'beat'), esc(ago(L, beat?.at)), beat ? `${ts(beat.at)} · ${esc(ct(L, 'beat_n', { n: beat.n }))}` : '', !paused && (!beat || t - beat.at > BEAT_STALE))}
+${kpi(ct(L, 'beat'), esc(ago(L, beat?.at)), beat ? `${ts(beat.at)} · ${esc(ct(L, (beat.due ?? 0) > beat.n ? 'beat_queue' : 'beat_n', { n: beat.n, q: (beat.due ?? beat.n) - beat.n }))}` : '', !paused && (!beat || t - beat.at > BEAT_STALE))}
 ${kpi(ct(L, 'newest'), esc(ago(L, newestAt)), newestAt ? ts(newestAt) : '', !paused && listN > 0 && (!newestAt || t - newestAt > DATA_STALE))}
 ${kpi(ct(L, 'last_sync'), lastRun ? `${esc(ago(L, lastRun.finished_at ?? lastRun.started_at))} <span class="pill ${lastRun.status === 'ok' ? 'ok' : 'bad'}">${esc(lastRun.status)}</span>` : '—', lastRun ? (lastRun.error ? `<span class="bad">${esc(String(lastRun.error).slice(0, 120))}</span>` : esc(ct(L, 'rows_new', { r: n(lastRun.rows_read), a: n(lastRun.inserted) }))) : '', lastRun?.status === 'error')}
 ${kpi(ct(L, 'in_list'), n(listN), noUrlN ? `<span class="bad">${esc(ct(L, 'no_url'))} ${noUrlN}</span>` : '')}

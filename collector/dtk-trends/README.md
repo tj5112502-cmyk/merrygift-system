@@ -51,9 +51,24 @@ tail -n 3 /var/lib/dtk-trends/public/history.csv
 - 爆款延长：视频卡片上点「爆款延长 +7 天」，只能一次，最长 14 天。
 - 停止：视频卡片上点「停止采集」。到期或停止后数据都保留，并记第 1 / 3 / 7 / 14 天快照。
 
-容量：并发 4 时每条约 3～4 秒，一轮 12 分钟约能采 700 条。TikTok 限流（`RATE_LIMITED`）变多时先把 `DTK_WORKERS` 调小。
+## 容量与轮转
 
-## 从仓库部署 / 更新（在你自己电脑的仓库目录里）
+旧脚本只接收前 100 条。Worker 按 15 分钟时段轮转任务 ID，同轮重试沿用起点，跨轮从上一批之后继续。管理页显示已下发和剩余数量。清单不等于成功采集数。
+
+新版脚本用 `X-DTK-Capacity` 告知 Worker 本轮可接收数量。`DTK_BATCH_SIZE` 默认 200，取值 1 至 1000。任务先按视频 ID 去重，再优先处理本机最久未采集的链接。仍在 12 分钟内停止分配，写库、发布和缓存回退保留原路径。并发数仍由 `DTK_WORKERS` 控制，默认 4。先观察实际耗时、限流、CSV 体积和 Worker 资源余量，再考虑调大。历史表首次增加按时段查重的索引。
+
+### 已运行的服务器仅升级脚本
+
+先发布 Worker，再在两个时段之间确认 `dtk-trends.service` 已结束。仅上传 `collect.py`，保留清单缓存、环境配置、定时器和所有历史文件。以下命令使用已配置的管理通道。
+
+```bash
+scp collector/dtk-trends/collect.py root@45.77.38.163:/opt/dtk-trends/collect.py.next
+ssh root@45.77.38.163 'cd /opt/dtk-trends && python3 -m py_compile collect.py.next && test "$(systemctl show -p ActiveState --value dtk-trends.service)" = inactive && cp -p collect.py collect.py.prev && chmod --reference=collect.py collect.py.next && mv collect.py.next collect.py'
+```
+
+下一轮定时器自动加载，不另启动采集。检查日志及工作台心跳容量，核对两轮待采、下发、实际回传和重复数。必要时在服务空闲时将 `collect.py.prev` 拷贝到同目录临时文件，再原子改回 `collect.py`，Worker 会自动恢复旧端轮转。
+
+## 从仓库首次部署（在你自己电脑的仓库目录里）
 
 ```bash
 scp collector/dtk-trends/{collect.py,targets.txt,chart.html} root@45.77.38.163:/opt/dtk-trends/

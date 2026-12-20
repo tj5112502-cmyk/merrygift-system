@@ -1,3 +1,4 @@
+import {findWorkspace} from './finder';
 import {navCounts} from './notice_counts';
 import {viewerKey} from './navigation';
 import {navText} from './navigation';
@@ -123,6 +124,17 @@ const requireAdmin = async (c: any, next: any) => {
 };
 const ip = (c: any) => c.req.header('cf-connecting-ip') ?? null;
 
+// 使用请求头避免关键词进入地址、历史和访问日志，导航搜索没有任何业务写操作。
+web.get('/nav/find',requireUser,async c=>{
+  const u=c.get('user')!;
+  c.header('Cache-Control','private, no-store');
+  c.header('Vary','Cookie, X-MG-Find');
+  const value=c.req.header('X-MG-Find');
+  if(!value||value.length>980)return c.body(null,400);
+  let q;
+  try{q=decodeURIComponent(value)}catch{return c.body(null,400)}
+  return c.json({viewer:viewerKey(u),items:await findWorkspace(c.env,u,q)});
+});
 web.get('/nav/counts',requireUser,async c=>{
   const u=c.get('user')!;
   c.header('Cache-Control','private, no-store');

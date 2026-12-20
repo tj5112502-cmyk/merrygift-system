@@ -490,7 +490,7 @@ async function proposeCard(env: Env, L: Lang, u: SessionUser) {
   if (!shops.length) return '';
   const lark = seesAllCollabs(u) ? `<a class="pill" href="/kol/quotes">${k(L, 'import_lark')} →</a>` : '';
   return `<div class="card"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><h2 style="margin:0">${k(L, 'propose')}</h2>${lark}</div>
-<form method="post" action="/kol/propose" class="inline" style="margin-top:10px"><label>${k(L, 'handle')}<textarea name="handles" required placeholder="@username" style="min-height:60px;width:280px"></textarea><span class="muted">${k(L, 'handle_hint')}</span></label>
+<form id="propose" method="post" action="/kol/propose" class="inline" style="margin-top:10px"><label>${k(L, 'handle')}<textarea name="handles" required placeholder="@username" style="min-height:60px;width:280px"></textarea><span class="muted">${k(L, 'handle_hint')}</span></label>
 <label>${k(L, 'shop')}<select name="shop_id">${shops.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>
 <label>${k(L, 'kind')}<select name="kind"><option value="video">${k(L, 'kind_video')}</option><option value="live">${k(L, 'kind_live')}</option><option value="koc">${k(L, 'kind_koc')}</option></select></label>
 <label>${k(L, 'notes')}<input name="notes"></label><button>${k(L, 'propose_submit')}</button></form></div>`;

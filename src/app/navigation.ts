@@ -81,7 +81,7 @@ export function sections(u:SessionUser,L:Lang){
 
 // 仅用于隔离同标签内不同登录者的本地界面状态，服务端鉴权仍由会话完成。
 export function viewerKey(u:SessionUser){return [u.id,u.role,u.shop_scope].join('/')}
-export function workspaceNav(u:SessionUser,L:Lang,active:string,title:string,langs:string){
+export function workspaceNav(u:SessionUser,L:Lang,active:string,title:string,langs:string,tools:string){
   const groups=sections(u,L);
   const say=(id:keyof typeof words)=>esc(navText(L,id));
   const first=(id:Area)=>groups.find(g=>g.id===id)!.links[0].href;
@@ -102,7 +102,7 @@ export function workspaceNav(u:SessionUser,L:Lang,active:string,title:string,lan
     <div class="rail-head">${brand}<a class="rail-close" href="#main" aria-label="${say('close')}">${navIcon('close')}</a></div>
     <div class="rail-pages">${rail}</div></nav><a class="rail-mask" href="#main" aria-hidden="true" tabindex="-1"></a>
     <header class="workspace-bar"><button type="button" class="rail-switch" aria-label="${say('toggle')}" title="${say('toggle')}" aria-controls="workspace-nav" aria-expanded="true">${navIcon('rail')}</button>
-    <span class="workspace-title">${esc(title)}</span>${profile}</header>
+    <span class="workspace-title">${esc(title)}</span>${tools}${profile}</header>
     <nav class="dock" aria-label="${label}" data-main-nav>
     ${bottom('today','/',t(L,'today'))}
     ${canSeeKol(u)?bottom('people',first('people'),navText(L,'people')):bottom('service','/products',navText(L,'items'))}

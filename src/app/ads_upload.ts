@@ -262,7 +262,7 @@ ${kpi(amt(a.cost, a.cur), at(L, 'cost'))}${kpi(a.ordN ? nf(a.orders) : '—', at
 <label>&nbsp;<button class="ghost">OK</button></label></form>${warns}</div>`;
 
   const edit = canEditCosts(u);
-  const uploadCard = `<div class="card">${panelHead(at(L, 'upload_h'), at(L, 'upload_note'))}${
+  const uploadCard = `<div id="import" class="card">${panelHead(at(L, 'upload_h'), at(L, 'upload_note'))}${
     edit
       ? `<form method="post" action="/ads/upload" enctype="multipart/form-data" class="fgrid">
 <label>${esc(at(L, 'shop'))}<select name="shop" required><option value="">—</option>${shops.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>

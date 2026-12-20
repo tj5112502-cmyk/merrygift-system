@@ -50,7 +50,7 @@ export async function backupTables(db: D1Database) {
   // 恢复时先放入进度，再顺序插入原始档案。逐笔触发器会重算并更新同一行，不产生重复主键。
   if(!ddl.get('kol_sample_whatsapp')?.includes('phone_enc')) throw new Error('寄样联系记录不完整');
   if(!ddl.has('kol_partner_book')) throw new Error('复投达人名单不完整');
-  if(!ddl.has('video_recovery')) throw new Error('视频补采记录不完整');
+  if(!ddl.get('video_recovery')?.includes('detail')) throw new Error('视频补采记录不完整');
   if(!['kol_natural_book','kol_natural_eligible','kol_natural_sales','kol_natural_history'].every(name=>ddl.has(name)))
     throw new Error('自然出单潜力库不完整');
   names.push('kol_natural_book','video_recovery','kol_partner_book','kol_sample_whatsapp','kol_sample_progress_cache','kol_sample_records');

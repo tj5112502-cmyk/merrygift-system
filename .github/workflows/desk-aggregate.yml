@@ -12,7 +12,7 @@ jobs:
       github.actor == 'tj5112502-cmyk' && github.triggering_actor == github.actor &&
       github.ref == 'refs/heads/codex/koc-production-verify-20261220' &&
       github.event.forced == false && github.event.commits[0].id == github.sha &&
-      github.event.before == 'c7ec3d82b1e9f03bfaad54794f6e7662850afb7d' && github.run_attempt == 1
+      github.event.before == '13ba79bbb478aa75419aace0a1b945293f093660' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

@@ -1,3 +1,4 @@
+import type { Context } from 'hono';
 import {videoSales,videoKey} from './video_sales';
 // 视频数据汇总（2026-12-09，机主要求「把采集到的视频数据汇总，可以筛选查看」）：/videos/summary
 // 数据：video_stats（每条视频一行，最新累计 + D1/D3/D7）+ video_tracks（项目、店铺）+ video_stat_days（每天增量，画走势）。
@@ -136,7 +137,7 @@ interface Row {
 type Deps = { seesOwn: (u: SessionUser) => boolean; seesKol: (u: SessionUser) => boolean };
 
 export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>, d: Deps) {
-  videos.get('/summary', async (c) => {
+  const showSummary=async (c:Context<{Bindings:Env;Variables:any}>)=>{
     const u = c.get('user') as SessionUser;
     const L = c.get('lang') as Lang;
     const q = c.req.query() as Record<string, string>;
@@ -327,9 +328,9 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
       `<select name="${name}">${opts.map(([v, l]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
     const today = jakDay(Math.floor(Date.now() / 1000));
     const ago = (n: number) => jakDay(Math.floor(Date.now() / 1000) - n * 86400);
-    const pquick = (label: string, a: string, b: string) => `<a class="pill${f.pf === a && f.pt === b ? ' on' : ''}" href="/videos/summary?${qsOf({ pf: a, pt: b })}">${esc(label)}</a>`;
-    const quick = (label: string, a: string, b: string) => `<a class="pill${f.from === a && f.to === b ? ' on' : ''}" href="/videos/summary?${qsOf({ from: a, to: b })}">${esc(label)}</a>`;
-    const filter = `<div class="card"><form data-live-filter method="get" action="/videos/summary"><input type="hidden" name="g" value="${esc(f.g)}"><div class="fgrid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">
+    const pquick = (label: string, a: string, b: string) => `<a class="pill${f.pf === a && f.pt === b ? ' on' : ''}" href="/video/summary?${qsOf({ pf: a, pt: b })}">${esc(label)}</a>`;
+    const quick = (label: string, a: string, b: string) => `<a class="pill${f.from === a && f.to === b ? ' on' : ''}" href="/video/summary?${qsOf({ from: a, to: b })}">${esc(label)}</a>`;
+    const filter = `<div class="card"><form data-live-filter method="get" action="/video/summary"><input type="hidden" name="g" value="${esc(f.g)}"><div class="fgrid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">
 <label>${esc(st(L, 'project'))}${sel('p', f.p, [['', st(L, 'all')], ...projects.map((p) => [p, p] as [string, string])])}</label>
 <label>${esc(st(L, 'shop'))}${sel('s', f.s, [['', st(L, 'all')], ...shops.map((x) => [String(x.id), x.name] as [string, string]), ['none', st(L, 'no_shop')]])}</label>
 ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'all')], ['own', st(L, 'own')], ['kol', st(L, 'kol')]])}</label>` : ''}
@@ -339,7 +340,7 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
 <label class="wide">${esc(st(L, 'product'))}${sel('pr', f.pr, [['', st(L, 'all')], ...prods.map((x) => [x.product_id, (shops.length > 1 ? `${shopName(x.shop_id)} · ` : '') + pName(x.product_id)] as [string, string]), ['none', st(L, 'no_product')]])}</label>
 <label>${esc(st(L, 'account'))}<input name="a" value="${esc(f.a)}" placeholder="@username" autocomplete="off"></label>
 <label>${esc(st(L, 'min_plays'))}<input name="min" type="number" min="0" step="1000" value="${f.min || ''}" inputmode="numeric"></label>
-</div><div class="fbar">${pquick(st(L, 'p_yday'), ago(1), ago(1))}${pquick(st(L, 'p_d7'), ago(6), today)}${quick(st(L, 'd7'), ago(6), today)}${quick(st(L, 'd30'), ago(29), today)}<a class="pill" href="/videos/summary">${esc(st(L, 'clear'))}</a><span class="sp"></span><button>${esc(st(L, 'go'))}</button></div></form></div>`;
+</div><div class="fbar">${pquick(st(L, 'p_yday'), ago(1), ago(1))}${pquick(st(L, 'p_d7'), ago(6), today)}${quick(st(L, 'd7'), ago(6), today)}${quick(st(L, 'd30'), ago(29), today)}<a class="pill" href="/video/summary">${esc(st(L, 'clear'))}</a><span class="sp"></span><button>${esc(st(L, 'go'))}</button></div></form></div>`;
 
     // ---- 表格 ----
     // 按商品：卡片 / 表格（pv）、每 1k 播放看订单还是金额（pm，2026-12-09 机主要求可切换）
@@ -348,7 +349,7 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
     const pHref = (v: string, m: string) => `/videos/summary?${qsOf({ g: 'product' })}${v === 'table' ? '&pv=table' : ''}${m === 'gpk' ? '&pm=gpk' : ''}`;
     const views: Array<[string, SK]> = [['video', 'by_video'], ['product', 'by_product'], ['account', 'by_account'], ['project', 'by_project'], ['shop', 'by_shop']];
     const viewTabs =
-      views.map(([g, k]) => `<a class="pill${f.g === g ? ' on' : ''}" href="/videos/summary?${qsOf({ g })}">${esc(st(L, k))}</a>`).join(' ') +
+      views.map(([g, k]) => `<a class="pill${f.g === g ? ' on' : ''}" href="/video/summary?${qsOf({ g })}">${esc(st(L, k))}</a>`).join(' ') +
       (f.g === 'product'
         ? `<span class="seg-mini">${(['card', 'table'] as const).map((v) => `<a class="pill${pv === v ? ' on' : ''}" href="${pHref(v, pm)}">${esc(st(L, v === 'card' ? 'card_view' : 'table_view'))}</a>`).join(' ')}</span><span class="seg-mini">${(['opk', 'gpk'] as const).map((m) => `<a class="pill${pm === m ? ' on' : ''}" href="${pHref(pv, m)}">${esc(st(L, m))}</a>`).join(' ')}</span>`
         : '');
@@ -381,7 +382,7 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
           return `<tr><td data-v="${esc(r.account ?? '')}" style="min-width:200px"><b>${r.kind==='kol'?portrait(r.account,r.shop_id??0):''}@${esc(r.account ?? '?')}</b>${hit ? ` <span class="pill ok">${esc(st(L, 'hits_short'))}</span>` : ''}${r.state === 'active' ? ` <span class="pill">${esc(st(L, 'active'))}</span>` : ''}<div class="meta"><a href="${esc((r.url ?? '').replace(/#.*$/, ''))}" target="_blank" rel="noopener">${esc(r.video_id)} ↗</a>${r.product_id ? ` · ${esc(pName(r.product_id).slice(0, 40))}` : ''}</div></td>
 <td data-v="${esc(r.project)}" class="nowrap">${esc(r.project)}</td><td data-v="${esc(shopName(r.shop_id))}" class="nowrap">${esc(shopName(r.shop_id)) || '<span class="muted">—</span>'}</td><td data-v="${r.kind}" class="nowrap">${esc(st(L, r.kind === 'own' ? 'own' : 'kol'))}</td>
 <td data-v="${r.posted ?? ''}" class="nowrap">${r.posted ? jakTime(r.posted).slice(5) : '—'}</td><td data-v="${r.cycle_start ?? ''}" class="nowrap meta">${r.cycle_start ? jakDay(r.cycle_start) : '—'}</td>${td(r.plays, `<b>${N(r.plays)}</b>`)}${td(r.likes)}${td(r.comments)}${td(r.shares)}${td(e, P(e))}${td(dv(r.d1_json))}${td(dv(r.d3_json))}${td(dv(r.d7_json))}
-<td class="nowrap"><a href="/video/v/${encodeURIComponent(r.video_id)}?origin=${r.kind==='own'?'own':'kol'}${r.shop_id?'&amp;sid='+r.shop_id:''}">${esc(st(L, 'curve'))} →</a></td></tr>`;
+<td class="nowrap"><a href="/video/v/${encodeURIComponent(r.video_id)}?via=summary&amp;origin=${r.kind==='own'?'own':'kol'}${r.shop_id?'&amp;sid='+r.shop_id:''}">${esc(st(L, 'curve'))} →</a></td></tr>`;
         })
         .join('')}</tbody></table></div>${rows.length > SHOW_ROWS ? `<p class="meta" style="margin:10px 0 0">${esc(st(L, 'more').replace('{n}', String(SHOW_ROWS)))}</p>` : ''}`;
     } else {
@@ -466,7 +467,7 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
           const e = plays ? (sum('likes', rs) + sum('comments', rs) + sum('shares', rs)) / plays : null;
           const k3 = pCover(pid);
           const kv = (l: string, v: string) => `<div><div class="l">${esc(l)}</div><div class="v">${v}</div></div>`;
-          return `<a class="pcard${pid ? '' : ' none'}" href="/videos/summary?${esc(qsOf({ pr: pid ?? 'none', g: 'video' }))}">
+          return `<a class="pcard${pid ? '' : ' none'}" href="/video/summary?${esc(qsOf({ pr: pid ?? 'none', g: 'video' }))}">
 <div class="pcard-img">${k3 ? `<img src="/img/${esc(k3)}.jpg" alt="" loading="lazy">` : ''}</div>
 <div class="pcard-body"><div class="pname" title="${esc(pid ? pName(pid) : st(L, 'no_product'))}">${esc(pid ? pName(pid) : st(L, 'no_product'))}</div>${shops.length > 1 && rs[0].shop_id != null ? `<div class="meta">${esc(shopName(rs[0].shop_id))}</div>` : ''}
 <div class="pcard-kv">${kv(st(L, 'videos'), N(rs.length))}${kv(st(L, 'plays'), N(plays))}${kv(st(L, 'er'), P(e))}${pid ? `${kv(st(L, pm), `<span title="${esc(per1kTitle(rs))}">${esc(per1kTxt(per1k(rs, plays)))}</span>`)}${kv(st(L, 'visitors'), ps && ps.visitors ? N(ps.visitors) : '—')}${kv(st(L, 'cvr'), ps && ps.visitors ? `<span class="hl">${P(ps.pvOrders / ps.visitors)}</span>` : '—')}${kv(st(L, 'p_orders'), ps ? N(ps.orders) : '—')}${kv(st(L, 'p_gmv'), ps ? esc(compactIdr(ps.gmv / 100)) : '—')}` : ''}</div></div></a>`;
@@ -491,8 +492,8 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
           const extra = isP ? `${td(ps && ps.visitors ? ps.visitors : null)}${td(cvr, P(cvr))}${td(ps ? ps.orders : null)}${td(ps ? ps.gmv : null, ps ? money(ps.gmv, ps.cur ?? 'IDR') : '—')}${td(o1k, per1kTxt(o1k))}` : '';
           const isNone = k2 === 'none';
           const cell = isP
-            ? `<div class="pcell">${rs[0].product_id ? pThumb(rs[0].product_id) : ''}<div style="min-width:0"><a href="/videos/summary?${esc(qsOf(drill))}" class="pname" title="${esc(name)}">${esc(name)}</a>${shops.length > 1 && rs[0].shop_id != null ? `<div class="meta">${esc(shopName(rs[0].shop_id))}</div>` : ''}</div></div>`
-            : `<a href="/videos/summary?${esc(qsOf(drill))}"><b>${f.g==='account'&&rs.every(r=>r.kind==='kol'&&r.shop_id===rs[0].shop_id)?portrait(rs[0].account,rs[0].shop_id??0):''}${esc(name)}</b></a>`;
+            ? `<div class="pcell">${rs[0].product_id ? pThumb(rs[0].product_id) : ''}<div style="min-width:0"><a href="/video/summary?${esc(qsOf(drill))}" class="pname" title="${esc(name)}">${esc(name)}</a>${shops.length > 1 && rs[0].shop_id != null ? `<div class="meta">${esc(shopName(rs[0].shop_id))}</div>` : ''}</div></div>`
+            : `<a href="/video/summary?${esc(qsOf(drill))}"><b>${f.g==='account'&&rs.every(r=>r.kind==='kol'&&r.shop_id===rs[0].shop_id)?portrait(rs[0].account,rs[0].shop_id??0):''}${esc(name)}</b></a>`;
           return `<tr${isNone ? ' class="muted"' : ''}><td data-v="${esc(isNone ? '' : name)}" style="min-width:240px;max-width:340px">${cell}</td>${td(rs.length)}${td(plays, `<b>${N(plays)}</b>`)}${td(rs.length ? plays / rs.length : null)}${td(likes)}${td(comments)}${td(shares)}${td(e, P(e))}${td(rs.filter((r) => (r.plays ?? 0) >= HIT).length)}${td(share, P(share))}${extra}</tr>`;
         })
         .join('')}</tbody></table></div>`;
@@ -539,7 +540,7 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
     }</div>`;
 
     const body = `${videoHead(L, 'summary')}${filter}
-<div class="card"><div class="lc-head"><h2>${esc(st(L, 'title'))}</h2><a href="/videos/summary?${esc(qsOf({ csv: '1' }))}">${esc(st(L, 'csv'))} ↓</a></div>${kpis}${trend ? `<div style="margin-top:20px">${trend}</div>` : ''}</div>
+<div class="card"><div class="lc-head"><h2>${esc(st(L, 'title'))}</h2><a href="/video/summary?${esc(qsOf({ csv: '1' }))}">${esc(st(L, 'csv'))} ↓</a></div>${kpis}${trend ? `<div style="margin-top:20px">${trend}</div>` : ''}</div>
 ${psCard}<div class="card"><div style="margin-bottom:12px">${viewTabs}</div>${rows.length ? table : `<p class="empty">${esc(st(L, 'none'))}</p>`}${f.g === 'product' ? `<p class="meta" style="margin:10px 0 0">${esc(st(L, 'p_note'))} ${esc(
   L === 'en'
     ? 'Orders / GMV per 1k views count only sales from these videos (creator videos: orders attributed to the video, buyer paid incl. cancelled; own videos: TikTok shop analytics per video) ÷ views × 1000. '
@@ -549,5 +550,7 @@ ${psCard}<div class="card"><div style="margin-bottom:12px">${viewTabs}</div>${ro
 )}${esc(L === 'en' ? 'Conversion = orders ÷ visitors, both from TikTok shop analytics (same as the product funnel and Seller Center, ~1 day late). Product orders / GMV are all orders from our order sync (incl. cancelled).' : L === 'id' ? 'Konversi = pesanan ÷ pengunjung, keduanya dari analitik toko TikTok (±1 hari terlambat). Pesanan / GMV produk = semua pesanan dari sinkron pesanan (termasuk batal).' : '转化率 = 订单 ÷ 访客，都来自 TikTok 店铺数据分析（和商品流量漏斗、Seller Center 一致，约晚 1 天）；商品订单 / 商品 GMV 是系统订单的全部成交（含取消，同经营主页）。')}</p>` : ''}
 <details class="more" style="margin-top:14px"><summary>${esc(L === 'en' ? 'How numbers are computed' : L === 'id' ? 'Cara perhitungan' : '口径说明')}</summary><p class="meta" style="margin:8px 0 0;max-width:900px;line-height:1.7">${esc(st(L, 'note'))}</p></details></div>${sortScript}`;
     return c.html(page(u, L, '/video', st(L, 'title'), body));
-  });
+  };
+  videos.get('/summary',showSummary);
+  return showSummary;
 }

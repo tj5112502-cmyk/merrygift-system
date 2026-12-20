@@ -135,3 +135,5 @@
 - Name the asset, tag, or shop and original ad amount before deleting. Use a localized verb for the dialog’s affirmative button, even when the opening button is an icon.
 
 - Preserve the source and shop when drilling into a video. Use the checked track for the detail card. A public monitor without a linked store must never display store orders.
+
+- Place summary above the video list. New releases, breakouts and unclaimed videos are quick filters alongside summary and curves. Detail pages without a visible track show a timestamped platform snapshot.

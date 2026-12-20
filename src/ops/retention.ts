@@ -1,6 +1,7 @@
 // 只有这里定义的常量可以插入 SQL。各规则的查询、删除、告警互相隔离。
 import { now, type Env } from '../env';
 import { getSetting, setSetting } from '../lib/db';
+import {storageLimits,defaultLimits} from './storage_limits';
 import { sendLark } from './alerts';
 import { retainAI, retainHooks, retainRadar } from './retention_data';
 
@@ -104,7 +105,7 @@ export async function notifyOnce(env: Env, event: string, message: string, inter
 }
 
 type Task = { name:string; days:number; run:(t:Totals,until:number)=>Promise<boolean> };
-export async function runRule(env:Env, at:number, task:Task) {
+export async function runRule(env:Env, at:number, task:Task, lag=defaultLimits.lag) {
   const start=Date.now();
   const r:Result={rule:task.name,removed:0,archived:0,batches:0,pending:null,oldest:null,status:'ok',ms:0};
   let phase='start';
@@ -127,27 +128,33 @@ export async function runRule(env:Env, at:number, task:Task) {
     r.status='error';
     r.error='stats';
   }
-  if (r.status==='error'||(r.status==='ok' && r.oldest!==null && r.oldest<at-(task.days+1)*DAY)) {
-    const reason=r.status==='error'?'执行失败，请检查运行记录':'积压超过一天';
+  if (r.status==='error'||(r.status==='ok' && r.oldest!==null && r.oldest<at-(task.days+lag)*DAY)) {
+    const reason=r.status==='error'?'执行失败，请检查运行记录':'积压超过 '+lag+' 天';
     await notifyOnce(env,task.name,`【MerryGift】保留规则 ${task.name} ${reason}。本轮已清 ${r.removed} 条，待处理 ${r.pending??'待核对'} 条。`);
   }
   return r;
 }
 
+const extra=[
+    ['webhook_events',30,retainHooks],['ai_calls',180,retainAI],['creator_radar',90,retainRadar],
+  ] as const;
+export function retentionDays():Record<string,number> {
+  return Object.fromEntries([...rules.map(r=>[r.table,r.days]),...extra.map(([name,days])=>[name,days])]);
+}
+
 export async function retention(env: Env, at=now()) {
   const results:Result[]=[];
+  const {lag}=await storageLimits(env).catch(()=>defaultLimits);
   for (const r of rules) {
-    const result=await runRule(env,at,{name:r.table,days:r.days,run:(totals,until)=>clean(env,r,at,totals,until)});
+    const result=await runRule(env,at,{name:r.table,days:r.days,run:(totals,until)=>clean(env,r,at,totals,until)}, lag);
     if(result) results.push(result);
   }
-  for (const [name,days,execute] of [
-    ['webhook_events',30,retainHooks],['ai_calls',180,retainAI],['creator_radar',90,retainRadar],
-  ] as const) {
+  for (const [name,days,execute] of extra) {
     const result=await runRule(env,at,{name,days,run:async (totals,until)=>{
       const observe=await observing(env,name,at);
       await execute(env,at,observe,totals,until);
       return observe;
-    }});
+    }}, lag);
     if(result) results.push(result);
   }
   if (results.length) {

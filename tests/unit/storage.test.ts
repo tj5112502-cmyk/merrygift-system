@@ -1,0 +1,83 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {schemaDb} from './schema';
+import {d1} from './d1shim';
+import {DAY,retentionDays} from '../../src/ops/retention';
+import {compareStorage,storageReport,storageWarnings,type Stats} from '../../src/ops/storage';
+import {parseLimits,defaultLimits} from '../../src/ops/storage_limits';
+const at=Date.parse('2026-12-20T22:17:00Z')/1000;
+const stamp=at-114*60;
+async function mock() {
+  const db=schemaDb();
+  const d=d1(db);
+  const text=JSON.stringify({version:1,day:'2026-12-20',started:stamp,finished:stamp+750,tables:[{table:'test',parts:[{bytes:5984}]}]});
+  const sha=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
+  const env:any={DB:{...d,prepare:(q:string)=>q==='SELECT 1 AS ping'?{all:async()=>({meta:{size_after:5.5e9}})}:d.prepare(q)},
+    RAW:{get:async()=>({checksums:{sha256:sha},text:async()=>text})}};
+  db.exec(`INSERT INTO settings VALUES('lark_webhook','https://example.invalid/report',0,0);
+    INSERT INTO settings VALUES('r2_usage','{"at":112,"total":120,"by":{"media":{"bytes":40},"archive":{"bytes":70},"cuts":{"bytes":10}}}',0,0)`);
+  for(const rule of Object.keys(retentionDays()))for(let i=0;i<8;i++) {
+    const status=rule==='raw_objects'&&i<3?'error':rule==='ai_calls'?'observe':'ok';
+    db.prepare(`INSERT INTO retention_runs(rule,status,scheduled_at,started_at,removed,archived,pending,oldest)
+      VALUES(?,?,?,0,1,10,5,?)`).run(rule,status,stamp-i*DAY,rule==='sessions'?stamp-2*DAY:null);
+  }
+  return {db,env};
+}
+
+test('容量和备份分级、配置边界、无基线和负增长不预测',()=>{
+  for(const k of [{urgent:10},{warn:8},{lag:0},{lag:'1.5'},{backupWarn:'99'},{capacity:12},{failures:NaN},{warn:''}])
+    assert.equal(parseLimits({...defaultLimits,...k}),null);
+  assert.equal(parseLimits({...defaultLimits,warn:'4.5'})!.warn,4.5);
+  const s:Stats={at,day:'2026-12-21',size:8e9,backup:{bytes:4,seconds:450,tables:20},rules:[]};
+  assert.match(storageWarnings(s,defaultLimits).urgent.join(' '),/D1/);
+  assert.match(storageWarnings(s,defaultLimits).warn.join(' '),/450/);
+  assert.match(compareStorage(s,undefined,defaultLimits),/基线/);
+  assert.match(compareStorage(s,{...s,at:at-7*DAY,size:7e9},defaultLimits),/14 天/);
+  assert.doesNotMatch(compareStorage(s,{...s,at:at-7*DAY},defaultLimits),/天到/);
+});
+
+test('雅加达周一发周报，未送达的告警重试，成功不重发',async t=>{
+  const {db,env}=await mock();
+  const messages:string[]=[];
+  t.mock.method(globalThis,'fetch',async(_url:string,init:any)=>{
+    messages.push(JSON.parse(init.body).content.text);
+    return Response.json({code:messages.length===1?9:0});
+  });
+  await storageReport(env,at);
+  const snapshot=()=>db.prepare("SELECT * FROM storage_snapshots WHERE day='2026-12-21'").get();
+  assert.ok(snapshot().sent_at);assert.equal(snapshot().warn_sent,null);
+  const s:Stats=JSON.parse(snapshot().snapshot);
+  assert.equal(s.backup?.bytes,5984);
+  assert.equal(s.r2?.media,50);
+  assert.equal(s.counts?.retention_runs,Object.keys(retentionDays()).length*8);
+  assert.equal(s.rules.find(x=>x.name==='sessions')!.removed,7);
+  assert.match(messages[0],/raw_objects 连续 3 天失败/);
+  assert.match(messages[0],/sessions 积压/);
+  assert.doesNotMatch(messages[0],/ai_calls/);
+  assert.match(messages[1],/存储周报/);
+  assert.doesNotMatch(messages.join(' '),/example.invalid|lark_webhook/);
+  await Promise.all([storageReport(env,at+3600),storageReport(env,at+3600)]);
+  assert.ok(snapshot().warn_sent);
+  assert.equal(messages.length,3);
+  assert.equal(messages[0],messages[2]);
+  await storageReport(env,at+3700);
+  assert.equal(messages.length,3);
+  db.close();
+});
+
+test('平日不跑全库计数，清单校验失败不会误报备份成功，观察期不报积压',async t=>{
+  const {db,env}=await mock();
+  const messages:string[]=[];
+  env.RAW.get=async()=>({checksums:{sha256:new ArrayBuffer(32)},text:async()=>'{}'});
+  t.mock.method(globalThis,'fetch',async(_url:string,init:any)=>{
+    messages.push(JSON.parse(init.body).content.text);return Response.json({code:0});
+  });
+  await storageReport(env,at+DAY);
+  const r=db.prepare('SELECT * FROM storage_snapshots').get();
+  assert.equal(r.sent_at,null);
+  assert.equal(JSON.parse(r.snapshot).counts,undefined);
+  assert.equal(JSON.parse(r.snapshot).backup,undefined);
+  assert.match(messages[0],/备份清单/);
+  assert.equal(messages.length,1);
+  db.close();
+});

@@ -1,3 +1,4 @@
+import {ticketMine,ticketTodo} from './notice_counts';
 import { canSeeTickets } from './section_access';
 // 售后工单页面（ORD-04）。能看：管理员、电商主管、运营、仓库；处理：被指派人或管理员 / 主管；改派：管理员 / 主管
 import { Hono } from 'hono';
@@ -91,10 +92,10 @@ tickets.get('/', async (c) => {
   const state = q.state === 'closed' || q.state === 'all' ? q.state : 'todo';
   const kind = (TICKET_KINDS as string[]).includes(q.kind ?? '') ? q.kind! : '';
   const shopId = ids.includes(Number(q.shop)) ? Number(q.shop) : 0;
-  const mine = q.mine === '1' || (q.mine == null && u.role === 'warehouse');
+  const mine = ticketMine(u,q.mine);
   const where = [`t.shop_id IN (${ids.map(() => '?').join(',') || 'NULL'})`];
   const args: unknown[] = [...ids];
-  if (state === 'todo') where.push(`t.status IN ('open', 'doing')`);
+  if (state === 'todo') where.push(ticketTodo);
   if (state === 'closed') where.push(`t.status IN ('done', 'auto_closed')`);
   if (kind) where.push('t.kind = ?') && args.push(kind);
   if (shopId) where.push('t.shop_id = ?') && args.push(shopId);
@@ -169,7 +170,8 @@ ${shops.length > 1 ? `<form method="get" class="inline" style="margin:0">${state
         })
         .join('')}</tbody></table></div>${pager(L, total, pgi, (n) => link({ pg: String(n) }))}<p class="muted" style="font-size:12px">${esc(tt(L, 'hint'))}</p></div>`
     : `<div class="card muted">${esc(tt(L, 'none'))}<p style="font-size:12px">${esc(tt(L, 'hint'))}</p></div>`;
-  return c.html(page(u, L, '/tickets', tt(L, 'title'), `<h1>${esc(tt(L, 'title'))}</h1>${filters}${body}`, q.m ? { msg: q.m, err: q.err === '1' } : undefined));
+  const defaultView=state==='todo'&&!kind&&!shopId&&mine===ticketMine(u);
+  return c.html(page(u, L, '/tickets', tt(L, 'title'), `<h1${defaultView?` data-service-count="${total}"`:''}>${esc(tt(L, 'title'))}</h1>${filters}${body}`, q.m ? { msg: q.m, err: q.err === '1' } : undefined));
 });
 
 async function loadTicket(c: any) {

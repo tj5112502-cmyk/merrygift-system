@@ -1,3 +1,5 @@
+import {navCounts} from './notice_counts';
+import {viewerKey} from './navigation';
 import {navText} from './navigation';
 import {canSeeKol} from '../kol/rules';
 import {saveUnitCost} from './unit_cost';
@@ -121,6 +123,12 @@ const requireAdmin = async (c: any, next: any) => {
 };
 const ip = (c: any) => c.req.header('cf-connecting-ip') ?? null;
 
+web.get('/nav/counts',requireUser,async c=>{
+  const u=c.get('user')!;
+  c.header('Cache-Control','private, no-store');
+  c.header('Vary','Cookie');
+  return c.json({viewer:viewerKey(u),...await navCounts(c.env,u,c.req.query('part'))});
+});
 web.get('/lang/:l', async (c) => {
   const l = c.req.param('l') as Lang;
   if (!['zh', 'en', 'id'].includes(l)) return c.redirect('/');

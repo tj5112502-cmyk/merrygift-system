@@ -15,6 +15,7 @@ import {parcelFields,receiveFields,showItems} from './kol_shipments';
 import {trackingCard} from './kol_sample_records';
 import {checkWhatsApp,revealWhatsApp,saveWhatsApp,whatsAppStatus,waStates} from '../kol/sample_whatsapp';
 import {waCard,waControls,waFields} from './kol_sample_whatsapp';
+import {partnerLink} from './kol_partner_book';
 import {esc,money,page,pageOf,pager,panelHead,subnav,ts} from './layout';
 
 type Router=Hono<{Bindings:Env;Variables:{user:SessionUser|null;lang:Lang;fx:number}}>;
@@ -52,7 +53,7 @@ function manual(L:Lang,shops:Shops,store:number,retry:boolean) {
     <p class="muted">${l('privacy')}</p>${confirm(l('sent'))}<button>${k(L,'record_ship')}</button></form></details>`;
 }
 
-function board(L:Lang,result:List,shops:Shops,q:Record<string,string>) {
+function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionUser) {
   const {store,stage,src,search,counts,total,rows,peer,visit,due,future,wa}=result,l=text(L);
   const p=pageOf(q,total,samplePageSize);
   const url=(key:Stage,n=1,v=visit)=>params({stage:key,store:String(store),src,q:search,pg:String(n),visit:v,peer,wa});
@@ -60,7 +61,7 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>) {
   const tabs=subnav((['review','delivery','posting','archive'] as const).map(f=>({
     href:root+url(f),label:kocText(L,f)+'\n'+num(counts[f]),on:f===group,
   })),2);
-  const tools=`<a href="${root}?store=${store}&amp;stage=all&amp;wa=missing">WhatsApp · ${l('missing')} →</a>
+  const tools=`${partnerLink(u,L,store)}<a href="${root}?store=${store}&amp;stage=all&amp;wa=missing">WhatsApp · ${l('missing')} →</a>
     <a href="${root}/plans?store=${store}">${l('plan')} →</a><a href="/kol/samples${store?'?shop='+store:''}">${k(L,'samples')} →</a>`;
   return `<section class="card kol-desk koc-panel">${panelHead(kocText(L,'title'),kocText(L,'intro'),tools)}
     ${manual(L,shops,store,q.err==='1')}
@@ -184,7 +185,7 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
     if(!shops.length||Number(q.store??0)!==0&&!shops.some(s=>s.id===Number(q.store))) return c.notFound();
     try {
       const result=await kocList(c.env,u,q);
-      return c.html(page(u,L,'/kol',kocText(L,'title'),await nav(c)+board(L,result,shops,q),flash(c)));
+      return c.html(page(u,L,'/kol',kocText(L,'title'),await nav(c)+board(L,result,shops,q,u),flash(c)));
     } catch(e) {if(e instanceof KolError) return c.notFound();throw e;}
   });
   app.get('/koc/plans',async c=>{

@@ -67,12 +67,14 @@ import { curveSvg, getTrack, lastHourGain, markPotential, samplesOf, setPaused, 
 import { roleNames, type Lang } from './i18n';
 import { registerOutreach } from './outreach';
 import { registerHandover } from './kol_handover';
+import { handoverTeam } from '../kol/handover';
 import { registerBoard } from './kol_board';
 import { registerFollowups } from './kol_followups';
 import { registerKocSamples } from './kol_koc_samples';
 import { kocText } from './koc_i18n';
 import { checkApprovalBatch } from '../kol/sample_whatsapp';
 import { waFields,waControls } from './kol_sample_whatsapp';
+import {partnerLink,partnerPanel} from './kol_partner_book';
 import { canFollow } from '../kol/followups';
 import { registerRadar } from './kol_radar';
 import { liveCardFor, registerLives } from './kol_lives';
@@ -542,6 +544,19 @@ function contactBox(L: Lang, collabId: number|null, cr: any, names: Map<number, 
 <button>${k(L, 'save')}</button></form></details></div>`;
 }
 
+kol.get('/creators/partners',async c=>{
+  const u=c.get('user')!,L=c.get('lang');
+  if(!canFollow(u)) return c.notFound();
+  try {
+    const [shops,team,pending]=await Promise.all([visibleShops(c.env,u),
+      u.role==='bd'?[u]:handoverTeam(c.env,u),myPending(c.env,u)]);
+    const names=new Map(team.filter(person=>shops.some(s=>inShopScope(person.shop_scope,s.id)))
+      .map(person=>[person.id,person.display_name]));
+    const body=await partnerPanel(c.env,u,L,c.req.query(),shops,names);
+    return c.html(page(u,L,'/kol',k(L,'creators'),subnav(L,'creators',pending)+body,flashOf(c)));
+  } catch(e) {if(e instanceof KolError) return c.notFound();throw e;}
+});
+
 kol.get('/creators', async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
@@ -550,6 +565,8 @@ kol.get('/creators', async (c) => {
         OR instr(lower(cr.nickname),?)>0`:'';
   const terms=q?[q,q,q]:[];
   const n=await c.env.DB.prepare(`SELECT COUNT(*) n FROM creators cr ${query}`).bind(...terms).first<number>('n')??0;
+  // 复投名单只预填经核对仍没有匹配档案的单个账号，保留原有人工建档步骤。
+  const prefill=!n&&canFollow(u)&&c.req.query('from')==='partners'&&/^[a-z0-9._]{2,40}$/.test(q)?q:'';
   const paging=creatorPage(c.req.query(),n,50);
   const nav=creatorPager(L,n,paging,pg=>'/kol/creators?q='+encodeURIComponent(q)+'&pg='+pg);
   const scope=JSON.stringify(u.shop_scope.split(',').map(Number).filter(Number.isSafeInteger));
@@ -599,13 +616,13 @@ ${contactLinkAllowed(u,r.owner_user_id)?`<div class="meta"><a href="/kol/contact
     : `<p class="empty">${esc(k(L, 'none'))}</p>`;
   const unscored = rows.filter((r) => !scores.has(r.id));
   const body = `${subnav(L, 'creators', await myPending(c.env, u))}
-${canFollow(u)&&shops.length?`<p><a href="/kol/follow">${k(L,'fu_title')} →</a></p>`:''}
+${canFollow(u)&&shops.length?`<div class="ph-act koc-panel">${partnerLink(u,L)}<a href="/kol/follow">${k(L,'fu_title')} →</a></div>`:''}
 <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap"><div><h2 style="margin:0">${k(L, 'creators')}</h2><div class="meta">${esc(k(L, 'market_hint'))}</div></div>
 <a href="/kol/outreach/search"><b>${k(L, 'market_search')} →</b></a></div>
 ${canActAs(u,'supervisor')?`<p><a href="/kol/handover">${k(L,'handover')} →</a></p>`:''}
-<details class="more"><summary>${k(L, 'add_creator')}</summary><form method="post" action="/kol/creators" class="fgrid" style="margin-top:10px">
-<label class="wide">${k(L, 'handle')}<textarea name="handles" required placeholder="@username" style="min-height:76px"></textarea><span class="meta">${k(L, 'handle_hint')}</span></label>
-<label>${k(L, 'source')}<select name="source">${['bd', 'inbound', 'existing', 'marketplace'].map((s) => `<option value="${s}">${esc(srcName(s))}</option>`).join('')}</select></label>
+<details class="more"${prefill?' open':''}><summary>${k(L, 'add_creator')}</summary><form method="post" action="/kol/creators" class="fgrid" style="margin-top:10px">
+<label class="wide">${k(L, 'handle')}<textarea name="handles" required placeholder="@username" style="min-height:76px">${esc(prefill)}</textarea><span class="meta">${k(L, 'handle_hint')}</span></label>
+<label>${k(L, 'source')}<select name="source">${['bd', 'inbound', 'existing', 'marketplace'].map((s) => `<option value="${s}"${prefill&&s==='existing'?' selected':''}>${esc(srcName(s))}</option>`).join('')}</select></label>
 <label>${k(L, 'notes')}<input name="notes"></label><label>&nbsp;<button>${k(L, 'add_creator')}</button></label></form></details></div>
 <div class="card"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><form method="get" action="/kol/creators" style="display:flex;gap:6px;max-width:100%;flex-wrap:wrap"><input name="q" value="${esc(q)}" placeholder="@username" aria-label="@username" style="width:220px;max-width:100%"><button class="ghost">${k(L, 'search')}</button></form>
 <span class="meta">${esc(k(L, 'shown_n').replace('{n}', String(rows.length)))}</span><span style="flex:1"></span>

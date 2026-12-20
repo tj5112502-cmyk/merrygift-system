@@ -271,6 +271,15 @@ button.link{background:none;border:none;box-shadow:none;padding:4px 2px;min-heig
 .sample-wa{min-width:194px;margin-top:8px;text-align:left}
 .sample-wa select,.sample-wa input{display:block;width:100%;min-height:44px;scroll-margin-block:24px}
 [data-wa][hidden],[data-wa] label[hidden]{display:none}
+.partner-book .partner-row{padding:16px 0;overflow-wrap:anywhere}
+.partner-head,.partner-tags{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.partner-head{justify-content:space-between;font-size:15px}
+.partner-tags{margin:10px 0 2px}
+.partner-book .ph-act{align-items:end;margin-top:6px}
+.partner-book .partner-row details.more{margin:0}
+.partner-book .ph-act label{min-width:0}
+.partner-book :is(input,select,button){min-height:44px}
+.partner-book .fgrid{grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr))}
 .koc-panel form{margin-top:12px}
 .koc-panel .fgrid>label:has(textarea){grid-column:1/-1}
 .koc-panel .fgrid>label,.koc-panel :is(input,textarea,select){min-width:0;max-width:100%}

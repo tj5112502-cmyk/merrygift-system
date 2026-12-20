@@ -75,6 +75,7 @@ import { kocText } from './koc_i18n';
 import { checkApprovalBatch } from '../kol/sample_whatsapp';
 import { waFields,waControls } from './kol_sample_whatsapp';
 import {partnerLink,partnerPanel} from './kol_partner_book';
+import {naturalLink,naturalPanel} from './kol_natural';
 import { canFollow } from '../kol/followups';
 import { registerRadar } from './kol_radar';
 import { liveCardFor, registerLives } from './kol_lives';
@@ -544,6 +545,16 @@ function contactBox(L: Lang, collabId: number|null, cr: any, names: Map<number, 
 <button>${k(L, 'save')}</button></form></details></div>`;
 }
 
+kol.get('/creators/natural',async c=>{
+  const u=c.get('user')!,L=c.get('lang');
+  if(!canFollow(u)) return c.notFound();
+  try {
+    const [shops,pending]=await Promise.all([visibleShops(c.env,u),myPending(c.env,u)]);
+    const body=await naturalPanel(c.env,u,L,c.req.query(),shops);
+    return c.html(page(u,L,'/kol',k(L,'creators'),subnav(L,'creators',pending)+body,flashOf(c)));
+  } catch(e) {if(e instanceof KolError) return c.notFound();throw e;}
+});
+
 kol.get('/creators/partners',async c=>{
   const u=c.get('user')!,L=c.get('lang');
   if(!canFollow(u)) return c.notFound();
@@ -616,7 +627,7 @@ ${contactLinkAllowed(u,r.owner_user_id)?`<div class="meta"><a href="/kol/contact
     : `<p class="empty">${esc(k(L, 'none'))}</p>`;
   const unscored = rows.filter((r) => !scores.has(r.id));
   const body = `${subnav(L, 'creators', await myPending(c.env, u))}
-${canFollow(u)&&shops.length?`<div class="ph-act koc-panel">${partnerLink(u,L)}<a href="/kol/follow">${k(L,'fu_title')} →</a></div>`:''}
+${canFollow(u)&&shops.length?`<div class="ph-act koc-panel">${partnerLink(u,L)}${naturalLink(u,L)}<a href="/kol/follow">${k(L,'fu_title')} →</a></div>`:''}
 <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap"><div><h2 style="margin:0">${k(L, 'creators')}</h2><div class="meta">${esc(k(L, 'market_hint'))}</div></div>
 <a href="/kol/outreach/search"><b>${k(L, 'market_search')} →</b></a></div>
 ${canActAs(u,'supervisor')?`<p><a href="/kol/handover">${k(L,'handover')} →</a></p>`:''}

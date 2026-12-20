@@ -7,6 +7,7 @@ import {waStates} from '../kol/sample_whatsapp';
 import {kocText} from './koc_i18n';
 import {k} from './kol_i18n';
 import {listLink} from './kol_lists';
+import {naturalLink} from './kol_natural';
 import {esc,pager,pageOf,panelHead,ts} from './layout';
 
 const labels={
@@ -120,7 +121,7 @@ export async function partnerPanel(env:Env,u:SessionUser,L:Lang,q:Record<string,
       <button>${k(L,'search')}</button><a href="${root}">${l('reset')}</a>
     </div></form>`;
   return `<section class="card koc-panel partner-book">
-    ${panelHead(word(L,'title'),word(L,'overview'),`<a href="/kol/creators">${l('profiles')} →</a>`)}
+    ${panelHead(word(L,'title'),word(L,'overview'),`${naturalLink(u,L,f.store)}<a href="/kol/creators">${l('profiles')} →</a>`)}
     ${form}<h3>${l('count')} · ${num(total)}</h3>
     <p class="muted">${l('hint')}</p>${rows.map(r=>line(L,r,names,u)).join('')||`<p class="empty">${k(L,'none')}</p>`}
     ${pager(L,total,pageOf(q,total,partnerPageSize),pg=>listLink(root,q,pg,keys))}

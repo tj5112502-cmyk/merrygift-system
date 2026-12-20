@@ -26,7 +26,8 @@ export async function backupTables(db: D1Database) {
   const schema = (await db.prepare(`SELECT name, sql FROM sqlite_schema WHERE type IN ('table','view','trigger') AND name IN
     ('creators','kol_conversations','kol_creator_accounts','kol_followups','kol_touchpoints','kol_intake','kol_intake_totals',
      'kol_sample_records','kol_sample_record_state','kol_sample_progress','kol_sample_assignment',
-     'kol_sample_progress_cache','kol_sample_progress_refresh','kol_sample_whatsapp','kol_partner_book','video_recovery')`)
+     'kol_sample_progress_cache','kol_sample_progress_refresh','kol_sample_whatsapp','kol_partner_book','video_recovery',
+     'kol_natural_book','kol_natural_eligible','kol_natural_sales','kol_natural_history')`)
     .all<{ name:string; sql:string }>()).results;
   const ddl = new Map(schema.map(r => [r.name, r.sql.toLowerCase()]));
   const names = [...BACKUP_TABLES];
@@ -50,7 +51,9 @@ export async function backupTables(db: D1Database) {
   if(!ddl.get('kol_sample_whatsapp')?.includes('phone_enc')) throw new Error('寄样联系记录不完整');
   if(!ddl.has('kol_partner_book')) throw new Error('复投达人名单不完整');
   if(!ddl.has('video_recovery')) throw new Error('视频补采记录不完整');
-  names.push('video_recovery','kol_partner_book','kol_sample_whatsapp','kol_sample_progress_cache','kol_sample_records');
+  if(!['kol_natural_book','kol_natural_eligible','kol_natural_sales','kol_natural_history'].every(name=>ddl.has(name)))
+    throw new Error('自然出单潜力库不完整');
+  names.push('kol_natural_book','video_recovery','kol_partner_book','kol_sample_whatsapp','kol_sample_progress_cache','kol_sample_records');
   return names;
 }
 

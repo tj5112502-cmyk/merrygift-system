@@ -459,7 +459,7 @@ ${card('open', open, tr(L, 'open_def'))}</div>`;
     return `<a href="/?${p}#ful" style="padding:8px 4px;margin-right:18px;${t === tab ? 'border-bottom:3px solid var(--accent);font-weight:600;color:var(--ink)' : 'color:var(--quiet)'}">${esc(tr(L, label))}</a>`;
   };
 
-  const filters = `<form method="get" action="/#ful" class="inline" style="margin-bottom:6px">
+  const filters = `<form data-live-filter method="get" action="/#ful" class="inline" style="margin-bottom:6px">
 <label>${tr(L, 'from')}<input type="date" name="from" value="${from}"></label><label>${tr(L, 'to')}<input type="date" name="to" value="${to}"></label>
 ${shops.length > 1 ? `<label>${tr(L, 'shop')}<select name="shop">${opt('', q.shop, tr(L, 'all'))}${shops.map((s) => opt(String(s.id), q.shop, s.name)).join('')}</select></label>` : ''}
 <label>${tr(L, 'cap')}<select name="cap">${opt('', q.cap, tr(L, 'all'))}${sorted(capSet).map((v) => opt(v, q.cap, v)).join('')}</select></label>

@@ -71,7 +71,10 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionU
       <a href="${esc(root+url('all',1,'future'))}">${l('future')} · ${num(future)}</a>
       ${visit?`<a href="${esc(root+url('all',1,''))}">${l('all')} ×</a>`:''}</div>`:''}
     ${peer?`<p>${l('peer')} · #${esc(peer)} <a href="${root}?stage=all&amp;store=${store}">${l('exitPeer')} ×</a></p>`:''}
-    <form action="${root}" class="inline koc-filters">
+    <details class="mf koc-search" open><summary>${l('filters')}<span class="muted">${esc([
+      store?shops.find(s=>s.id===store)?.name:k(L,'wd_allShops'),l(stage),src==='manual'?k(L,'manual_tag'):src==='tiktok'?'TikTok':'',
+      wa?kocText(L,wa):'',search].filter(Boolean).join(' · '))}</span></summary>
+    <form data-live-filter action="${root}" class="inline koc-filters">
       <label>${k(L,'shop')}<select name="store">${peer?shopOptions(shops.filter(s=>s.id===store),store):option(0,k(L,'wd_allShops'))+shopOptions(shops,store)}</select></label>
       <label>${k(L,'source')}<select name="src">${option('',l('all'))+option('tiktok','TikTok',src==='tiktok')+option('manual',k(L,'manual_tag'),src==='manual')}</select></label>
       <label>${l('stage')}<select name="stage">${stages.map(f=>option(f,kocText(L,f)+' · '+num(counts[f]),f===stage)).join('')}</select></label>
@@ -80,7 +83,7 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionU
       <label>${l('search')}<input name="q" type="search" value="${esc(search)}" maxlength="100"></label>
       ${peer?`<input type="hidden" name="peer" value="${esc(peer)}">`:''}
       ${visit?`<input type="hidden" name="visit" value="${visit}">`:''}
-      <button>${k(L,'search')}</button></form>
+      <button>${k(L,'search')}</button></form></details>
     <h3>${visit?l(visit)+' · ':''}${l(stage)} · ${num(total)}</h3>
     ${group==='delivery'||group==='posting'?`<p class="muted">${l('timing')}</p>`:''}
     ${rows.map(r=>{
@@ -162,7 +165,7 @@ async function plans(env:Env,u:SessionUser,L:Lang,shops:Shops,q:Record<string,st
     .bind(...args,p.per,p.offset).all<Plan>()).results:[];
   return `<section class="card kol-desk koc-panel">${panelHead(kocText(L,'plan')+' · '+num(total),kocText(L,'planHint'),
     `<a href="${root}?store=${store}">← ${l('back')}</a>`)}
-    <form class="inline"><label>${k(L,'shop')}<select name="store">${option(0,k(L,'wd_allShops'))+shopOptions(shops,store)}</select></label>
+    <form data-live-filter class="inline"><label>${k(L,'shop')}<select name="store">${option(0,k(L,'wd_allShops'))+shopOptions(shops,store)}</select></label>
       <button>${k(L,'search')}</button></form>
     ${rows.map(r=>`<div class="li"><a href="/kol/c/${r.id}#sample-plan">
       <span><b>${portrait(r.handle,r.shop_id)}@${esc(r.handle)}</b> · #${r.id} · ${esc(allowed.find(s=>s.id===r.shop_id)?.name)}

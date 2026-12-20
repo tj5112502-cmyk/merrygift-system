@@ -40,7 +40,7 @@ export async function performancePanel(env:Env,u:SessionUser,L:Lang,shops:{id:nu
   const ratio=(n:number,base:number)=>base?n+' / '+base+' · '+(100*n/base).toFixed(1)+'%':'—';
   const moneyOf=(v:number|null)=>v==null?'—':money(v,'IDR');
   return `<section class="card"><h2>${k(L,'df_title')}</h2>
-  <form class="inline" method="get" action="/kol/performance">
+  <form data-live-filter class="inline" method="get" action="/kol/performance">
     <label>${l('start')}<input type="date" required name="start" value="${esc(scope.start)}"></label>
     <label>${l('end')}<input type="date" required name="end" value="${esc(scope.end)}"></label>
     <label>${k(L,'shop')}<select name="shop"><option value="">${l('all')}</option>

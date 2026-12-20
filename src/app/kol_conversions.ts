@@ -22,7 +22,7 @@ export async function conversionPanel(env:Env,u:SessionUser,L:Lang,shops:{id:num
   };
   const cells=(r:Summary)=>metrics.map(key=>`<td>${r[key]??'—'}</td>`).join('');
   return `<div class="card"><h2>${t('title')}</h2>
-    <form class="inline" action="/kol/week" method="get">
+    <form data-live-filter class="inline" action="/kol/week" method="get">
       <label>${t('date')}<input type="date" name="date" value="${day}" required></label>
       <label>${t('shop')}<select name="shop"><option value="0">${t('all')}</option>
         ${shops.map(s=>`<option value="${s.id}" ${s.id===shop?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label>

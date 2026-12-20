@@ -50,7 +50,7 @@ export async function portfolio(env:Env,u:SessionUser,L:Lang,shops:{id:number;na
   const href=(n:number)=>esc('/kol/renewal?'+new URLSearchParams({...q,page:String(n)}));
   const filter=(name:string,title:string,type='text')=>`<label>${title}<input type="${type}" size="12" name="${name}" value="${esc(q[name]??'')}"></label>`;
   return `<div class="card"><h2>${k(L,'rn_title')}</h2>
-  <form class="inline" method="get" action="/kol/renewal">
+  <form data-live-filter class="inline" method="get" action="/kol/renewal">
     <label>${k(L,'shop')}<select name="shop"><option value="">${l('all')}</option>
       ${shops.map(s=>`<option value="${s.id}" ${shop===s.id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label>
     ${filter('handle',k(L,'handle'))}${filter('scent',l('scent'))}${filter('product',l('product'))}${filter('project',k(L,'project')+' #')}

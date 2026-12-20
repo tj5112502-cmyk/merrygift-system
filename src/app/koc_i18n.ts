@@ -1,6 +1,7 @@
 import type {Lang} from './i18n';
 
 const words={
+  filters:['筛选','Filters','Filter'],
   missing:['待补录','To record','Belum dicatat'],
   reached:['已联系到','Reached','Terhubung'],
   unreached:['未联系到','Not reached','Belum terhubung'],

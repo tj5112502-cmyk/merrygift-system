@@ -109,3 +109,5 @@
 - 手机端顶栏随页面滚动，主菜单可横向滑动。分组按钮两列，单笔审核、寄样、签收可操作区域至少 44px。拒绝原因和确认放在独立表单。
 
 - 操作反馈使用原生 dialog，初始焦点留给取消。POST 保留被点击按钮的字段，处理中指示遵守减少动态效果设置。右下角成功反馈可暂停，错误需手动关闭，脚本不可用保留原提示。
+
+- Quick filters apply only to audited same-origin GET forms marked data-live-filter. Keep an explicit submit action for compound inputs and an accessible fallback without script. On small screens, summarize active KOC filters above the list. Keep short status badges on one line and allow descriptive text to wrap.

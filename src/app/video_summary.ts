@@ -335,7 +335,7 @@ export function registerSummary(videos: Hono<{ Bindings: Env; Variables: any }>,
     const ago = (n: number) => jakDay(Math.floor(Date.now() / 1000) - n * 86400);
     const pquick = (label: string, a: string, b: string) => `<a class="pill${f.pf === a && f.pt === b ? ' on' : ''}" href="/videos/summary?${qsOf({ pf: a, pt: b })}">${esc(label)}</a>`;
     const quick = (label: string, a: string, b: string) => `<a class="pill${f.from === a && f.to === b ? ' on' : ''}" href="/videos/summary?${qsOf({ from: a, to: b })}">${esc(label)}</a>`;
-    const filter = `<div class="card"><form method="get" action="/videos/summary"><input type="hidden" name="g" value="${esc(f.g)}"><div class="fgrid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">
+    const filter = `<div class="card"><form data-live-filter method="get" action="/videos/summary"><input type="hidden" name="g" value="${esc(f.g)}"><div class="fgrid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">
 <label>${esc(st(L, 'project'))}${sel('p', f.p, [['', st(L, 'all')], ...projects.map((p) => [p, p] as [string, string])])}</label>
 <label>${esc(st(L, 'shop'))}${sel('s', f.s, [['', st(L, 'all')], ...shops.map((x) => [String(x.id), x.name] as [string, string]), ['none', st(L, 'no_shop')]])}</label>
 ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'all')], ['own', st(L, 'own')], ['kol', st(L, 'kol')]])}</label>` : ''}

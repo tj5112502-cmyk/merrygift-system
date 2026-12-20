@@ -4,7 +4,7 @@ from pathlib import Path
 
 def run():
     source=Path('scripts/desk-aggregate.json').read_bytes()
-    assert hashlib.sha256(source).hexdigest()=='634f99b79687f5cfbe421a5849a93e729ab89da0efa2c1193f571edfcbde054c'
+    assert hashlib.sha256(source).hexdigest()=='fb0a72931ae42f71fc54146df165e0d6de33d88d51082f25dbaea7b566c424bb'
     cfg=tomllib.loads(Path('wrangler.toml').read_text())
     acc=cfg['account_id']
     db=cfg['d1_databases'][0]
@@ -13,7 +13,7 @@ def run():
     route='/client/v4/accounts/'+acc+'/d1/database/'+db['database_id']+'/query'
     token=os.environ.pop('CLOUDFLARE_API_TOKEN','').strip()
     assert token and token.isascii() and token.isprintable()
-    labels={'monitor': ['ts', 'pulls_day', 'ok_day', 'error_day', 'skipped_day', 'running', 'pulls', 'ok', 'errors', 'skipped', 'added', 'invalid', 'conflicts', 'invalid_day', 'conflicts_day', 'last_pull', 'last_added', 'last_repeat_read', 'last_rows', 'compared', 'same', 'disagree', 'remote_only', 'local_only', 'no_data'], 'slots': ['slot', 'n', 'videos', 'ok', 'kol', 'valid_kol', 'created', 'new_valid', 'new_automatic', 'first_seen', 'last_seen'], 'blanks': ['store', 'ts', 'cohort', 'analytics', 'unnamed', 'linked', 'official', 'joined', 'expired', 'near_expiry', 'from_aff', 'from_sales', 'cross_store', 'recovered'], 'historical': ['store', 'ts', 'cohort', 'consistent', 'exact_url', 'active', 'recovered', 'generic', 'upstream', 'limited', 'mismatch', 'same_author_ok', 'shop_has_views', 'oldest', 'newest'], 'rotation': ['ts', 'at_time', 'supplied', 'due', 'capacity', 'paused', 'wrapped', 'active']}
+    labels={'monitor': ['ts', 'pulls_day', 'ok_day', 'error_day', 'skipped_day', 'running', 'pulls', 'ok', 'errors', 'skipped', 'added', 'invalid', 'conflicts', 'invalid_day', 'conflicts_day', 'last_pull', 'last_added', 'last_repeat_read', 'last_rows', 'compared', 'same', 'disagree', 'remote_only', 'local_only', 'no_data'], 'blanks': ['store', 'ts', 'cohort', 'analytics', 'unnamed', 'linked', 'official', 'joined', 'expired', 'near_expiry', 'from_aff', 'from_sales', 'cross_store', 'recovered'], 'historical': ['store', 'ts', 'cohort', 'consistent', 'exact_url', 'active', 'recovered', 'generic', 'upstream', 'limited', 'mismatch', 'same_author_ok', 'shop_has_views', 'oldest', 'newest'], 'rotation': ['ts', 'at_time', 'supplied', 'due', 'capacity', 'paused', 'wrapped', 'active']}
     failed=False
     for name,sql in json.loads(source).items():
         assert name in labels

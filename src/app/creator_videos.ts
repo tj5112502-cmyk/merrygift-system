@@ -1,5 +1,6 @@
 // 新发视频（2026-12-09）：/videos/creators —— 每 2 小时自动发现的达人 / 自营新视频（hub/creator_videos.ts），
 // 显示店铺、达人或自营、挂的商品、是否合作达人、是否已加入采集；可筛选、手动加入采集；管理员可开关自动采集 / Lark 通知、立即跑一轮。
+import { portrait } from './portraits';
 import type { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
@@ -232,9 +233,9 @@ ${quick(L === 'zh' ? '近 3 天' : '3 days', jakDay(now() - 2 * 86400))}${quick(
             const wait = why && !r.track_id && r.account_status!=='checking' && closes>=current && r.account_next>current
               ? `<div class="meta">${r.account_next>closes ? esc(t(L,'expiring')):esc(t(L,'earliest'))+' '+esc(ts(r.account_next))}</div>` : '';
             const original = r.original_account
-              ? `<div class="meta">${esc(t(L,'original'))} @${esc(String(r.original_account).replace(/^@+/,''))}</div>` : '';
+              ? `<div class="meta">${esc(t(L,'original'))} ${portrait(r.original_account,r.shop_id)}@${esc(String(r.original_account).replace(/^@+/,''))}</div>` : '';
             const fresh = (r.post_time ?? r.first_seen) >= current - 3 * 86400; // 发布 3 天内
-            return `<tr><td data-v="${esc(r.username ?? '')}" class="cv-acc"><b>${r.username?'@'+esc(r.username):'—'}</b>${notice ? ` <span class="pill${r.original_account?' bad':''}">${esc(notice)}</span>`:''}${fresh ? ` <span class="pill ok">NEW</span>` : ''}<div class="meta"><a href="${esc(link)}" target="_blank" rel="noopener">${esc(r.video_id)} ↗</a>${r.title ? ` · ${esc(String(r.title).slice(0, 40))}` : ''}</div>${check}${wait}${original}</td>
+            return `<tr><td data-v="${esc(r.username ?? '')}" class="cv-acc"><b>${r.kind==='kol'?portrait(r.username,r.shop_id):''}${r.username?'@'+esc(r.username):'—'}</b>${notice ? ` <span class="pill${r.original_account?' bad':''}">${esc(notice)}</span>`:''}${fresh ? ` <span class="pill ok">NEW</span>` : ''}<div class="meta"><a href="${esc(link)}" target="_blank" rel="noopener">${esc(r.video_id)} ↗</a>${r.title ? ` · ${esc(String(r.title).slice(0, 40))}` : ''}</div>${check}${wait}${original}</td>
 <td data-v="${r.kind}" class="nowrap"><span class="pill${r.kind === 'own' ? '' : ' ok'}">${esc(t(L, r.kind === 'own' ? 'own' : 'kol'))}</span></td>
 <td data-v="${esc(shopName(r.shop_id))}" class="nowrap">${esc(shopName(r.shop_id))}</td>
 <td data-v="${esc(ps[0]?.id ?? '')}" class="cv-prod">${ps.length ? ps.map((p) => `<div class="pcell">${pImg(p.id)}<span class="pname" title="${esc(p.name ?? pName(p.id))}">${esc((p.name ?? pName(p.id)).replace(/^Merry\s*Gift\s*-\s*/i, ''))}</span></div>`).join('') : '<span class="muted">—</span>'}</td>

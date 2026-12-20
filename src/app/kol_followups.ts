@@ -1,3 +1,4 @@
+import { portrait } from './portraits';
 import type {Hono} from 'hono';
 import {now,type Env,type SessionUser} from '../env';
 import {canFollow,followList,leadContext,leadFor,leadVersion,saveFollowup,type Lead} from '../kol/followups';
@@ -88,7 +89,7 @@ export function registerFollowups(app:Router,shopsFor:(env:Env,u:SessionUser)=>P
     <label>${l('find')}<input name="q" value="${esc(q)}" maxlength="60"></label><button>${k(L,'search')}</button></form>
     <details class="more"><summary>${l('external')}</summary><form class="inline"><input type="hidden" name="shop" value="${shop}">
       <label>${k(L,'handle')}<input name="add" required pattern="@?[a-zA-Z0-9._]{2,40}"></label><button class="ghost">${k(L,'open')}</button></form></details>
-    ${rows.map(x=>`<div class="li"><div><a href="${link(shop,x.handle)}"><b>@${esc(x.handle)}</b> · ${l(x.state)}</a>
+    ${rows.map(x=>`<div class="li"><div><a href="${link(shop,x.handle)}"><b>${portrait(x.handle,x.shop_id)}@${esc(x.handle)}</b> · ${l(x.state)}</a>
       <div class="muted">${esc(x.owner??l('free'))} · ${esc(tags(L,x))} ${esc(x.product??'')}</div>
       <div>${esc(x.summary??'')} ${esc(x.next_step??'')}</div></div>
       <div class="${x.due&&x.due<now()?'bad':'muted'}">${ts(x.due)}</div></div>`).join('')||`<p class="muted">${k(L,'none')}</p>`}
@@ -109,7 +110,7 @@ export function registerFollowups(app:Router,shopsFor:(env:Env,u:SessionUser)=>P
       <button class="ghost">${k(L,'new_collab')}</button></form>`:`<form action="/kol/creators" method="post"><input type="hidden" name="handles" value="${esc(r.handle)}">
       <input type="hidden" name="source" value="inbound"><button class="ghost">${k(L,'add_creator')}</button></form>`;
     const body=`${await nav(c)}<div class="card"><a href="/kol/follow?shop=${s}">← ${l('title')}</a>
-    <h2>@${esc(r.handle)} · ${esc(shop?.name)}</h2><p>${esc(owner??l('free'))} · ${l(r.state)} · ${ts(r.due)} · ${esc(tags(L,r))}</p>
+    <h2>${portrait(r.handle,s,{creator:r.creator_id,large:true})}@${esc(r.handle)} · ${esc(shop?.name)}</h2><p>${esc(owner??l('free'))} · ${l(r.state)} · ${ts(r.due)} · ${esc(tags(L,r))}</p>
     <p>${esc(r.next_step??'')}</p>
     ${convs.map(v=>`<a href="/kol/inbox/${s}/${encodeURIComponent(v.id)}">${k(L,'inbox')} →</a>`).join(' · ')}
     ${deals.map(x=>`<a href="/kol/c/${x.id}">#${x.id} ${esc(stageName(L,x.stage))}</a>`).join(' · ')}

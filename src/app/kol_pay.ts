@@ -1,6 +1,7 @@
 // 达人付款看板（2026-12-08，机主需求）：按项目看合作数、合同含税总额（其中税金）、已付（其中头款）、待付（其中已逾期），
 // 以及每笔款按合同约定的应付日期排出来的付款日程；项目管理（管理员 / 电商主管）。
 // 金额口径：含税总额 = BD 照合同填的 gross_minor（没填用税前报价并标出来）；头款 = 每个合作的第 1 笔，其余算尾款 / 中款。
+import { portrait } from './portraits';
 import { k as intakeText } from './kol_i18n';
 import type { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
@@ -250,7 +251,7 @@ ${total.grossMissing ? `<p class="bad" style="font-size:13px">${total.grossMissi
             .slice(pg.offset,pg.offset+pg.per)
             .map(
               (x) => `<tr><td class="${x.bucket === 'overdue' ? 'bad' : ''}">${x.due ? esc(x.due) : `<span class="muted">${esc(t(L, 'tbd'))}</span>`}${x.rule ? sub(esc(x.rule)) : ''}</td>
-<td><a href="/kol/c/${x.collab_id}">@${esc(x.col.handle)}</a></td><td>${esc(x.col.project_id ? pName(String(x.col.project_id)) : t(L, 'no_project'))}</td><td>${esc(x.label)}</td><td>${money(x.amount, cur)}</td>
+<td><a href="/kol/c/${x.collab_id}">${portrait(x.col.handle,x.col.shop_id)}@${esc(x.col.handle)}</a></td><td>${esc(x.col.project_id ? pName(String(x.col.project_id)) : t(L, 'no_project'))}</td><td>${esc(x.label)}</td><td>${money(x.amount, cur)}</td>
 <td>${esc(t(L, `st_${x.status}` as K) || x.status)}</td><td>${esc(uName(x.col.bd_user_id))}</td></tr>`,
             )
             .join('')}</tbody></table></div>`

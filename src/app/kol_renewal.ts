@@ -1,3 +1,4 @@
+import { portrait } from './portraits';
 import type { Env,SessionUser } from '../env';
 import { now } from '../env';
 import { fields,formState,renewalList,type Appraisal } from '../kol/reinvestment';
@@ -66,7 +67,7 @@ export async function portfolio(env:Env,u:SessionUser,L:Lang,shops:{id:number;na
       const choice=group(r.reason);
       const f:Appraisal|null=r.forecast?JSON.parse(r.forecast):null;
       const actual:Appraisal|null=r.actual?JSON.parse(r.actual):null;
-      return `<div class="li"><a href="/kol/renewal/${r.id}"><b>#${r.id} · @${esc(r.handle)}</b> · ${esc(r.shop)} · ${r.is_koc?'KOC':k(L,r.kind==='live'?'kind_live':'kind_video')} →</a>
+      return `<div class="li"><a href="/kol/renewal/${r.id}"><b>#${r.id} · ${portrait(r.handle,r.shop_id)}@${esc(r.handle)}</b> · ${esc(r.shop)} · ${r.is_koc?'KOC':k(L,r.kind==='live'?'kind_live':'kind_video')} →</a>
         <div>${k(L,'project')} #${r.project_id??'—'} · BD ${esc(r.bd??'—')} · ${l('scent')} ${esc(r.scents??'—')} · ${ts(r.published_at)}</div>
         <div><span class="pill${choice==='renew'?' ok':choice==='hold'?' bad':''}">${l(choice)}</span> ${l(r.reason==='renew'?'enough':r.reason as keyof typeof phrases)}</div>
         <p>${l('net')} ${cash(r.metric?.content?r.metric.netGmv:null)} · ${l('cost')} ${cash(r.metric?.complete && !r.metric.estimatedCommission?r.metric.cost:null)}
@@ -107,7 +108,7 @@ export async function assessmentPage(env:Env,u:SessionUser,L:Lang,id:number,f:Re
     <form action="${path}" method="post">${hidden.map(key=>`<input type="hidden" name="${key}" value="${esc(f[key]??'')}">`).join('')}
       <button name="commit" value="${preview.stamp}">${l('save')}</button></form>
       <a href="#revise">${l('change')} ↓</a></div>`:'';
-  return `<div class="card"><h2><a href="/kol/c/${id}">#${id} · @${esc(c.handle)}</a> · ${k(L,'rn_title')}</h2>
+  return `<div class="card"><h2><a href="/kol/c/${id}">#${id} · ${portrait(c.handle,c.shop_id)}@${esc(c.handle)}</a> · ${k(L,'rn_title')}</h2>
     <p><a href="/kol/renewal">← ${l('all')}</a> · ${esc(c.shop)} · ${ts(c.published_at)}</p>
     ${snapshot?`<p><a href="/kol/reviews/${id}">${l('reference')} · ${ts(c.observed)}</a> · ${l('receipts')} ${cash(snapshot.settlement)}
       · ${l('goods')} ${cash(snapshot.goods)} · ${l('net')} ${cash(snapshot.roi.content?snapshot.roi.netGmv:null)}</p>`:''}

@@ -1,3 +1,4 @@
+import { portrait } from './portraits';
 import type {Hono} from 'hono';
 import type {Env,SessionUser} from '../env';
 import type {Lang} from './i18n';
@@ -34,7 +35,7 @@ export function registerHandover(app:Router,back:(c:any,path:string,msg:string,e
       const deals=r.items.filter(x=>x[0]==='deal'),relation=r.items.some(x=>x[0]==='relation');
       const shops=[...new Set(r.items.map(x=>x[2]).filter(Boolean))];
       return `<div class="li"><label><input type="checkbox" name="selected" value="${r.id}:${r.hash}">
-        <b>@${esc(r.handle)}</b> · ${k(L,'shop')} ${esc(shops.join(', ')||'—')} · ${relation?k(L,'hoOwner'):''}
+        <b>${portrait(r.handle,0,{creator:r.id})}@${esc(r.handle)}</b> · ${k(L,'shop')} ${esc(shops.join(', ')||'—')} · ${relation?k(L,'hoOwner'):''}
         <span class="muted">${k(L,'inbox')} × ${r.items.filter(x=>x[0]==='inbox').length}
         · ${k(L,'hoFollow')} × ${r.items.filter(x=>x[0]==='follow').length} · ${k(L,'collabs')} × ${deals.length}</span></label>
         <div>${deals.map(d=>`<a href="/kol/c/${d[1]}">#${d[1]}</a>`).join(' ')}</div></div>`;

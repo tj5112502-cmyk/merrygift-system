@@ -6,6 +6,7 @@
 // - 支付 GMV = 归因到该视频的联盟订单买家实付（orders.content_id，含取消单）；净 GMV = 支付 GMV − 取消单 − 已完成退款
 // - 主类型 = TikTok 达人资料里的第一个类目（单人主营类目）；粉丝段 <100k / 100k–500k / 500k–1M / ≥1M
 // - 同一条视频挂在两个合作下算冲突，不计入效果
+import { portrait } from './portraits';
 import type { Hono } from 'hono';
 import { APPROVED_AT_SQL, SHOP_FILTER, scopeArgs } from '../kol/approved_budget';
 import { numLocale } from '../lib/fmt';
@@ -369,7 +370,7 @@ ${seesAllCollabs(u) ? `<label>BD<select name="bd"><option value="">${esc(bt(L, '
         const col = p.col;
         const deadline = col.delivery_date ? ` · ${esc(col.delivery_date)}` : '';
         return `<div class="card" style="margin:0">
-<div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start"><div><a href="/kol/c/${col.id}"><b>@${esc(col.handle)}</b></a><div class="muted" style="font-size:12px">#${col.id} · ${esc(names.get(col.bd_user_id ?? 0) ?? '—')}${deadline}</div></div><span class="pill">${esc(stageName(L, col.stage))}</span></div>
+<div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start"><div><a href="/kol/c/${col.id}"><b>${portrait(col.handle,col.shop_id,{creator:col.creator_id})}@${esc(col.handle)}</b></a><div class="muted" style="font-size:12px">#${col.id} · ${esc(names.get(col.bd_user_id ?? 0) ?? '—')}${deadline}</div></div><span class="pill">${esc(stageName(L, col.stage))}</span></div>
 ${p.change ? `<p class="bad" style="font-size:13px;margin:6px 0">${esc(bt(L, 'changes'))} · ${esc(k(L, ('chg_' + p.change.kind) as any) ?? p.change.kind)}</p>` : ''}
 ${p.overdue ? `<p class="bad" style="font-size:13px;margin:6px 0">${esc(bt(L, 'overdue'))}</p>` : ''}
 <div style="margin-top:8px;font-size:13px">${esc(bt(L, 'done'))} <b>${p.done} / ${p.total}</b></div>${bar(pct(p.done, p.total))}
@@ -657,7 +658,7 @@ ${items
   .map((it) => {
     const m = it.m;
     const roi = m.fee && it.net.value != null ? it.net.value / m.fee : null;
-    return `<tr><td><a href="/kol/c/${m.col.id}">@${esc(m.col.handle)}</a><div class="muted" style="font-size:12px">${esc(stageName(L, m.col.stage))}</div></td><td>${esc(names.get(m.col.bd_user_id ?? 0) ?? '—')}</td>
+    return `<tr><td><a href="/kol/c/${m.col.id}">${portrait(m.col.handle,m.col.shop_id,{creator:m.col.creator_id})}@${esc(m.col.handle)}</a><div class="muted" style="font-size:12px">${esc(stageName(L, m.col.stage))}</div></td><td>${esc(names.get(m.col.bd_user_id ?? 0) ?? '—')}</td>
 <td>${esc(bt(L, m.dir === 'none' ? 'unset' : (m.dir as BKey)))}</td><td>${esc(bt(L, m.tier as BKey))}</td><td>${esc(m.type === 'unknown' ? bt(L, 'unknown') : cats.get(m.type) ?? m.type)}</td>
 <td>${m.at ? jakDay(m.at) : '—'}</td><td>${money(m.fee, m.col.currency)}</td><td>${it.vs.length}</td><td>${fmtN(it.views.value)}</td><td>${idr(it.paid.value)}</td><td>${idr(it.net.value)}</td>
 <td${roi != null && roi < 1 ? ' class="bad"' : ''}>${roi == null ? '—' : roi.toFixed(2)}</td><td>${evid(it)}</td></tr>`;

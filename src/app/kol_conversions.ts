@@ -1,3 +1,4 @@
+import { portrait } from './portraits';
 import { jakartaDay,type Env,type SessionUser } from '../env';
 import { dimensions,weeklyOutreach,type Summary } from '../kol/conversions';
 import { KolError } from '../kol/service';
@@ -34,7 +35,7 @@ export async function conversionPanel(env:Env,u:SessionUser,L:Lang,shops:{id:num
       ${metrics.map(m=>`<th>${t(m)}</th>`).join('')}</tr></thead>
     <tbody><tr><th>${t('total')}</th>${cells(total)}</tr>
       ${rows.map(r=>`<tr><td>${q.key==null?`<a href="${href(1,r.bucket)}">${name(r)} →</a>`:
-        `<a href="/kol/outreach/${r.campaign}">#${r.campaign} · @${esc(r.handle)}</a>
+        `<a href="/kol/outreach/${r.campaign}">#${r.campaign} · ${portrait(r.handle,r.shop_id)}@${esc(r.handle)}</a>
           <div class="muted">${esc(r.shop)} · ${ts(r.first_at)}</div>
           ${(r.deal_ids?.split(',')??[]).map(id=>`<a href="/kol/c/${Number(id)}">#${Number(id)}</a>`).join(' ')}`}</td>${cells(r)}</tr>`).join('')}
     </tbody></table></div>

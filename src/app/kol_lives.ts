@@ -1,4 +1,5 @@
 // 达人直播排期 / 验收页面（KOL-17 / KOL-18）：合作页里的「直播排期」卡片 + 达人联盟「达人直播」总览
+import { portrait } from './portraits';
 import type { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
@@ -186,7 +187,7 @@ export function registerLives(kol: Hono<{ Bindings: Env; Variables: any }>, opts
           .map((r) => {
             const soon = r.live_start && r.live_start > now() && r.live_start - now() < 86400 && (!r.sample_ok_at || !r.cart_ok_at);
             return `<tr><td>${r.live_start ? `${wib(r.live_start).slice(0, 16).replace('T', ' ')}` : `<span class="muted">${esc(vt(L, 'unscheduled'))}</span>`}</td>
-<td><a href="/kol/c/${r.collab_id}#lives">@${esc(r.handle)}</a> · ${esc(vt(L, 'session', { n: r.seq }))}<div class="muted" style="font-size:12px">${esc(r.shop_name)} · BD ${esc(r.bd ?? '—')}</div></td>
+<td><a href="/kol/c/${r.collab_id}#lives">${portrait(r.handle,r.shop_id)}@${esc(r.handle)}</a> · ${esc(vt(L, 'session', { n: r.seq }))}<div class="muted" style="font-size:12px">${esc(r.shop_name)} · BD ${esc(r.bd ?? '—')}</div></td>
 <td style="font-size:13px">${esc(r.price_note ?? '')}</td>
 <td style="font-size:13px" class="${soon ? 'bad' : ''}">${r.sample_ok_at ? '✓' : '✗'} ${esc(vt(L, 'sample'))}<br>${r.cart_ok_at ? '✓' : '✗'} ${esc(vt(L, 'cart'))}</td>
 <td>${r.actual_minutes != null ? `<span class="${(r.live_required??r.live_minutes) && r.actual_minutes < (r.live_required??r.live_minutes)! ? 'bad' : ''}">${r.actual_minutes} / ${r.live_required??r.live_minutes??'—'}</span>` : '—'}</td>

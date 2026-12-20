@@ -1,4 +1,5 @@
 // 爆款发现页 /videos/hot（2026-12-09）：hub/video_hot.ts 每小时判出来的苗头 / 爆款，带复盘数据（发布时段、涨速、互动率、商品、带来的订单和 GMV）
+import { portrait } from './portraits';
 import type { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
 import { inShopScope } from '../lib/db';
@@ -116,7 +117,7 @@ export function registerHot(videos: Hono<{ Bindings: Env; Variables: any }>, d: 
       const er = x.plays ? ((x.likes ?? 0) + (x.comments ?? 0) + (x.shares ?? 0)) / x.plays : null;
       const found = `${x.rising_at ? esc(jak(x.rising_at)) : ''}<div class="muted f12">${x.age_h != null ? esc(h(L, 'f_age', { h: Math.round(x.age_h) })) : ''}${x.vph_at_flag != null ? ` · ${esc(h(L, 'f_vph', { v: nf(x.vph_at_flag) }))}` : ''}</div>`;
       const level = `<span class="pill ${x.level === 'hot' ? 'bad' : 'ok'}">${esc(h(L, x.level === 'hot' ? 'hot' : 'rising'))}</span>${x.extended ? `<div class="muted f12">${esc(h(L, 'ext'))}</div>` : ''}`;
-      const name = `<a href="/video/v/${encodeURIComponent(x.video_id)}">@${esc(x.account ?? '?')}</a><div class="muted f12">${esc(h(L, x.kind === 'own' ? 'own' : 'kol'))} · <a href="https://www.tiktok.com/@${encodeURIComponent(x.account ?? 'x')}/video/${encodeURIComponent(x.video_id)}" target="_blank" rel="noopener">TikTok ↗</a></div>`;
+      const name = `<a href="/video/v/${encodeURIComponent(x.video_id)}">${x.kind==='kol'?portrait(x.account,x.shop_id??0):''}@${esc(x.account ?? '?')}</a><div class="muted f12">${esc(h(L, x.kind === 'own' ? 'own' : 'kol'))} · <a href="https://www.tiktok.com/@${encodeURIComponent(x.account ?? 'x')}/video/${encodeURIComponent(x.video_id)}" target="_blank" rel="noopener">TikTok ↗</a></div>`;
       return `<tr>${td(name, x.account ?? '')}${td(level, x.level === 'hot' ? 2 : 1)}${td(found, x.rising_at ?? 0)}${td(nf(x.plays), x.plays ?? -1)}${td(er == null ? '—' : `${(er * 100).toFixed(1)}%`, er ?? -1)}${td(post ? esc(jak(post)) : '—', post ?? 0)}<td class="f12" style="max-width:260px;white-space:normal">${esc(x.ptitle ?? x.product_id ?? '—')}</td>${td(nf(ord(x)), ord(x))}${td(esc(money(gmv(x), 'IDR')), gmv(x))}</tr>`;
     });
     const head = ['h_video', 'h_level', 'h_found', 'h_plays', 'h_er', 'h_post', 'h_prod', 'h_ord', 'h_gmv'].map((k, i) => `<th data-i="${i}">${esc(h(L, k as K))}</th>`).join('');

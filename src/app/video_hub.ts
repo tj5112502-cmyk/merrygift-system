@@ -4,6 +4,7 @@
 // - 自营播放、GMV = own_video_days 期间内按天相加（接口约晚 1 天；GMV 是 TikTok 归到该视频的成交）。
 // - 达人播放 = video_stat_days 期间内每天新增播放相加；GMV = orders.content_id 归到该视频、期间内下单的买家实付（含取消单，同 Seller Center 口径）。
 // - 漏项：自营视频没人认领、没登记成片；发布 7 天内（还在有用的监测期）没加入采集。
+import { portrait, withPortraits } from './portraits';
 import { chartBlock, compactIdr, lineChart } from './charts';
 import { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
@@ -125,8 +126,11 @@ type Row = {
 type Vars = { user: SessionUser | null; lang: Lang };
 export const videoHub = new Hono<{ Bindings: Env; Variables: Vars }>();
 videoHub.use('*', async (c, next) => {
-  if (!c.get('user')) return c.redirect('/login');
-  await next();
+  const user=c.get('user');
+  if(!user)return c.redirect('/login');
+  if(!canSeeKol(user))return next();
+  const response=await withPortraits(c.env,user,async()=>{await next();return c.res;});
+  if(response!==c.res)c.res=response;
 });
 const flashOf = (c: any) => (c.req.query('m') ? { msg: String(c.req.query('m')), err: c.req.query('err') === '1' } : undefined);
 
@@ -357,7 +361,7 @@ videoHub.get('/', async (c) => {
     r.cut
       ? `<a href="/own/cuts/${r.cut.id}">#${r.cut.id} ${esc(r.cut.title.slice(0, 18))}</a>`
       : r.collab
-        ? `<a href="/kol/c/${r.collab.id}">@${esc(r.collab.handle)}</a>`
+        ? `<a href="/kol/c/${r.collab.id}">${portrait(r.collab.handle,r.shop_id)}@${esc(r.collab.handle)}</a>`
         : r.src !== 'kol'
           ? `<span class="muted">${esc(ht(L, 'f_nocut'))}</span>`
           : '—';
@@ -368,7 +372,7 @@ videoHub.get('/', async (c) => {
       const title = (r.title ?? '').slice(0, 60);
       const cells: Array<[string, string | number]> = [
         [
-          `<a href="/video/v/${encodeURIComponent(r.vid)}${qsNow}"><b>@${esc(r.account ?? '—')}</b></a>${title ? `<div class="muted" style="font-size:12px;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(title)}</div>` : ''}${
+          `<a href="/video/v/${encodeURIComponent(r.vid)}${qsNow}"><b>${r.src==='kol'?portrait(r.account,r.shop_id):''}@${esc(r.account ?? '—')}</b></a>${title ? `<div class="muted" style="font-size:12px;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(title)}</div>` : ''}${
             ids.length > 1 ? `<div class="muted" style="font-size:12px">${esc(r.shop_name)}</div>` : ''
           }`,
           r.account ?? '',
@@ -495,14 +499,14 @@ videoHub.get('/v/:vid', async (c) => {
   }
 
   const kv = (l: string, v: string) => `<div class="kv"><span class="muted">${esc(l)}</span><span>${v}</span></div>`;
-  const summary = `<div class="card"><h3>${esc(ht(L, 'summary'))}</h3>${kv(ht(L, 'account'), `@${esc(account ?? '—')}`)}${kv(ht(L, 'src'), esc(ht(L, src === 'kol' ? 'kol' : src)))}${kv(ht(L, 'shop'), esc(shopName))}${kv(
+  const summary = `<div class="card"><h3>${esc(ht(L, 'summary'))}</h3>${kv(ht(L, 'account'), `${!own&&(isKol||track?.kind==='kol')?portrait(account,shopId):''}@${esc(account ?? '—')}`)}${kv(ht(L, 'src'), esc(ht(L, src === 'kol' ? 'kol' : src)))}${kv(ht(L, 'shop'), esc(shopName))}${kv(
     ht(L, 'posted'),
     own?.post_time ? esc(ts(own.post_time)) : track?.cycle_start ? esc(ts(track.cycle_start)) : '—',
   )}${kv(ht(L, 'views'), int(totV))}${kv(ht(L, 'gmv'), money(totG, 'IDR'))}${own ? kv(ht(L, 'owner'), own.claimer ? esc(own.claimer) : `<span class="bad">${esc(ht(L, 'f_unclaimed'))}</span>`) : ''}${
-    track?.collab_id ? kv(ht(L, 'collab'), `<a href="/kol/c/${track.collab_id}">@${esc(track.handle ?? '')}</a>`) : ''
+    track?.collab_id ? kv(ht(L, 'collab'), `<a href="/kol/c/${track.collab_id}">${portrait(track.handle,shopId)}@${esc(track.handle ?? '')}</a>`) : ''
   }<p style="margin-top:10px"><a href="${esc(ttLink(account, vid))}" target="_blank" rel="noopener">${esc(ht(L, 'open_tt'))} ↗</a></p></div>`;
   const watch = await watchCardFor(c.env, L, u, { videoId: vid }, `/video/v/${encodeURIComponent(vid)}`);
   const title = own?.title ? `<p class="muted" style="margin:-8px 0 16px;max-width:760px">${esc(String(own.title).slice(0, 200))}</p>` : '';
-  const body = `${crumb}<h2 style="font-size:24px;margin:0 0 12px">@${esc(account ?? vid)}</h2>${title}<div class="split"><div class="split-main">${watch}${dailyCard}${cutCard}</div><aside class="split-aside">${summary}</aside></div>`;
+  const body = `${crumb}<h2 style="font-size:24px;margin:0 0 12px">${!own&&(isKol||track?.kind==='kol')?portrait(account,shopId):''}@${esc(account ?? vid)}</h2>${title}<div class="split"><div class="split-main">${watch}${dailyCard}${cutCard}</div><aside class="split-aside">${summary}</aside></div>`;
   return c.html(page(u, L, '/video', `@${account ?? vid}`, body, flashOf(c)));
 });

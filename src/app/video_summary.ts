@@ -2,6 +2,7 @@
 // 数据：video_stats（每条视频一行，最新累计 + D1/D3/D7）+ video_tracks（项目、店铺）+ video_stat_days（每天增量，画走势）。
 // 筛选：项目 / 店铺 / 类型 / 采集状态 / 发布时间（12-10）/ 开始采集日期 / 账号 / 最低播放；查看方式：按视频 / 按账号 / 按项目 / 按店铺；可导出 CSV。
 // 权限同采集器：自营看 seesOwn，达人看 seesKol；BD 只看自己负责的达人合作；店铺范围按 shop_scope。
+import { portrait } from './portraits';
 import type { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
 import { inShopScope } from '../lib/db';
@@ -383,7 +384,7 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
         .map((r) => {
           const e = er(r);
           const hit = (r.plays ?? 0) >= HIT;
-          return `<tr><td data-v="${esc(r.account ?? '')}" style="min-width:200px"><b>@${esc(r.account ?? '?')}</b>${hit ? ` <span class="pill ok">${esc(st(L, 'hits_short'))}</span>` : ''}${r.state === 'active' ? ` <span class="pill">${esc(st(L, 'active'))}</span>` : ''}<div class="meta"><a href="${esc((r.url ?? '').replace(/#.*$/, ''))}" target="_blank" rel="noopener">${esc(r.video_id)} ↗</a>${r.product_id ? ` · ${esc(pName(r.product_id).slice(0, 40))}` : ''}</div></td>
+          return `<tr><td data-v="${esc(r.account ?? '')}" style="min-width:200px"><b>${r.kind==='kol'?portrait(r.account,r.shop_id??0):''}@${esc(r.account ?? '?')}</b>${hit ? ` <span class="pill ok">${esc(st(L, 'hits_short'))}</span>` : ''}${r.state === 'active' ? ` <span class="pill">${esc(st(L, 'active'))}</span>` : ''}<div class="meta"><a href="${esc((r.url ?? '').replace(/#.*$/, ''))}" target="_blank" rel="noopener">${esc(r.video_id)} ↗</a>${r.product_id ? ` · ${esc(pName(r.product_id).slice(0, 40))}` : ''}</div></td>
 <td data-v="${esc(r.project)}" class="nowrap">${esc(r.project)}</td><td data-v="${esc(shopName(r.shop_id))}" class="nowrap">${esc(shopName(r.shop_id)) || '<span class="muted">—</span>'}</td><td data-v="${r.kind}" class="nowrap">${esc(st(L, r.kind === 'own' ? 'own' : 'kol'))}</td>
 <td data-v="${r.posted ?? ''}" class="nowrap">${r.posted ? jakTime(r.posted).slice(5) : '—'}</td><td data-v="${r.cycle_start ?? ''}" class="nowrap meta">${r.cycle_start ? jakDay(r.cycle_start) : '—'}</td>${td(r.plays, `<b>${N(r.plays)}</b>`)}${td(r.likes)}${td(r.comments)}${td(r.shares)}${td(e, P(e))}${td(dv(r.d1_json))}${td(dv(r.d3_json))}${td(dv(r.d7_json))}
 <td class="nowrap"><a href="/video/v/${encodeURIComponent(r.video_id)}">${esc(st(L, 'curve'))} →</a></td></tr>`;
@@ -509,7 +510,7 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
           const isNone = k2 === 'none';
           const cell = isP
             ? `<div class="pcell">${rs[0].product_id ? pThumb(rs[0].product_id) : ''}<div style="min-width:0"><a href="/videos/summary?${esc(qsOf(drill))}" class="pname" title="${esc(name)}">${esc(name)}</a>${shops.length > 1 && rs[0].shop_id != null ? `<div class="meta">${esc(shopName(rs[0].shop_id))}</div>` : ''}</div></div>`
-            : `<a href="/videos/summary?${esc(qsOf(drill))}"><b>${esc(name)}</b></a>`;
+            : `<a href="/videos/summary?${esc(qsOf(drill))}"><b>${f.g==='account'&&rs.every(r=>r.kind==='kol'&&r.shop_id===rs[0].shop_id)?portrait(rs[0].account,rs[0].shop_id??0):''}${esc(name)}</b></a>`;
           return `<tr${isNone ? ' class="muted"' : ''}><td data-v="${esc(isNone ? '' : name)}" style="min-width:240px;max-width:340px">${cell}</td>${td(rs.length)}${td(plays, `<b>${N(plays)}</b>`)}${td(rs.length ? plays / rs.length : null)}${td(likes)}${td(comments)}${td(shares)}${td(e, P(e))}${td(rs.filter((r) => (r.plays ?? 0) >= HIT).length)}${td(share, P(share))}${extra}</tr>`;
         })
         .join('')}</tbody></table></div>`;

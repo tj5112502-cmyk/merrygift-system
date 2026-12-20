@@ -1,4 +1,5 @@
 // 达人雷达页 /kol/radar（2026-12-09）：类目达人榜快照（hub/creator_radar.ts 每天夜里拉），看新冒头 / 涨势 / 合作覆盖。只读。
+import { portrait } from './portraits';
 import type { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
 import { audit, setSetting } from '../lib/db';
@@ -174,7 +175,7 @@ export function registerRadar(kol: Hono<{ Bindings: Env; Variables: any }>, deps
       };
       const tr = shown
         .map(
-          (r) => `<tr><td data-v="${r.rank}">${rk(r)}</td><td data-v="${esc(r.handle)}"><div class="rk-name">${r.avatar_url ? `<img src="${esc(r.avatar_url)}" alt="" loading="lazy" referrerpolicy="no-referrer" width="36" height="36" class="thumb" style="width:36px;height:36px;border-radius:50%">` : '<span class="thumb" style="width:36px;height:36px;border-radius:50%"></span>'}<div><div class="t">${esc(r.nickname || r.handle)}</div><div class="s"><a href="https://www.tiktok.com/@${encodeURIComponent(r.handle)}" target="_blank" rel="noopener">@${esc(r.handle)}</a></div></div></div></td>
+          (r) => `<tr><td data-v="${r.rank}">${rk(r)}</td><td data-v="${esc(r.handle)}"><div class="rk-name">${portrait(r.handle,w.shop,{open:r.open_id,url:r.avatar_url})}<div><div class="t">${esc(r.nickname || r.handle)}</div><div class="s"><a href="https://www.tiktok.com/@${encodeURIComponent(r.handle)}" target="_blank" rel="noopener">@${esc(r.handle)}</a></div></div></div></td>
 <td data-v="${r.follower_count ?? -1}">${nf(r.follower_count)}</td><td data-v="${r.gmv_idr ?? -1}">${esc(rpShort(r.gmv_idr))}</td><td data-v="${growth(r) ?? -99}">${chg(r)}</td><td data-v="${vshare(r) ?? -1}">${mix(r)}</td><td data-v="${r.avg_video_views ?? -1}">${nf(r.avg_video_views)}</td><td data-v="${r.creator_level ?? -1}">${r.creator_level ?? '—'}</td><td class="f12">${esc(r.mcn_name ?? '—')}</td><td>${status(r)}</td><td>${act(r)}</td></tr>`,
         )
         .join('');

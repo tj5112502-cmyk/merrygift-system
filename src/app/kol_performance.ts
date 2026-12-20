@@ -1,3 +1,4 @@
+import { portrait } from './portraits';
 import { now,jakartaDay,type Env,type SessionUser } from '../env';
 import { deliveryReport } from '../kol/fulfilment_report';
 import { KolError } from '../kol/service';
@@ -60,7 +61,7 @@ export async function performancePanel(env:Env,u:SessionUser,L:Lang,shops:{id:nu
     <a href="${url('all')}">${l('all')} · ${rows.length}</a>
     <a href="${url('gaps')}">${l('gaps')} · ${gaps} →</a></div>
   ${shown.slice((page-1)*40,page*40).map(r=>`<div class="li">
-    <a href="/kol/c/${r.id}"><b>#${r.id} · @${esc(r.handle)}</b> · ${esc(r.shop)} · ${l(r.kind as keyof typeof labels)} →</a>
+    <a href="/kol/c/${r.id}"><b>#${r.id} · ${portrait(r.handle,r.shop_id)}@${esc(r.handle)}</b> · ${esc(r.shop)} · ${l(r.kind as keyof typeof labels)} →</a>
     <div class="muted">${k(L,'project')} #${r.project??'—'} · BD ${esc(r.bd??'—')} ${r.missing?'· '+l('gaps'):''}</div>
     ${r.kind==='video'?`${l('due')} · ${esc(r.due??'—')} · ${l('ontime')} · ${ratio(r.ontime,r.eligible)} · ${l('rework')} · ${r.rework}`:
       r.kind==='koc'?`${l('due')} · ${esc(r.sampleDue??'—')} · ${l('accepted')} · ${r.done} · ${l('cost')} · ${moneyOf(r.cost)}`:

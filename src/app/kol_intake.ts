@@ -1,3 +1,4 @@
+import { portrait } from './portraits';
 import { type Hono } from 'hono';
 import type { Env,SessionUser } from '../env';
 import { inShopScope } from '../lib/db';
@@ -63,7 +64,7 @@ export function registerIntake(app:App,shops:(e:Env,u:SessionUser)=>Promise<Shop
         content=`<section class="card"><div class="inline"><a href="${esc(path)}">${l('open')} · ${totals?.pending??0}</a>
           <a href="${esc(path)}&amp;all=1">${l('all')} · ${totals?.jobs??0}</a></div>
           ${totals?`<p>${l('balance')} · ${totals.unknown?l('unknown')+' '+totals.unknown:amounts(totals)} · ${l('remaining')} ${totals.remaining} · ${l('rights')} ${totals.rights}</p>`:''}
-          ${rows.map(r=>`<div class="li"><a href="/kol/intake/${r.id}">${esc(r.document)} · @${esc(r.handle)} · ${esc(r.format)} →</a>
+          ${rows.map(r=>`<div class="li"><a href="/kol/intake/${r.id}">${esc(r.document)} · ${portrait(r.handle,r.shop_id)}@${esc(r.handle)} · ${esc(r.format)} →</a>
             <div>${esc(r.as_of)} · ${amounts(r)} · ${l('remaining')} ${r.remaining} · ${esc(r.purpose??'—')} ${esc(r.expiry??'')}
             · ${l(r.void_at?'void':r.verified_at?'verified':'open')}</div></div>`).join('')||k(L,'none')}
           <div class="inline">${pg>1?`<a href="${link(pg-1)}">← ${l('prev')}</a>`:''}
@@ -80,7 +81,7 @@ export function registerIntake(app:App,shops:(e:Env,u:SessionUser)=>Promise<Shop
             <input type="hidden" name="source" value="${esc(source)}">
             <input type="hidden" name="stamp" value="${preview.stamp}">
             ${preview.rows.map(r=>`<div class="li"><label><input type="checkbox" name="selected" value="${r.row}" ${r.state==='ready'?'':'disabled'}>
-             #${r.row} · ${l(r.state as keyof typeof labels)} · ${esc(r.document)} · @${esc(r.handle)}
+             #${r.row} · ${l(r.state as keyof typeof labels)} · ${esc(r.document)} · ${portrait(r.handle,shop)}@${esc(r.handle)}
              ${r.state==='invalid'?'':` · ${esc(r.format)} · ${esc(r.as_of)} · ${amounts(r)} · ${l('remaining')} ${r.remaining} · ${esc(r.purpose??'—')} ${esc(r.expiry??'')}`}</label></div>`).join('')}
             <button>${l('save')}</button></form></div>`+content;
         }
@@ -106,7 +107,7 @@ export function registerIntake(app:App,shops:(e:Env,u:SessionUser)=>Promise<Shop
       }
       const {item:r,comparisons}=await compareIntake(c.env,u,id);
       const details=`<div class="card"><p><a href="${esc(addr(r.shop_id,r.project_id))}">← ${k(L,'it_title')}</a></p>
-        <h2>${esc(r.document)} · @${esc(r.handle)} · ${esc(r.format)}</h2>
+        <h2>${esc(r.document)} · ${portrait(r.handle,r.shop_id)}@${esc(r.handle)} · ${esc(r.format)}</h2>
         <p>${esc(r.as_of)} · ${l('balance')} · ${amounts(r)} · ${l('remaining')} ${r.remaining} · ${esc(r.purpose??'—')} ${esc(r.expiry??'')}</p>
         ${r.void_at?l('void')+' · '+ts(r.void_at):r.verified_at?`${l('verified')} · ${ts(r.verified_at)} · <a href="/kol/c/${r.collab_id}">#${r.collab_id}</a>`:
         comparisons.map(({c:hit,stamp,gaps,grants})=>`<div class="li"><a href="/kol/c/${hit.id}">#${hit.id} · ${esc(stageName(L,hit.stage as any))} →</a>

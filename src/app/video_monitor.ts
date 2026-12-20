@@ -3,6 +3,7 @@
 // - 列表显示最新计数和所选时间段内的增量；点一条看四条累计曲线（失败 / 缺失处断开）。
 // - watchCard() 也挂在达人合作页、自营成片页（「每条视频下面显示采集数据」）。
 // - 管理员区：数据源、立即同步、上传 CSV、同步记录、逐条核对、冲突。
+import { portrait, withPortraits } from './portraits';
 import { Hono } from 'hono';
 import { numLocale } from '../lib/fmt';
 import type { Env, SessionUser } from '../env';
@@ -340,7 +341,7 @@ export async function watchCard(env: Env, L: Lang, u: SessionUser, tr: WatchTrac
     : '';
   const link = (tr.collect_url ?? tr.url).replace(/#.*$/, '');
   return `<div class="card">${o.title === false ? '' : `<h3 style="margin-top:0">${esc(wt(L, 'title'))}</h3>`}
-<p><b>@${esc(tr.account ?? '?')}</b> · <a href="${esc(link)}" target="_blank" rel="noopener">${esc(tr.video_id ?? '')} ↗</a> ${pills}</p>
+<p><b>${tr.kind==='kol'?portrait(tr.account,tr.shop_id??0):''}@${esc(tr.account ?? '?')}</b> · <a href="${esc(link)}" target="_blank" rel="noopener">${esc(tr.video_id ?? '')} ↗</a> ${pills}</p>
 <p class="muted" style="font-size:13px">${esc(wt(L, 'cycle'))}：${ts(start)} → ${esc(when)}${tr.last_sample_at ? ` · ${esc(wt(L, 'last_obs'))} ${ts(tr.last_sample_at)}` : ''}${tr.last_error ? ` · <span class="bad">${esc(tr.last_error)}</span>` : ''}</p>
 ${kpis}${charts}${daily}${snaps}${acts}</div>`;
 }
@@ -387,8 +388,11 @@ export async function categoryNames(env: Env) {
 
 export const videos = new Hono<{ Bindings: Env; Variables: any }>();
 videos.use('*', async (c, next) => {
-  if (!c.get('user')) return c.redirect('/login');
-  await next();
+  const user=c.get('user');
+  if(!user)return c.redirect('/login');
+  if(!canSeeKol(user))return next();
+  const response=await withPortraits(c.env,user,async()=>{await next();return c.res;});
+  if(response!==c.res)c.res=response;
 });
 registerVideoLark(videos);
 // 采集器管理页 /videos/collector（总开关、状态、加减视频、单条曲线）
@@ -527,7 +531,7 @@ videos.get('/', async (c) => {
       const st = active ? `<span class="pill ok">${esc(wt(L, 'day_of', { d: dayOf(r, t), n: r.cycle_days }))}</span>` : `<span class="pill">${esc(wt(L, 's_ended'))}</span>`;
       const href = `/videos?${qs.toString()}${qs.toString() ? '&' : ''}video=${r.id}#card`;
       const sel = String(r.id) === q.video ? ' style="background:var(--sel)"' : '';
-      return `<tr${sel}><td><a href="${href}">@${esc(r.account ?? '?')}</a> <span class="muted" style="font-size:12px">${esc((r.video_id ?? '').slice(-6))}</span></td>
+      return `<tr${sel}><td><a href="${href}">${r.kind==='kol'?portrait(r.account,r.shop_id??0):''}@${esc(r.account ?? '?')}</a> <span class="muted" style="font-size:12px">${esc((r.video_id ?? '').slice(-6))}</span></td>
 <td>${esc(wt(L, r.kind === 'own' ? 'own_s' : 'kol_s'))}${r.origin === 'manual' || r.origin === 'import' ? ` <span class="muted" style="font-size:12px">${esc(wt(L, r.origin === 'import' ? 'origin_import' : 'origin_manual'))}</span>` : ''}</td>
 <td>${st}${r.extended_at ? ' 🔥' : ''}${!r.collect_url && active ? ` <span class="pill bad">${esc(wt(L, 's_wait'))}</span>` : ''}</td>
 ${METRICS.map((m) => `<td>${n(l?.[m])}</td>`).join('')}${range === 'cycle' ? '' : METRICS.map((m) => `<td>${plus(g?.[m])}</td>`).join('')}

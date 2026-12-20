@@ -6,7 +6,15 @@ import { trMsg } from './msg_i18n';
 export const esc = (v: unknown) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
+export const portraitCss=`.kol-face{position:relative;display:inline-grid;place-items:center;flex:none;width:30px;height:30px;vertical-align:middle;margin-inline-end:8px;border-radius:50%;overflow:hidden;background:var(--track);box-shadow:inset 0 0 0 1px var(--hairline);isolation:isolate;user-select:none}
+.kol-face:before{content:attr(data-initial);font:600 11px/1 var(--font);letter-spacing:.15px;color:var(--text-2)}
+.kol-face.is-large{width:46px;height:46px;margin-inline-end:11px}
+.kol-face.is-large:before{font-size:15px}
+.kol-face img{display:block;position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:inherit;background:var(--surface)}
+.rk-name>.kol-face{margin:0}
+`;
 const css = `
+${portraitCss}
 /* 设计：Apple Liquid Glass（.claude/skills/apple-liquid-glass），token 值照搬 tokens.css，不要另起颜色 */
 :root{--bg:#f5f5f7;--surface:#fff;--hover:#fbfbfd;--text:#1d1d1f;--text-body:#424245;--text-2:#6e6e73;--text-3:#86868b;--text-4:#aeaeb2;--faint:#d2d2d7;
 --hairline:rgba(0,0,0,0.07);--accent:#0071e3;--accent-link:#0066cc;--heat:#ff6b00;--heat-bg:rgba(255,107,0,0.1);--live:#30d158;--track:#e8e8ed;
@@ -361,8 +369,8 @@ export function chips(items: Array<{ label: string; href: string }>, clearHref?:
 }
 
 /** 面板标题：标题 + 一句口径说明 + 右侧操作，同一行（2026-12-09 订单与经营统一） */
-export function panelHead(title: string, note?: string, actions?: string) {
-  return `<div class="ph"><div><h2>${esc(title)}</h2>${note ? `<p class="ph-note">${esc(note)}</p>` : ''}</div>${actions ? `<div class="ph-act">${actions}</div>` : ''}</div>`;
+export function panelHead(title: string, note?: string, actions?: string, leading = '') {
+  return `<div class="ph"><div><h2>${leading}${esc(title)}</h2>${note ? `<p class="ph-note">${esc(note)}</p>` : ''}</div>${actions ? `<div class="ph-act">${actions}</div>` : ''}</div>`;
 }
 /**
  * 比例单元格：数字 + 迷你横条。tone：good = 越高越好（签收率），bad = 越高越差（取消、拒收）。

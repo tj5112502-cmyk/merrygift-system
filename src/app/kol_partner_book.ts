@@ -1,3 +1,4 @@
+import { portrait } from './portraits';
 import type {Env,SessionUser} from '../env';
 import type {Lang} from './i18n';
 import {numLocale} from '../lib/fmt';
@@ -75,7 +76,7 @@ function line(L:Lang,r:Partner,names:Map<number,string>,u:SessionUser) {
       <button class="ghost">${l('propose')}</button>
     </form></details>`:'';
   return `<div class="li partner-row">
-    <div class="partner-head"><div><a href="${esc(profile)}"><b>@${esc(r.handle)}</b></a>
+    <div class="partner-head"><div><a href="${esc(profile)}"><b>${portrait(r.handle,r.shop_id,{creator:r.creator_id})}@${esc(r.handle)}</b></a>
       ${r.nickname?esc(r.nickname):''} ${rights?`<span class="pill${hold?' bad':''}">${rights}</span>`:''}
       <div class="muted">${esc(r.shop_name)} · ${k(L,'followers')} ${r.followers==null?'—':num(r.followers)}
         ${r.owner_user_id&&names.has(r.owner_user_id)?' · '+esc(names.get(r.owner_user_id)!):''}</div></div>

@@ -1,3 +1,4 @@
+import { portrait } from './portraits';
 import { jakartaDay,now,type Env,type SessionUser } from '../env';
 import type { Collab } from '../kol/service';
 import { kocDue,kocState,stamp } from '../kol/koc';
@@ -11,7 +12,7 @@ export async function kocWork(env:Env,u:SessionUser,L:Lang) {
   const rows=await kocDue(env,u);
   if (!rows.length) return '';
   return `<div class="card" id="koc-work"><h2>${k(L,'kc_title')} · ${rows.length}</h2>
-    ${rows.map(r=>`<div class="li"><div><a href="/kol/c/${r.id}#koc">#${r.id} · @${esc(r.handle)}</a> · ${esc(r.bd??'—')}
+    ${rows.map(r=>`<div class="li"><div><a href="/kol/c/${r.id}#koc">#${r.id} · ${portrait(r.handle,r.shop_id)}@${esc(r.handle)}</a> · ${esc(r.bd??'—')}
       <div>${label(L,r.blocker??(r.received?'due':'receipt'))} ${esc(r.comment??'')} ${esc(r.due??r.koc_next??'')}</div></div></div>`).join('')}</div>`;
 }
 

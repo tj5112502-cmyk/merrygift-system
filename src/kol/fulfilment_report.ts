@@ -49,7 +49,7 @@ export function scoreDelivery(c:Deal,slots:Slot[],cash:Cash|undefined,at:number)
     c.currency==='IDR' && cash.content===done.length?cash.netGmv:null;
   const missing=c.kind==='live'?(!slots.length||usable.length!==eligible.length||done.length>0&&value==null):
     c.is_koc?c.sampleExpected && (!sampleDue || mature&&!priced):!slots.length||!due||done.some(s=>!s.accepted_at);
-  return {id:c.id,shop:c.shop,bd:c.bd,project:c.project_id,handle:c.handle,kind:c.kind==='live'?'live':c.is_koc?'koc':'video',
+  return {id:c.id,shop_id:c.shop_id,shop:c.shop,bd:c.bd,project:c.project_id,handle:c.handle,kind:c.kind==='live'?'live':c.is_koc?'koc':'video',
     done:done.length,rework:c.rework,due:c.delivery_date,eligible:video.length,ontime,sampleDue,mature,missing:!!missing,
     cost:mature && priced?cash!.cost:null,required,credit,actual,net:value};
 }

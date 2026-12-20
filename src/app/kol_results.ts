@@ -1,3 +1,4 @@
+import { portrait } from './portraits';
 import { choices,history,type Results,type Review } from '../kol/result_windows';
 import { now,type Env,type SessionUser } from '../env';
 import { esc,money,ts } from './layout';
@@ -61,7 +62,7 @@ export async function resultsPanel(env:Env,u:SessionUser,L:Lang,id:number,day:nu
   const data=events.filter(e=>['review_snapshot','review_delta'].includes(e.kind));
   const prior=data.filter(e=>e.review_origin!==deal.published_at);
   const latest=data.filter(e=>e.review_origin===deal.published_at);
-  return `<section class="card"><h2>${k(L,'rv_title')} · <a href="/kol/c/${id}">#${id} · @${esc(deal.handle)}</a></h2>
+  return `<section class="card"><h2>${k(L,'rv_title')} · <a href="/kol/c/${id}">#${id} · ${portrait(deal.handle,deal.shop_id)}@${esc(deal.handle)}</a></h2>
     <p class="muted">${text('intro')} ${text('limits')}</p>
     ${[7,30].map(d=>latest.some(e=>e.review_day===d)?'':`<p>D${d} · ${text('waiting')} · ${deal.published_at?ts(deal.published_at+d*86400):'—'}</p>`).join('')}
     ${latest.map(entry).join('')}

@@ -148,6 +148,7 @@ const d = {
   wd_checkSource: { zh: "待核实来源", en: "Check the source", id: "Periksa sumber" },
   wd_approval: { zh: "待审批", en: "Approvals", id: "Persetujuan" },
   wd_overdue: { zh: "已超时", en: "Overdue", id: "Terlambat" },
+  wd_duePay: {zh:'已到期及 48 小时内应付',en:'Overdue or due in 48h',id:'Lewat atau jatuh tempo dalam 48 jam'},
   wd_soon: { zh: "48 小时内到期", en: "Due within 48 hours", id: "Jatuh tempo dalam 48 jam" },
   wd_free: { zh: "无人负责", en: "Unassigned", id: "Belum ditugaskan" },
   wd_returned: { zh: "待补件", en: "Corrections", id: "Perlu perbaikan" },

@@ -1,3 +1,5 @@
+import {todayPage} from './today';
+import {fulfillmentTitle} from './fulfillment';
 import {findWorkspace} from './finder';
 import {navCounts} from './notice_counts';
 import {viewerKey} from './navigation';
@@ -38,7 +40,7 @@ import { translatePending } from '../brain/translate';
 import { usdIdr } from '../lib/fx';
 import { addSlot, claimVideo, deleteSlot, hostsPage, livesPage, ownSubnav, schedulePage, teamPage, videosPage } from './own';
 import { loadShopCtx, stripBuyerPii, ttsCall } from '../lib/tts';
-import { lowStock, productsPage, pt } from './products';
+import { productsPage } from './products';
 import { cancelChange, changePage, changesPage, confirmChange, createChange, editPage, pc } from './product_changes';
 import {parseLimits,storageLimits,type StorageLimits} from '../ops/storage_limits';
 import { roleNames, t, type Lang } from './i18n';
@@ -53,7 +55,7 @@ import { readR2Usage, usageCard } from '../ops/r2usage';
 import { saveWeekly, weeklyPage, weeklyTitle } from './weekly';
 import { fulfillmentSection, sortScript } from './fulfillment';
 import { registerCollabPurge, registerEnrichMissing, registerKolImport, registerSeptBackfill } from './kol_import';
-import { rankingPage, bizPage, bizSubnav, bt, canSeeBiz, costsPage, insightsCard, profitSection, dailyReportPage, financeCheckPage, homeDigest, insightsPage, deleteAdSpend, saveAdSpend, saveCosts, saveUsdRate } from './biz';
+import { rankingPage, bizPage, bizSubnav, bt, canSeeBiz, costsPage, insightsCard, profitSection, dailyReportPage, financeCheckPage, insightsPage, deleteAdSpend, saveAdSpend, saveCosts, saveUsdRate } from './biz';
 import { funnelPage, it } from './biz_insights';
 import { productTrendPage } from './product_detail';
 import { esc, money, page, ts } from './layout';
@@ -232,51 +234,19 @@ web.get('/fulfillment/buyers.csv', requireUser, async (c) => {
   });
 });
 
-web.get('/', requireUser, async (c) => {
-  const u = c.get('user')!;
-  const L = c.get('lang');
-  const shops = (await c.env.DB.prepare('SELECT id, name, status FROM shops').all<{ id: number; name: string; status: string }>()).results.filter((s) =>
-    inShopScope(u.shop_scope, s.id),
-  );
-  const today = new Date((now() + 7 * 3600) * 1000).toISOString().slice(0, 10);
-  let cards = '';
-  for (const s of shops) {
-    const k = await c.env.DB.prepare(
-      // GMV 口径与 Seller Center 对齐（2026-11-25 核对）：买家实付、不含平台补贴、含取消单
-      `SELECT COUNT(*) AS n, SUM(total_minor) AS gmv, SUM(status = 'CANCELLED') AS cancelled, MAX(currency) AS cur FROM orders
-        WHERE shop_id = ? AND day = ?`,
-    )
-      .bind(s.id, today)
-      .first<{ n: number; gmv: number | null; cancelled: number | null; cur: string | null }>();
-    const last = await c.env.DB.prepare(`SELECT finished_at, status FROM sync_runs WHERE shop_id = ? AND resource = 'orders' ORDER BY id DESC LIMIT 1`)
-      .bind(s.id)
-      .first<{ finished_at: number; status: string }>();
-    // 各店今日一张面板、每店一行（原来每店一张卡片）
-    cards += `<tr><td><b>${esc(s.name)}</b>${s.status !== 'active' ? ` <span class="pill">${esc(s.status)}</span>` : ''}</td><td style="font-size:20px;font-weight:650">${k?.n ?? 0}${k?.cancelled ? ` <span class="muted" style="font-size:12.5px;font-weight:400">${t(L, 'cancelled')} ${k.cancelled}</span>` : ''}</td><td style="font-size:20px;font-weight:650">${money(k?.gmv ?? 0, k?.cur)}</td><td class="muted">${ts(last?.finished_at)}${last?.status === 'error' ? ` <span class="pill bad">error</span>` : ''}</td></tr>`;
+web.get('/orders/fulfillment',requireUser,async c=>{
+  const u=c.get('user')!,L=c.get('lang'),title=fulfillmentTitle(L);
+  const content=await fulfillmentSection(c.env,u,L,{...c.req.query(),export:undefined});
+  return c.html(page(u,L,'/orders',title,`<h1>${t(L,'orders')}</h1>${bizSubnav(L,u,'fulfillment')}${content||`<div class="card">${t(L,'no_data')}</div>`}`));
+});
+
+web.get('/',requireUser,async c=>{
+  const u=c.get('user')!,L=c.get('lang');
+  // 兼容履约旧筛选。只有 hash 的书签由页面内的同源链接处理。
+  if(['tab','from','to','cap','style','pay','prov','dup','shop'].some(x=>c.req.query(x)!==undefined)){
+    return c.redirect('/orders/fulfillment'+new URL(c.req.url).search+'#ful');
   }
-  if (shops.length)
-    cards = `<div class="card"><table><thead><tr><th>${L === 'en' ? 'Shop' : L === 'id' ? 'Toko' : '店铺'}</th><th>${t(L, 'orders_today')}</th><th>${t(L, 'gmv_today')}</th><th>${t(L, 'last_sync')}</th></tr></thead><tbody>${cards}</tbody></table><p class="note">${L === 'en' ? 'Live order sync (Jakarta time). GMV matches Seller Center: buyer paid, excl. platform subsidies, incl. cancelled.' : L === 'id' ? 'Sinkron pesanan langsung (WIB). GMV sama dengan Seller Center: dibayar pembeli, tanpa subsidi platform, termasuk batal.' : '今日数据来自订单实时同步（雅加达时间）；GMV 与 Seller Center 同口径：买家实付，不含平台补贴，含取消单。'}</p></div>`;
-  else cards = `<div class="card">${t(L, 'no_data')}${u.role === 'admin' ? ` · <a href="/admin/shops">${t(L, 'shops')}</a>` : ''}</div>`;
-  const ful = shops.length ? await fulfillmentSection(c.env, u, L, c.req.query()) : '';
-  // 售后工单：我手上没处理完的
-  let ticketCard = '';
-  if (['admin', 'supervisor', 'ops', 'warehouse'].includes(u.role)) {
-    const tk = await c.env.DB.prepare(`SELECT COUNT(*) AS n, SUM(due_at IS NOT NULL AND due_at < ?) AS late FROM tickets WHERE assignee = ? AND status IN ('open', 'doing')`)
-      .bind(now(), u.id)
-      .first<{ n: number; late: number | null }>();
-    if (tk?.n) ticketCard = `<div class="card"><a href="/tickets?mine=1"><b>${t(L, 'tickets')}：${tk.n}</b></a>${tk.late ? ` <span class="pill bad">⚠ ${tk.late}</span>` : ''}</div>`;
-  }
-  return c.html(page(u, L, '/', t(L, 'today'), `<h1>${t(L, 'today')} · ${today}</h1>${ticketCard}${cards}
-${await homeDigest(c.env, u, L, shops)}${await (async () => {
-    const low = await lowStock(c.env, shops.map((s: any) => s.id));
-    return low.length
-      ? `<div class="card"><h2>${esc(pt(L, 'low'))}（${low.length}）</h2>${low
-          .slice(0, 8)
-          .map((x) => `<div class="bad">⚠ ${esc(x.r.shop_name)} · ${esc(x.r.title ?? '')}${x.r.sku_name ? ` · ${esc(x.r.sku_name)}` : ''}：${esc(pt(L, 'stock'))} ${x.r.stock ?? 0}，${esc(pt(L, 'days'))} ${x.d!.toFixed(1)}</div>`)
-          .join('')}<p><a href="/products?status=active">${t(L, 'products')} →</a></p></div>`
-      : '';
-  })()}
-${ful}`));
+  return c.html(page(u,L,'/',t(L,'today'),await todayPage(c.env,u,L)));
 });
 
 // ---------- 待开发板块 ----------

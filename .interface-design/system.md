@@ -147,3 +147,5 @@
 - Reserve .bar for a six-pixel chart track. Use .page-tools for read actions, drilling into details, report links and timestamps. Every link must be fully visible and tappable.
 
 - The command dialog opens authorized pages or existing forms, never writes. Use arrow keys, Enter or Escape, avoid composition events, and only keep recent static pages in the current tab.
+
+- Lead Today with actionable counts and links. Show seven Jakarta calendar days of all orders and paid GMV for each visible shop. Keep exceptions, stockouts and the last sync visible. Fulfillment belongs to Orders.

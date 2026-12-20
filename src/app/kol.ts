@@ -1543,45 +1543,56 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
   const scopedShop=Number.isSafeInteger(shop) && shop>0 ? shop : null;
   const shopIds = shops.map(s=>s.id).filter(id=>scopedShop===null || id===scopedShop);
   if (!shopIds.length) return c.html(page(u, L, '/kol', k(L, 'samples'), `${subnav(L, 'samples', 0)}<div class="card">${k(L, 'none')}</div>`));
-  const where = [`s.shop_id IN (${shopIds.map(() => '?').join(',')})`];
-  const binds: unknown[] = [...shopIds];
-  const sample=c.req.query('sample');
-  if(sample && scopedShop) {
-    where.push('s.id=?');
-    binds.push(sample);
-  }
-  const t = SAMPLE_TABS[tab];
-  if (tab === 'stuck') {
-    where.push(`((s.status = 'CONTENT_PENDING' AND s.status_changed_at < ?) OR s.status IN ('UNFULFILL_CANCELLED','OVERDUE_CANCELLED') OR (s.source = 'manual' AND s.status IN ('SHIPPED','CONTENT_PENDING') AND s.status_changed_at < ?))`);
-    binds.push(now() - STUCK_DAYS * 86400, now() - STUCK_DAYS * 86400);
-  } else if (t.statuses) {
-    where.push(`s.status IN (${t.statuses.map(() => '?').join(',')})`);
-    binds.push(...t.statuses);
-  }
-  const scope=seesAllCollabs(u)?'':sampleScope(await scopedSamples(c.env));
-  // BD 只看自己负责达人的样品，以及还没分配给任何人的新申请
-  if (!seesAllCollabs(u)) {
-    where.push(scope);
-    binds.push(u.id,u.id,u.id);
-  }
-  const base=`FROM kol_samples s JOIN shops sh ON sh.id=s.shop_id
+  const sample=scopedShop?c.req.query('sample'):undefined;
+  const statuses=SAMPLE_TABS[tab].statuses;
+  const cutoff=now()-STUCK_DAYS*86400;
+  // 互斥的状态组允许分别按索引范围取页，包括少数超期样品；标签总数仍覆盖所有可见状态。
+  const filters=tab==='stuck'?[
+    {sql:"s.status='CONTENT_PENDING' AND s.status_changed_at<?",args:[cutoff]},
+    {sql:"s.status IN ('UNFULFILL_CANCELLED','OVERDUE_CANCELLED')",args:[]},
+    {sql:"s.source='manual' AND s.status='SHIPPED' AND s.status_changed_at<?",args:[cutoff]},
+  ]:statuses?[{sql:`s.status IN (${statuses.map(()=>'?').join(',')})`,args:statuses}]:[{sql:'1',args:[]}];
+  const clauses=filters.map(f=>sample?{sql:'s.id=? AND '+f.sql,args:[sample,...f.args]}:f);
+  const hit=clauses.map(f=>'('+f.sql+')').join(' OR ');
+  const scope=seesAllCollabs(u)?'':' AND '+sampleScope(await scopedSamples(c.env));
+  const permitted=scope?[u.id,u.id,u.id]:[];
+  const access=`s.shop_id IN (SELECT value FROM json_each(?)) AND s.source IN ('tiktok','manual')${scope}`;
+  const allowed=[JSON.stringify(shopIds),...permitted];
+  const requested=listPage(c.req.query(),Number.MAX_SAFE_INTEGER,50);
+  // 全部记录首屏按时间归并各店铺两种来源的有序键，只读取本页正文。超过两店时
+  // 改用上面的 JSON 列表，使 UNION ALL 每层最多四支，符合 D1 限制。每个分支都带相同的权限条件。
+  const keys='SELECT s.shop_id,s.id,s.status_changed_at FROM kol_samples s';
+  const parts=tab==='all' && !sample && shopIds.length<=2
+    ?shopIds.flatMap(id=>['tiktok','manual'].map(source=>({
+      sql:`${keys} INDEXED BY kol_sample_changed WHERE s.shop_id=? AND s.source=?${scope}`,
+      args:[id,source,...permitted],
+    })))
+    :clauses.map(f=>({sql:`${keys} WHERE ${access} AND ${f.sql}`,args:[...allowed,...f.args]}));
+  const result=await c.env.DB.prepare(`WITH totals AS MATERIALIZED (
+    SELECT json_group_object(status,n) status_totals,COALESCE(SUM(hits),0) matched
+    FROM (SELECT status,SUM(items) n,SUM(matching) hits
+      FROM (SELECT s.status,COUNT(*) items,SUM(CASE WHEN ${hit} THEN 1 ELSE 0 END) matching
+        FROM kol_samples s INDEXED BY kol_sample_grid WHERE ${access} GROUP BY s.shop_id,s.source,s.status)
+      GROUP BY status)
+  ), picked AS MATERIALIZED (
+    ${parts.map(p=>p.sql).join(' UNION ALL ')}
+    ORDER BY status_changed_at DESC,shop_id,id DESC
+    LIMIT CASE WHEN (SELECT matched FROM totals)>0 THEN ? ELSE 0 END
+    OFFSET MIN(?,(SELECT CAST(MAX(0,matched-1)/? AS INTEGER)*? FROM totals))
+  )
+  SELECT s.*,sh.name shop_name,cr.owner_user_id,t.matched,t.status_totals
+    FROM totals t LEFT JOIN picked p ON 1
+    LEFT JOIN kol_samples s ON s.shop_id=p.shop_id AND s.id=p.id
+    LEFT JOIN shops sh ON sh.id=s.shop_id
     LEFT JOIN creators cr ON cr.id=COALESCE(s.creator_id,(SELECT id FROM creators WHERE handle=s.creator_username))
-    WHERE ${where.join(' AND ')}`;
-  const total=await c.env.DB.prepare(`SELECT COUNT(*) n ${base}`).bind(...binds).first<number>('n')??0;
-  const paging=listPage(c.req.query(),total,50);
+    ORDER BY p.status_changed_at DESC,p.shop_id,p.id DESC`)
+    .bind(...clauses.flatMap(f=>f.args),...allowed,...parts.flatMap(p=>p.args),
+      requested.per,requested.offset,requested.per,requested.per).all<any>();
+  const total:number=result.results[0].matched;
+  const counts=new Map(Object.entries<number>(JSON.parse(result.results[0].status_totals)));
+  const paging=listPage(c.req.query(),total,requested.per);
   const nav=listPager(L,total,paging,n=>listLink(listPath,{...c.req.query(),tab},n,['tab','sample','shop']));
-  const rows=total?(await c.env.DB.prepare(`SELECT s.*,sh.name shop_name,cr.owner_user_id ${base}
-    ORDER BY s.status_changed_at DESC,s.shop_id,s.id DESC LIMIT ? OFFSET ?`)
-    .bind(...binds,paging.per,paging.offset).all<any>()).results:[];
-  const counts = new Map(
-    (
-      await c.env.DB.prepare(`SELECT s.status,COUNT(*) n FROM kol_samples s
-         WHERE s.shop_id IN (${shopIds.map(() => '?').join(',')})
-         ${scope?'AND '+scope:''} GROUP BY s.status`)
-        .bind(...shopIds,...(seesAllCollabs(u)?[]:[u.id,u.id,u.id]))
-        .all<{ status: string; n: number }>()
-    ).results.map((r) => [r.status, r.n]),
-  );
+  const rows=total?result.results:[];
   const tabCount = (key: string) => (SAMPLE_TABS[key].statuses ?? []).reduce((s, st) => s + (counts.get(st) ?? 0), 0);
   const tabs = Object.keys(SAMPLE_TABS)
     .map((key) => {

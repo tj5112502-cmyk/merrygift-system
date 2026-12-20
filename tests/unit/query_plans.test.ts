@@ -202,7 +202,8 @@ test('真实达人列表、待办、视频汇总和采集器入口均经过计�
     const count=await desk(env,actor,{count:true,filter:'priority'});
     const page=await desk(env,actor,{filter:'priority'});
     assert.equal(count.total,page.total);
-    for(const path of ['/kol/creators','/kol/approvals','/videos/summary','/videos/collector']){
+    for(const path of ['/kol/creators','/kol/approvals','/videos/summary','/videos/collector',
+      '/kol/work/samples','/kol/work/batch?tab=pending','/kol/work/samples?tab=stuck&shop=1']){
       const res=await app.request(path,{},env);
       assert.equal(res.status,200,path);
       assert.match(await res.text(),/<main/);

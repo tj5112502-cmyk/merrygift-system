@@ -195,3 +195,97 @@ test('素材库过滤先于分页。500 条以外的旧原片可按本店商品�
   assert.doesNotMatch(assetTools('zh',sup,{...row,archive_by:1}),/delete/);
   assert.equal(assetTools('zh',{...bd,role:'editor'},row),'');
 });
+test('寄样完整档案、批量与定位共用实时权限，跨店、旧名、阶段、排序、末页及空列表同口径',async()=>{
+  const {html,db,env}=setup();
+  db.exec(`UPDATE creators SET prior_handles='["was-b"]' WHERE id=2;
+    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<201)
+    INSERT INTO kol_samples(shop_id,id,status,creator_username,first_seen_at,status_changed_at,updated_at,product_title)
+      SELECT 1,printf('s%03d',i),'PENDING','alpha',1,i,i,printf('case%03d',i) FROM n;
+    INSERT INTO kol_samples(shop_id,id,source,status,creator_username,creator_open_id,collab_id,first_seen_at,status_changed_at,updated_at,product_title)
+      VALUES(1,'a','tiktok','PENDING','was-b',NULL,NULL,1,500,1,'foreignAlias'),
+            (1,'b','tiktok','PENDING','new','id-b',NULL,1,502,1,'foreignId'),
+            (1,'c','tiktok','PENDING','alpha',NULL,102,1,503,1,'otherBD'),
+            (1,'d','manual','SHIPPED','alpha',NULL,NULL,1,700,1,'manualLocal'),
+            (1,'e','tiktok','CONTENT_PENDING','alpha',NULL,1,1,700,1,'localOld'),
+            (2,'e','tiktok','PENDING','alpha',NULL,NULL,1,700,1,'anotherShop'),
+            (1,'extra','tiktok','UNKNOWN','alpha',NULL,NULL,1,600,1,'extraStatus');`);
+  const first=await html('/work/samples');
+  assert.doesNotMatch(first,/foreignAlias|foreignId|otherBD|anotherShop|sampleApproval/);
+  assert.match(first,/localOld[^]*manualLocal[^]*extraStatus[^]*case201[^]*case200/);
+  assert.match(first,/共 204/);
+  const end=await html('/work/samples?tab=all&pg=1e100');
+  assert.match(end,/第 201–204 行/);
+  assert.match(end,/case004[^]*case003[^]*case002[^]*case001/);
+  const stuck=await html('/work/samples?tab=stuck');
+  assert.match(stuck,/localOld[^]*manualLocal/);
+  assert.doesNotMatch(stuck,/case201|sampleApproval/);
+  const blocked=await html('/work/samples?tab=all&shop=1&sample=a');
+  assert.doesNotMatch(blocked,/foreignAlias|data-cards="samples"/);
+  assert.match(blocked,/tab=pending[^>]+>[^<]* 201</);
+  const saved=await html('/work/batch?tab=pending&shop=1&sample=s001');
+  assert.match(saved,/value="1:s001"/);
+  assert.doesNotMatch(saved,/case002/);
+  db.exec('UPDATE kol_collabs SET bd_user_id=2 WHERE id=102');
+  assert.match(await html('/work/samples?shop=1&sample=c'),/otherBD/);
+  env.actor=boss;
+  const both=await html('/work/samples?tab=all');
+  assert.match(both,/localOld[^]*manualLocal[^]*anotherShop/);
+  assert.match(both,/foreignAlias/);
+  assert.match(both,/共 208/);
+  db.close();
+});
+
+test('完整寄样在多店回退路径与索引归并下和旧筛选逐页一致，主动寄样、超期和新增状态均不丢不重',async()=>{
+  const {html,db,env}=setup();
+  db.exec(`INSERT INTO apps VALUES(3,'c','c','unused','c',1,1),(4,'d','d','unused','d',1,1),
+    (5,'e','e','unused','e',1,1),(6,'f','f','unused','f',1,1);
+    INSERT INTO shops(id,app_id,name,status,created_at,updated_at)
+    VALUES(3,3,'C','active',1,1),(4,4,'D','active',1,1),(5,5,'E','active',1,1),(6,6,'F','deauthorized',1,1);
+    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<155)
+    INSERT INTO kol_samples(shop_id,id,source,status,creator_username,first_seen_at,status_changed_at,updated_at)
+    SELECT sh.id,printf('z%04d',i),CASE WHEN i%3=2 THEN 'manual' ELSE 'tiktok' END,
+      CASE i%10 WHEN 0 THEN 'PENDING' WHEN 1 THEN 'AWAITING_SHIPMENT' WHEN 2 THEN 'SHIPPED'
+      WHEN 3 THEN 'CONTENT_PENDING' WHEN 4 THEN 'COMPLETED' WHEN 5 THEN 'OPS_COMPLETED'
+      WHEN 6 THEN 'UNFULFILL_CANCELLED' WHEN 7 THEN 'OVERDUE_CANCELLED'
+      WHEN 8 THEN 'REJECT_CANCELLED' ELSE 'TIKTOK_NEW' END,
+      CASE WHEN i%4=0 THEN 'beta' ELSE 'alpha' END,1,CASE WHEN i%7=0 THEN unixepoch() ELSE i%17 END,1
+    FROM n CROSS JOIN shops sh`);
+  const cases={
+    all:'1',pending:"s.status='PENDING'",to_ship:"s.status='AWAITING_SHIPMENT'",
+    shipped:"s.status='SHIPPED'",content:"s.status='CONTENT_PENDING'",
+    stuck:`(s.status='CONTENT_PENDING' AND s.status_changed_at<unixepoch()-14*86400)
+        OR s.status IN ('UNFULFILL_CANCELLED','OVERDUE_CANCELLED')
+        OR (s.source='manual' AND s.status IN ('SHIPPED','CONTENT_PENDING') AND s.status_changed_at<unixepoch()-14*86400)`,
+    done:"s.status IN ('COMPLETED','OPS_COMPLETED')",
+    closed:"s.status IN ('UNFULFILL_CANCELLED','OVERDUE_CANCELLED','REJECT_CANCELLED')",
+  };
+  const prepare=db.prepare.bind(db);
+  db.prepare=(sql:string)=>{
+    if(sql.includes('INDEXED BY kol_sample_grid')) {
+      const body=sql.split('picked AS MATERIALIZED (')[1].split('ORDER BY status_changed_at')[0];
+      // 权限子查询内另有独立的 UNION ALL，只统计本层的候选键。
+      assert.ok((body.match(/SELECT s\.shop_id,s\.id,s\.status_changed_at FROM kol_samples/g)??[]).length<=5);
+      assert.ok((sql.match(/\?/g)??[]).length<=100);
+    }
+    return prepare(sql);
+  };
+  for(const actor of [boss,{...bd,shop_scope:'1,2,3,4'},{...bd,shop_scope:'1,2'},bd]){
+    env.actor=actor;
+    for(const [tab,filter] of Object.entries(cases)){
+      // 夹具仅含两个现名，分别由两名 BD 持有。
+      const actualOwner=actor.role==='bd'?"AND s.creator_username='alpha'":'';
+      const reference=db.prepare(`SELECT s.shop_id||'/'||s.id ref FROM kol_samples s
+        JOIN shops sh ON sh.id=s.shop_id AND sh.status='active'
+        WHERE s.shop_id IN (SELECT value FROM json_each(?)) ${actualOwner} AND (${filter})
+        ORDER BY s.status_changed_at DESC,s.shop_id,s.id DESC`)
+        .all(JSON.stringify(actor===boss?[1,2,3,4,5,6]:actor.shop_scope.split(',').map(Number))).map((r:any)=>r.ref);
+      for(const pg of [1,2,999]){
+        const result=await html('/work/samples?tab='+tab+'&pg='+pg);
+        const rendered=[...result.matchAll(/href="\/kol\/koc\/(\d+\/z\d+)"/g)].map(m=>m[1]);
+        const start=50*Math.min(pg-1,Math.max(0,Math.ceil(reference.length/50)-1));
+        assert.deepEqual(rendered,reference.slice(start,start+50),actor.shop_scope+'/'+tab+'/'+pg);
+      }
+    }
+  }
+  db.close();
+});

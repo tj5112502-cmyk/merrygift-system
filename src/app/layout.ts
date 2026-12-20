@@ -329,6 +329,16 @@ button.link{background:none;border:none;box-shadow:none;padding:4px 2px;min-heig
 }
 @media(max-width:680px){button,input,select{min-height:44px}main label{min-width:0;max-width:100%}main .card>table,.split-aside table{display:block;overflow-x:auto}.seg{flex-wrap:nowrap;overflow-x:auto;max-width:100%;scrollbar-width:none;-webkit-overflow-scrolling:touch}.seg::-webkit-scrollbar{display:none}.seg a{min-height:40px}.seg.sub a,a.chip,a.pill{min-height:36px;display:inline-flex;align-items:center}.fgrid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}main{padding:16px 14px 40px}header{padding:0 14px}th,td{padding:7px 6px;font-size:13px}.right{width:100%;padding-bottom:6px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+/* 小屏的行内链接同样需要可点高度。低优先级默认值保留卡片、导航和隐藏项原有布局。 */
+@media screen and (max-width:680px){
+  :where(main a[href],header .right a,body>.skip):where(:not([hidden])){display:inline-block;vertical-align:middle}
+  #main :is(a[href],summary,button,select,textarea),body>.skip,header .right a{
+    min-block-size:44px;align-content:center
+  }
+  #main :is(.menu>summary,.pager a,.pp-btn),header .right a{min-inline-size:44px}
+  #main form :is(input[type=file],textarea,select){min-width:0;max-width:100%}
+  #main p code{overflow-wrap:anywhere}
+}
 @media(prefers-reduced-transparency:reduce){header{background:var(--bg);backdrop-filter:none;-webkit-backdrop-filter:none}}
 `;
 

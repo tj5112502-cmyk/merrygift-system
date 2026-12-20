@@ -102,3 +102,11 @@ test('主屏幕安装资源无需登录或数据库，启动仍从工作台开�
   assert.ok(html.includes('rel="manifest"')&&html.includes('rel="apple-touch-icon"'));
   assert.ok(!html.includes('serviceWorker.register'));
 });
+test('窄屏操作入口与披露控件保留至少 44 像素高，上传选择不撑破手机',()=>{
+  for (const lang of ['zh','en','id'] as const) {
+    const html=page(null,lang,'','','');
+    assert.match(html,/@media screen and \(max-width:680px\)[^@]+#main :is\(a\[href\],summary,button,select,textarea\)[^@]+min-block-size:44px/);
+    assert.ok(html.includes('#main p code{overflow-wrap:anywhere}'));
+    assert.match(html,/input\[type=file\],textarea,select\)\{min-width:0;max-width:100%/);
+  }
+});

@@ -7,7 +7,7 @@ import {readR2Usage} from './r2usage';
 
 export type Stats={
   day:string; at:number; size:number; counts?:Record<string,number>;
-  backup?:{bytes:number;seconds:number;tables:number};
+  backup?:{bytes:number;seconds:number;tables:number;verified?:boolean};
   r2?:{at:number;all:number;raw:number;backup:number;archive:number;media:number};
   rules: {name:string;removed:number;archived:number;pending:number|null;failures:number;lag:number;state:string}[];
 };
@@ -30,7 +30,7 @@ export function storageMessage(s:Stats,prev:Stats|undefined,limits:StorageLimits
     '【MerryGift】存储周报 · '+s.day+'（雅加达）',
     `D1  ${fmt(s.size)} / ${limits.capacity} GB，${compareStorage(s,prev,limits)}`,
     s.r2 ? `R2  ${fmt(s.r2.all)} · 原始 ${fmt(s.r2.raw)} · 备份 ${fmt(s.r2.backup)} · 归档 ${fmt(s.r2.archive)} · 素材 ${fmt(s.r2.media)}（${jakartaDay(s.r2.at)} 扫描）`:'R2  暂无完整扫描',
-    s.backup ? `最近备份  ${s.backup.tables} 表 · ${fmt(s.backup.bytes)} · ${s.backup.seconds} 秒`:'备份  未找到当日有效清单',
+    s.backup ? `最近备份  ${s.backup.tables} 表 · ${fmt(s.backup.bytes)} · ${s.backup.seconds} 秒 · ${s.backup.verified?'分片和附件巡检通过':'独立巡检待核实'}`:'备份  未找到当日有效清单',
     '数据表前十 · 行数与一周变化',
   ];
   for(const [name,n] of Object.entries(s.counts??{}).sort((a,b)=>b[1]-a[1]).slice(0,10)){
@@ -50,6 +50,7 @@ export function storageWarnings(s:Stats,l:StorageLimits) {
   flag(s.size/gb,l.warn,l.urgent,'D1 '+fmt(s.size));
   if(s.backup)flag(s.backup.seconds/warnSeconds*100,l.backupWarn,l.backupUrgent,'备份 '+s.backup.seconds+' 秒');
   if(!s.backup)warn.push('备份清单未能读取或校验');
+  else if(s.backup.verified===false)warn.push('备份清单缺少匹配的独立巡检回执');
   if(!s.rules.length) warn.push('未找到保留任务记录');
   for(const r of s.rules){
     if(r.failures>=l.failures)urgent.push(r.name+' 连续 '+r.failures+' 天失败');
@@ -113,7 +114,15 @@ async function backupStats(env:Env,at:number) {
     if(!Number.isSafeInteger(p.bytes)||p.bytes<0)return;
     bytes+=p.bytes;
   }
-  return {tables:m.tables.length,seconds:m.finished-m.started,bytes};
+  // 同一天重新发布过的清单不能继承旧清单的成功记录。
+  let verified=false;
+  try{
+    const raw=await env.DB.prepare("SELECT value FROM settings WHERE key='backup_check_last' AND encrypted=0").first<string>('value');
+    const check=JSON.parse(raw||'null');
+    verified=check?.ok===true&&check.digest===toHex(obj.checksums.sha256)&&check.tables===m.tables.length
+      &&Number.isSafeInteger(check.scheduled)&&dayOf(check.scheduled)===day&&check.scheduled<=at;
+  }catch{/* 没有可信回执时仍报告存储大小。 */}
+  return {tables:m.tables.length,seconds:m.finished-m.started,bytes,verified};
 }
 
 async function takeSnapshot(env:Env,at:number,monday:boolean):Promise<Stats> {

@@ -81,3 +81,20 @@ test('平日不跑全库计数，清单校验失败不会误报备份成功，�
   assert.equal(messages.length,1);
   db.close();
 });
+test('容量周报只接受当日同一清单的独立巡检成功回执',async t=>{
+  t.mock.method(globalThis,'fetch',async()=>Response.json({code:0}));
+  for(const mode of ['ok','old','changed','failed','missing']){
+    const {env,db}=await mock();
+    const file=await env.RAW.get('');
+    const digest=Buffer.from(file.checksums.sha256).toString('hex');
+    if(mode!=='missing')db.prepare("INSERT INTO settings VALUES ('backup_check_last',?,0,?)").run(JSON.stringify({
+      digest:mode==='changed'?'0'.repeat(64):digest,ok:mode!=='failed',tables:1,scheduled:mode==='old'?at-DAY:at-3600
+    }),at-3600);
+    await storageReport(env,at);
+    const s:Stats=JSON.parse(db.prepare('SELECT snapshot FROM storage_snapshots').get().snapshot);
+    assert.equal(s.backup?.verified,mode==='ok',mode);
+    assert.equal(s.backup?.bytes,5984);
+    assert.equal(storageWarnings(s,defaultLimits).warn.some(v=>v.includes('巡检回执')),mode!=='ok');
+    db.close();
+  }
+});

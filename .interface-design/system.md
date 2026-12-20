@@ -143,3 +143,5 @@
 - Six role-aware areas share a sidebar and a five-item mobile dock. Secondary lists stay swipeable. On small screens More opens a bottom sheet. Keep account, languages and sign-out together, with a working link fallback.
 
 - Count priority work rather than all leads. Only show a badge for readable, nonzero results and use the same scope as the destination. Keep previous results out of a new account.
+
+- Reserve .bar for a six-pixel chart track. Use .page-tools for read actions, drilling into details, report links and timestamps. Every link must be fully visible and tappable.

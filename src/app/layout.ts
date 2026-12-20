@@ -85,6 +85,9 @@ h1,h2,h3{text-wrap:balance}
 form.inline{display:flex;gap:10px;flex-wrap:wrap;align-items:end}form.inline label{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--text-2)}
 div.inline,p.inline{display:flex;gap:10px;flex-wrap:wrap;align-items:end}div.inline>label:not(:has(>input[type=checkbox],>input[type=radio])),p.inline>label:not(:has(>input[type=checkbox],>input[type=radio])){display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--text-2)}
 .flash{padding:12px 16px;border-radius:var(--r-thumb);background:var(--ok-bg);color:var(--text);margin-bottom:16px}.flash.err{background:var(--bad-bg)}
+.page-tools{display:flex;align-items:center;flex-wrap:wrap;gap:6px 18px;margin:10px 0}
+.page-tools>a{display:inline-flex;align-items:center;min-height:34px;color:var(--accent-link);font-weight:550}
+@media(max-width:680px){main .page-tools>a{min-height:44px}.page-tools .muted{width:100%}}
 .bar{height:6px;background:var(--track);border-radius:var(--r-pill);overflow:hidden;margin-top:4px}.bar i{display:block;height:100%;background:var(--accent);border-radius:var(--r-pill)}
 .pill{display:inline-block;padding:2px 10px;border-radius:var(--r-pill);background:rgba(0,0,0,0.05);color:var(--text-2);font-size:11.5px;font-weight:550;line-height:1.6}
 a.pill{padding:4px 12px;font-size:12.5px;margin:2px 0}a.pill:hover{text-decoration:none;background:rgba(0,0,0,0.08);color:var(--text)}

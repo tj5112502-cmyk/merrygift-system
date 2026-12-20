@@ -205,7 +205,7 @@ ${pid?`<input type="hidden" name="product" value="${esc(pid)}"><span class="pill
 <label>${esc(pt(L,'stock'))}<select name="stock">${opt('',stock,pt(L,'all'))}${opt('low',stock,pt(L,'warning'))}${opt('zero',stock,pt(L,'soldOut'))}</select></label>
 ${biz?`<label>${esc(pt(L,'trend'))}<select name="trend">${opt('',trend,pt(L,'all'))}${opt('up',trend,pt(L,'up'))}${opt('new',trend,pt(L,'new'))}${opt('down',trend,pt(L,'down'))}</select></label>`:''}
 <button>${esc(pt(L,'go'))}</button><a href="/products">${esc(pt(L,'reset'))}</a></form>
-<div class="bar"><a href="${esc(href({full:full?'':'1'}))}">${esc(pt(L,full?'compact':'full'))}</a>
+<div class="page-tools"><a href="${esc(href({full:full?'':'1'}))}">${esc(pt(L,full?'compact':'full'))}</a>
 <a href="/products/changes">${esc(pc(L,'history'))}</a>
 ${latest?`<span class="muted">${esc(pt(L,'synced'))} ${ts(latest)}</span>`:''}</div>
 ${data?`<p class="note">${esc(pt(L,'change'))} <a href="/products/trends?shop=${shopId||0}">${esc(pt(L,'trend'))} →</a></p>`:biz&&ids.length?`<p class="bad">${esc(pt(L,'unavailable'))}</p>`:''}</div>`;

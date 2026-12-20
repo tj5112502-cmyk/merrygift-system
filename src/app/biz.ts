@@ -1017,7 +1017,7 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
   // 利润先出骨架屏，单独取（每店要扫本期全部订单和结算明细，约 0.3–0.4 秒）
   const profitFrag = skeleton(`/orders/frag/profit?${new URLSearchParams({ shop: String(shopId), from: P.from, to: P.to }).toString()}`, 'profit', 9);
   const reportDay=P.len===1?P.from:addDays(jakToday(),-1);
-  const daily=`<div class="bar"><a class="pill on" href="/orders?report=daily&amp;shop=${scope||shopIds[0]}&amp;day=${reportDay}&amp;live=${reportDay}">${esc(bt(L,'dr_open'))} · ${reportDay}</a></div>`;
+  const daily=`<div class="page-tools"><a class="pill on" href="/orders?report=daily&amp;shop=${scope||shopIds[0]}&amp;day=${reportDay}&amp;live=${reportDay}">${esc(bt(L,'dr_open'))} · ${reportDay}</a></div>`;
   return `${timing}${filter}${daily}${secnav}<div class="anim">${kpis}${trend}${profitFrag}${afterSalesCard}${sources}${products}${regionsCard}</div><p class="muted">${esc(it(L, 'more_link'))} <a href="/orders/insights?shop=${shopId}&from=${P.from}&to=${P.to}">${esc(it(L, 'in_title'))} →</a></p>${sortScript}${FRAG_JS}${COUNTUP_JS}${SECNAV_JS}${MF_JS}`;
 }
 

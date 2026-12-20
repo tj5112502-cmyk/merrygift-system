@@ -151,3 +151,5 @@
 - Lead Today with actionable counts and links. Show seven Jakarta calendar days of all orders and paid GMV for each visible shop. Keep exceptions, stockouts and the last sync visible. Fulfillment belongs to Orders.
 
 - A missing result needs an explanation, a source-specific sync status and a way forward. Distinguish empty, partial, failed and unknown. Do not imply that opening a page refreshes the source.
+
+- Color schemes follow the device unless explicitly set under the account menu. Keep text, charts and surfaces token based. Dark mode uses a separate fill token for light text on solid buttons. Print on white.

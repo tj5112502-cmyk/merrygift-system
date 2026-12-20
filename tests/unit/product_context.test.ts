@@ -42,3 +42,18 @@ test('商品详情汇集订单、当前库存和同店视频，去重并防止�
   assert.equal(await productContext(env,{...admin,role:'bd'},'zh',1,'p1_1','a','b',1,1),'');
   db.close();
 });
+test('商品窄屏筛选展示当前条件与全量 SKU 数，标签转义，原生表单默认可用',async()=>{
+  const db=seededDb(10,12);
+  const env:any={DB:d1(db)};
+  const term='<sku>&';
+  for(const lang of ['zh','en','id'] as const){
+    const html=await productsPage(env,admin,lang,{q:term,status:'inactive',stock:'low'});
+    assert.ok(html.includes('<details class="mf catalog-filters" open>'));
+    const brief=html.split('<summary>')[1]?.split('</summary>')[0];
+    assert.match(brief??'',/&lt;sku&gt;&amp;.*0 SKU/);
+    assert.doesNotMatch(html,/<sku>/);
+    assert.match(html,/<form data-live-filter class="inline">/);
+    assert.ok(html.indexOf('/products/changes')>html.indexOf('</details>'));
+  }
+  db.close();
+});

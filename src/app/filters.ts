@@ -7,6 +7,11 @@ details.mf>summary .muted{min-width:0;overflow-wrap:anywhere}
 .koc-panel details.mf>summary{display:none}
 @media(max-width:680px){
   .koc-panel details.mf>summary{display:flex;cursor:pointer}
+  .catalog-filters>summary::after{content:"";flex:none;width:7px;height:7px;margin-inline:auto 3px;transform:rotate(45deg);border:solid var(--text-2);border-width:0 1.5px 1.5px 0}
+  .catalog-filters[open]>summary::after{transform:rotate(225deg)}
+  .catalog-filters>summary .muted{max-width:56%}
+  .catalog-filters[open]>form{margin-block:8px}
+  .catalog-filters+.page-tools{margin-block:2px 0}
   .koc-panel details.mf{border-block:1px solid var(--hairline);padding:4px 0;margin-top:8px}
   .koc-panel details.mf[open]{padding-bottom:12px}
 }`;

@@ -239,7 +239,7 @@ const T = {
   filters: ['筛选', 'Filters', 'Filter'],
   sec_overview: ['概览', 'Overview', 'Ringkasan'],
   sign_rate: ['签收率（发货后）', 'Delivery rate (shipped)', 'Tingkat terkirim (dikirim)'],
-  products_h: ['商品排行', 'Products', 'Produk'],
+  products_h: ['商品排行', 'Product ranking', 'Peringkat produk'],
   products_note: ['按销售额排序。签收率 = 已签收 ÷ 已有结果的发货件数（签收 + 拒收 + 发货后取消），在途的不算；比本期整体差 5 个百分点以上标红。', 'By sales. Delivery rate = delivered ÷ shipped items with an outcome (delivered + rejected + cancelled after shipping); in transit excluded. Red = 5+ pts worse than the period overall.', 'Urut penjualan. Tingkat terkirim = terkirim ÷ item dikirim yang sudah ada hasil (terkirim + ditolak + batal setelah kirim); dalam perjalanan tidak dihitung. Merah = 5+ poin lebih buruk dari rata-rata.'],
   top_n: ['前 {n}', 'Top {n}', '{n} teratas'],
   all_n: ['全部 {n}', 'All {n}', 'Semua {n}'],

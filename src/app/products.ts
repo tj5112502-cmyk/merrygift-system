@@ -15,6 +15,7 @@ import type { Lang } from './i18n';
 import { esc, money, pageOf, pager, PER_PAGE, ts } from './layout';
 
 const P = {
+  filters:['搜索与筛选','Search and filter','Cari dan filter'],
   find:['商品名、商品 ID 或 SKU','Product, ID or SKU','Produk, ID atau SKU'],
   go:['查询','Search','Cari'],
   reset:['清除条件','Reset filters','Atur ulang'],
@@ -196,7 +197,11 @@ export async function productsPage(env: Env, u: SessionUser, L: Lang, q: Record<
   };
   const edit = canEditProducts(u);
   const opt = (v: string, cur: string, label: string) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
-  const filter = `<div class="card"><form data-live-filter class="inline">
+  const summary=[shops.find(s=>s.id===shopId)?.name,term,pid,st&&pt(L,st),
+    stock&&pt(L,stock==='low'?'warning':'soldOut'),trend&&pt(L,trend)].filter(Boolean).join(' · ');
+  const filter = `<div class="card"><details class="mf catalog-filters" open>
+<summary>${esc(pt(L,'filters'))}<span class="muted">${esc(summary||pt(L,'all'))}${trend&&!data?'':' · '+rowsForPage.length+' SKU'}</span></summary>
+<form data-live-filter class="inline">
 ${full?'<input type="hidden" name="full" value="1">':''}
 ${pid?`<input type="hidden" name="product" value="${esc(pid)}"><span class="pill">${esc(pid)}</span>`:''}
 <label>${esc(pt(L,'find'))}<input type="search" maxlength="100" name="q" value="${esc(term)}"></label>
@@ -205,10 +210,12 @@ ${pid?`<input type="hidden" name="product" value="${esc(pid)}"><span class="pill
 <label>${esc(pt(L,'stock'))}<select name="stock">${opt('',stock,pt(L,'all'))}${opt('low',stock,pt(L,'warning'))}${opt('zero',stock,pt(L,'soldOut'))}</select></label>
 ${biz?`<label>${esc(pt(L,'trend'))}<select name="trend">${opt('',trend,pt(L,'all'))}${opt('up',trend,pt(L,'up'))}${opt('new',trend,pt(L,'new'))}${opt('down',trend,pt(L,'down'))}</select></label>`:''}
 <button>${esc(pt(L,'go'))}</button><a href="/products">${esc(pt(L,'reset'))}</a></form>
+${data?`<p class="note">${esc(pt(L,'change'))} <a href="/products/trends?shop=${shopId||0}">${esc(pt(L,'trend'))} →</a></p>`:''}
+</details>
 <div class="page-tools"><a href="${esc(href({full:full?'':'1'}))}">${esc(pt(L,full?'compact':'full'))}</a>
 <a href="/products/changes">${esc(pc(L,'history'))}</a>
 ${latest?`<span class="muted">${esc(pt(L,'synced'))} ${ts(latest)}</span>`:''}</div>
-${data?`<p class="note">${esc(pt(L,'change'))} <a href="/products/trends?shop=${shopId||0}">${esc(pt(L,'trend'))} →</a></p>`:biz&&ids.length?`<p class="bad">${esc(pt(L,'unavailable'))}</p>`:''}</div>`;
+${!data&&biz&&ids.length?`<p class="bad">${esc(pt(L,'unavailable'))}</p>`:''}</div>`;
   if(trend&&!data)return filter;
   if (!rows.length) return `${filter}<div class="card empty-hint">${esc(pt(L,all.length?'noMatch':'none'))} · <a href="/products">${esc(pt(L,'reset'))}</a></div>`;
   // 默认：可售天数少的在前（没销量的排后）

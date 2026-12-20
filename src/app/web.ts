@@ -383,8 +383,13 @@ function catalogNav(u:SessionUser,L:Lang,active:ProductView,q:Record<string,stri
     return {label:labels[k],href:'/products'+(k==='catalog'?'':'/'+k)+(p.size?'?'+p:''),on:k===active};
   }));
 }
-for(const view of ['costs','trends','funnel'] as const)web.get('/orders/'+view,requireUser,c=>
-  canSeeBiz(c.get('user')!)?c.redirect('/products/'+view+new URL(c.req.url).search):c.redirect('/orders/list'));
+const costDenied=(u:SessionUser,L:Lang)=>page(u,L,'/orders',t(L,'orders'),
+  `<div class="card">${esc(bt(L,'no_access'))}</div>`);
+for(const view of ['costs','trends','funnel'] as const)web.get('/orders/'+view,requireUser,c=>{
+  const u=c.get('user')!;
+  if(canSeeBiz(u))return c.redirect('/products/'+view+new URL(c.req.url).search);
+  return view==='costs'?c.html(costDenied(u,c.get('lang')),403):c.redirect('/orders/list');
+});
 web.get('/orders/funnel/p/:shop/:pid',requireUser,c=>{
   const u=c.get('user')!,{shop,pid}=c.req.param();
   if(!canSeeBiz(u))return c.redirect('/orders/list');
@@ -393,7 +398,9 @@ web.get('/orders/funnel/p/:shop/:pid',requireUser,c=>{
 });
 for(const view of productViews)web.get(view==='catalog'?'/products':'/products/'+view,requireUser,async c=>{
   const u=c.get('user')!,L=c.get('lang'),q=c.req.query();
-  if(view!=='catalog'&&!canSeeBiz(u))return c.redirect('/orders/list');
+  if(view!=='catalog'&&!canSeeBiz(u)){
+    return view==='costs'?c.html(costDenied(u,L),403):c.redirect('/orders/list');
+  }
   let body:string;
   if(view==='catalog')body=await productsPage(c.env,u,L,q);
   else if(view==='costs')body=await costsPage(c.env,u,L,q);

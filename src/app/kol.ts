@@ -741,11 +741,11 @@ function precheckHtml(L: Lang, colId: number, v: { id: number }, chk: any) {
 }
 
 // ---------- 待我审批 ----------
-function paymentConfirmForm(L:Lang,u:SessionUser,p:any) {
+function paymentConfirmForm(L:Lang,u:SessionUser,p:any,currency=p.currency) {
   const ref=esc(p.transfer_ref??'—');
   return `<p>${k(L,'transfer_ref')} · ${ref}</p>`+
     (p.paid_by===u.id ? `<span class="muted">${k(L,'other_verifier')}</span>` :
-    `<form method="post" class="inline" action="/kol/payments/${p.id}/confirm">
+    `<form method="post" class="inline" action="/kol/payments/${p.id}/confirm" data-review="#${p.id} · ${esc(p.label)} · ${esc(money(p.amount_minor,currency))}">
       <input type="hidden" name="stamp" value="${esc(paymentStamp(p))}">
       ${p.transfer_ref?'':`<label>${k(L,'transfer_ref')}<input name="transfer" maxlength="96"></label>`}
       <label>${k(L,'comment')}<input name="comment" maxlength="500"></label>
@@ -784,7 +784,7 @@ kol.get('/approvals', async (c) => {
   const lscores = await latestScores(c.env, [...new Set(crIds.map((x) => x.creator_id))]);
   const otherRows = rows.filter((r) => r.step !== 'list');
   const listTable = listRows.length
-    ? `<div class="card"><h2>${stepLabel(L, 'list')}（${listRows.length}）</h2><form method="post" action="/kol/approvals/batch"><div class="tbl-scroll"><table style="min-width:760px" data-cards="review">
+    ? `<div class="card"><h2>${stepLabel(L, 'list')}（${listRows.length}）</h2><form method="post" action="/kol/approvals/batch" data-review="${esc(stepLabel(L,'list'))}" data-review-items><div class="tbl-scroll"><table style="min-width:760px" data-cards="review">
 <tr><th><input type="checkbox" aria-label="${k(L,'klSelect')}" onclick="document.querySelectorAll('.lb').forEach(x=>x.checked=this.checked)"></th><th>${k(L, 'handle')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'avg_views')}</th><th>${k(L, 'units_sold')}</th><th>${k(L, 'level')}</th><th>${k(L, 'ai_score')}</th><th>${k(L, 'owner')}</th><th></th></tr>
 ${listRows
   .map(
@@ -971,7 +971,7 @@ kol.get('/c/:id', async (c) => {
                 : a.step === 'contract'
                 ? `${budgetLine}<p>${k(L,'contract_version')} #${a.ref_id} · ${k(L,'contract_proxy')}</p>`
                 : '';
-          return `${ver ? `<div class="card" style="background:var(--hover)">${ver.delivery_seq?'#'+ver.delivery_seq+' · ':''}${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" class="inline" style="margin-bottom:8px">${ver?`<label>${k(L,'contentDue')}<input type="date" name="content_due" value="${esc(col.delivery_date||'')}"></label>`:''}<b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
+          return `${ver ? `<div class="card" style="background:var(--hover)">${ver.delivery_seq?'#'+ver.delivery_seq+' · ':''}${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" ${pay?`data-review="#${pay.id} · ${esc(pay.label)} · ${esc(money(pay.amount_minor,col.currency))}"`:''} class="inline" style="margin-bottom:8px">${ver?`<label>${k(L,'contentDue')}<input type="date" name="content_due" value="${esc(col.delivery_date||'')}"></label>`:''}<b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
 <span class="muted">（${esc(roleNames[a.role]?.[L] ?? a.role)}）</span><input name="comment" placeholder="${esc(k(L, 'comment'))}" style="min-width:260px">
 ${a.delivery_key ? `<label>${k(L,'deliveryDue')}<input type="date" name="revision_due" value="${esc(col.delivery_date||'')}"></label>` : ''}
 <button name="decision" value="approve">${k(L, 'approve')}</button><button name="decision" value="reject" class="ghost">${k(L, 'reject')}</button></form>`;
@@ -1094,7 +1094,7 @@ ${payments
         : p.status === 'proof_submitted'
           ? `${p.proof_key ? `<a href="/kol/payments/${p.id}/proof" target="_blank">${k(L, 'proof')}</a> · ` : ''}${esc(p.paid_date ?? '')} ${esc(p.payee_name ?? '')}${p.paid_by ? ` <span class="muted">(${esc(names.get(p.paid_by) ?? '')})</span>` : ''}${
               u.role === 'admin' || u.role === 'supervisor'
-                ? paymentConfirmForm(L,u,p)
+                ? paymentConfirmForm(L,u,p,col.currency)
                 : `<div class="muted">${k(L, 'wait_supervisor_confirm')}</div>`
             }`
           : p.status === 'approved' && op
@@ -1634,7 +1634,7 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
     .join('');
   const table = rows.length
     ? tab === 'pending' && canWrite
-      ? `<p class="muted">${kocText(L,'waBatch')} ${kocText(L,'waGuide')}</p><div class="tbl-scroll"><table style="min-width:840px" data-cards="samples">${head}${body}</table></div>${waControls}<form id="sampleApproval" method="post" action="/kol/samples/approve"><p><label><input type="checkbox" name="confirm" value="1" required> ${k(L, 'confirm_tiktok')}</label> <button>${k(L, 'approve_samples')}</button></p></form>`
+      ? `<p class="muted">${kocText(L,'waBatch')} ${kocText(L,'waGuide')}</p><div class="tbl-scroll"><table style="min-width:840px" data-cards="samples">${head}${body}</table></div>${waControls}<form id="sampleApproval" method="post" action="/kol/samples/approve" data-review="TikTok" data-review-items><p><label><input type="checkbox" name="confirm" value="1" required> ${k(L, 'confirm_tiktok')}</label> <button>${k(L, 'approve_samples')}</button></p></form>`
       : `<div class="tbl-scroll"><table style="min-width:840px" data-cards="samples">${head}${body}</table></div>`
     : `<p class="empty">${k(L, 'none')}</p>`;
   const shopOpts = shops.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');

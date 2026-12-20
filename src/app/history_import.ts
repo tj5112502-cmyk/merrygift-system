@@ -68,7 +68,11 @@ function script(L:Lang) {
     }
     f.oninput=function(){rows=[];page=0;clear();show()};
     f.onsubmit=function(e){e.preventDefault();run(true)};
-    go.onclick=function(){if(confirm(text.confirm+' · '+f.shop.selectedOptions[0].text+' · '+f.project.selectedOptions[0].text+' · '+selected.filter(x=>x.checked).length+'?'))run(false)};
+    go.onclick=function(){
+      const message=text.confirm+' · '+f.shop.selectedOptions[0].text+' · '+f.project.selectedOptions[0].text+' · '+selected.filter(x=>x.checked).length+'?';
+      if(window.mgReview)window.mgReview(message,text.submit,()=>run(false));
+      else if(window.confirm(message))run(false);
+    };
     prev.onclick=function(){page--;run(true)};next.onclick=function(){page++;run(true)};show();
   })()</script>`;
 }

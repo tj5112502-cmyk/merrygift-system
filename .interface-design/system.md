@@ -161,3 +161,5 @@
 - Use the MerryGift M with a heart above its center on an opaque blue square. Keep the mark within the maskable safe zone. Installed windows open the authenticated Today route.
 
 - Keep the home reminder linked to the same rolling publishing window. Show a dash and an explanation for videos awaiting daily reports.
+
+- Reuse the confirmation dialog for imports, batch approvals and payment verification. Default to cancel. Count associated form controls, including those outside the form, and display the exact currency and amount for a payment.

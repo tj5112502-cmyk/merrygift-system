@@ -1,5 +1,6 @@
 // 达人联盟的 TikTok 侧调用：达人广场搜索、档案补全、每周邀约配额、定向邀约
 // 会动店铺的操作（定向邀约）只在用户在页面上确认后调用，且不自动重试，避免重复发出
+import { rememberAvatars } from './avatars';
 import type { Env, SessionUser } from '../env';
 import { now, toMinor } from '../env';
 import { getSetting } from '../lib/db';
@@ -47,12 +48,14 @@ export async function searchMarketplace(env: Env, shopId: number, f: MarketFilte
     query: { page_size: 20, page_token: pageToken },
     body,
   });
+  await rememberAvatars(env,shopId,data.creators??[],'market');
   return { creators: data.creators ?? [], next: data.next_page_token, searchKey: data.search_key };
 }
 
 // 把达人广场的一条结果写进达人档案（只更新数据字段，不动来源和负责人）
 export async function saveMarketProfile(env: Env, creatorId: number, m: MarketCreator, shopId: number) {
   if (m.creator_open_id) await bindAccount(env,creatorId,shopId,m.creator_open_id,m.username);
+  await rememberAvatars(env,shopId,[m],'profile');
   const p = m.creator_profile ?? {};
   // 达人广场给的是美元，存成印尼盾，和我们自己的订单数据同一个币种
   const fx = await usdIdr(env);
@@ -127,6 +130,7 @@ export async function processEnrichQueue(env: Env, max = 30) {
     }
     await new Promise((r) => setTimeout(r, 2000));
   }
+  return ids.length;
 }
 
 export interface Quota {
@@ -195,5 +199,6 @@ export async function sendTargetInvite(env: Env, user: SessionUser, collabId: nu
 export async function getMarketCreator(env: Env, shopId: number, openId: string) {
   const ctx = await loadShopCtx(env, shopId);
   const d = await ttsCall<{ creator?: any }>(env, ctx, `/affiliate_seller/202608/marketplace_creators/${encodeURIComponent(openId)}`);
+  if(d.creator?.creator_open_id===openId) await rememberAvatars(env,shopId,[d.creator],'market');
   return d.creator ?? null;
 }

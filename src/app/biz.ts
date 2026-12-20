@@ -4,7 +4,6 @@ import {dailyBatch,saleTotals} from '../hub/daily';
 // 口径：GMV = 买家实付、不含平台补贴、含取消单（与 Seller Center 一致）；样品（0 元单）不算。
 // 取消 / 拒收 / 签收用 fulfillment.ts 的 FATE_SQL，和履约看板同一套。
 import type { Env, SessionUser } from '../env';
-import { trendsTitle } from './product_trends';
 import { numLocale } from '../lib/fmt';
 import { now } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
@@ -256,10 +255,7 @@ export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'cos
   if (canSeeBiz(u)) items.push(['biz', '/orders', bt(L, 'biz')]);
   if (canSeeBiz(u)) items.push(['weekly', '/orders?report=weekly', weeklyTitle(L)]);
   if (canSeeBiz(u)) items.push(['insights', '/orders/insights', it(L, 'in_title')]);
-  if (canSeeBiz(u)) items.push(['funnel', '/orders/funnel', it(L, 'fn_title')]);
-  if (canSeeBiz(u)) items.push(['trends', '/orders/trends', trendsTitle(L)]);
   items.push(['list', '/orders/list', bt(L, 'list')]);
-  if (canSeeBiz(u)) items.push(['costs', '/orders/costs', bt(L, 'costs')]);
   return subnav(items.map(([k, href, label]) => ({ href, label, on: k === (active==='daily'?'biz':active) })));
 }
 
@@ -381,11 +377,7 @@ async function periodRollup(env:Env,ids:number[],p:ReturnType<typeof periodOf>){
   const where=`d.shop_id IN (${ph}) AND d.day BETWEEN ? AND ?`;
   const src=`SELECT j.value->>'src' src,SUM(j.value->>'n') n,SUM(j.value->>'gmv') gmv
       FROM order_days d CROSS JOIN json_each(d.channels) j WHERE ${where} GROUP BY src`;
-  const sku=`SELECT d.shop_id,d.sku_id,MAX(d.name) name,MAX(d.product) product,MAX(d.product_id) product_id,
-       MAX(d.seller_sku) seller_sku,SUM(d.units) units,SUM(d.sales) sales,MAX(d.cur) cur,
-       SUM(d.cancel) cancel,SUM(d.rejected) rejected,SUM(d.post) post,SUM(d.delivered) delivered,
-       (SELECT cost_minor FROM sku_costs c WHERE c.shop_id=d.shop_id AND c.sku_id=d.sku_id) cost,
-       SUM(d.returned) returned FROM sku_days d WHERE ${where} GROUP BY d.shop_id,d.sku_id`;
+  const sku=skuDaySql(where);
   const region=`SELECT j.value->>'prov' prov,SUM(j.value->>'n') n,SUM(j.value->>'gmv') gmv,
       SUM(j.value->>'rejected') rejected,SUM(j.value->>'cod') cod
       FROM order_days d CROSS JOIN json_each(d.provinces) j WHERE ${where} GROUP BY prov`;
@@ -841,6 +833,74 @@ export async function saveUsdRate(env: Env, u: SessionUser, L: Lang, f: Record<s
 }
 
 // ---------- 经营页 ----------
+const skuDaySql=(where:string)=>`SELECT d.shop_id,d.sku_id,MAX(d.name) name,MAX(d.product) product,MAX(d.product_id) product_id,
+       MAX(d.seller_sku) seller_sku,SUM(d.units) units,SUM(d.sales) sales,MAX(d.cur) cur,
+       SUM(d.cancel) cancel,SUM(d.rejected) rejected,SUM(d.post) post,SUM(d.delivered) delivered,
+       (SELECT cost_minor FROM sku_costs c WHERE c.shop_id=d.shop_id AND c.sku_id=d.sku_id) cost,
+       SUM(d.returned) returned FROM sku_days d WHERE ${where} GROUP BY d.shop_id,d.sku_id`;
+type RankRows=Awaited<ReturnType<typeof skuAgg>>;
+
+export async function rankingPage(env:Env,L:Lang,shops:{id:number;name:string}[],q:Record<string,string|undefined>){
+  const shop=shops.find(s=>s.id===Number(q.shop))?.id??0;
+  const ids=shop?[shop]:shops.map(s=>s.id);
+  if(!ids.length)return '';
+  const p=periodOf(q);
+  const sql=skuDaySql(`d.shop_id IN (${ids.map(()=>'?').join(',')}) AND d.day BETWEEN ? AND ?`);
+  const fast=await dailyBatch(env,ids,p.prevFrom,p.to,[
+    env.DB.prepare(sql).bind(...ids,p.from,p.to),env.DB.prepare(sql).bind(...ids,p.prevFrom,p.prevTo),
+  ]);
+  const [rows,prev]=fast?fast.map(x=>x.results as RankRows):await Promise.all([
+    skuAgg(env,ids,p.from,p.to),skuAgg(env,ids,p.prevFrom,p.prevTo),
+  ]);
+  return periodFilter(L,'/products/ranking',shops,shop,p,q)+await ranking(env,L,p,q,rows,prev,'IDR',true)+sortScript;
+}
+
+async function ranking(env:Env,L:Lang,P:ReturnType<typeof periodOf>,q:Record<string,string|undefined>,
+  skus:RankRows,skusPrev:RankRows,curCy:string,fullTable:boolean){
+  // 商品排行（2026-12-09：签收率、比例条、看全部 + 搜索、大图）
+  const prevUnits = new Map(skusPrev.map((r) => [`${r.shop_id}|${r.sku_id}`, r.units]));
+  const pq = String(fullTable?q.pq??'':'').trim().toLowerCase().slice(0, 60);
+  const showAll = fullTable;
+  const sorted = [...skus].sort((x, y) => y.sales - x.sales);
+  const matched = pq ? sorted.filter((r) => [r.name, r.product, r.sku_id, r.seller_sku].some((v) => String(v ?? '').toLowerCase().includes(pq))) : sorted;
+  const ppg = pageOf({ pg: q.ppg }, matched.length);
+  const list = showAll ? matched.slice(ppg.offset, ppg.offset + ppg.per) : matched.slice(0, 10);
+  const thumb = await thumbsOf(env, list);
+  // 本期全部 SKU 的整体比例（比例条标红的参照）
+  const tot = skus.reduce((t, r) => ({ u: t.u + r.units, c: t.c + r.cancel, j: t.j + r.rejected, p: t.p + r.post, d: t.d + (r.delivered ?? 0) }), { u: 0, c: 0, j: 0, p: 0, d: 0 });
+  const ratio = (n: number, d: number) => (d ? n / d : null);
+  const avg = { sign: ratio(tot.d, tot.d + tot.j + tot.p), cancel: ratio(tot.c, tot.u), rej: ratio(tot.j, tot.u), post: ratio(tot.p, tot.u) };
+  const skuRows = list.map((r) => {
+    const pu = prevUnits.get(`${r.shop_id}|${r.sku_id}`) ?? 0;
+    const fin = (r.delivered ?? 0) + r.rejected + r.post;
+    const sign = ratio(r.delivered ?? 0, fin);
+    const full = r.product && r.product !== r.name ? `${r.name ?? ''} · ${r.product}` : r.name ?? r.sku_id;
+    const name = `<div class="rk-name">${imgTag(thumb(r), 44)}<div><div class="t" title="${esc(full)}">${r.product_id?`<a href="/products/p/${r.shop_id}/${encodeURIComponent(r.product_id)}?from=${P.from}&amp;to=${P.to}">${esc(r.name??r.sku_id??r.product_id)}</a>`:esc(r.name??r.sku_id)}</div><div class="s">${esc(r.seller_sku ?? r.sku_id)}${r.cost == null ? ` · <span class="pill">${esc(bt(L, 'no_cost'))}</span>` : ''}</div></div></div>`;
+    const rc = (n: number) => ratio(n, r.units);
+    return `<tr>${td(name, r.name ?? '')}${td(orderLink(String(r.units),r.shop_id,P.from,P.to,'all',{sku:r.sku_id}), r.units)}${td(orderLink(money(r.sales, r.cur ?? curCy),r.shop_id,P.from,P.to,'all',{sku:r.sku_id}), r.sales)}${td(orderLink(rateBar(sign, avg.sign, 'good'),r.shop_id,P.from,P.to,'delivered',{sku:r.sku_id}), sign ?? -1)}${td(orderLink(rateBar(rc(r.cancel), avg.cancel, 'bad'),r.shop_id,P.from,P.to,'pre',{sku:r.sku_id}), rc(r.cancel) ?? 0)}${td(orderLink(rateBar(rc(r.rejected), avg.rej, 'bad'),r.shop_id,P.from,P.to,'rejected',{sku:r.sku_id}), rc(r.rejected) ?? 0)}${td(orderLink(rateBar(rc(r.post), avg.post, 'bad'),r.shop_id,P.from,P.to,'post',{sku:r.sku_id}), rc(r.post) ?? 0)}${td(r.returned ? `${r.returned}（${pct(r.returned, r.units)}）` : '0', r.returned)}${td(String(pu), pu)}${td(delta(r.units, pu), pu ? (r.units - pu) / pu : 0)}</tr>`;
+  });
+  // 链接保留当前店铺和时间段
+  const keepQs = (o: Record<string, string>) => {
+    const m: Record<string, string> = {};
+    for (const k of ['shop', 'from', 'to', 'p']) if (q[k]) m[k] = String(q[k]);
+    return `/products/ranking?${new URLSearchParams({ ...m, ...o }).toString()}`;
+  };
+  const keepHidden = ['shop', 'from', 'to', 'p'].filter((k) => q[k]).map((k) => `<input type="hidden" name="${k}" value="${esc(q[k])}">`).join('');
+  const top=`/orders?${new URLSearchParams({shop:String(Number(q.shop)||0),from:P.from,to:P.to})}#products`;
+  const prodActs = `<nav class="seg sub" style="margin:0"><a href="${esc(top)}"${!showAll ? ' class="on"' : ''}>${esc(bt(L, 'top_n').replace('{n}', '10'))}</a><a href="${esc(keepQs({ pall: '1' }))}#products"${showAll && !pq ? ' class="on"' : ''}>${esc(bt(L, 'all_n').replace('{n}', String(skus.length)))}</a></nav>
+<form method="get" action="/products/ranking#products" class="inline" style="margin:0" role="search">${keepHidden}<input name="pq" value="${esc(q.pq ?? '')}" placeholder="${esc(bt(L, 'sku_search'))}…" aria-label="${esc(bt(L, 'sku_search'))}" style="width:180px"></form>`;
+  return `<div class="card sec-anchor" id="products">${panelHead(bt(L, 'products_h'), bt(L, 'products_note'), prodActs)}${
+    skuRows.length || !pq
+      ? sortTable(
+          [bt(L, 'sku'), bt(L, 'units'), bt(L, 'sales'), bt(L, 'sign_rate'), bt(L, 'cancel_rate'), bt(L, 'reject_rate'), bt(L, 'post_cancel_rate'), bt(L, 'returned_units'), bt(L, 'units_prev'), bt(L, 'change')],
+          skuRows,
+          '—',
+          'sticky-head',
+        )
+      : `<p class="empty">${esc(bt(L, 'no_match'))}</p>`
+  }${showAll ? pager(L, matched.length, ppg, (n) => `${keepQs({ ...(pq ? { pq } : { pall: '1' }), ppg: String(n) })}#products`) : ''}</div>`;
+}
+
 export async function bizPage(env: Env, u: SessionUser, L: Lang, q: Record<string, string | undefined>) {
   const shops = (await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) =>
     inShopScope(u.shop_scope, s.id),
@@ -910,47 +970,7 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
   });
   const sources = `<div class="card sec-anchor" id="sources">${panelHead(bt(L, 'sources'))}${sortTable([bt(L, 'source'), bt(L, 'orders'), bt(L, 'gmv'), bt(L, 'share'), bt(L, 'prev'), bt(L, 'change')], srcRows, '—')}</div>`;
 
-  // 商品排行（2026-12-09：签收率、比例条、看全部 + 搜索、大图）
-  const prevUnits = new Map(skusPrev.map((r) => [`${r.shop_id}|${r.sku_id}`, r.units]));
-  const pq = String(q.pq ?? '').trim().toLowerCase().slice(0, 60);
-  const showAll = q.pall === '1' || !!pq;
-  const sorted = [...skus].sort((x, y) => y.sales - x.sales);
-  const matched = pq ? sorted.filter((r) => [r.name, r.product, r.sku_id, r.seller_sku].some((v) => String(v ?? '').toLowerCase().includes(pq))) : sorted;
-  const ppg = pageOf({ pg: q.ppg }, matched.length);
-  const list = showAll ? matched.slice(ppg.offset, ppg.offset + ppg.per) : matched.slice(0, 30);
-  const thumb = await thumbsOf(env, list);
-  // 本期全部 SKU 的整体比例（比例条标红的参照）
-  const tot = skus.reduce((t, r) => ({ u: t.u + r.units, c: t.c + r.cancel, j: t.j + r.rejected, p: t.p + r.post, d: t.d + (r.delivered ?? 0) }), { u: 0, c: 0, j: 0, p: 0, d: 0 });
-  const ratio = (n: number, d: number) => (d ? n / d : null);
-  const avg = { sign: ratio(tot.d, tot.d + tot.j + tot.p), cancel: ratio(tot.c, tot.u), rej: ratio(tot.j, tot.u), post: ratio(tot.p, tot.u) };
-  const skuRows = list.map((r) => {
-    const pu = prevUnits.get(`${r.shop_id}|${r.sku_id}`) ?? 0;
-    const fin = (r.delivered ?? 0) + r.rejected + r.post;
-    const sign = ratio(r.delivered ?? 0, fin);
-    const full = r.product && r.product !== r.name ? `${r.name ?? ''} · ${r.product}` : r.name ?? r.sku_id;
-    const name = `<div class="rk-name">${imgTag(thumb(r), 44)}<div><div class="t" title="${esc(full)}">${esc(r.name ?? r.sku_id)}</div><div class="s">${esc(r.seller_sku ?? r.sku_id)}${r.cost == null ? ` · <span class="pill">${esc(bt(L, 'no_cost'))}</span>` : ''}</div></div></div>`;
-    const rc = (n: number) => ratio(n, r.units);
-    return `<tr>${td(name, r.name ?? '')}${td(orderLink(String(r.units),r.shop_id,P.from,P.to,'all',{sku:r.sku_id}), r.units)}${td(orderLink(money(r.sales, r.cur ?? curCy),r.shop_id,P.from,P.to,'all',{sku:r.sku_id}), r.sales)}${td(orderLink(rateBar(sign, avg.sign, 'good'),r.shop_id,P.from,P.to,'delivered',{sku:r.sku_id}), sign ?? -1)}${td(orderLink(rateBar(rc(r.cancel), avg.cancel, 'bad'),r.shop_id,P.from,P.to,'pre',{sku:r.sku_id}), rc(r.cancel) ?? 0)}${td(orderLink(rateBar(rc(r.rejected), avg.rej, 'bad'),r.shop_id,P.from,P.to,'rejected',{sku:r.sku_id}), rc(r.rejected) ?? 0)}${td(orderLink(rateBar(rc(r.post), avg.post, 'bad'),r.shop_id,P.from,P.to,'post',{sku:r.sku_id}), rc(r.post) ?? 0)}${td(r.returned ? `${r.returned}（${pct(r.returned, r.units)}）` : '0', r.returned)}${td(String(pu), pu)}${td(delta(r.units, pu), pu ? (r.units - pu) / pu : 0)}</tr>`;
-  });
-  // 链接保留当前店铺和时间段
-  const keepQs = (o: Record<string, string>) => {
-    const m: Record<string, string> = {};
-    for (const k of ['shop', 'from', 'to', 'p']) if (q[k]) m[k] = String(q[k]);
-    return `/orders?${new URLSearchParams({ ...m, ...o }).toString()}`;
-  };
-  const keepHidden = ['shop', 'from', 'to', 'p'].filter((k) => q[k]).map((k) => `<input type="hidden" name="${k}" value="${esc(q[k])}">`).join('');
-  const prodActs = `<nav class="seg sub" style="margin:0"><a href="${esc(keepQs({}))}#products"${!showAll ? ' class="on"' : ''}>${esc(bt(L, 'top_n').replace('{n}', '30'))}</a><a href="${esc(keepQs({ pall: '1' }))}#products"${showAll && !pq ? ' class="on"' : ''}>${esc(bt(L, 'all_n').replace('{n}', String(skus.length)))}</a></nav>
-<form method="get" action="/orders#products" class="inline" style="margin:0" role="search">${keepHidden}<input name="pq" value="${esc(q.pq ?? '')}" placeholder="${esc(bt(L, 'sku_search'))}…" aria-label="${esc(bt(L, 'sku_search'))}" style="width:180px"></form>`;
-  const products = `<div class="card sec-anchor" id="products">${panelHead(bt(L, 'products_h'), bt(L, 'products_note'), prodActs)}${
-    skuRows.length || !pq
-      ? sortTable(
-          [bt(L, 'sku'), bt(L, 'units'), bt(L, 'sales'), bt(L, 'sign_rate'), bt(L, 'cancel_rate'), bt(L, 'reject_rate'), bt(L, 'post_cancel_rate'), bt(L, 'returned_units'), bt(L, 'units_prev'), bt(L, 'change')],
-          skuRows,
-          '—',
-          'sticky-head',
-        )
-      : `<p class="empty">${esc(bt(L, 'no_match'))}</p>`
-  }${showAll ? pager(L, matched.length, ppg, (n) => `${keepQs({ ...(pq ? { pq } : { pall: '1' }), ppg: String(n) })}#products`) : ''}</div>`;
+  const products=await ranking(env,L,P,q,skus,skusPrev,curCy,false);
 
   // 退货退款
   const kindLabel = (k: string) => bt(L, k === 'cancel' ? 'k_cancel' : 'k_return');
@@ -1055,7 +1075,7 @@ export async function profitSection(env: Env, u: SessionUser, L: Lang, q: Record
     if (run?.status === 'error') notes.push(`<div class="bad">${esc(name)}：${esc(bt(L, 'p_fin_err'))} ${esc(String(run.error).slice(0, 160))}</div>`);
     else if (!run) notes.push(`<div class="muted">${esc(name)}：${esc(bt(L, 'p_no_fin'))}</div>`);
   });
-  for (const p of profits) if (p.missingUnits) notes.push(`<div class="bad">${esc(colName(p))}：${p.missingUnits} ${esc(bt(L, 'p_missing'))} · <a href="/orders/costs">${esc(bt(L, 'costs'))}</a></div>`);
+  for (const p of profits) if (p.missingUnits) notes.push(`<div class="bad">${esc(colName(p))}：${p.missingUnits} ${esc(bt(L, 'p_missing'))} · <a href="/products/costs">${esc(bt(L, 'costs'))}</a></div>`);
   const profitCard = `<div class="card sec-anchor" id="profit">${panelHead(bt(L, 'profit'), `${bt(L, 'profit_note')} ${bt(L, 'p_share')}`)}<div style="overflow-x:auto"><table class="rpt">
 <thead><tr><th></th>${cols.map((p) => `<th>${esc(colName(p))}</th>`).join('')}</tr></thead><tbody>
 ${psec(bt(L, 'p_sec_in'))}
@@ -1198,10 +1218,10 @@ export async function costsPage(env: Env, u: SessionUser, L: Lang, q: Record<str
     if (q.sku && k !== 'sku') p.set('sku', String(q.sku));
     if (fProd && k !== 'product') p.set('product', fProd);
     if (scope && k !== 'scope') p.set('scope', scope);
-    return `/orders/costs${p.size ? `?${p}` : ''}`;
+    return `/products/costs${p.size ? `?${p}` : ''}`;
   };
   const curQs = qsWithout('');
-  const filterForm = `<form data-live-filter method="get" action="/orders/costs" style="margin-bottom:14px"><div class="fgrid">
+  const filterForm = `<form data-live-filter method="get" action="/products/costs" style="margin-bottom:14px"><div class="fgrid">
 <label>${esc(bt(L, 'shop'))}<select name="shop"><option value="">${esc(bt(L, 'f_all_shops'))}</option>${allShops.map((s) => `<option value="${s.id}"${s.id === fShop ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
 <label>${esc(bt(L, 'f_sku'))}<input name="sku" value="${esc(q.sku ?? '')}" placeholder="${esc(bt(L, 'f_sku_ph'))}" autocomplete="off"></label>
 <label>${esc(bt(L, 'f_product'))}<input name="product" value="${esc(fProd)}" placeholder="1729384756001" inputmode="numeric" autocomplete="off"></label>
@@ -1213,7 +1233,7 @@ export async function costsPage(env: Env, u: SessionUser, L: Lang, q: Record<str
       ...(fProd ? [{ label: `${bt(L, 'f_product')}: ${fProd}`, href: qsWithout('product') }] : []),
       ...(scope ? [{ label: bt(L, scope === 'all' ? 's_all' : 's_missing'), href: qsWithout('scope') }] : []),
     ],
-    filtered ? '/orders/costs' : undefined,
+    filtered ? '/products/costs' : undefined,
     bt(L, 'f_clear'),
   )}<span class="sp"></span><span class="muted" style="font-size:13px">${esc(bt(L, 'f_count').replace('{n}', String(matched.length)))}</span><button class="ghost">${esc(bt(L, 'f_go'))}</button></div></form>`;
   const edit = canEditCosts(u);

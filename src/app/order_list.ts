@@ -35,8 +35,10 @@ const path=(q:Query)=>{
   return '/orders/list'+(p.size?'?'+p:'');
 };
 export const orderDetailPath=(shop:number,id:string)=>path({shop:String(shop),id,detail:'1'});
-export function orderLink(html:string,shop:number,from:string,to:string,fate:State|'all'='all',extra:{sku?:string;pid?:string;src?:string}={}){
-  return `<a class="drill" href="${esc(path({shop:String(shop),from,to,type:'sale',active:'1',fate,...extra}))}">${html}</a>`;
+export function orderLink(html:string,shop:number,from:string,to:string,fate:State|'all'='all',extra:{sku?:string|null;pid?:string;src?:string}={}){
+  const {sku,...rest}=extra;
+  const missing=sku===null?'null':sku===''?'empty':'';
+  return `<a class="drill" href="${esc(path({shop:String(shop),from,to,type:'sale',active:'1',fate,sku:sku??'',missing,...rest}))}">${html}</a>`;
 }
 type Row={shop_id:number;order_id:string;create_time:number;status:string;currency:string;total_minor:number;
   order_type:string;creator_username:string|null;region_l1:string|null;synced_at:number};
@@ -58,14 +60,15 @@ export async function orderList(env:Env,u:SessionUser,L:Lang,q:Query,business:bo
   const type=types.find(t=>t===q.type),keys=business?Object.keys(states) as State[]:[];
   const fate=keys.find(k=>k===q.fate);
   const sku=business?q.sku?.trim():'',pid=business?q.pid?.trim():'',src=business?q.src:'';
-  const filters={shop:String(shop),active:active?'1':'',from,to,type,fate,id,sku,pid,src};
+  const missing=business&&!sku&&(q.missing==='null'||q.missing==='empty')?q.missing:'';
+  const filters={missing,shop:String(shop),active:active?'1':'',from,to,type,fate,id,sku,pid,src};
   const args:(string|number)[]=[...ids],clauses=[`o.shop_id IN (${ids.map(()=>'?').join(',')||'NULL'})`];
   function add(sql:string,v?:string){if(v){clauses.push(sql);args.push(v)}}
   add('o.day>=?',from);add('o.day<=?',to);add('o.order_type=?',type);add('o.order_id=?',id);
   if(fate)clauses.push(states[fate]);
   add(orderSource+'=?',src);
-  if(sku||pid){
-    clauses.push(`EXISTS(SELECT 1 FROM order_items i WHERE i.shop_id=o.shop_id AND i.order_id=o.order_id${sku?' AND +i.sku_id=?':''}${pid?' AND +i.product_id=?':''})`);
+  if(sku||pid||missing){
+    clauses.push(`EXISTS(SELECT 1 FROM order_items i WHERE i.shop_id=o.shop_id AND i.order_id=o.order_id${sku?' AND +i.sku_id=?':''}${pid?' AND +i.product_id=?':''}${missing==='null'?' AND +i.sku_id IS NULL':missing==='empty'?" AND +i.sku_id=''":''})`);
     if(sku)args.push(sku);
     if(pid)args.push(pid);
   }
@@ -101,15 +104,15 @@ export async function orderList(env:Env,u:SessionUser,L:Lang,q:Query,business:bo
   const [count,r]=await env.DB.batch([env.DB.prepare('SELECT COUNT(*) n '+where).bind(...args),ask(requested.pg)]);
   const total=Number((count.results[0] as {n:number})?.n??0),p=pageOf(q,total);
   const rows=total&&p.pg!==requested.pg?(await ask(p.pg).all<Row>()).results:r.results as Row[];
-  const fixed=Object.entries({sku,pid,src,active:filters.active}).map(([k,v])=>v?`<input type="hidden" name="${k}" value="${esc(v)}">`:'').join('');
+  const fixed=Object.entries({sku,pid,src,missing,active:filters.active}).map(([k,v])=>v?`<input type="hidden" name="${k}" value="${esc(v)}">`:'').join('');
   return `<section class="card"><form class="inline" data-live-filter method="get" action="/orders/list">
     ${fixed}<label>${t(L,'shop')}<select name="shop">${opt('0',t(L,'all_shops'))}${shops.map(s=>opt(String(s.id),s.name,String(shop))).join('')}</select></label>
     <label>${w('from')}<input type="date" data-optional name="from" value="${esc(from)}"></label><label>${w('to')}<input type="date" data-optional name="to" value="${esc(to)}"></label>
     <label>${w('type')}<select name="type">${opt('',w('all'))}${types.map(v=>opt(v,w(v),type)).join('')}</select></label>
     ${business?`<label>${w('fate')}<select name="fate">${opt('',w('all'))}${keys.map(v=>opt(v,w(v),fate)).join('')}</select></label>`:''}
     <label>${w('id')}<input type="search" name="id" value="${esc(id)}" maxlength="100"></label><button>${w('find')}</button>${reset}</form>
-    ${sku||pid||src?`<p class="note">${esc([sku?'SKU '+sku:'',pid?w('product')+' '+pid:'',src?w('source')+' '+src:''].filter(Boolean).join(' · '))}</p>`:''}
-    ${panelHead(w('orders')+' · '+total,w('hint')+(sku||pid?' '+w('item'):''))}
+    ${sku||pid||src||missing?`<p class="note">${esc([sku?'SKU '+sku:missing?'SKU —':'',pid?w('product')+' '+pid:'',src?w('source')+' '+src:''].filter(Boolean).join(' · '))}</p>`:''}
+    ${panelHead(w('orders')+' · '+total,w('hint')+(sku||pid||missing?' '+w('item'):''))}
     ${total?table(header,rows.map(o=>row(o,true)).join('')):`<p class="empty">${w('empty')} · ${reset}</p>`}
     ${pager(L,total,p,n=>path({...filters,pg:String(n)}))}</section>`;
 }

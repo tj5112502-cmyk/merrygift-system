@@ -1,5 +1,5 @@
 // 经营分析补充（2026-12-04，参考 Maiden Anna 本机经营看板 v2.1.0，口径一律用本系统的 FATE_SQL）：
-// 收入与扣费构成、达人订单质量、取消后重下单、岛屿取消率、样品单、商品流量漏斗（/orders/funnel）
+// 收入与扣费构成、达人订单质量、取消后重下单、岛屿取消率、样品单、商品流量漏斗（/products/funnel）
 import type { Env } from '../env';
 import { numLocale } from '../lib/fmt';
 import { FATE_SQL, normProv } from './fulfillment';
@@ -445,7 +445,7 @@ ${weeks.map(([w, v]) => row(w, v)).join('')}${weeks.length > 1 ? row(it(L, 'tota
 <p class="meta" style="margin:10px 0 0">${esc(it(L, 'sp_note'))}</p></div>`;
 }
 
-// ================= 商品流量漏斗（/orders/funnel） =================
+// ================= 商品流量漏斗（/products/funnel） =================
 export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; name: string }>, q: Record<string, string | undefined>) {
   const shopId = Number(q.shop ?? 0);
   const shopIds = shopId && shops.some((s) => s.id === shopId) ? [shopId] : shops.map((s) => s.id);
@@ -464,7 +464,7 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
     from = new Date(Date.parse(`${to}T00:00:00Z`) - 6 * 86400_000).toISOString().slice(0, 10);
   }
   const P = { ...periodOf({ from, to }), from, to };
-  const filter = periodFilter(L, '/orders/funnel', shops, shopId, P, q).replace(
+  const filter = periodFilter(L, '/products/funnel', shops, shopId, P, q).replace(
     /<span class="meta">[^<]*<\/span><\/div><\/details><\/div>$/,
     `${latest ? `<span class="meta">${esc(it(L, 'fn_latest'))} ${esc(latest)}</span>` : ''}</div><details class="more"><summary>${esc(L === 'en' ? 'How numbers are computed' : L === 'id' ? 'Cara perhitungan' : '口径说明')}</summary><p class="meta" style="margin:8px 0 0;max-width:900px;line-height:1.7">${esc(it(L, 'fn_note'))}</p></details></details></div>`,
   );
@@ -603,17 +603,17 @@ export async function funnelPage(env: Env, L: Lang, shops: Array<{ id: number; n
     const sr = p.fin ? p.signed / p.fin : null;
     const ctr = p.imp ? p.pv / p.imp : null;
     const cvr = p.vis ? p.ord / p.vis : null;
-    const name = `<div class="rk-name">${imgTag(coverOf(p.images_json), 44)}<div><div class="t" title="${esc(p.title ?? p.product_id)}"><a href="/orders/funnel/p/${p.shop_id}/${esc(p.product_id)}">${esc(p.title ?? p.product_id)}</a></div><div class="s">${shopIds.length > 1 ? `${esc(shopName.get(p.shop_id) ?? '')} · ` : ''}${esc(p.product_id)}</div></div></div>`;
+    const name = `<div class="rk-name">${imgTag(coverOf(p.images_json), 44)}<div><div class="t" title="${esc(p.title ?? p.product_id)}"><a href="/products/p/${p.shop_id}/${esc(p.product_id)}">${esc(p.title ?? p.product_id)}</a></div><div class="s">${shopIds.length > 1 ? `${esc(shopName.get(p.shop_id) ?? '')} · ` : ''}${esc(p.product_id)}</div></div></div>`;
     return `<tr>${td(name, p.title ?? p.product_id)}${td(num(p.imp), p.imp)}${td(num(p.pv), p.pv)}${td(rateBar(ctr, avgCtr, 'good'), ctr ?? -1)}${td(num(p.vis), p.vis)}${td(num(p.ord), p.ord)}${td(rateBar(cvr, avgCvr, 'good'), cvr ?? -1)}${td(num(p.units), p.units)}${td(money(p.gmv, cur), p.gmv)}${td(p.imp ? money(Math.round((p.gmv / p.imp) * 1000 / 100) * 100, cur) : '—', p.imp ? p.gmv / p.imp : 0)}${td(pct(p.vimp, p.imp), p.imp ? p.vimp / p.imp : 0)}${td(num(p.signed), p.signed)}${td(rateBar(sr, signRate, 'good'), sr ?? -1)}</tr>${chSub(p)}`;
   });
   const keepQs = (o: Record<string, string>) => {
     const m: Record<string, string> = {};
     for (const k of ['shop', 'from', 'to', 'p']) if (q[k]) m[k] = String(q[k]);
-    return `/orders/funnel?${new URLSearchParams({ ...m, ...o }).toString()}`;
+    return `/products/funnel?${new URLSearchParams({ ...m, ...o }).toString()}`;
   };
   const keepHidden = ['shop', 'from', 'to', 'p'].filter((k) => q[k]).map((k) => `<input type="hidden" name="${k}" value="${esc(q[k])}">`).join('');
   const acts = `<nav class="seg sub" style="margin:0"><a href="${esc(keepQs({}))}#fprod"${!showAll ? ' class="on"' : ''}>${esc(L === 'en' ? 'Top 30' : L === 'id' ? '30 teratas' : '前 30')}</a><a href="${esc(keepQs({ pall: '1' }))}#fprod"${showAll && !pq ? ' class="on"' : ''}>${esc(L === 'en' ? `All ${all.length}` : L === 'id' ? `Semua ${all.length}` : `全部 ${all.length}`)}</a></nav>
-<form method="get" action="/orders/funnel#fprod" class="inline" style="margin:0" role="search">${keepHidden}<input name="pq" value="${esc(q.pq ?? '')}" placeholder="${esc(it(L, 'fn_search'))}…" aria-label="${esc(it(L, 'fn_search'))}" style="width:180px"></form>`;
+<form method="get" action="/products/funnel#fprod" class="inline" style="margin:0" role="search">${keepHidden}<input name="pq" value="${esc(q.pq ?? '')}" placeholder="${esc(it(L, 'fn_search'))}…" aria-label="${esc(it(L, 'fn_search'))}" style="width:180px"></form>`;
   const head = [it(L, 'product'), it(L, 'impressions'), it(L, 'page_views'), it(L, 'ctr'), it(L, 'visitors'), it(L, 'orders'), it(L, 'cvr'), it(L, 'units'), it(L, 'gmv'), it(L, 'per_k'), it(L, 'video_share'), `${it(L, 'fn_signed')}*`, `${it(L, 'fn_sign_short')}*`];
   const products = `<div class="card sec-anchor" id="fprod">${panelHead(it(L, 'product'), it(L, 'fn_prod_note'), acts)}${
     pRows.length || !pq

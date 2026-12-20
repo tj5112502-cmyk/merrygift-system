@@ -98,3 +98,42 @@ test('容量周报只接受当日同一清单的独立巡检成功回执',async 
     db.close();
   }
 });
+
+test('清理调度带秒数时按雅加达自然日汇总七天，首日失败和漏跑计入，已恢复以最新状态为准',async t=>{
+  const {db,env}=await mock();
+  const messages:string[]=[];
+  t.mock.method(globalThis,'fetch',async(_url:string,init:any)=>{
+    messages.push(JSON.parse(init.body).content.text);
+    return Response.json({code:0});
+  });
+  db.exec(`UPDATE retention_runs SET scheduled_at=scheduled_at+17;
+    DELETE FROM retention_runs WHERE rule IN ('market_pages','sessions','sync_runs');`);
+  const add=(rule:string,when:number,status:string,n=0)=>{
+    db.prepare(`INSERT INTO retention_runs(rule,scheduled_at,started_at,status,removed)
+      VALUES(?,?,?,?,?)`).run(rule,when,when,status,n);
+  };
+  add('market_pages',stamp+17,'error');
+  add('sessions',stamp-2*DAY+46,'error');
+  add('sync_runs',stamp-7*DAY+59,'ok',2000);
+  add('sync_runs',stamp-6*DAY+5,'ok',1000);
+  add('sync_runs',stamp+17,'error',15);
+  add('sync_runs',stamp+91,'ok',100);
+  add('sync_runs',at+600,'running',3000);
+  await storageReport(env,at+12);
+  const s:Stats=JSON.parse(db.prepare('SELECT snapshot FROM storage_snapshots').get().snapshot);
+  const rule=(n:string)=>s.rules.find(v=>v.name===n)!;
+  assert.equal(rule('tts_usage').state,'ok');
+  assert.equal(rule('tts_usage').removed,7);
+  assert.equal(rule('tts_usage').archived,70);
+  assert.equal(rule('raw_objects').failures,3);
+  assert.equal(rule('market_pages').failures,1);
+  assert.equal(rule('sessions').state,'missing');
+  assert.equal(rule('sessions').failures,3);
+  assert.equal(rule('sync_runs').state,'ok');
+  assert.equal(rule('sync_runs').failures,0);
+  assert.equal(rule('sync_runs').removed,1115);
+  assert.equal(rule('ai_calls').state,'observe');
+  assert.match(messages[0],/sessions 连续 3 天失败/);
+  assert.doesNotMatch(messages[0],/tts_usage|sync_runs|ai_calls/);
+  db.close();
+});

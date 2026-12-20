@@ -2930,7 +2930,7 @@ function assetRows(L: Lang, u: SessionUser, list: any[], names: Map<number, stri
 ${a.kind==='file' && ['admin','supervisor','brand_manager'].includes(u.role)?`<a href="/own/assets/kol/${a.id}#rights">${k(L,'usageRights')}</a>`:''}
 ${a.note ? `<div class="muted">${esc(a.note)}</div>` : ''}</td>
 ${withCollab ? `<td><a href="/kol/c/${a.collab_id}">${portrait(a.handle,a.shop_id)}@${esc(a.handle ?? '')}</a></td>` : ''}<td class="muted">${fmtSize(a.size)}</td><td class="muted">${esc(names.get(a.uploaded_by) ?? '')} · ${ts(a.created_at)}</td>
-<td>${canDeleteAsset(u, a) ? `<form method="post" action="/kol/assets/${a.id}/delete" data-q=+caption+ onsubmit="return (window.mgAsk?window.mgAsk(event,this.dataset.q):confirm(this.dataset.q))"><button class="ghost">${k(L, 'delete')}</button></form>` : ''}</td></tr>`,
+<td>${canDeleteAsset(u, a) ? `<form method="post" action="/kol/assets/${a.id}/delete" data-q="${esc(k(L,'asset_delete_confirm'))} · #${a.id} · ${esc(a.name)}" onsubmit="return (window.mgAsk?window.mgAsk(event,this.dataset.q):confirm(this.dataset.q))"><button class="ghost">${k(L, 'delete')}</button></form>` : ''}</td></tr>`,
     )
     .join('');
 }

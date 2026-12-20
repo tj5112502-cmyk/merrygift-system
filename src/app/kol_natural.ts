@@ -16,9 +16,11 @@ const labels={
   account:['账号或昵称','Handle or name','Akun atau nama'],
   product:['出单商品或 SKU','Product sold or SKU','Produk terjual atau SKU'],
   min:['最低订单数','Minimum orders','Pesanan minimum'],
+  monthly:['近 30 天最低订单数','Minimum orders in 30 days','Pesanan minimum 30 hari terakhir'],
+  requests:['查本店申样','Find shop requests','Cari permintaan toko'],
   active:['最近出单','Latest sale','Pesanan terakhir'],
   within:['近 {n} 天','Last {n} days','{n} hari terakhir'],
-  more:['商品、出单日期、申样与身份','Product, date, requests and identity','Produk, tanggal, permintaan dan identitas'],
+  more:['更多筛选','More filters','Filter lainnya'],
   application:['申样记录','Sample request','Permintaan sampel'],
   applied:['有申样记录','Request recorded','Ada permintaan'],
   noRecord:['暂无可见申样','No visible request','Belum ada permintaan yang terlihat'],
@@ -43,7 +45,7 @@ const labels={
 type Label=keyof typeof labels;
 const word=(L:Lang,id:Label)=>labels[id][L==='en'?1:L==='id'?2:0];
 const root='/kol/creators/natural';
-const keys=['store','q','product','min','days','application','identity','sort'];
+const keys=['store','q','product','min','monthly','days','application','identity','sort'];
 const num=(n:number)=>n.toLocaleString(numLocale());
 
 export const naturalLink=(u:SessionUser,L:Lang,store=0)=>canFollow(u)?
@@ -52,7 +54,10 @@ export const naturalLink=(u:SessionUser,L:Lang,store=0)=>canFollow(u)?
 function line(L:Lang,r:Prospect) {
   const l=(key:Label)=>esc(word(L,key));
   const hold=r.policy==='stop'||r.policy==='later';
-  const profile=r.creator_id?'/kol/identities/'+r.creator_id+'?shop='+r.shop_id:'/kol/creators?q='+encodeURIComponent(r.handle);
+  const account=encodeURIComponent(r.handle);
+  const market='/kol/outreach/search?shop='+r.shop_id+'&keyword='+account;
+  const sample='/kol/koc?stage=all&src=tiktok&store='+r.shop_id+'&q='+account;
+  const profile=r.creator_id?'/kol/identities/'+r.creator_id+'?shop='+r.shop_id:'/kol/creators?q='+account;
   return `<div class="li partner-row">
     <div class="partner-head"><div><b>@${esc(r.handle)}</b> ${esc(r.nickname??'')}
       <div class="muted">${esc(r.shop_name)} · ${l('first')} ${ts(r.first_paid)}</div></div>
@@ -61,7 +66,9 @@ function line(L:Lang,r:Prospect) {
     <div class="partner-tags"><span class="pill">${l(r.applied?'applied':'noRecord')}</span>
       <span class="pill">${l(r.creator_id?'verified':'verify')}</span>
       ${hold?`<span class="pill bad">${l(r.policy==='stop'?'stop':'later')}</span>`:''}</div>
-    <div class="ph-act"><a href="${esc(profile)}">${r.creator_id?k(L,'idTitle'):l('find')} →</a></div>
+    <div class="ph-act"><a href="${esc(profile)}">${r.creator_id?k(L,'idTitle'):l('find')} →</a>
+      ${!r.creator_id?`<a href="${esc(market)}">${k(L,'market_search')} →</a>`:''}
+      ${r.applied?`<a href="${esc(sample)}">${l('requests')} →</a>`:''}</div>
   </div>`;
 }
 
@@ -80,9 +87,10 @@ export async function naturalPanel(env:Env,u:SessionUser,L:Lang,q:Record<string,
       <label>${l('min')}<input name="min" type="number" min="5" max="9999999999" value="${f.min}"></label>
       <label>${l('sort')}<select name="sort">${choices(naturalSorts,f.sort)}</select></label>
     </div>
-    <details class="more"${f.product||f.days||f.application||f.identity?' open':''}>
+    <details class="more"${f.product||f.days||f.application||f.identity||f.monthly?' open':''}>
       <summary>${l('more')}</summary><div class="fgrid">
       <label>${l('product')}<input name="product" type="search" maxlength="100" value="${esc(f.product)}"></label>
+      <label>${l('monthly')}<input name="monthly" type="number" min="0" max="9999999999" value="${f.monthly||''}"></label>
       <label>${l('active')}<select name="days">${all+[7,30,90].map(n=>option(n,word(L,'within').replace('{n}',String(n)),f.days===n)).join('')}</select></label>
       <label>${l('application')}<select name="application">${all+choices(applications,f.application)}</select></label>
       <label>${l('identity')}<select name="identity">${all+choices(identities,f.identity)}</select></label>

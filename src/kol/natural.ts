@@ -34,6 +34,7 @@ export async function naturalList(env:Env,u:SessionUser,q:Record<string,string>)
   const search=(q.q??'').trim().toLowerCase().replace(/^@/,'').slice(0,100);
   const product=(q.product??'').trim().toLowerCase().slice(0,100);
   const min=/^[1-9]\d{0,9}$/.test(q.min)?Math.max(5,Number(q.min)):5;
+  const monthly=/^[1-9]\d{0,9}$/.test(q.monthly)?Number(q.monthly):0;
   const days=['7','30','90'].includes(q.days)?Number(q.days):0;
   const application=applications.find(v=>v===q.application)??'';
   const identity=identities.find(v=>v===q.identity)??'';
@@ -45,6 +46,7 @@ export async function naturalList(env:Env,u:SessionUser,q:Record<string,string>)
   if(shops) {filters.push('b.shop_id IN (SELECT value FROM json_each(?))');args.push(JSON.stringify(shops));}
   if(u.role==='bd') {filters.push('c.owner_user_id=?');args.push(u.id);}
   if(search) {filters.push('(instr(b.handle,?)>0 OR instr(lower(c.nickname),?)>0)');args.push(search,search);}
+  if(monthly) {filters.push('b.recent_orders>=?');args.push(monthly);}
   if(days) {filters.push('b.last_paid>=unixepoch()-?');args.push(days*86400);}
   if(identity) filters.push(({verified:'c.id IS NOT NULL',verify:'c.id IS NULL',hold:"p.effective IN ('stop','later')"})[identity]);
   // 仅筛商品时按账号定位销售订单，再用同店订单主键取明细。+ 去除亲和性，命中表达式索引第二列。
@@ -82,5 +84,5 @@ export async function naturalList(env:Env,u:SessionUser,q:Record<string,string>)
       naturalPageSize,offset,naturalPageSize,naturalPageSize).all<Prospect & {n:number;ten:number;recent:number}>();
   const {n,ten,recent}=result.results[0];
   return {total:n,ten,recent,rows:result.results.filter(r=>r.handle!=null),
-    filter:{store,search,product,min,days,application,identity,sort}};
+    filter:{store,search,product,min,monthly,days,application,identity,sort}};
 }

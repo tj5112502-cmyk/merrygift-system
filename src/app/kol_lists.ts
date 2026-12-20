@@ -36,7 +36,7 @@ function day(s:string|undefined) {
 }
 
 // 先按请求页取，统计与列表共享一次 D1 事务。只有越界且结果非空时才再取真实末页。
-async function batchPage<R,T extends {total:number}>(db:D1Database,q:Query,stats:D1PreparedStatement,
+export async function batchPage<R,T extends {total:number}>(db:D1Database,q:Query,stats:D1PreparedStatement,
   select:(limit:number,offset:number)=>D1PreparedStatement,summarize:(rows:R[])=>T) {
   const requested=pageOf(q,Number.MAX_SAFE_INTEGER,50);
   const [summary,page]=await db.batch([stats,select(requested.per,requested.offset)]);

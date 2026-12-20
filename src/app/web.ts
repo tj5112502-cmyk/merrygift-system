@@ -1,3 +1,4 @@
+import {canSeeKol} from '../kol/rules';
 import {saveUnitCost} from './unit_cost';
 import { subnav as productTabs } from './layout';
 import {orderList} from './order_list';
@@ -275,6 +276,15 @@ web.get('/kol/roi',requireUser,c=>{
 for(const [source,destination] of [['radar','radar'],['outreach/search','market']]){
   web.get('/kol/'+source,requireUser,c=>c.redirect('/kol/creators/'+destination+new URL(c.req.url).search));
 }
+web.get('/kol/assets',requireUser,(c,next)=>{
+  if(!canSeeKol(c.get('user')!))return next();
+  const p=new URL(c.req.url).searchParams;
+  p.set('source','kol');
+  const q=p.get('q');
+  if(q)p.set('creator',q);
+  p.delete('q');
+  return c.redirect('/own/assets?'+p);
+});
 web.route('/kol', kol);
 web.route('/kb', kb);
 web.route('/own', media);

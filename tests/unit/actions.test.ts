@@ -39,7 +39,7 @@ test('确认提示是带引号的 HTML 属性，三类删除在表单提交时�
     const s=readFileSync(new URL(name,root),'utf8');
     assert.doesNotMatch(s,/\bdata-q=(?!["'])/,name);
   }
-  for(const [file,path,field] of [['biz','/orders/adspend/del','orig(r)'],['footage','/own/tags/remove','esc(t)'],['kol','/kol/assets/${a.id}/delete','esc(a.name)']]){
+  for(const [file,path,field] of [['biz','/orders/adspend/del','orig(r)'],['footage','/own/tags/remove','esc(t)'],['asset_library','/kol/assets/${a.id}/delete','esc(a.name)']]){
     const s=readFileSync(new URL(file+'.ts',root),'utf8');
     const at=s.indexOf('action="'+path+'"');
     assert.ok(at>=0);

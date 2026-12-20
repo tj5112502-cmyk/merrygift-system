@@ -137,3 +137,5 @@
 - Preserve the source and shop when drilling into a video. Use the checked track for the detail card. A public monitor without a linked store must never display store orders.
 
 - Place summary above the video list. New releases, breakouts and unclaimed videos are quick filters alongside summary and curves. Detail pages without a visible track show a timestamped platform snapshot.
+
+- One asset library for original footage and uploaded files. Keep rights and archive protection on creator files. Filter before paging and show the complete scoped count and size.

@@ -1,3 +1,4 @@
+import {libraryPage,assetTools} from '../../src/app/asset_library';
 import {contractBase,dueBucket,stageTotals} from '../../src/kol/progress';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -168,4 +169,29 @@ test('项目、交付和付款复用阶段和金额，7 天内含边界，未定
   assert.deepEqual(contractBase({gross_minor:null,quote_minor:90}),{gross:90,tax:0});
   assert.deepEqual([null,'2026-12-19','2026-12-20','2026-12-27','2026-12-28'].map(x=>dueBucket(x,'2026-12-20','2026-12-27')),
     ['tbd','overdue','soon','soon','later']);
+});
+test('素材库过滤先于分页。500 条以外的旧原片可按本店商品找回，BD、运营及剪辑不越权',async()=>{
+  const {env,db}=setup();
+  db.exec(`INSERT INTO media_assets(id,shop_id,name,r2_key,product_ids,uploaded_by,created_at)
+    VALUES(101,1,'Original','obj','["3333"]',1,8),(102,2,'Original','obj2','["3333"]',1,8);
+    UPDATE kol_assets SET name='First' WHERE id=1`);
+  const lookup=(who:any,q:Record<string,string>)=>libraryPage(env,who,'zh',[1,2],q);
+  const all=await lookup(sup,{source:'kol',pg:'14'});
+  assert.equal(all.total,652);
+  assert.equal(all.bytes,652*11);
+  assert.equal(all.list.at(-1)?.id,1);
+  assert.ok(all.nav.includes('source=kol'));
+  const old=await lookup(bd,{source:'kol',creator:'@Alpha',product:'3333',q:'first'});
+  assert.equal(old.total,1);
+  assert.equal(old.list[0].collab_id,1);
+  assert.equal((await lookup(bd,{source:'kol',shop:'2'})).total,0);
+  assert.equal((await lookup(bd,{source:'kol'})).total,101);
+  assert.equal((await lookup(bd,{product:'3333'})).total,2);
+  assert.equal((await lookup({...bd,role:'ops'},{source:'kol'})).total,0);
+  assert.equal((await lookup({...bd,role:'editor'},{source:'kol'})).total,102);
+  const row={...old.list[0],name:'"><script>'};
+  assert.doesNotMatch(assetTools('zh',sup,row),/<script>/);
+  assert.match(assetTools('zh',sup,row),/delete/);
+  assert.doesNotMatch(assetTools('zh',sup,{...row,archive_by:1}),/delete/);
+  assert.equal(assetTools('zh',{...bd,role:'editor'},row),'');
 });

@@ -4,7 +4,7 @@ from pathlib import Path
 
 def run():
     source=Path('scripts/desk-aggregate.json').read_bytes()
-    assert hashlib.sha256(source).hexdigest()=='837da6d2bef0e1780461c533c76bb12c4f2c574da32699f998fe353cfaa487ad'
+    assert hashlib.sha256(source).hexdigest()=='c104192ef43324f2329d817d6e91cb746b03b7b7f27a0331e44c7b10a538d531'
     cfg=tomllib.loads(Path('wrangler.toml').read_text())
     acc=cfg['account_id']
     db=cfg['d1_databases'][0]
@@ -13,7 +13,7 @@ def run():
     route='/client/v4/accounts/'+acc+'/d1/database/'+db['database_id']+'/query'
     token=os.environ.pop('CLOUDFLARE_API_TOKEN','').strip()
     assert token and token.isascii() and token.isprintable()
-    labels={'monitor': ['ts', 'pulls_day', 'ok_day', 'error_day', 'skipped_day', 'running', 'pulls', 'ok', 'errors', 'skipped', 'added', 'invalid', 'conflicts', 'invalid_day', 'conflicts_day', 'last_pull', 'last_added', 'last_repeat_read', 'last_rows', 'compared', 'same', 'disagree', 'remote_only', 'local_only', 'no_data'], 'rotation': ['ts', 'at_time', 'supplied', 'due', 'capacity', 'paused', 'wrapped', 'active'], 'cross_round': ['ts', 'videos', 'observations', 'repeated_slot', 'complete', 'first_batch', 'added_second', 'later', 'latest', 'rounds'], 'slots_recent': ['slot', 'n', 'videos', 'ok', 'kol', 'valid_kol', 'created', 'new_valid', 'new_automatic', 'first_seen', 'last_seen'], 'authors': ['store', 'ts', 'size', 'mixed', 'mixed_order', 'mixed_incoming', 'attribution_gap', 'missing_known', 'task_gap', 'other_shop', 'other_kind', 'other_handle', 'other_tracker', 'old_handle', 'new_handle', 'other_assignment', 'other_creator', 'other_active'], 'local_evidence': ['store', 'slice', 'ts', 'originals', 'from_library', 'own_post', 'from_contract', 'from_sample', 'from_order', 'from_sale', 'later_refresh', 'now_has_account', 'has_window_views', 'analytics', 'orders_only', 'live_matches']}
+    labels={'drift': ['store', 'ts', 'changed', 'linked', 'before_release', 'live', 'no_author', 'automatic', 'ledger_agrees', 'has_deal', 'has_user', 'has_sample', 'latest_error', 'complete', 'since_release', 'last_ok', 'last_sample', 'only_format'], 'backlog': ['ts', 'active', 'due', 'seen', 'in_first', 'skipped', 'kol', 'later', 'first_slot', 'second_slot', 'good', 'extra_good', 'all_later', 'all_good', 'last_initial'], 'drift_week': ['store', 'ts', 'changed', 'linked', 'before_release', 'live', 'no_author', 'automatic', 'ledger_agrees', 'has_deal', 'has_user', 'has_sample', 'latest_error', 'complete', 'since_release', 'last_ok', 'last_sample', 'only_format']}
     failed=False
     for name,sql in json.loads(source).items():
         assert name in labels

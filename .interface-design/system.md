@@ -123,3 +123,5 @@
 - Allow inline IDR edits only on single-currency SKUs. Show shop, SKU, old amount and proposed amount in the confirmation. Link split costs to the existing cost breakdown.
 
 - Default to key SKU fields. Keep every comparison column in the full view. Put trend labels next to the product and distinguish current stock and cost from period sales in details.
+
+- Creator desk uses one priority queue. Counted type filters share that queue and can overlap, such as a sample visit. Separate read-only history from the review form. Keep old detail and POST targets.

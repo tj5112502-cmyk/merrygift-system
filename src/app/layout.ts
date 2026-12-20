@@ -276,6 +276,8 @@ button.link{background:none;border:none;box-shadow:none;padding:4px 2px;min-heig
 .kol-desk .li .meta{max-width:45%;text-align:right;color:var(--text-2)}
 .kol-desk .li .pill{white-space:nowrap}
 .kol-desk .seg.sub a,.kol-desk .ph-act a{display:inline-flex;align-items:center;min-height:44px}
+.deskTypes{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 12px}
+@media(max-width:680px){.deskTypes{flex-wrap:nowrap;overflow-x:auto}.deskTypes a.pill{display:flex;align-items:center;min-height:44px;flex:none}}
 .kol-desk form select{max-width:100%}
 .kol-desk form{padding-bottom:14px;border-bottom:1px solid var(--hairline)}
 .koc-panel{overflow-wrap:anywhere}

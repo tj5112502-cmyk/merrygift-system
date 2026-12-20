@@ -147,6 +147,16 @@ test('未认领且只有会话或申样的线索单列，已读不删除，真�
   assert.equal(work.total,4);
   assert.deepEqual(work.items.map(t=>t.handle).sort(),['alpha','both','noted','reply']);
   assert.equal((await desk(env,bd,{filter:'all'})).total,5);
+  assert.equal(work.types.replies,1);
+  assert.equal(work.types.samples,2);
+  assert.equal(work.types.visits,0);
+  assert.equal((await desk(env,bd,{filter:'replies'})).items[0].handle,'reply');
+  for(const user of [bd,boss,bm])for(const shop of [1,2]){
+    const totals=(await desk(env,user,{shop})).types;
+    for(const [filter,n] of Object.entries(totals)){
+      assert.equal((await desk(env,user,{filter,shop,count:true})).total,n);
+    }
+  }
   const leads=await desk(env,bd,{filter:'signals'});
   assert.deepEqual(leads.items.map(t=>t.task).sort(),['leadBoth','leadChat','leadSample']);
   assert.ok(leads.items.every(x=>x.due===null && taskUrl(x).startsWith('/kol/follow/1/')));
@@ -156,6 +166,12 @@ test('未认领且只有会话或申样的线索单列，已读不删除，真�
   assert.equal((await desk(env,bd,{filter:'free'})).total,3);
   assert.equal((await desk(env,boss,{filter:'signals'})).total,4);
   assert.equal((await desk(env,bm,{filter:'signals'})).total,0);
+  db.exec(`INSERT INTO kol_followups(shop_id,handle,owner_id,state,seen,next_at,created_at,updated_at)
+    SELECT 1,handle,2,'done',signal,unixepoch()+60,1,1 FROM kol_follow_signals WHERE shop_id=1 AND handle='reply'`);
+  assert.equal((await desk(env,bd)).types.replies,0);
+  assert.equal((await desk(env,bd)).types.visits,1);
+  db.exec("INSERT INTO kol_messages(shop_id,message_id,conversation_id,type,from_creator,create_time) VALUES(1,'r2','k','TEXT',1,unixepoch()+1)");
+  assert.equal((await desk(env,bd)).types.replies,1);
   db.exec("UPDATE kol_conversations SET unread_count=0 WHERE id='i'");
   assert.equal((await desk(env,bd,{filter:'signals'})).total,3);
   db.exec("INSERT INTO kol_messages(shop_id,message_id,conversation_id,type,from_creator,create_time) VALUES(1,'real','i','TEXT',1,unixepoch())");

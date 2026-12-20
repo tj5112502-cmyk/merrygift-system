@@ -220,28 +220,36 @@ async function userNames(env: Env) {
 }
 
 // 达人联盟导航：待办 · 合作 · 达人 · 寄样 · 私信 · 回收（素材 / 数据 / 投入产出合在一起）
+const WORK_TABS = ['approvals','koc','samples','inbox','follow','batch'];
 const RECOVER_TABS = ['roi', 'videos', 'assets'];
 type NavCounts = { pending: number; unread: number|null } | number;
 const subnav = (L: Lang, on: string, counts: NavCounts) => {
   const pendingCount = typeof counts === 'number' ? counts : counts.pending;
   const unread = typeof counts === 'number' ? null : counts.unread;
-  const isOn = (key: string) => on === key || (key === 'recover' && RECOVER_TABS.includes(on)) || (key === 'collabs' && on === 'quotes') || (key === 'payments' && on === 'projects');
+  const isOn = (key: string) => on === key || (key==='desk' && WORK_TABS.includes(on)) || (key === 'recover' && RECOVER_TABS.includes(on)) || (key === 'collabs' && on === 'quotes') || (key === 'payments' && on === 'projects');
   const tab = (href: string, key: string, label: string, badge = 0): NavItem => ({ href, label, on: isOn(key), badge });
   const main = segNav([
-    tab('/kol/approvals', 'approvals', k(L, 'todo'), pendingCount),
-    ...(unread==null?[]:[tab('/kol/koc', 'koc', 'KOC')]),
+    tab('/kol/approvals', 'desk', k(L,'wd_title'), pendingCount),
     tab('/kol', 'collabs', k(L, 'collabs')),
     tab('/kol/overview', 'overview', k(L, 'board_overview')),
     tab('/kol/analytics', 'analytics', k(L, 'board_analytics')),
     tab('/kol/payments', 'payments', k(L, 'pay_board')),
     tab('/kol/creators', 'creators', k(L, 'creators')),
     tab('/kol/radar', 'radar', k(L, 'radar')),
-    tab('/kol/samples', 'samples', k(L, 'samples')),
-    ...(unread==null?[]:[tab('/kol/inbox', 'inbox', k(L, 'inbox'), unread)]),
     tab('/kol/lives', 'lives', k(L, 'creator_lives')),
     tab('/kol/outreach', 'outreach', k(L, 'outreach')),
     tab('/kol/roi', 'recover', k(L, 'recover')),
   ]);
+  if(WORK_TABS.includes(on))return main+segNav([
+    tab('/kol/approvals','approvals',k(L,'todo')),
+    ...(unread==null?[]:[
+      tab('/kol/work/koc','koc','KOC'),
+      tab('/kol/work/batch?tab=pending','batch',k(L,'wd_bulkSamples')),
+      tab('/kol/work/follow','follow',k(L,'wd_follow')),
+      tab('/kol/work/inbox','inbox',k(L,'inbox'),unread),
+    ]),
+    tab('/kol/work/samples','samples',k(L,'wd_archive')),
+  ],2);
   if (!RECOVER_TABS.includes(on)) return main;
   const sub = segNav(
     [
@@ -254,7 +262,7 @@ const subnav = (L: Lang, on: string, counts: NavCounts) => {
   return `${main}${sub}`;
 };
 
-registerFollowups(kol,visibleShops,async c=>subnav(c.get('lang'),'creators',await myPending(c.env,c.get('user')!)),back,flashOf);
+registerFollowups(kol,visibleShops,async c=>subnav(c.get('lang'),'follow',await myPending(c.env,c.get('user')!)),back,flashOf);
 registerKocSamples(kol,visibleShops,async c=>subnav(c.get('lang'),'koc',await myPending(c.env,c.get('user')!)),back,flashOf);
 
 // 批量触达（筛选 → 批量邀约 / 私信）页面在 outreach.ts
@@ -830,7 +838,7 @@ ${otherRows
   const extra=listTable+otherTable+payTable;
   const body=`${subnav(L,'approvals',await myPending(c.env,u,panel.priority))}${panel.html}
     ${extra?`<details class="card"><summary>${k(L,'wd_detail')}</summary>${extra}</details>`:''}`;
-  return c.html(page(u, L, '/kol', k(L, 'todo'), body, flashOf(c)));
+  return c.html(page(u, L, '/kol', k(L,'wd_title'), body, flashOf(c)));
 });
 
 kol.use('/approvals/:id',async (c,next)=>{
@@ -1521,10 +1529,12 @@ const SAMPLE_TABS: Record<string, { statuses?: string[]; label: string }> = {
 };
 const STUCK_DAYS = 14; // 收样后超过 14 天还没出内容，或 TikTok 判定未履约
 
-kol.get('/samples', async (c) => {
+kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
-  const tab = Object.hasOwn(SAMPLE_TABS,c.req.query('tab') ?? '') ? c.req.query('tab')! : 'pending';
+  const archive=c.req.path.endsWith('/work/samples');
+  const listPath=archive?'/kol/work/samples':'/kol/work/batch';
+  const tab = Object.hasOwn(SAMPLE_TABS,c.req.query('tab') ?? '') ? c.req.query('tab')! : archive?'all':'pending';
   const shops = await visibleShops(c.env, u);
   const shop=Number(c.req.query('shop'));
   const scopedShop=Number.isSafeInteger(shop) && shop>0 ? shop : null;
@@ -1556,7 +1566,7 @@ kol.get('/samples', async (c) => {
     WHERE ${where.join(' AND ')}`;
   const total=await c.env.DB.prepare(`SELECT COUNT(*) n ${base}`).bind(...binds).first<number>('n')??0;
   const paging=listPage(c.req.query(),total,50);
-  const nav=listPager(L,total,paging,n=>listLink('/kol/samples',{...c.req.query(),tab},n,['tab','sample','shop']));
+  const nav=listPager(L,total,paging,n=>listLink(listPath,{...c.req.query(),tab},n,['tab','sample','shop']));
   const rows=total?(await c.env.DB.prepare(`SELECT s.*,sh.name shop_name,cr.owner_user_id ${base}
     ORDER BY s.status_changed_at DESC,s.shop_id,s.id DESC LIMIT ? OFFSET ?`)
     .bind(...binds,paging.per,paging.offset).all<any>()).results:[];
@@ -1573,12 +1583,12 @@ kol.get('/samples', async (c) => {
   const tabs = Object.keys(SAMPLE_TABS)
     .map((key) => {
       const n = tabCount(key);
-      return `<a href="/kol/samples?tab=${key}${scopedShop?`&amp;shop=${scopedShop}`:''}" class="pill${key === tab ? ' on' : ''}">${k(L, SAMPLE_TABS[key].label as any)}${n ? ` ${n}` : ''}</a>`;
+      return `<a href="${listPath}?tab=${key}${scopedShop?`&amp;shop=${scopedShop}`:''}" class="pill${key === tab ? ' on' : ''}">${k(L, SAMPLE_TABS[key].label as any)}${n ? ` ${n}` : ''}</a>`;
     })
     .join(' ');
   const names = await userNames(c.env);
   const days = (sec: number) => Math.floor((now() - sec) / 86400);
-  const canWrite = u.role !== 'brand_manager';
+  const canWrite = !archive && u.role !== 'brand_manager';
   const head = `<tr>${tab === 'pending' && canWrite ? `<th><input type="checkbox" aria-label="${k(L,'klSelect')}" onclick="document.querySelectorAll('input.sp').forEach(x=>{x.checked=this.checked;x.dispatchEvent(new Event('change'))})"></th>` : ''}<th>${k(L, 'handle')}</th><th>${k(L, 'product')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'fulfil_rate')}</th><th>${k(L, 'status')}</th><th>${tab === 'pending' ? k(L, 'deadline') : k(L, 'days_waiting')}</th><th></th></tr>`;
   const body = rows
     .map((r) => {
@@ -1628,9 +1638,9 @@ kol.get('/samples', async (c) => {
 <label>${k(L, 'tracking')}<input name="tracking" required></label><label>${k(L, 'collab_no')}<input name="collab_id" type="number" min="1" style="width:90px"></label>
 ${parcelFields(L,'ship')}<label>${k(L, 'notes')}<input name="note"></label><button>${k(L, 'manual_sample')}</button></form></details>`
     : '';
-  const syncBtn = u.role === 'admin' || u.role === 'supervisor' ? `<form method="post" action="/kol/samples/sync" style="display:inline"><button class="ghost">${k(L, 'sync_samples')}</button></form>` : '';
+  const syncBtn = !archive && (u.role === 'admin' || u.role === 'supervisor') ? `<form method="post" action="/kol/samples/sync" style="display:inline"><button class="ghost">${k(L, 'sync_samples')}</button></form>` : '';
   return c.html(
-    page(u, L, '/kol', k(L, 'samples'), `${subnav(L, 'samples', await myPending(c.env, u))}<div class="card"><div style="line-height:2;margin-bottom:10px">${tabs} ${syncBtn}</div>${table}${nav}</div>${manual}`, flashOf(c)),
+    page(u, L, '/kol', k(L, archive?'wd_archive':'samples'), `${subnav(L,archive?'samples':'batch',await myPending(c.env,u))}<div class="card"><div style="line-height:2;margin-bottom:10px">${tabs} ${syncBtn}</div>${table}${nav}</div>${manual}`, flashOf(c)),
   );
 });
 
@@ -1764,7 +1774,7 @@ async function canSeeConversation(env: Env, u: SessionUser, shopId: number, conv
     && (await inboxOwners(env, u, shopId, [convId])).has(convId);
 }
 
-kol.get('/inbox', async (c) => {
+kol.on('GET',['/inbox','/work/inbox'], async (c) => {
   const u = c.get('user')!;
   if (!canReadInbox(u)) return c.text('forbidden',403);
   c.header('Cache-Control','private, no-store');
@@ -1843,7 +1853,7 @@ function msgPlain(type: string, raw: string | null): string {
   return String(c.content ?? c.title ?? `[${type}]`);
 }
 
-kol.get('/inbox/triage', async (c) => {
+kol.on('GET',['/inbox/triage','/work/triage'], async (c) => {
   const u = c.get('user')!;
   if (!canReadInbox(u)) return c.text('forbidden',403);
   c.header('Cache-Control','private, no-store');

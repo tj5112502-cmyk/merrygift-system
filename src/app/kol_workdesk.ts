@@ -1,7 +1,7 @@
 import { portrait } from './portraits';
 import { now,type Env,type SessionUser } from '../env';
 import { canActAs } from '../kol/rules';
-import { desk,deskFilters,deskSize,taskUrl,type Work } from '../kol/workdesk';
+import { desk,deskTypes,deskFilters,deskSize,taskUrl,type Work } from '../kol/workdesk';
 import { numLocale } from '../lib/fmt';
 import { roleNames,type Lang } from './i18n';
 import { esc,pageOf,pager,panelHead,subnav,ts } from './layout';
@@ -33,9 +33,12 @@ export async function taskPanel(env:Env,u:SessionUser,L:Lang,shops:{id:number;na
       ${soon?`<span class="pill${urgent?' bad':''}">${esc(label(urgent?'overdue':'soon'))}</span>`:''}</span></a>
       ${t.note && !vote?`<div class="bad">${esc(t.note)}</div>`:''}</div>`;
   };
+  const links=u.role==='brand_manager'?'':deskTypes.map(f=>
+    `<a class="pill${filter===f?' on':''}"${filter===f?' aria-current="page"':''} href="${esc(url(f))}">${esc(label(f))} · ${num(result.types[f])}</a>`).join(' ');
   const actions=[
-    u.role!=='brand_manager'?`<a href="/kol/koc?store=${shop}">${kocText(L,'title')} →</a>`:'',
-    result.links.follow && u.role!=='brand_manager'?`<a href="/kol/follow${shop?'?shop='+shop:''}">${esc(label('follow'))} →</a>`:'',
+    u.role!=='brand_manager'?`<a href="/kol/work/koc?store=${shop}">${kocText(L,'title')} →</a>`:'',
+    result.links.follow && u.role!=='brand_manager'?`<a href="/kol/work/follow${shop?'?shop='+shop:''}">${esc(label('follow'))} →</a>`:'',
+    u.role!=='brand_manager'?`<a href="/kol/work/batch?tab=pending${shop?'&amp;shop='+shop:''}">${esc(label('bulkSamples'))} →</a>`:'',
     result.links.handover && canActAs(u,'supervisor')?`<a href="/kol/handover">${esc(label('handover'))} →</a>`:'',
   ].join('');
   const hint=u.role==='brand_manager'?'hint':signals?'signalHint':filter==='later'?'laterHint':filter==='priority'?'priorityHint':filter==='kocTasks'?'kocHint':'hint';
@@ -46,6 +49,7 @@ export async function taskPanel(env:Env,u:SessionUser,L:Lang,shops:{id:number;na
   const html=`<section class="card kol-desk">
     ${panelHead(label(filter)+' · '+num(result.total),label(hint),actions)}
     ${tabs}
+    ${links?`<div class="deskTypes">${links}</div>`:''}
     <form data-live-filter action="/kol/approvals" method="get" class="inline">
       <label>${esc(k(L,'shop'))}<select name="store"><option value="0">${esc(label('allShops'))}</option>
       ${shops.map(s=>`<option value="${s.id}" ${s.id===shop?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label>

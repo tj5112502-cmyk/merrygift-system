@@ -47,7 +47,7 @@ export async function settlementCard(env:Env,u:SessionUser,L:Lang,c:Collab,payme
       <div class="muted">${esc(names.get(r.user_id)??'')} · ${ts(r.at)}
         ${r.reviewer?' → '+esc(names.get(r.reviewer)??'')+' · '+ts(r.reviewed)+' '+esc(r.reply??''):''}</div>
       ${canActAs(u,'supervisor') && r.user_id!==u.id && r.settlement_status==='pending'?
-        `<form class="inline" method="post" action="${root}/${r.id}/review"><label>${k(L,'reason')}<input name="note" maxlength="500" autocomplete="off" ${isCorrection(a.type)?'required':''}></label>
+        `<form class="inline" method="post" action="${root}/${r.id}/review" data-review="#${r.id} · ${esc(k(L,('adj_'+a.type) as any))} · ${esc(m(a.amount))}"><label>${k(L,'reason')}<input name="note" maxlength="500" autocomplete="off" ${isCorrection(a.type)?'required':''}></label>
           <label><input type="checkbox" name="history_checked" value="1"> ${k(L,'history_checked')}</label>
           <button name="vote" value="ok">${k(L,'approve')}</button><button name="vote" value="return" class="ghost">${k(L,'reject')}</button></form>`:''}
       </div></div>`;

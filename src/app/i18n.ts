@@ -23,6 +23,7 @@ const dict = {
   storage_last: { zh:'最近一次周报接口接收', en:'Last weekly report accepted by Lark', id:'Laporan terakhir diterima Lark' },
   storage_error: { zh:'请核实阈值。提醒须低于紧急值，D1 紧急值须低于容量上限，最大可设 10 GB。', en:'Check thresholds. Warning must be below critical. D1 critical must be below capacity (max 10 GB).', id:'Periksa ambang. Peringatan harus di bawah batas kritis. Batas kritis D1 harus di bawah kapasitas (maks. 10 GB).' },
   storage_saved: { zh:'已保存存储告警设置', en:'Storage alerts saved', id:'Pengaturan peringatan disimpan' },
+  flow_selected: { zh:'已选记录', en:'Selected records', id:'Data yang dipilih' },
   flow_count: { zh:'最多邀约人数', en:'Maximum invitations', id:'Undangan maksimum' },
   flow_conflict: { zh:'操作已经提交或确认信息有误，请返回核对最新状态。', en:'Already submitted or invalid confirmation. Go back and check the current status.', id:'Sudah dikirim atau konfirmasi tidak valid. Kembali dan periksa status terbaru.' },
   skip_main: { zh: '跳到正文', en: 'Skip to content', id: 'Lewati ke konten' },

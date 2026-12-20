@@ -47,3 +47,15 @@ test('确认提示是带引号的 HTML 属性，三类删除在表单提交时�
     assert.ok(tag.includes('data-q="')&&tag.includes(field)&&tag.includes('onsubmit=')&&tag.includes('mgAsk'),file);
   }
 });
+test('历史导入、批量申请与付款复核复用确认框，数量包含表单外关联的选择',()=>{
+  const root=new URL('../../src/app/',import.meta.url);
+  const read=(file:string)=>readFileSync(new URL(file+'.ts',root),'utf8');
+  const kol=read('kol');
+  assert.match(read('history_import'),/window\.mgReview\(message,text\.submit/);
+  assert.match(read('actions'),/Array\.from\(f\.elements\)/);
+  assert.equal((kol.match(/data-review-items/g)??[]).length,2);
+  assert.match(kol,/data-review="[^>]*esc\(money\(p\.amount_minor,currency\)/);
+  assert.match(read('kol_settlements'),/data-review="[^>]*esc\(m\(a\.amount\)\)/);
+  for(const lang of ['zh','en','id'] as const)
+    assert.ok(page(null,lang,'','','').includes('data-selected="'));
+});

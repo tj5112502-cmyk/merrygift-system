@@ -37,6 +37,15 @@ export const flowCSS=`
 export const flowJS=`<script>(function(){
 var ask=document.getElementById('flow-confirm'),yes=ask.querySelector('[data-yes]'),no=ask.querySelector('[data-no]');
 var active=null,locks=new Map();
+window.mgReview=function(message,caption,send){
+  if(ask.open)return;
+  if(!ask.showModal){if(window.confirm(message))send();return}
+  ask.querySelector('p').textContent=message;
+  yes.textContent=caption||ask.dataset.ok;
+  no.onclick=function(){ask.close()};
+  yes.onclick=function(){ask.close();send()};
+  ask.showModal();no.focus();
+};
 window.mgAsk=function(event,message){
   var byClick=event.type==='click',b=byClick?event.target.closest('button'):event.submitter;
   var f=b?b.form:event.target;
@@ -46,16 +55,12 @@ window.mgAsk=function(event,message){
   if(ask.open||locks.has(f))return false;
   var count=f.querySelector('[name=want]');
   var detail=count&&f.id==='dir'&&count.value?'\\n'+ask.dataset.count+' '+count.value:'';
-  ask.querySelector('p').textContent=message+detail;
-  yes.textContent=b.dataset.confirmLabel||b.textContent.trim()||ask.dataset.ok;
-  no.onclick=function(){ask.close()};
-  yes.onclick=function(){
-    ask.close();
+  window.mgReview(message+detail,b.dataset.confirmLabel||b.textContent.trim(),function(){
     if(!b.isConnected||b.disabled||b.form!==f)return;
     active={f:f,b:b};
     try{if(byClick)b.click();else f.requestSubmit(b)}finally{active=null}
-  };
-  ask.showModal();no.focus();return false;
+  });
+  return false;
 };
 var toast=document.querySelector('main>.flash[role]');
 if(toast){
@@ -79,6 +84,18 @@ window.addEventListener('submit',function(e){
   var item=b.hasAttribute('formaction')?b:f,attr=item===b?'formaction':'action',old=item.getAttribute(attr);
   var url=new URL(old||location.href,document.baseURI);
   if(url.origin!==location.origin)return;
+  if(f.hasAttribute('data-review')){
+    var caption=b.textContent.trim();
+    var message=caption+(f.dataset.review?' · '+f.dataset.review:'');
+    if(f.hasAttribute('data-review-items')){
+      // 批量寄样的复选框通过 form 属性关联，不一定是表单的子节点。
+      var selected=Array.from(f.elements).filter(function(el){
+        return el.type==='checkbox'&&el.name==='ids'&&el.checked&&!el.disabled;
+      });
+      message+='\\n'+ask.dataset.selected+' '+selected.length;
+    }
+    if(!window.mgAsk(e,message)){e.preventDefault();return}
+  }
   if(self.crypto&&crypto.randomUUID){url.searchParams.set('_mg_once',crypto.randomUUID());item.setAttribute(attr,url.pathname+url.search)}
   var label=Array.from(b.childNodes),before=b.getAttribute('aria-disabled');
   var undo=function(){

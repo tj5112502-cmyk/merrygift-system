@@ -41,6 +41,7 @@ import { refreshAvatars } from './kol/avatars';
 import { syncAllSamples } from './kol/samples';
 import { refreshUnread } from './kol/messages';
 import { checkBackup, dailyBackup } from './ops/backup';
+import {runDaily,refreshChanged} from './hub/daily';
 import {storageReport} from './ops/storage';
 import { retention } from './ops/retention';
 import { esc } from './app/layout';
@@ -137,6 +138,7 @@ export default {
             if (jh % 2 === 1) await refreshNatural(env).catch(()=>console.warn('[kol-natural] refresh failed'));
             if (every12) await syncAllFinance(env, 7); // 结算单（印尼按天出）
             await syncAllAfterSales(env); // 退货退款、取消申请（增量）
+            await refreshChanged(env).catch(()=>console.warn('[summary] queued'));
             await cycleMaintenance(env); // 视频监测：到期停采写快照、补自营账号
             await scanTickets(env); // 售后工单：建新单、关掉已解决的（放在售后和物流同步之后）
             if (!(await ttsCooling(env))) {
@@ -175,6 +177,9 @@ export default {
             await syncAllOwn(env, 7); // 自营数据偶尔晚几天补
           })(),
         );
+        break;
+      case '13,43 * * * *': // 订单等增量之后，03:13 另外回看近 45 天
+        ctx.waitUntil(runDaily(env,Math.floor(event.scheduledTime / 1000),jh===3 && jm===13));
         break;
       case '17 22,23 * * *': // 雅加达 05:17，每日监测、周一报告。06:17 仅重试缺少回执的项目。
         ctx.waitUntil(storageReport(env,Math.floor(event.scheduledTime / 1000)));

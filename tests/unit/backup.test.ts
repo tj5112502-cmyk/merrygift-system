@@ -117,6 +117,9 @@ function seedOtherModules({ db, files }: ReturnType<typeof setup>) {
     INSERT INTO archive_parts(kind,digest,month,track,first_at,last_at,records,manifest,verified_at)
       VALUES ('webhook_events','fixture','2026-12',0,1796388000,1796388200,2,'{"version":1,"rows":2}',1796580000);
     INSERT INTO video_archive_state(track_id,video_id,version,stage,attempted) VALUES(1,'v','fixture','reading',1);
+    INSERT INTO order_days VALUES(1,'2026-01-01',1,200,'IDR',1,200,1,0,0,0,1,1,0,0,0,'[]','[]','[]');
+    INSERT INTO sku_days VALUES(1,'2026-01-01','s','name','p','pid','seller',1,200,'IDR',0,0,0,1,0);
+    INSERT INTO product_days VALUES(1,'2026-01-01','pid','p',1,1,200,1,0,0);
     INSERT INTO ai_months VALUES ('2026-01','review','demo','fixture','ok',10,1000,500);
     INSERT INTO shop_credentials(shop_id,access_token_enc,access_expires_at,refresh_token_enc,refresh_expires_at,refreshed_at)
       VALUES (1,'opaque-a',1,'opaque-r',2,0);
@@ -206,6 +209,7 @@ test('每张迁移表都有明确备份或排除策略，恢复顺序满足外�
     'sessions', 'oauth_states', 'lark_bot_ctx', 'lark_bot_events', // 临时会话、授权和去重
     'translations', 'api_cache', 'kol_avatar_cache', 'tts_usage', // 可重建缓存、临时图片地址与短期用量
     'sync_cursors', 'sync_runs', 'webhook_events', 'video_monitor_runs', 'video_monitor_conflicts', // 运行状态及日志
+    'summary_queue', 'summary_checks', // 恢复后从原始明细重建，重做连续七晚核对
     'retention_runs', 'storage_snapshots', // 每次清理和容量统计，不含业务数据
     'raw_objects', // 原始响应的索引随原件走独立的 180 天保留策略
   ];

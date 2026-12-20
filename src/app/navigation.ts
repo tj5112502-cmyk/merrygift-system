@@ -79,6 +79,8 @@ export function sections(u:SessionUser,L:Lang){
   return groups;
 }
 
+// 仅用于隔离同标签内不同登录者的本地界面状态，服务端鉴权仍由会话完成。
+export function viewerKey(u:SessionUser){return [u.id,u.role,u.shop_scope].join('/')}
 export function workspaceNav(u:SessionUser,L:Lang,active:string,title:string,langs:string){
   const groups=sections(u,L);
   const say=(id:keyof typeof words)=>esc(navText(L,id));
@@ -96,7 +98,7 @@ export function workspaceNav(u:SessionUser,L:Lang,active:string,title:string,lan
   const profile=`<details class="profile"><summary aria-label="${say('account')} · ${esc(u.display_name)}"><b>${esc([...String(u.display_name||'M')][0].toUpperCase())}</b></summary><div class="profile-sheet">
     <strong>${esc(u.display_name)}</strong><div class="profile-langs">${langs}</div>
     <a href="/logout">${esc(t(L,'logout'))}</a></div></details>`;
-  return `<nav id="workspace-nav" data-main-nav aria-label="${label}" tabindex="-1">
+  return `<nav id="workspace-nav" data-viewer="${esc(viewerKey(u))}" data-main-nav aria-label="${label}" tabindex="-1">
     <div class="rail-head">${brand}<a class="rail-close" href="#main" aria-label="${say('close')}">${navIcon('close')}</a></div>
     <div class="rail-pages">${rail}</div></nav><a class="rail-mask" href="#main" aria-hidden="true" tabindex="-1"></a>
     <header class="workspace-bar"><button type="button" class="rail-switch" aria-label="${say('toggle')}" title="${say('toggle')}" aria-controls="workspace-nav" aria-expanded="true">${navIcon('rail')}</button>
@@ -233,15 +235,53 @@ if(match){
   tab.setAttribute('aria-current','page');
 }
 function badge(area,n){
-  document.querySelectorAll('[data-area="'+area+'"] .rail-heading,.dock [data-tab="'+area+'"]').forEach(function(el){
+  var mobile=area==='service'&&!document.querySelector('.dock [data-tab=service]')?'more':area;
+  document.querySelectorAll('[data-area="'+area+'"] .rail-heading,.dock [data-tab="'+mobile+'"]').forEach(function(el){
     var x=el.querySelector('.nav-count');
     if(!n){if(x)x.remove();return}
     if(!x){x=document.createElement('span');x.className='nav-count';el.append(x)}
     x.textContent=String(n);
   });
 }
-var pending=document.querySelector('.creator-sections a[href="/kol/approvals"] .n');
-if(pending)badge('people',Number(pending.textContent));
+// 复用服务端已渲染的数字。只在当前标签短存计数，不存任务、客户资料或订单。
+var viewer=nav.dataset.viewer,key='mg.counts',serial=0;
+function read(){
+  try{var saved=JSON.parse(sessionStorage.getItem(key));if(saved&&saved.viewer===viewer)return saved}catch(_){}
+  return {viewer:viewer};
+}
+function refresh(initial){
+  if(document.hidden)return;
+  var id=++serial,missing=[],saved=read();
+  function write(area,n){
+    if(!Number.isSafeInteger(n)||n<0)return;
+    badge(area,n);saved[area]={n:n,at:Date.now()};
+    try{sessionStorage.setItem(key,JSON.stringify(saved))}catch(_){}
+  }
+  var local=document.querySelector('.creator-sections a[href="/kol/approvals"]');
+  var tickets=document.querySelector('[data-service-count]');
+  if(initial&&local)write('people',Number(local.querySelector('.n')?.textContent||0));
+  if(initial&&tickets)write('service',Number(tickets.dataset.serviceCount));
+  ['people','service'].forEach(function(area){
+    if(!nav.querySelector(area==='people'?'[data-area=people]':'a[href="/tickets"]'))return;
+    var x=saved[area],age=x?Date.now()-x.at:Infinity;
+    if(age>=0&&age<60000)badge(area,x.n);
+    else{badge(area,0);missing.push(area)}
+  });
+  if(!missing.length)return;
+  fetch('/nav/counts?part='+(missing.length===1?missing[0]:'all'),{cache:'no-store',redirect:'error'})
+   .then(function(r){if(r.ok)return r.json()}).then(function(data){
+     if(!data||id!==serial||data.viewer!==viewer)return;
+     missing.forEach(function(area){write(area,data[area])});
+   }).catch(function(){});
+}
+document.addEventListener('submit',function(e){
+  if(e.target.method==='post'){
+    serial++;try{sessionStorage.removeItem(key)}catch(_){}
+  }
+},true);
+document.addEventListener('visibilitychange',function(){if(!document.hidden)refresh(false)});
+addEventListener('pageshow',function(e){if(e.persisted)refresh(false)});
+refresh(true);
 var headers=Array.from(nav.querySelectorAll('.rail-heading'));
 function collapsibles(){
   headers.forEach(function(el){

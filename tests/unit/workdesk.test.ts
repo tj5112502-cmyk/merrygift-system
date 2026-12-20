@@ -1,3 +1,4 @@
+import {navCounts} from '../../src/app/notice_counts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { schemaDb } from './schema';
@@ -251,4 +252,19 @@ test('顶部在大型自动线索队列中仍按可见店铺的优先事项计�
   assert.equal((await desk(env,boss,{filter:'expired',count:true})).total,104);
   assert.equal((await desk(env,boss,{filter:'escalate',count:true})).total,251);
   assert.equal(db.prepare('SELECT COUNT(*) n FROM kol_followups').get().n,0);
+});
+test('导航优先数与工作台相同，工单按在用店铺和默认指派范围，未授权项无计数',async()=>{
+  const {env,db}=queue();
+  db.exec(`INSERT INTO tickets(shop_id,kind,order_id,status,assignee,created_at,updated_at) VALUES
+     (1,'stalled','A','open',2,1,1),(1,'stalled','B','doing',3,1,1),
+     (1,'stalled','C','done',2,1,1),(2,'stalled','D','doing',2,1,1)`);
+  const all=await navCounts(env,boss);
+  assert.equal(all.people,(await desk(env,boss)).total);
+  assert.equal(all.service,3);
+  assert.deepEqual(await navCounts(env,bd),{people:(await desk(env,bd)).total,service:null});
+  assert.deepEqual(await navCounts(env,{...bd,role:'warehouse'}),{people:null,service:1});
+  assert.deepEqual(await navCounts(env,{...bd,role:'ops'}),{people:null,service:2});
+  assert.deepEqual(await navCounts(env,{...bd,role:'editor'}),{people:null,service:null});
+  assert.equal((await navCounts(env,boss,'service')).people,null);
+  assert.equal((await navCounts(env,boss,'people')).service,null);
 });

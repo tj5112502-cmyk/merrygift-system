@@ -1,3 +1,5 @@
+import {trendData} from './product_trends';
+import {orderLink} from './order_list';
 import {unitCost} from './unit_cost';
 import {dailyBatch} from '../hub/daily';
 // 商品管理：店铺商品 / SKU 的状态、价格、库存、销量、拒收退货、成本毛利、库存可售天数（只读）
@@ -13,6 +15,20 @@ import type { Lang } from './i18n';
 import { esc, money, pageOf, pager, PER_PAGE, ts } from './layout';
 
 const P = {
+  find:['商品名、商品 ID 或 SKU','Product, ID or SKU','Produk, ID atau SKU'],
+  go:['查询','Search','Cari'],
+  reset:['清除条件','Reset filters','Atur ulang'],
+  compact:['主要字段','Key fields','Kolom utama'],
+  full:['全部字段','All columns','Semua kolom'],
+  trend:['销量变化','Sales trend','Tren penjualan'],
+  up:['起量','Rising','Naik'],
+  down:['掉量','Falling','Turun'],
+  new:['新起量','New growth','Baru naik'],
+  warning:['可售不足 7 天','Under 7 days','Kurang dari 7 hari'],
+  soldOut:['库存为零','Out of stock','Stok habis'],
+  noMatch:['当前条件下没有 SKU','No matching SKUs','Tidak ada SKU yang cocok'],
+  unavailable:['销量变化暂时不可用，请刷新后重试。','Sales trends unavailable. Refresh to retry.','Tren tidak tersedia. Muat ulang untuk mencoba lagi.'],
+  change:['截至昨天，近 3 天与此前 7 天日均单量对比，按同店商品标记。','Product orders per day over the last 3 days vs the previous 7, through yesterday.','Pesanan per produk per hari selama 3 hari vs 7 hari sebelumnya, hingga kemarin.'],
   shop: ['店铺', 'Shop', 'Toko'],
   all: ['全部', 'All', 'Semua'],
   status: ['状态', 'Status', 'Status'],
@@ -155,17 +171,46 @@ export async function productsPage(env: Env, u: SessionUser, L: Lang, q: Record<
   const shopId = Number(q.shop ?? 0);
   const ids = shopId && shops.some((s) => s.id === shopId) ? [shopId] : shops.map((s) => s.id);
   const st = q.status === 'active' || q.status === 'inactive' ? q.status : '';
-  let rows = await skuRows(env, ids);
-  if (st === 'active') rows = rows.filter((r) => r.status === 'ACTIVATE');
-  if (st === 'inactive') rows = rows.filter((r) => r.status !== 'ACTIVATE');
-  const biz = canSeeBiz(u);
+  const biz=canSeeBiz(u),full=q.full==='1',term=(q.q??'').trim().slice(0,100),pid=(q.product??'').slice(0,100);
+  const trend=biz&&(q.trend==='up'||q.trend==='down'||q.trend==='new')?q.trend:'';
+  const stock=q.stock==='low'||q.stock==='zero'?q.stock:'';
+  const [all,data]=await Promise.all([skuRows(env,ids),biz&&ids.length?trendData(env,ids).catch(()=>null):null]);
+  const latest=all.reduce((n,r)=>Math.max(n,r.synced_at),0);
+  const signs=new Map(data?.list.map(v=>[v.shop_id+'|'+v.product_id,v.trend])??[]);
+  const flag=(r:SkuRow)=>signs.get(r.shop_id+'|'+r.product_id);
+  const rowsForPage=all.filter(r=>{
+    if(st&&((r.status==='ACTIVATE')!==(st==='active')))return false;
+    if(pid&&r.product_id!==pid)return false;
+    if(term&&![r.title,r.sku_id,r.sku_name,r.seller_sku,r.product_id].some(x=>x?.toLowerCase().includes(term.toLowerCase())))return false;
+    if(stock==='zero'&&r.stock!==0)return false;
+    if(stock==='low'&&(r.status!=='ACTIVATE'||(daysOfStock(r)??8)>=7))return false;
+    if(trend&&flag(r)!==trend&&!(trend==='up'&&flag(r)==='new'))return false;
+    return true;
+  });
+  let rows=rowsForPage;
+  const state={shop:String(shopId||0),status:st,q:term,stock,trend,product:pid,full:full?'1':''};
+  const href=(values:Record<string,string>)=>{
+    const p=new URLSearchParams();
+    for(const [k,v] of Object.entries({...state,...values}))if(v)p.set(k,v);
+    return '/products?'+p;
+  };
   const edit = canEditProducts(u);
   const opt = (v: string, cur: string, label: string) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
   const filter = `<div class="card"><form data-live-filter class="inline">
+${full?'<input type="hidden" name="full" value="1">':''}
+${pid?`<input type="hidden" name="product" value="${esc(pid)}"><span class="pill">${esc(pid)}</span>`:''}
+<label>${esc(pt(L,'find'))}<input type="search" maxlength="100" name="q" value="${esc(term)}"></label>
 <label>${esc(pt(L, 'shop'))}<select name="shop">${opt('0', String(shopId || 0), pt(L, 'all'))}${shops.map((s) => opt(String(s.id), String(shopId), s.name)).join('')}</select></label>
 <label>${esc(pt(L, 'status'))}<select name="status">${opt('', st, pt(L, 'all'))}${opt('active', st, pt(L, 'active'))}${opt('inactive', st, pt(L, 'inactive'))}</select></label>
-<button class="ghost">OK</button> <a href="/products/changes">${esc(pc(L, 'history'))}</a>${rows.length ? ` <span class="muted">${esc(pt(L, 'synced'))} ${ts(Math.max(...rows.map((r) => r.synced_at)))}</span>` : ''}</form></div>`;
-  if (!rows.length) return `${filter}<div class="card muted">${esc(pt(L, 'none'))}</div>`;
+<label>${esc(pt(L,'stock'))}<select name="stock">${opt('',stock,pt(L,'all'))}${opt('low',stock,pt(L,'warning'))}${opt('zero',stock,pt(L,'soldOut'))}</select></label>
+${biz?`<label>${esc(pt(L,'trend'))}<select name="trend">${opt('',trend,pt(L,'all'))}${opt('up',trend,pt(L,'up'))}${opt('new',trend,pt(L,'new'))}${opt('down',trend,pt(L,'down'))}</select></label>`:''}
+<button>${esc(pt(L,'go'))}</button><a href="/products">${esc(pt(L,'reset'))}</a></form>
+<div class="bar"><a href="${esc(href({full:full?'':'1'}))}">${esc(pt(L,full?'compact':'full'))}</a>
+<a href="/products/changes">${esc(pc(L,'history'))}</a>
+${latest?`<span class="muted">${esc(pt(L,'synced'))} ${ts(latest)}</span>`:''}</div>
+${data?`<p class="note">${esc(pt(L,'change'))} <a href="/products/trends?shop=${shopId||0}">${esc(pt(L,'trend'))} →</a></p>`:biz&&ids.length?`<p class="bad">${esc(pt(L,'unavailable'))}</p>`:''}</div>`;
+  if(trend&&!data)return filter;
+  if (!rows.length) return `${filter}<div class="card muted">${esc(pt(L,all.length?'noMatch':'none'))} · <a href="/products">${esc(pt(L,'reset'))}</a></div>`;
   // 默认：可售天数少的在前（没销量的排后）
   rows.sort((a, b) => (daysOfStock(a) ?? 1e9) - (daysOfStock(b) ?? 1e9) || b.u30 - a.u30);
   // 行太多时（礼盒组合 SKU 上千）每页 100 行（2026-12-09，原来默认前 300 行约 380KB），?all=1 仍可一次看全部；
@@ -176,14 +221,20 @@ export async function productsPage(env: Env, u: SessionUser, L: Lang, q: Record<
   const pct = (n: number, d: number) => (d ? `${((n / d) * 100).toFixed(1)}%` : '—');
   const zh = await zhLines(env, L, rows.map((r) => r.title));
   const head = [pt(L, 'product'), pt(L, 'status'), pt(L, 'price'), pt(L, 'stock'), pt(L, 'days'), pt(L, 'u7'), pt(L, 'u30'), pt(L, 's30'), pt(L, 'rej'), pt(L, 'ret'), ...(biz ? [pt(L, 'cost'), pt(L, 'margin')] : [])];
+  const today=jakToday();
+  const cols=(i:number)=>full||[0,1,2,3,4,6,10].includes(i);
   const back=new URLSearchParams();
-  for(const key of ['shop','status','pg','all','q','trend','stock'])if(q[key])back.set(key,q[key]!.slice(0,100));
+  for(const key of ['shop','status','pg','all','q','trend','stock','full','product'])if(q[key])back.set(key,q[key]!.slice(0,100));
   const body = rows
     .map((r) => {
       const dos = daysOfStock(r);
       const price = r.sale_price_minor ?? r.list_price_minor;
       const priceHtml = `${money(price, r.currency)}${r.list_price_minor && r.sale_price_minor && r.sale_price_minor < r.list_price_minor ? ` <span class="muted f12 strike">${money(r.list_price_minor, r.currency)}</span>` : ''}`;
-      const name = `<div class="pr-name">${imgTag(r.image_k ?? coverOf(r.images_json))}<div>${esc(r.title ?? r.product_id)}${r.sku_name ? ` · <b>${esc(r.sku_name)}</b>` : ''}${zh(r.title, esc)}<div class="muted f12">${ids.length > 1 ? `${esc(r.shop_name)} · ` : ''}${esc(r.seller_sku ?? '')} · ${esc(r.sku_id)}${edit ? ` · <a href="/products/edit/${r.shop_id}/${encodeURIComponent(r.product_id)}">${esc(pc(L, 'edit'))}</a>` : ''}</div></div></div>`;
+      const detail=biz?`/products/p/${r.shop_id}/${encodeURIComponent(r.product_id)}`:
+        `/products?shop=${r.shop_id}&product=${encodeURIComponent(r.product_id)}&full=1`;
+      const trend=flag(r);
+      const badge=trend?` <a class="pill ${trend==='down'?'bad':'ok'}" href="${esc(detail)}">${esc(pt(L,trend))}</a>`:'';
+      const name = `<div class="pr-name">${imgTag(r.image_k ?? coverOf(r.images_json))}<div><a href="${esc(detail)}">${esc(r.title ?? r.product_id)}</a>${badge}${r.sku_name ? ` · <b>${esc(r.sku_name)}</b>` : ''}${zh(r.title, esc)}<div class="muted f12">${ids.length > 1 ? `${esc(r.shop_name)} · ` : ''}${esc(r.seller_sku ?? '')} · ${esc(r.sku_id)}${edit ? ` · <a href="/products/edit/${r.shop_id}/${encodeURIComponent(r.product_id)}">${esc(pc(L, 'edit'))}</a>` : ''}</div></div></div>`;
       const cells: Array<[string, string | number]> = [
         [name, r.title ?? ''],
         [`<span class="pill">${esc(r.status === 'ACTIVATE' ? pt(L, 'active') : r.status ?? '—')}</span>`, r.status ?? ''],
@@ -191,7 +242,7 @@ export async function productsPage(env: Env, u: SessionUser, L: Lang, q: Record<
         [String(r.stock ?? 0), r.stock ?? 0],
         [dos === null ? '—' : `<span class="${dos < 7 ? 'bad' : ''}">${dos.toFixed(1)}</span>`, dos ?? 1e9],
         [String(r.u7), r.u7],
-        [String(r.u30), r.u30],
+        [biz?orderLink(String(r.u30),r.shop_id,addDays(today,-29),today,'all',{sku:r.sku_id}):String(r.u30),r.u30],
         [money(r.s30, r.currency), r.s30],
         [pct(r.rej30, r.u30), r.u30 ? r.rej30 / r.u30 : 0],
         [String(r.ret30), r.ret30],
@@ -202,15 +253,15 @@ export async function productsPage(env: Env, u: SessionUser, L: Lang, q: Record<
             ] as Array<[string, string | number]>)
           : []),
       ];
-      return `<tr class="cv88">${cells.map(([h, v]) => `<td data-v="${esc(v)}">${h}</td>`).join('')}</tr>`;
+      return `<tr class="cv88">${cells.filter((_,i)=>cols(i)).map(([h, v]) => `<td data-v="${esc(v)}">${h}</td>`).join('')}</tr>`;
     })
     .join('');
-  return `${filter}<div class="card"><div style="overflow-x:auto"><table class="sortable"><thead><tr>${head
+  return `${filter}<div class="card"><div style="overflow-x:auto"><table class="sortable products-list"><thead><tr>${head.filter((_,i)=>cols(i))
     .map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(h)}</th>`)
     .join('')}</tr></thead><tbody>${body}</tbody></table></div>${
-    pager(L, total, pgi, (n) => `/products?${new URLSearchParams({ ...(shopId ? { shop: String(shopId) } : {}), ...(st ? { status: st } : {}), pg: String(n) }).toString()}`) +
+    pager(L,total,pgi,n=>href({pg:String(n)}))+
     (q.all !== '1' && total > PER_PAGE
-      ? `<p><a href="/products?${new URLSearchParams({ ...(shopId ? { shop: String(shopId) } : {}), ...(st ? { status: st } : {}), all: '1' }).toString()}">${esc(pt(L, 'show_all').replace('{n}', String(total)))}</a></p>`
+      ? `<p><a href="${esc(href({all:'1'}))}">${esc(pt(L,'show_all').replace('{n}',String(total)))}</a></p>`
       : '')
   }<p class="muted" style="font-size:12px">${esc(pt(L, 'note'))}</p></div>${sortScript}`;
 }

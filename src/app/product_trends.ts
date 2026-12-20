@@ -46,13 +46,17 @@ const t = (L: Lang, key: K, v: Record<string, string | number> = {}) => {
 };
 const V = { r: R_DAYS, b: B_DAYS, um: UP_MIN, ur: UP_RATIO, db: DOWN_BASE, dr: DOWN_RATIO };
 
+export function trendData(env:Env,shopIds:number[],end=jakDay(-1)){
+  return cached(env,`ptrend:${shopIds.join('.')}:${end}`,()=>productTrends(env,shopIds,end));
+}
+
 export async function trendsPage(env: Env, L: Lang, shops: Array<{ id: number; name: string }>, q: Record<string, string | undefined>) {
   const shopId = Number(q.shop ?? 0);
   const shopIds = shopId && shops.some((s) => s.id === shopId) ? [shopId] : shops.map((s) => s.id);
   if (!shopIds.length) return '';
   const yday = jakDay(-1);
   const end = /^\d{4}-\d{2}-\d{2}$/.test(q.end ?? '') && q.end! <= jakDay(0) ? q.end! : yday;
-  const data = await cached(env, `ptrend:${shopIds.join('.')}:${end}`, () => productTrends(env, shopIds, end));
+  const data = await trendData(env,shopIds,end);
   const nf = (v: number, d = 0) => v.toLocaleString(numLocale(), { maximumFractionDigits: d, minimumFractionDigits: d });
   const shopName = new Map(shops.map((s) => [s.id, s.name]));
   const filter = `<div class="card"><form data-live-filter class="fgrid" method="get" action="/products/trends" style="grid-template-columns:repeat(auto-fill,minmax(160px,200px))">

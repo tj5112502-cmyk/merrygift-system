@@ -1,3 +1,4 @@
+import { retryDueSql } from '../hub/monitor_retry';
 import { lineChart, PALETTE } from '../app/charts';
 // KOL-14 / DATA-03：视频发布后的 15 分钟曲线追踪
 // 中台只登记「要追哪些视频、追到什么时候」。主采集是 Vultr 采集器（hub/video_monitor.ts，周期规则在 hub/video_watch.ts）；
@@ -85,7 +86,7 @@ export async function dueTracks(env: Env, shopIds: number[] | '*') {
   return (
     await env.DB.prepare(
       `SELECT t.id, t.url, t.video_id FROM video_tracks t LEFT JOIN video_stats st ON st.track_id = t.id
-        WHERE t.paused = 0 AND t.ended_at IS NULL AND t.track_until > ?1 AND (t.last_sample_at IS NULL OR t.last_sample_at <= ?2) AND ${dueSql('t', 'st')}
+        WHERE t.paused = 0 AND t.ended_at IS NULL AND t.track_until > ?1 AND (t.last_sample_at IS NULL OR t.last_sample_at <= ?2) AND ${dueSql('t', 'st')} AND ${retryDueSql}
          AND NOT EXISTS (SELECT 1 FROM video_samples s WHERE s.track_id = t.id AND s.origin = 'monitor' AND s.at > ?3)${scope.replace(/shop_id/g, 't.shop_id')} ORDER BY IFNULL(t.last_sample_at, 0) LIMIT 200`,
     )
       .bind(t, t - MIN_GAP, t - BACKUP_AFTER, ...(shopIds === '*' ? [] : shopIds))

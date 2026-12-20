@@ -1,6 +1,7 @@
 // 旧采集器只取前 100 条。按稳定的任务 id 环形下发，任务增减不会让游标跟着页码漂移。
 // 同一个 15 分钟时段的网络重试从同一位置取，仍实时检查停采和到期。
 // 只有领取清单推进游标。导入 CSV 的校验清单仍由 activeTargets 单独读取。
+import { retryDueSql } from './monitor_retry';
 import { now, type Env } from '../env';
 import { getSetting, setSetting } from '../lib/db';
 import { dueSql, monitorPaused } from './video_watch';
@@ -30,7 +31,7 @@ export async function dispatchMonitor(env: Env, client: number, shops: number[] 
        SELECT MIN(t.id) id, t.collect_url url
        FROM video_tracks t LEFT JOIN video_stats s ON s.track_id=t.id
        WHERE t.paused=0 AND t.ended_at IS NULL AND t.track_until>?1 AND t.collect_url IS NOT NULL
-         AND ${dueSql()}${restrict}
+         AND ${dueSql()} AND ${retryDueSql}${restrict}
        GROUP BY COALESCE(NULLIF(t.video_id,''),t.collect_url)
      )
      SELECT id,url,COUNT(*) OVER () total FROM due

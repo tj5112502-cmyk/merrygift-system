@@ -18,6 +18,7 @@ export const BACKUP_TABLES = [
   'cuts', 'cut_versions', 'cut_assets', 'cut_clips', 'cut_posts', 'post_metrics',
   'video_tracks', 'video_project_products', 'creator_videos', 'video_hot', 'video_samples', 'video_stats', 'video_stat_days',
   'kb_items', 'kb_versions', 'kb_files', 'kb_drafts',
+  'archive_parts', 'ai_months',
 ];
 
 // 独立 PR 可以按不同次序审核。启用标记与新表必须成组出现；不能因缺表就悄悄缩小备份。

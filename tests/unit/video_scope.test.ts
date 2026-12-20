@@ -1,3 +1,4 @@
+import {unclaimedPosts} from '../../src/app/video_sales';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Hono} from 'hono';
@@ -108,4 +109,35 @@ test('自营和达人重合时合计不叠加，列表 300 条后仍能分页和
   assert.match(first,/shop=1&amp;pg=2/);
   const last=await (await read('?shop=1&pg=2')).text();
   assert.equal((last.match(/href="\/video\/v\//g)??[]).length,2);
+});
+test('首页未认领与清单按同一发布时间对拍，日报没来仍可处理，老视频和跨店不混入',async()=>{
+  const {db,env,read}=fixture();
+  env.actor={...user,role:'admin'};
+  db.exec(`INSERT INTO own_videos(shop_id,video_id,account_type,username,first_seen,updated_at,post_time,claimed_by) VALUES
+    (1,'1111111111111111111','OFFICIAL_ACCOUNTS','awaiting_today',1,1,unixepoch()-5,null),
+    (1,'1111111111111111112','MARKETING_ACCOUNTS','recent_data',1,1,unixepoch()-6*86400,null),
+    (1,'1111111111111111113','OFFICIAL_ACCOUNTS','long_ago',1,1,unixepoch()-8*86400,null),
+    (1,'1111111111111111114','OFFICIAL_ACCOUNTS','already_assigned',1,1,unixepoch()-2,2),
+    (2,'1111111111111111111','OFFICIAL_ACCOUNTS','other_store',1,1,unixepoch()-2,null);
+    INSERT INTO own_video_days(shop_id,video_id,day,views,gmv_minor) VALUES
+      (1,'1111111111111111112','${yesterday}',321,12300),
+      (1,'1111111111111111113','${yesterday}',99,45600);`);
+  assert.equal(await unclaimedPosts(env,[1],7),2);
+  assert.equal(await unclaimedPosts(env,[1,2],7),3);
+  const link='?range=7&src=own&flag=unclaimed';
+  const result=await read(link+'&posted=1');
+  assert.equal(result.status,200);
+  const rows=await result.text();
+  for(const label of ['awaiting_today','recent_data','尚无这段时间的日报','name="posted"'])assert.ok(rows.includes(label),label);
+  for(const label of ['long_ago','already_assigned','other_store'])assert.ok(!rows.includes(label),label);
+  assert.equal((rows.match(/href="\/video\/v\//g)??[]).length,2);
+  const normal=await read(link);
+  assert.equal(normal.status,200);
+  const original=await normal.text();
+  assert.ok(original.includes('long_ago')&&original.includes('recent_data')&&!original.includes('awaiting_today'));
+  db.exec(`UPDATE shops SET status='expired' WHERE id=2`);
+  assert.equal(await unclaimedPosts(env,[1,2],7),2);
+  env.actor={...user,role:'warehouse'};
+  const closed=await (await read(link+'&posted=1')).text();
+  assert.ok(!closed.includes('awaiting_today')&&!closed.includes('recent_data'));
 });

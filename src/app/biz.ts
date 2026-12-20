@@ -1,3 +1,4 @@
+import {unclaimedPosts} from './video_sales';
 import {fulfillmentTitle} from './fulfillment';
 import { canSeeBiz } from './section_access';
 import {orderLink,refundDone as REFUND_DONE,orderSource} from './order_list';
@@ -1462,10 +1463,8 @@ export async function homeDigest(env: Env, u: SessionUser, L: Lang, shops: Array
   let videoTodo = '';
   if (['admin', 'supervisor', 'editor', 'ops', 'live'].includes(u.role)) {
     const ids = shops.map((s) => s.id);
-    const n = await env.DB.prepare(`SELECT COUNT(*) AS n FROM own_videos WHERE claimed_by IS NULL AND post_time >= ? AND shop_id IN (${ids.map(() => '?').join(',')})`)
-      .bind(Math.floor(Date.now() / 1000) - 7 * 86400, ...ids)
-      .first<{ n: number }>();
-    if (n?.n) videoTodo = `<p style="margin:10px 0 0"><b>${esc(bt(L, 'todo'))}</b> · <a href="/video?range=7&src=own&flag=unclaimed">${esc(bt(L, 'v_unclaimed').replace('{n}', String(n.n)))} →</a></p>`;
+    const n=await unclaimedPosts(env,ids,7);
+    if(n)videoTodo=`<p style="margin:10px 0 0"><b>${esc(bt(L,'todo'))}</b> · <a href="/video?range=7&amp;src=own&amp;flag=unclaimed&amp;posted=1">${esc(bt(L,'v_unclaimed').replace('{n}',String(n)))} →</a></p>`;
   }
   if(!alerts.length&&!syncAlerts.length&&!videoTodo)return '';
   return `<div class="card"><h2>${esc(bt(L,'reminders'))}</h2>

@@ -153,3 +153,5 @@
 - A missing result needs an explanation, a source-specific sync status and a way forward. Distinguish empty, partial, failed and unknown. Do not imply that opening a page refreshes the source.
 
 - Color schemes follow the device unless explicitly set under the account menu. Keep text, charts and surfaces token based. Dark mode uses a separate fill token for light text on solid buttons. Print on white.
+
+- Data sections can span 1600px with tables. Keep narrative pages at 1180px. Wide reports scroll inside the card with a pinned heading. Row height is a local preference and leaves touch control sizes alone.

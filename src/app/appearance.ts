@@ -1,6 +1,9 @@
 import type { Lang } from './i18n';
 
 const labels={
+  density:['表格行高','Row height','Tinggi baris'],
+  compact:['紧凑','Compact','Rapat'],
+  normal:['舒适','Comfortable','Nyaman'],
   appearance:['外观','Appearance','Tampilan'],
   system:['跟随系统','System','Ikuti sistem'],
   light:['浅色','Light','Terang'],
@@ -9,7 +12,9 @@ const labels={
 export function appearanceControl(L:Lang){
   const say=(k:keyof typeof labels)=>labels[k][L==='zh'?0:L==='en'?1:2];
   return `<label class="ui-pref" hidden>${say('appearance')}<select id="ui-theme">
-    ${(['system','light','dark'] as const).map(v=>`<option value="${v}">${say(v)}</option>`).join('')}</select></label>`;
+    ${(['system','light','dark'] as const).map(v=>`<option value="${v}">${say(v)}</option>`).join('')}</select></label>
+    <label class="ui-pref" hidden>${say('density')}<select id="ui-density">
+    <option value="normal">${say('normal')}</option><option value="compact">${say('compact')}</option></select></label>`;
 }
 
 // 先于样式读取偏好，禁用存储或脚本时仍跟随系统。只存展示设置。
@@ -17,6 +22,7 @@ export const themeInit=`<script>(function(){
 try{
   var mode=localStorage.getItem('mg.appearance');
   if(mode==='dark'||mode==='light')document.documentElement.dataset.theme=mode;
+  if(localStorage.getItem('mg.density')==='compact')document.documentElement.dataset.density='compact';
 }catch(_){}
 })()</script>`;
 const dark=`color-scheme:dark;--bg:#101113;--surface:#1c1d20;--hover:#26272b;--text:#f5f5f7;--text-body:#e1e1e5;
@@ -61,6 +67,21 @@ if(theme){
     apply(theme.value);try{localStorage.setItem('mg.appearance',theme.value)}catch(_){}
   });
 }
+var density=document.getElementById('ui-density');
+function rows(value){
+  if(value==='compact')doc.dataset.density='compact';
+  else delete doc.dataset.density;
+  if(density)density.value=doc.dataset.density||'normal';
+}
+if(density){
+  rows(doc.dataset.density);
+  density.parentNode.hidden=false;
+  density.addEventListener('change',function(){
+    rows(density.value);try{localStorage.setItem('mg.density',density.value)}catch(_){}
+  });
+}
+addEventListener('storage',function(e){if(e.key==='mg.density'||e.key===null)rows(e.newValue)});
+addEventListener('pageshow',function(e){if(e.persisted)try{rows(localStorage.getItem('mg.density'))}catch(_){}});
 if(media.addEventListener)media.addEventListener('change',tint);
 addEventListener('storage',function(e){if(e.key==='mg.appearance'||e.key===null)apply(e.newValue)});
 addEventListener('pageshow',function(e){if(e.persisted)try{apply(localStorage.getItem('mg.appearance'))}catch(_){}});

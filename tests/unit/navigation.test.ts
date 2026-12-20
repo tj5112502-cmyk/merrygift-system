@@ -1,3 +1,4 @@
+import {tableCSS,tableJS} from '../../src/app/data_grid';
 import {themeInit,themeJS,themeCSS} from '../../src/app/appearance';
 import {readFileSync} from 'node:fs';
 import { test } from 'node:test';
@@ -49,4 +50,17 @@ test('外观用系统偏好，登录页和账号菜单共用颜色并保留打�
   assert.ok(themeCSS.includes('@media print'));
   assert.ok(page(user('warehouse'),'id','/','Home','').includes('Ikuti sistem'));
   assert.ok(!anon.includes('id="ui-theme"'));
+});
+test('数据页按内容拓宽，长表支持固定首行、片段和紧凑行高',()=>{
+  assert.doesNotThrow(()=>new Function(tableJS.slice(8,-9)));
+  for(const area of ['/products','/orders','/video','/kol']){
+    const full=page(user('admin'),'en',area,'Test','<table></table>');
+    assert.match(full,/<main [^>]* data-grid>/);
+    assert.ok(full.includes('id="ui-density"')&&full.includes('Comfortable'));
+    assert.ok(full.includes(tableJS));
+  }
+  for(const area of ['/','/kb','/brain','/admin'])
+    assert.doesNotMatch(page(user('admin'),'id',area,'Test',''),/<main [^>]* data-grid>/);
+  assert.ok(tableCSS.includes('1600px')&&tableJS.includes('frag:loaded'));
+  assert.ok(!page(null,'zh','','','').includes('id="ui-density"'));
 });

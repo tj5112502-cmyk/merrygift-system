@@ -154,7 +154,7 @@ web.get('/nav/counts',requireUser,async c=>{
   const u=c.get('user')!;
   c.header('Cache-Control','private, no-store');
   c.header('Vary','Cookie');
-  return c.json({viewer:viewerKey(u),...await navCounts(c.env,u,c.req.query('part'))});
+  return c.json({viewer:viewerKey(u),...await navCounts(c.env,u,c.req.query('part'),c.req.query('inbox')==='1')});
 });
 web.get('/lang/:l', async (c) => {
   const l = c.req.param('l') as Lang;

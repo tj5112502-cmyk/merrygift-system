@@ -236,7 +236,19 @@ if(match){
   var tab=document.querySelector('.dock a[data-tab="'+area+'"]')||more;
   tab.setAttribute('aria-current','page');
 }
+var creatorBadge=document.querySelector('.creator-sections a[href="/kol/approvals"]');
+var unreadBadge=document.querySelector('main .seg a[href="/kol/work/inbox"]');
 function badge(area,n){
+  var here=area==='people'?creatorBadge:area==='inbox'?unreadBadge:null;
+  if(here){
+    var text=here.querySelector('.n');
+    if(!n){if(text)text.remove()}
+    else{
+      if(!text){text=document.createElement('span');text.className='n';here.appendChild(text)}
+      text.textContent=String(n);
+    }
+  }
+  if(area==='inbox')return;
   var mobile=area==='service'&&!document.querySelector('.dock [data-tab=service]')?'more':area;
   document.querySelectorAll('[data-area="'+area+'"] .rail-heading,.dock [data-tab="'+mobile+'"]').forEach(function(el){
     var x=el.querySelector('.nav-count');
@@ -259,20 +271,20 @@ function refresh(initial){
     badge(area,n);saved[area]={n:n,at:Date.now()};
     try{sessionStorage.setItem(key,JSON.stringify(saved))}catch(_){}
   }
-  var local=document.querySelector('.creator-sections a[href="/kol/approvals"]');
   var tickets=document.querySelector('[data-service-count]');
   var overview=document.querySelector('[data-people-count]');
   if(initial&&overview)write('people',Number(overview.dataset.peopleCount));
-  else if(initial&&local)write('people',Number(local.querySelector('.n')?.textContent||0));
   if(initial&&tickets)write('service',Number(tickets.dataset.serviceCount));
-  ['people','service'].forEach(function(area){
-    if(!nav.querySelector(area==='people'?'[data-area=people]':'a[href="/tickets"]'))return;
+  ['people','service','inbox'].forEach(function(area){
+    if(area==='inbox'?!unreadBadge:!nav.querySelector(area==='people'?'[data-area=people]':'a[href="/tickets"]'))return;
     var x=saved[area],age=x?Date.now()-x.at:Infinity;
     if(age>=0&&age<60000)badge(area,x.n);
     else{badge(area,0);missing.push(area)}
   });
   if(!missing.length)return;
-  fetch('/nav/counts?part='+(missing.length===1?missing[0]:'all'),{cache:'no-store',redirect:'error'})
+  var core=missing.filter(function(area){return area!=='inbox'});
+  var part=core.length>1?'all':core[0]||'inbox';
+  fetch('/nav/counts?part='+part+(missing.includes('inbox')?'&inbox=1':''),{cache:'no-store',redirect:'error'})
    .then(function(r){if(r.ok)return r.json()}).then(function(data){
      if(!data||id!==serial||data.viewer!==viewer)return;
      missing.forEach(function(area){write(area,data[area])});

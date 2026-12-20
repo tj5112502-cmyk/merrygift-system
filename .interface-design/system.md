@@ -163,3 +163,5 @@
 - Keep the home reminder linked to the same rolling publishing window. Show a dash and an explanation for videos awaiting daily reports.
 
 - Reuse the confirmation dialog for imports, batch approvals and payment verification. Default to cancel. Count associated form controls, including those outside the form, and display the exact currency and amount for a payment.
+
+- Use the same badge values in the sidebar, dock and local creator tabs. Render known totals on the server, defer missing counts, and skip unread lookup outside the task area.

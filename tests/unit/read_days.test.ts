@@ -1,3 +1,4 @@
+import {money} from '../../src/app/layout';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {seededDb} from '../bench/seed';
@@ -79,5 +80,31 @@ test('判断之后同步进入，第二次同批复核必须丢弃过期结果',
   };
   assert.equal(await sum(),old+273);
   assert.equal(changed,true);
+  db.close();
+});
+
+test('单店经营累计每笔成功退款，周报按已签收订单去重，跨店同号与未完成退款隔离',async()=>{
+  const {db,env,activate}=await setup();
+  const day='2026-08-01';
+  db.exec(`INSERT INTO orders(shop_id,order_id,day,order_type,synced_at,total_minor,status,currency) VALUES
+    (1,'same','${day}','sale',0,100000,'DELIVERED','IDR'),(2,'same','${day}','sale',0,200000,'DELIVERED','IDR'),
+    (1,'next','${day}','sale',0,300000,'IN_TRANSIT','IDR');
+    INSERT INTO after_sales(shop_id,kind,id,order_id,status,synced_at,refund_minor) VALUES
+    (1,'return','a','same','REQUEST_COMPLETE',0,12000),(1,'return','b','same','RETURN_SUCCESS',0,34000),
+    (1,'return','c','same','PENDING',0,40000),(1,'cancel','d','same','SUCCESS',0,50000),
+    (1,'return','e','next','SUCCESS',0,7000),(2,'return','a','same','SUCCESS',0,88000)`);
+  async function check(){
+    const report=await dbAgg(env,[1],day,day);
+    assert.equal(report.orders,2);
+    assert.equal(report.returned,1);
+    assert.equal((await dbAgg(env,[1,2],day,day)).returned,2);
+    const h=normal(await bizPage(env,boss,'zh',{from:day,to:day,shop:'1'}));
+    assert.ok(h.includes(money(53000,'IDR')));
+    return h;
+  }
+  const before=await check();
+  await activate();
+  assert.ok(await dailyBatch(env,[1],day,day,[env.DB.prepare('SELECT 1')]));
+  assert.equal(await check(),before);
   db.close();
 });

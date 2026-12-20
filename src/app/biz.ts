@@ -338,7 +338,10 @@ const AS_BUCKET = `CASE WHEN a.status LIKE '%COMPLETE%' OR a.status LIKE '%SUCCE
 async function refundTotal(env: Env, shopIds: number[], from: string, to: string) {
   const ph = shopIds.map(() => '?').join(',');
   const r = await env.DB.prepare(
-    `SELECT IFNULL(SUM(a.refund_minor), 0) AS refunded, COUNT(DISTINCT a.order_id) AS orders FROM after_sales a JOIN orders o ON o.shop_id = a.shop_id AND o.order_id = a.order_id
+    // 单店时不能逐单重读该店所有 return。按下单日取订单，再用店铺和订单号查出每一笔退款。
+    `SELECT IFNULL(SUM(a.refund_minor), 0) AS refunded, COUNT(DISTINCT a.order_id) AS orders
+       FROM orders o CROSS JOIN after_sales a INDEXED BY idx_after_sales_order
+         ON a.shop_id = o.shop_id AND a.order_id = o.order_id
       WHERE o.shop_id IN (${ph}) AND ${SALE} AND o.day BETWEEN ? AND ? AND ${REFUND_DONE}`,
   )
     .bind(...shopIds, from, to)

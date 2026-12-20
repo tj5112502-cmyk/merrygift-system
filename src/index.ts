@@ -100,10 +100,9 @@ export default {
             await refreshUnread(env);
             const idle = !(await ttsCooling(env, 'mkt')) && await processEnrichQueue(env, 5) === 0; // 达人广场补全：每 10 分钟补 5 个（原来每小时一次补 30 个，集中调用容易撞限流）
             await runBatches(env, 240_000); // 批量邀约 / 私信排队发送（定时任务可以跑几分钟，私信按 1.2 秒间隔发）
-            // 仅使用档案补全空闲轮次。排队发送、令牌和业务同步始终优先。
-            if(idle && !(await ttsCooling(env,'mkt'))) {
-              await refreshAvatars(env,jm===20 && jh%6===0).catch(()=>console.warn('[avatars] skipped'));
-            }
+            // 排队发送完成后才存图。补全繁忙或广场冷却时，只复用已有响应，不新增平台调用。
+            const free=idle && !(await ttsCooling(env,'mkt'));
+            await refreshAvatars(env,jm===20 && jh%6===0,free?undefined:null).catch(()=>console.warn('[avatars] skipped'));
           })(),
         );
         break;

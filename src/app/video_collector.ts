@@ -11,6 +11,7 @@ import { DEFAULT_PROJECT, POST_FROM_ID, dayOf, deleteTrack, TrackConflict, inter
 import { failureGroup, failureStreakSql, retryGap } from '../hub/monitor_retry';
 import { seesAllCollabs } from '../kol/rules';
 import type { Lang } from './i18n';
+import { evidenceText } from './video_evidence';
 import { esc, MENU_JS, page, pageOf, pager, ts } from './layout';
 import { allVideosNav, videoHead } from './video_nav';
 import { productPicker, productPickerData } from './product_picker';
@@ -100,6 +101,7 @@ const C = {
   save: ['保存', 'Save', 'Simpan'],
   list: ['视频清单', 'Videos', 'Daftar video'],
   f_retry: ['连续失败', 'Repeated failures', 'Gagal berulang'],
+  last_check: ['补查', 'Follow-up', 'Periksa ulang'],
   retry_warning: ['当前筛选中有 {n} 条视频连续失败，查看原因', '{n} videos in this view have repeated failures. View details', '{n} video pada filter ini gagal berulang. Lihat detail'],
   retry_policy: ['连续失败 3 次后至少间隔 1 小时，6 次后至少间隔 4 小时。成功后恢复原频率。', 'After 3 failures wait at least 1 h, after 6 at least 4 h. Success restores the normal interval.', 'Jeda minimal 1 jam setelah 3 kegagalan dan 4 jam setelah 6. Interval normal kembali setelah berhasil.'],
   retry_limited: ['平台限流','Rate limit','Batas permintaan'],
@@ -304,17 +306,22 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
     // 店铺权限放进 SQL（总数和翻页才对）；每页 100 行（2026-12-09，原来一次最多 300 行约 570KB）
     where.push(`(t.shop_id IS NULL OR t.shop_id IN (${shops.length ? shops.map(() => '?').join(',') : 'NULL'}))`);
     args.push(...shops.map((x) => x.id));
-    const FROM = `FROM video_tracks t LEFT JOIN kol_collabs c ON c.id = t.collab_id LEFT JOIN video_stats s ON s.track_id = t.id WHERE ${where.join(' AND ')}`;
+    const base=`FROM video_tracks t LEFT JOIN kol_collabs c ON c.id = t.collab_id LEFT JOIN video_stats s ON s.track_id = t.id`;
+    const scope=`WHERE ${where.join(' AND ')}`;
     // 与清单使用同一权限范围。暂停或过期的任务不计入当前告警。
     const counts = await c.env.DB.prepare(`SELECT COUNT(*) n,COUNT(*) FILTER (
       WHERE t.paused=0 AND t.ended_at IS NULL AND t.track_until>${t} AND ${failureStreakSql}>=3
-    ) errors ${FROM}`).bind(...args).first<{ n: number; errors: number }>();
+    ) errors ${base} ${scope}`).bind(...args).first<{ n: number; errors: number }>();
     const total = counts?.n ?? 0;
     const pgi = pageOf(q, total);
-    type Row = WatchTrack & { streak: number; bd_user_id: number | null; plays: number | null; posted?: number | null };
+    type Row = WatchTrack & { review: string|null; detail: string|null; checked_at: number|null; streak: number; bd_user_id: number | null; plays: number | null; posted?: number | null };
     const rows = (
       await c.env.DB.prepare(
-        `SELECT t.*, c.bd_user_id, s.plays, ${failureStreakSql} AS streak, ${postExpr} AS posted ${FROM} ORDER BY ${orderSql} LIMIT ? OFFSET ?`,
+        `SELECT t.*, c.bd_user_id, s.plays, h.status review, h.detail, h.checked_at,
+          ${failureStreakSql} AS streak, ${postExpr} AS posted ${base}
+          LEFT JOIN video_recovery h ON t.kind='kol' AND h.shop_id=t.shop_id AND h.video_id=t.video_id
+            AND h.purpose='metrics' AND h.checked_at>=COALESCE(t.cycle_start,t.started_at)
+          ${scope} ORDER BY ${orderSql} LIMIT ? OFFSET ?`,
       )
         .bind(...args, pgi.per, pgi.offset)
         .all<Row>()
@@ -383,6 +390,8 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
         ? `<form method="post" action="/videos/collector/${r.id}/project"><input type="hidden" name="f" value="${esc(qs({}))}"><select name="project" onchange="this.form.submit()" aria-label="${esc(ct(L, 'project'))}" class="sm">${projects.map((p) => `<option${p === ((r as any).project ?? projects[0]) ? ' selected' : ''}>${esc(p)}</option>`).join('')}${(r as any).project && !projects.includes((r as any).project) ? `<option selected>${esc((r as any).project)}</option>` : ''}</select></form>`
         : esc((r as any).project ?? projects[0]);
       const freq = !active ? '<span class="muted">—</span>' : iv ? `<span class="pill">${esc(ct(L, iv === 3600 ? 'freq_1h' : iv === 14400 ? 'freq_4h' : 'freq_8h'))}</span>` : `<span class="meta">${esc(ct(L, 'freq_15m'))}</span>`;
+      const why=gap?evidenceText(L,r.review,r.detail):'';
+      const check=why&&r.checked_at?`<div class="meta">${esc(ct(L,'last_check'))} ${esc(jt(r.checked_at))} · ${esc(why)}</div>`:'';
       const last = r.last_sample_at
         ? `<span title="${esc(ts(r.last_sample_at))}"${lagging ? ' class="bad"' : ' class="meta"'}>${esc(ago(L, r.last_sample_at))}</span>`
         : '<span class="muted">—</span>';
@@ -390,7 +399,7 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
 <td>${project}</td><td class="nowrap">${shopName(r.shop_id) ? esc(shopName(r.shop_id)) : '<span class="muted">—</span>'}</td><td style="width:230px">${product}</td>
 <td class="nowrap"><span class="pill${r.kind === 'own' ? '' : ' ok'}">${esc(ct(L, r.kind === 'own' ? 'own' : 'kol'))}</span></td>
 <td class="nowrap meta">${r.posted ? esc(jt(r.posted)) : '—'}</td><td class="nowrap"><span class="pill${active ? ' ok' : ''}">${esc(cyc)}</span></td><td class="num">${n(r.plays)}</td><td class="nowrap">${freq}</td>
-<td class="nowrap">${last}${gap ? ` <span class="pill bad">${esc(ct(L, failureGroup(r.last_error)))}</span>` : ''}${lagging ? ` <span class="pill bad">${esc(ct(L, 'lag'))}</span>` : ''}</td>
+<td class="nowrap">${last}${gap ? ` <span class="pill bad">${esc(ct(L, failureGroup(r.last_error)))}</span>` : ''}${lagging ? ` <span class="pill bad">${esc(ct(L, 'lag'))}</span>` : ''}${check}</td>
 <td class="nowrap"><a class="pill" href="/videos/collector?${esc(qs({ v: String(r.id) }))}#curve">${esc(ct(L, 'curve'))}</a> ${menu}</td></tr>`;
     };
     const listCard = `<div class="card" id="track-list"><h2>${esc(ct(L, 'list'))} <span class="muted" style="font-weight:400">${total}</span></h2>
@@ -403,7 +412,7 @@ ${pager(L, total, pgi, (n) => `/videos/collector?${qs({ pg: String(n) })}`)}</di
     // 选中的视频不一定在当前页（新发视频页的「采集中」链接直接带 v=）：不在就按同样的筛选和权限单独取
     const pick =
       rows.find((r) => r.id === sel) ??
-      (sel ? ((await c.env.DB.prepare(`SELECT t.*, c.bd_user_id, s.plays, ${failureStreakSql} AS streak ${FROM} AND t.id = ?`).bind(...args, sel).first<Row>()) ?? undefined) : undefined);
+      (sel ? ((await c.env.DB.prepare(`SELECT t.*, c.bd_user_id, s.plays, ${failureStreakSql} AS streak ${base} ${scope} AND t.id = ?`).bind(...args, sel).first<Row>()) ?? undefined) : undefined);
     if (pick) curve = `<div id="curve">${await d.watchCard(c.env, L, u, pick, { back: `/videos/collector?${qs({ v: String(pick.id) })}` })}</div>`;
 
     const picker = productPickerData(prods, { none: ct(L, 'no_product'), search: ct(L, 'search_product'), empty: '—', off: ct(L, 'off_sale') });

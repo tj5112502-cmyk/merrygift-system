@@ -12,7 +12,8 @@ const WAIT = 4 * 3600;
 const WEEK = 7 * 86400;
 const MAX_PAGE = 1_500_000;
 type Status = 'verified' | 'incomplete' | 'stale' | 'conflict' | 'unavailable' | 'limited' | 'error';
-type Evidence = { account?: string; metrics?: number[]; reason?: Status; wait?: number };
+export type Detail = 'unlisted'|'private'|'redirect'|'response'|'metadata'|'author'|'identity'|'numbers'|'limit'|'network'|'conflict'|'stale';
+type Evidence = { account?: string; metrics?: number[]; reason?: Status; wait?: number; detail?: Detail };
 const handle = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9_.]{1,64}$/.test(value) ? value.toLowerCase() : null;
 const idOk = (value: string) => /^\d{8,25}$/.test(value);
 
@@ -35,32 +36,63 @@ async function limitedBody(res: Response) {
   } finally { reader.releaseLock(); }
 }
 
-export async function readVideo(video: string, request: typeof fetch = fetch): Promise<Evidence> {
-  if (!idOk(video)) return { reason: 'conflict' };
+// 公开页有数字版和字符串版两套统计，只采同一组的四个完整非负整数。
+function counts(data:Record<string,unknown>|undefined,strings:boolean) {
+  const numbers:number[]=[];
+  for(const key of ['playCount','diggCount','commentCount','shareCount']){
+    const raw=data?.[key];
+    const value=strings && typeof raw==='string' && /^(0|[1-9]\d{0,15})$/.test(raw)?Number(raw):raw;
+    if(typeof value!=='number'||!Number.isSafeInteger(value)||value<0) return;
+    numbers.push(value);
+  }
+  return numbers;
+}
+
+export async function readVideo(video: string, request: typeof fetch = fetch, expected?:string|null): Promise<Evidence> {
+  const known=handle(expected);
+  if (!idOk(video) || (expected!=null&&!known)) return { reason: 'conflict',detail:'identity' };
   try {
-    const res = await request(`https://www.tiktok.com/@/video/${video}/`, {
-      method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(6000), cache: 'no-store',
-    });
+    const signal=AbortSignal.timeout(6000);
+    const read=(name:string|null)=>request(`https://www.tiktok.com/@${name??''}/video/${video}${name?'':'/'}`,
+      { method:'GET',redirect:'manual',signal,cache:'no-store' });
+    let res=await read(known);
+    // 无账号入口只接受平台返回的同站、同视频标准链接。重建固定路径，去掉查询及片段。
+    // 不转发 Location、请求头或凭证，不接受第二次跳转。链接本身不足以确认作者。
+    let canonical=known;
+    if(!canonical && [301,302,307,308].includes(res.status)) {
+      const location=res.headers.get('location')??'';
+      await res.body?.cancel();
+      const target=/^(?:https:\/\/www\.tiktok\.com)?\/@([a-zA-Z0-9_.]{1,64})\/video\/(\d{8,25})\/?(?:[?#][^\s]*)?$/.exec(location);
+      if(!target||target[2]!==video) return {reason:'unavailable',detail:'redirect'};
+      canonical=handle(target[1]);
+      res=await read(canonical);
+    }
     if (res.status !== 200 || !/^text\/html\b/i.test(res.headers.get('content-type') ?? '')) {
       await res.body?.cancel();
       if ([401,403,429].includes(res.status)) {
         const after = res.headers.get('retry-after') ?? '';
         const delay = /^\d+$/.test(after) ? Number(after) : Math.ceil(Date.parse(after)/1000) - now();
-        return { reason: 'limited', wait: Number.isSafeInteger(delay) && delay > WAIT ? Math.min(delay, 30*86400) : WAIT };
+        return { reason: 'limited',detail:'limit', wait: Number.isSafeInteger(delay) && delay > WAIT ? Math.min(delay, 30*86400) : WAIT };
       }
-      return { reason: 'unavailable' };
+      const detail=[404,410].includes(res.status)?'unlisted':res.status>=300&&res.status<400?'redirect':'response';
+      return {reason:'unavailable',detail};
     }
     const html = await limitedBody(res);
     const json = /<script\b[^>]*\bid=["']__UNIVERSAL_DATA_FOR_REHYDRATION__["'][^>]*>([\s\S]*?)<\/script>/i.exec(html)?.[1];
-    if (!json) return { reason: 'unavailable' };
-    const detail = JSON.parse(json)?.__DEFAULT_SCOPE__?.['webapp.video-detail'];
+    if (!json) return { reason: 'unavailable',detail:'metadata' };
+    let detail;
+    try { detail=JSON.parse(json)?.__DEFAULT_SCOPE__?.['webapp.video-detail']; }
+    catch { return {reason:'unavailable',detail:'metadata'}; }
     const item = detail?.itemInfo?.itemStruct;
-    if (detail?.statusCode !== 0 || !item || item.privateItem || item.isPrivate) return { reason: 'unavailable' };
+    if (item?.privateItem || item?.isPrivate || item?.author?.privateAccount) return { reason:'unavailable',detail:'private' };
+    if (detail?.statusCode !== 0 || !item) return { reason: 'unavailable',detail:detail?.statusCode?'unlisted':'metadata' };
     const account = handle(item.author?.uniqueId);
-    if (item.id !== video || !account) return { reason: 'conflict' };
-    const metrics = ['playCount','diggCount','commentCount','shareCount'].map(k => item.stats?.[k]);
-    return metrics.every(n => Number.isSafeInteger(n) && n >= 0) ? { account, metrics } : { account };
-  } catch { return { reason: 'error' }; }
+    if (item.id !== video) return { reason:'conflict',detail:'identity' };
+    if (!account) return { reason:'unavailable',detail:'author' };
+    if (canonical && canonical!==account) return {reason:'conflict',detail:'conflict'};
+    const metrics=counts(item.stats,false)??counts(item.statsV2,true);
+    return metrics?{account,metrics}:{account};
+  } catch { return { reason: 'error',detail:'network' }; }
 }
 
 type Candidate = {
@@ -108,7 +140,7 @@ async function identify(env:Env, row:Candidate, request:typeof fetch):Promise<Ev
   if (users.length>1 || (users.length && (!name || (row.username && row.username!==name))))
     return { reason:'conflict', source:'affiliate' };
   if (name && row.purpose==='account') return { account:name, source:'affiliate' };
-  return { ...await readVideo(row.video_id,request), source:'public' };
+  return { ...await readVideo(row.video_id,request,row.username), source:'public' };
 }
 
 const noDisagreement = `NOT EXISTS(SELECT 1 FROM affiliate_orders a WHERE a.content_id=v.video_id AND a.shop_id=v.shop_id
@@ -159,25 +191,29 @@ export async function recoverVideos(env: Env, request: typeof fetch = fetch) {
       (shop_id,video_id,purpose,status,source,checked_at,next_at)
       SELECT ?,?,?,'checking','public',?,? WHERE ${enabled}
       ON CONFLICT(shop_id,video_id,purpose) DO UPDATE SET
-        status='checking',checked_at=excluded.checked_at,next_at=excluded.next_at,attempts=attempts+1
+        status='checking',source='public',detail=NULL,checked_at=excluded.checked_at,next_at=excluded.next_at,attempts=attempts+1
       WHERE next_at<=excluded.checked_at`).bind(...key,at,at+SLOT).run();
     if (claimed.meta.changes!==1) continue;
     let status:Status='error', source='public', pause=0;
+    let detail:Detail|null=null;
     try {
       const info = await identify(env,row,request);
       source = info.source;
       if (info.reason) {
         status = info.reason;
+        detail = info.detail??null;
         pause = info.wait ?? 0;
       } else if (!info.account || (row.username && row.username!==info.account)) status = 'conflict';
       else if (row.purpose==='account') status = await fill(env,row,info.account,now());
       else if (!info.metrics) status = 'incomplete';
       else status = await sample(env,row,info.metrics,slot,now());
     } catch { status='error'; }
+    if(!detail && (status==='conflict'||status==='stale')) detail=status;
+    if(status==='incomplete') detail='numbers';
     if (pause) await setSetting(env,'video_recovery_cooldown',String(at+pause));
-    await env.DB.prepare(`UPDATE video_recovery SET status=?,source=?,next_at=?
+    await env.DB.prepare(`UPDATE video_recovery SET status=?,source=?,detail=?,next_at=?
       WHERE shop_id=? AND video_id=? AND purpose=? AND checked_at=? AND status='checking'`)
-      .bind(status,source,at+Math.max(WAIT,pause),...key,at).run();
+      .bind(status,source,detail,at+Math.max(WAIT,pause),...key,at).run();
     if (pause) break;
   }
 }

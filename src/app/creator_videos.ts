@@ -10,6 +10,7 @@ import { autotrackOn,possibleDeal, notifyOn, runCreatorVideos, trackCreatorVideo
 import { seesAllCollabs } from '../kol/rules';
 import { sortScript } from './fulfillment';
 import type { Lang } from './i18n';
+import { evidenceText } from './video_evidence';
 import { esc, money, page, pageOf, pager, ts } from './layout';
 import { videoHead } from './video_nav';
 import { coverOf } from './products';
@@ -45,9 +46,8 @@ const T = {
   found: ['发现', 'Found', 'Ditemukan'],
   src_analytics: ['数据分析', 'Analytics', 'Analitik'],
   missing: ['账号待核实', 'Account to verify', 'Akun perlu diperiksa'],
-  unresolved: ['暂未查到公开账号', 'Public account unavailable', 'Akun publik belum tersedia'],
-  cooldown: ['平台暂停响应', 'Platform unavailable', 'Platform tidak merespons'],
   closed: ['已过自动入队期', 'Auto-tracking window closed', 'Melewati periode otomatis'],
+  checked: ['最近核验', 'Last checked', 'Pemeriksaan terakhir'],
   proof: ['已核实账号', 'Account verified', 'Akun terverifikasi'],
   public_sample: ['有公开页补采', 'Includes public page data', 'Termasuk data halaman publik'],
   src_order: ['联盟订单', 'Affiliate order', 'Pesanan afiliasi'],
@@ -146,7 +146,7 @@ export function registerCreatorVideos(videos: Hono<{ Bindings: Env; Variables: a
     const pgi = pageOf(q, agg.n ?? 0);
     const rows = (
       await env.DB.prepare(
-        `SELECT v.*, a.status account_status, h.status sample_status, k.stage AS collab_stage, tr.project, tr.product_id AS track_product,
+        `SELECT v.*, a.status account_status,a.detail account_detail,a.checked_at checked_at,h.status sample_status, k.stage AS collab_stage, tr.project, tr.product_id AS track_product,
            CASE WHEN v.collab_id IS NULL AND v.kind='kol' THEN (SELECT json_group_array(k.id) FROM kol_collabs k
              WHERE ${possibleDeal} AND (?=1 OR k.bd_user_id=?)) END candidates
            FROM creator_videos v
@@ -207,11 +207,12 @@ ${quick(L === 'zh' ? '近 3 天' : '3 days', jakDay(now() - 2 * 86400))}${quick(
             const ps = (JSON.parse(r.products_json ?? '[]') as Array<{ id: string; name?: string | null }>).filter((p) => p.id);
             const link = `https://www.tiktok.com/@${encodeURIComponent(r.username ?? '')}/video/${encodeURIComponent(r.video_id)}`;
             const notice = r.kind!=='kol' ? '' : !r.username
-              ? t(L, r.account_status==='conflict'?'mismatch': r.post_time && r.post_time<now()-7*86400?'closed':
-                r.account_status==='limited'?'cooldown':r.account_status?'unresolved':'missing')
+              ? t(L,r.post_time && r.post_time<now()-7*86400?'closed':'missing')
               : r.sample_status==='verified'?t(L,'public_sample'):r.account_status==='verified'?t(L,'proof'):'';
+            const why = r.kind==='kol'&&!r.username?evidenceText(L,r.account_status,r.account_detail):'';
+            const check = why?`<div class="meta">${esc(why)} · ${esc(t(L,'checked'))} ${esc(ts(r.checked_at))}</div>`:'';
             const fresh = (r.post_time ?? r.first_seen) >= now() - 3 * 86400; // 发布 3 天内
-            return `<tr><td data-v="${esc(r.username ?? '')}" class="cv-acc"><b>${r.username?'@'+esc(r.username):'—'}</b>${notice ? ` <span class="pill">${esc(notice)}</span>`:''}${fresh ? ` <span class="pill ok">NEW</span>` : ''}<div class="meta"><a href="${esc(link)}" target="_blank" rel="noopener">${esc(r.video_id)} ↗</a>${r.title ? ` · ${esc(String(r.title).slice(0, 40))}` : ''}</div></td>
+            return `<tr><td data-v="${esc(r.username ?? '')}" class="cv-acc"><b>${r.username?'@'+esc(r.username):'—'}</b>${notice ? ` <span class="pill">${esc(notice)}</span>`:''}${fresh ? ` <span class="pill ok">NEW</span>` : ''}<div class="meta"><a href="${esc(link)}" target="_blank" rel="noopener">${esc(r.video_id)} ↗</a>${r.title ? ` · ${esc(String(r.title).slice(0, 40))}` : ''}</div>${check}</td>
 <td data-v="${r.kind}" class="nowrap"><span class="pill${r.kind === 'own' ? '' : ' ok'}">${esc(t(L, r.kind === 'own' ? 'own' : 'kol'))}</span></td>
 <td data-v="${esc(shopName(r.shop_id))}" class="nowrap">${esc(shopName(r.shop_id))}</td>
 <td data-v="${esc(ps[0]?.id ?? '')}" class="cv-prod">${ps.length ? ps.map((p) => `<div class="pcell">${pImg(p.id)}<span class="pname" title="${esc(p.name ?? pName(p.id))}">${esc((p.name ?? pName(p.id)).replace(/^Merry\s*Gift\s*-\s*/i, ''))}</span></div>`).join('') : '<span class="muted">—</span>'}</td>

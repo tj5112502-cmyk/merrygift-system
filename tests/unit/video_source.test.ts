@@ -150,3 +150,58 @@ test('补采不能覆盖后来的同时间段结果、暂停、账号冲突或�
     db.close();
   }
 });
+
+test('已知账号使用原站标准链接，匿名入口跳转仅重建一次同站同 ID 的公开链接并核对详情',async()=>{
+  const url='https://www.tiktok.com/@alpha/video/'+id;
+  const calls:string[]=[];
+  const go=(where:string)=>new Response(null,{status:302,headers:{location:where}});
+  const ok=await readVideo(id,mock(u=>{calls.push(u);return calls.length===1?go(url+'/?q=drop'):page();}));
+  assert.equal(ok.account,'alpha');
+  assert.deepEqual(calls,['https://www.tiktok.com/@/video/'+id+'/',url]);
+  calls.length=0;
+  const known=await readVideo(id,mock(u=>{calls.push(u);return page();}),'alpha');
+  assert.equal(known.account,'alpha');
+  assert.deepEqual(calls,[url]);
+  for(const where of [url.replace(id,two),url.replace('.com/','.com.test/'),url.replace('www.', 'u@www.'),
+    url.replace('alpha','a%2Fb'),'//www.tiktok.com/@alpha/video/'+id,'/login',url.replace('https','http')]){
+    calls.length=0;
+    const bad=await readVideo(id,mock(u=>{calls.push(u);return go(where);}));
+    assert.equal(bad.detail,'redirect');
+    assert.equal(calls.length,1);
+  }
+  calls.length=0;
+  assert.equal((await readVideo(id,mock(u=>{calls.push(u);return go(url);}))).detail,'redirect');
+  assert.equal(calls.length,2);
+  assert.equal((await readVideo(id,mock(u=>u===url?page(id,'other'):go(url)))).detail,'conflict');
+  assert.equal((await readVideo(id,mock(()=>page()),'other')).detail,'conflict');
+});
+
+test('补采只接受一整组真实值，兼容 statsV2 数字字符串，页面未公开或证据不足分开记录',async()=>{
+  const statsV2={playCount:'11',diggCount:'0',commentCount:'3',shareCount:'1'};
+  const read=(f:()=>Response)=>readVideo(id,mock(f));
+  const alt=await read(()=>page(id,'alpha',{}, {statsV2}));
+  assert.deepEqual(alt.metrics,[11,0,3,1]);
+  for(const shareCount of ['','1.5','99999999999999999999','-1','10k',false,null,undefined,' 10']){
+    assert.equal((await read(()=>page(id,'alpha',{shareCount:7},{statsV2:{...statsV2,shareCount}}))).metrics,undefined);
+  }
+  assert.equal((await read(()=>page(id,'alpha',{}, {privateItem:true}))).detail,'private');
+  assert.equal((await read(()=>page(id,'alpha',{}, {author:{privateAccount:true,uniqueId:'alpha'}}))).detail,'private');
+  assert.equal((await read(()=>page(two))).detail,'identity');
+  assert.equal((await read(()=>page(id,''))).detail,'author');
+  assert.equal((await read(()=>new Response('no',{status:404}))).detail,'unlisted');
+  assert.equal((await read(()=>new Response('<html>none</html>',{headers:{'content-type':'text/html'}}))).detail,'metadata');
+  assert.equal((await read(()=>new Response(null,{status:403}))).detail,'limit');
+});
+
+test('固定原因分类只留结果，旧数据无分类可读，下一次成功时清除旧原因',async()=>{
+  const {db,env,video}=await fixture();
+  video();
+  await recoverVideos(env,mock(()=>new Response('DO NOT SAVE',{status:410})));
+  assert.equal(db.prepare("SELECT detail FROM video_recovery").get().detail,'unlisted');
+  assert.throws(()=>db.exec("UPDATE video_recovery SET detail='DO NOT SAVE'"));
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM video_tracks").get().n,0);
+  db.exec("UPDATE video_recovery SET next_at=0");
+  await recoverVideos(env,mock(()=>page()));
+  assert.deepEqual(Object.values(db.prepare('SELECT status,detail,attempts FROM video_recovery').get()),['verified',null,2]);
+  db.close();
+});

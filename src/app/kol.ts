@@ -1,3 +1,4 @@
+import {assetTools,canDeleteAsset} from './asset_library';
 import {findTabs,findForm,filterCreators,searchUrl} from './creator_search';
 import {t as archiveT} from './i18n';
 import {t as actionText} from './i18n';
@@ -223,14 +224,13 @@ async function userNames(env: Env) {
 // 达人联盟导航：待办 · 合作 · 达人 · 寄样 · 私信 · 回收（素材 / 数据 / 投入产出合在一起）
 const PROGRESS_TABS=['overview','projects','payments'];
 const WORK_TABS = ['approvals','koc','samples','inbox','follow','batch'];
-const RECOVER_TABS = ['videos','assets'];
 const EFFECT_TABS=['roi','analytics','performance','renewal','week'];
 type NavCounts = { pending: number; unread: number|null; lead?:boolean } | number;
 const subnav = (L: Lang, on: string, counts: NavCounts) => {
   const lead=typeof counts!=='number'&&counts.lead;
   const pendingCount = typeof counts === 'number' ? counts : counts.pending;
   const unread = typeof counts === 'number' ? null : counts.unread;
-  const isOn = (key: string) => on === key || (key==='desk' && WORK_TABS.includes(on)) || (key==='creators' && ['radar','market'].includes(on)) || (key === 'recover' && RECOVER_TABS.includes(on)) || (key === 'collabs' && on === 'quotes') || (key==='progress' && PROGRESS_TABS.includes(on)) || (key==='results' && EFFECT_TABS.includes(on));
+  const isOn = (key: string) => on === key || (key==='desk' && WORK_TABS.includes(on)) || (key==='creators' && ['radar','market'].includes(on)) || (key === 'collabs' && on === 'quotes') || (key==='progress' && PROGRESS_TABS.includes(on)) || (key==='results' && EFFECT_TABS.includes(on));
   const tab = (href: string, key: string, label: string, badge = 0): NavItem => ({ href, label, on: isOn(key), badge });
   const main = segNav([
     tab('/kol/approvals', 'desk', k(L,'wd_title'), pendingCount),
@@ -240,10 +240,11 @@ const subnav = (L: Lang, on: string, counts: NavCounts) => {
     tab('/kol/creators', 'creators', k(L, 'discover')),
     tab('/kol/lives', 'lives', k(L, 'creator_lives')),
     tab('/kol/outreach', 'outreach', k(L, 'outreach')),
-    tab('/kol/assets', 'recover', k(L, 'recover')),
   ]);
   if(EFFECT_TABS.includes(on))return main+segNav([
     tab('/kol/results','roi',k(L,'roi')),
+    tab('/video?src=kol','videos',k(L,'videos')),
+    tab('/own/assets?source=kol','assets',k(L,'assets')),
     tab('/kol/results/content','analytics',k(L,'by_content')),
     ...(unread==null?[]:[
       tab('/kol/results/performance','performance',k(L,'df_title')),
@@ -266,15 +267,7 @@ const subnav = (L: Lang, on: string, counts: NavCounts) => {
     ]),
     tab('/kol/work/samples','samples',k(L,'wd_archive')),
   ],2);
-  if (!RECOVER_TABS.includes(on)) return main;
-  const sub = segNav(
-    [
-      ['/video?src=kol', 'videos'],
-      ['/kol/assets', 'assets'],
-    ].map(([href, key]) => ({ href, label: k(L, key as any), on: on === key })),
-    2,
-  );
-  return `${main}${sub}`;
+  return main;
 };
 
 registerFollowups(kol,visibleShops,async c=>subnav(c.get('lang'),'follow',await myPending(c.env,c.get('user')!)),back,flashOf);
@@ -2919,18 +2912,13 @@ kol.on('GET',['/roi','/results'], async (c) => {
 const ASSET_MAX = 100 * 1024 * 1024; // Workers 单次请求体上限
 const fmtSize = (n: number | null) => (n == null ? '' : n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`);
 
-function canDeleteAsset(u: SessionUser, a: { uploaded_by: number | null;archive_by?:number|null }) {
-  return !a.archive_by && (u.role==='admin'||u.role==='supervisor'||a.uploaded_by===u.id);
-}
-
 function assetRows(L: Lang, u: SessionUser, list: any[], names: Map<number, string>, withCollab: boolean) {
   return list
     .map(
       (a) => `<tr><td>${a.kind === 'file' ? `📹 <a href="/kol/assets/${a.id}">${esc(a.name)}</a>` : `🔗 <a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.name)}</a>`}
-${a.kind==='file' && ['admin','supervisor','brand_manager'].includes(u.role)?`<a href="/own/assets/kol/${a.id}#rights">${k(L,'usageRights')}</a>`:''}
 ${a.note ? `<div class="muted">${esc(a.note)}</div>` : ''}</td>
 ${withCollab ? `<td><a href="/kol/c/${a.collab_id}">${portrait(a.handle,a.shop_id)}@${esc(a.handle ?? '')}</a></td>` : ''}<td class="muted">${fmtSize(a.size)}</td><td class="muted">${esc(names.get(a.uploaded_by) ?? '')} · ${ts(a.created_at)}</td>
-<td>${canDeleteAsset(u, a) ? `<form method="post" action="/kol/assets/${a.id}/delete" data-q="${esc(k(L,'asset_delete_confirm'))} · #${a.id} · ${esc(a.name)}" onsubmit="return (window.mgAsk?window.mgAsk(event,this.dataset.q):confirm(this.dataset.q))"><button class="ghost">${k(L, 'delete')}</button></form>` : ''}</td></tr>`,
+<td>${assetTools(L,u,{...a,source:'kol'})}</td></tr>`,
     )
     .join('');
 }

@@ -1,3 +1,6 @@
+import {libraryPage,assetTools} from './asset_library';
+import {canSeeKol} from '../kol/rules';
+import {portrait,withPortraits} from './portraits';
 // 自营素材库 + 成片审核（规格书 OWN-02 / OWN-03 / OWN-04 的贴链接部分）
 // 素材库：自拍素材（media_assets）+ 达人原片（kol_assets，来自合作），统计每条素材被多少成片用过，超过阈值提示同质化。
 // 成片：剪辑上传（≤30 秒、达人原声 ≤10 秒，自报；以后接 AI 看片），勾选用到的素材 → 电商主管 / 管理员审核 → 通过后贴发布链接，
@@ -152,94 +155,51 @@ interface Asset {
   created_at: number;
 }
 
-async function listAssets(env: Env, u: SessionUser, f: { shopId?: number; source?: string; product?: string; creator?: string; q?: string; limit?: number }) {
-  const shops = await scopeShops(env, u);
-  const ids = f.shopId && shops.some((s) => s.id === f.shopId) ? [f.shopId] : shops.map((s) => s.id);
-  if (!ids.length) return [];
-  const ph = ids.map(() => '?').join(',');
-  const out: Asset[] = [];
-  const q = (f.q ?? '').toLowerCase();
-  if (f.source !== 'kol' && !f.creator) {
-    const rows = (
-      await env.DB.prepare(
-        `SELECT m.*, s.name AS shop_name, us.display_name AS uploader FROM media_assets m LEFT JOIN shops s ON s.id = m.shop_id JOIN users us ON us.id = m.uploaded_by
-          WHERE m.deleted_at IS NULL AND (m.shop_id IS NULL OR m.shop_id IN (${ph})) ORDER BY m.id DESC LIMIT 500`,
-      )
-        .bind(...ids)
-        .all<any>()
-    ).results;
-    for (const r of rows)
-      out.push({ source: 'own', id: r.id, name: r.name, shop_id: r.shop_id, shop_name: r.shop_name, duration: r.duration, size: r.size, mime: r.mime, kind: 'file', url: null, products: JSON.parse(r.product_ids ?? '[]'), creator: null, note: [r.tags, r.note].filter(Boolean).join(' · ') || null, uploader: r.uploader, uploaded_by: r.uploaded_by, created_at: r.created_at });
-  }
-  if (f.source !== 'own' && (canUploadMedia(u) || u.role==='bd')) {
-    const rows = (
-      await env.DB.prepare(
-        `SELECT a.*, k.shop_id, k.products, s.name AS shop_name, cr.handle, us.display_name AS uploader FROM kol_assets a JOIN kol_collabs k ON k.id = a.collab_id JOIN shops s ON s.id = k.shop_id
-           JOIN creators cr ON cr.id = a.creator_id LEFT JOIN users us ON us.id = a.uploaded_by WHERE k.shop_id IN (${ph}) AND (? IS NULL OR k.bd_user_id=?) ORDER BY a.id DESC LIMIT 500`,
-      )
-        .bind(...ids,u.role==='bd'?u.id:null,u.role==='bd'?u.id:null)
-        .all<any>()
-    ).results;
-    for (const r of rows) {
-      let products: string[] = [];
-      try {
-        products = (JSON.parse(r.products ?? '[]') as Array<{ product_id: string }>).map((p) => String(p.product_id));
-      } catch {
-        products = [];
-      }
-      out.push({ source: 'kol', id: r.id, name: r.name, shop_id: r.shop_id, shop_name: r.shop_name, duration: null, size: r.size, mime: r.mime, kind: r.kind, url: r.url, products, creator: r.handle, note: r.note, uploader: r.uploader, uploaded_by: r.uploaded_by, created_at: r.created_at });
-    }
-  }
-  return out
-    .filter((a) => (!f.product || a.products.includes(f.product)) && (!f.creator || (a.creator ?? '').includes(f.creator.toLowerCase().replace(/^@/, ''))) && (!q || `${a.name} ${a.note ?? ''} ${a.creator ?? ''}`.toLowerCase().includes(q)))
-    .sort((a, b) => b.created_at - a.created_at)
-    .slice(0, f.limit ?? 300);
-}
-
-const assetUrl = (a: Pick<Asset, 'source' | 'id'>) => `/own/assets/${a.source}/${a.id}/file`;
-
 // ---------- 素材库 ----------
-media.get('/assets', async (c) => {
+media.get('/assets', async (c,next)=>{
+  const u=c.get('user')!;
+  if(!canSeeKol(u))return next();
+  const response=await withPortraits(c.env,u,async()=>{await next();return c.res;});
+  if(response!==c.res)c.res=response;
+},async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
   const shops = await scopeShops(c.env, u);
   const q = c.req.query();
-  const shopId = Number(q.shop ?? 0) || 0;
-  const list = await listAssets(c.env, u, { shopId, source: q.source, product: q.product, creator: q.creator, q: q.q });
-  const use = await usage(c.env);
-  const warn = await reuseWarn(c.env);
-  const metas = new Map(
-    (await c.env.DB.prepare('SELECT source, asset_id, thumb_key, tagged_at, origin, person FROM footage_meta').all<{ source: string; asset_id: number; thumb_key: string | null; tagged_at: number | null; origin: string; person: string | null }>()).results.map((m) => [`${m.source}:${m.asset_id}`, m]),
-  );
-  const todoTag = q.todo === 'tag';
-  const prods = await productList(c.env, shopId ? [shopId] : shops.map((s) => s.id));
-  const pname = new Map(prods.map((p) => [p.product_id, p.title ?? p.product_id]));
-  const filters = `<div class="card"><form class="inline">
+  const shopId=shops.find(x=>x.id===Number(q.shop))?.id??0;
+  const todoTag=q.todo==='tag';
+  const [{list,nav:paging,total,bytes},warn,prods]=await Promise.all([
+    libraryPage(c.env,u,L,shops.map(s=>s.id),{...q,shop:String(shopId)}),reuseWarn(c.env),
+    productList(c.env,shopId?[shopId]:shops.map(s=>s.id)),
+  ]);
+  const pname=new Map(prods.map(p=>[p.shop_id+':'+p.product_id,p.title??p.product_id]));
+  const filters = `<div class="card"><form class="inline" data-live-filter>
+${todoTag?'<input type="hidden" name="todo" value="tag">':''}
 <label>${esc(mt(L, 'shop'))}<select name="shop">${opt('0', String(shopId), mt(L, 'all'))}${shops.map((s) => opt(String(s.id), String(shopId), s.name)).join('')}</select></label>
 <label>${esc(mt(L, 'source'))}<select name="source">${opt('', q.source ?? '', mt(L, 'all'))}${opt('own', q.source ?? '', mt(L, 'own'))}${opt('kol', q.source ?? '', mt(L, 'kol'))}</select></label>
 <label>${esc(mt(L, 'product'))}<select name="product"><option value="">${esc(mt(L, 'all'))}</option>${prods.map((p) => opt(p.product_id, q.product ?? '', (p.title ?? p.product_id).slice(0, 60))).join('')}</select></label>
 <label>${esc(mt(L, 'creator'))}<input name="creator" value="${esc(q.creator ?? '')}" placeholder="@" style="width:120px"></label>
 <label>${esc(mt(L, 'search'))}<input name="q" value="${esc(q.q ?? '')}" style="width:140px"></label><button class="ghost">OK</button></form></div>`;
   const rows = list
-    .filter((a) => !todoTag || (a.kind === 'file' && !metas.get(`${a.source}:${a.id}`)?.tagged_at))
     .map((a) => {
-      const n = use.get(`${a.source}:${a.id}`) ?? 0;
-      const fm = metas.get(`${a.source}:${a.id}`);
+      const n=a.used,fm=a;
       const link =
         a.kind === 'link'
           ? `🔗 <a href="${esc(a.url ?? '')}" target="_blank" rel="noopener">${esc(a.name)}</a>`
           : `<div style="display:flex;gap:10px;align-items:center"><a href="/own/assets/${a.source}/${a.id}">${thumbImg(a.source, a.id, fm?.thumb_key, 48)}</a><div><a href="/own/assets/${a.source}/${a.id}">${esc(a.name)}</a> ${
               fm?.tagged_at ? `<span class="pill ok">${esc(ft(L, 'mark_done'))}</span>` : `<span class="pill">${esc(ft(L, 'untagged'))}</span>`
             }${fm?.origin === 'creator' && a.source === 'own' ? `<div class="muted" style="font-size:12px">${esc(ft(L, 'o_creator'))}${fm.person ? ` · @${esc(fm.person)}` : ''}</div>` : ''}</div></div>`;
+      const handle=a.creator?portrait(a.creator,a.shop_id??0)+'@'+esc(a.creator):'';
+      const creator=handle&&a.collab_id&&canSeeKol(u)?`<a href="/kol/c/${a.collab_id}">${handle}</a>`:handle;
       const canDel = a.source === 'own' && (a.uploaded_by === u.id || canReviewCut(u));
-      return `<tr><td>${link}${a.note ? `<div class="muted" style="font-size:12px">${esc(a.note)}</div>` : ''}</td><td>${esc(mt(L, a.source))}${a.creator ? `<div class="muted" style="font-size:12px">@${esc(a.creator)}</div>` : ''}</td>
-<td style="font-size:12px">${a.products.map((p) => esc((pname.get(p) ?? p).slice(0, 40))).join('<br>') || '—'}</td><td>${sec(a.duration)}</td>
+      return `<tr><td>${link}${a.note ? `<div class="muted" style="font-size:12px">${esc(a.note)}</div>` : ''}</td><td>${esc(mt(L, a.source))}${a.creator ? `<div class="muted" style="font-size:12px">${creator}</div>` : ''}</td>
+<td style="font-size:12px">${a.products.map((p) => esc((pname.get(a.shop_id+':'+p) ?? p).slice(0, 40))).join('<br>') || '—'}</td><td>${sec(a.duration)}</td>
 <td>${n ? `${esc(mt(L, 'times', { n }))}${n >= warn ? ` <span class="pill bad">${esc(mt(L, 'homog'))}</span>` : ''}` : '0'}</td>
 <td class="muted" style="font-size:12px">${esc(a.uploader ?? '')}<br>${ts(a.created_at)}${a.shop_name ? ` · ${esc(a.shop_name)}` : ''}</td>
-<td>${canDel ? `<form method="post" action="/own/assets/own/${a.id}/delete" onsubmit="return (window.mgAsk?window.mgAsk(event,this.dataset.q):confirm(this.dataset.q))" data-q="${esc(`${mt(L, 'del')}「${a.name}」？`)}"><button class="ghost" style="font-size:12px">${esc(mt(L, 'del'))}</button></form>` : ''}</td></tr>`;
+<td>${assetTools(L,u,a)}${canDel ? `<form method="post" action="/own/assets/own/${a.id}/delete" onsubmit="return (window.mgAsk?window.mgAsk(event,this.dataset.q):confirm(this.dataset.q))" data-q="${esc(`${mt(L, 'del')}「${a.name}」？`)}"><button class="ghost" style="font-size:12px">${esc(mt(L, 'del'))}</button></form>` : ''}</td></tr>`;
     })
     .join('');
-  const table = `<div class="card">${list.length ? `<div style="overflow-x:auto"><table><thead><tr><th>${esc(mt(L, 'name'))}</th><th>${esc(mt(L, 'source'))}</th><th>${esc(mt(L, 'product'))}</th><th>${esc(mt(L, 'dur'))}</th><th>${esc(mt(L, 'used'))}</th><th>${esc(mt(L, 'by'))}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="muted">${esc(mt(L, 'none'))}</p>`}
+  const table = `<div class="card"><h2>${esc(mt(L,'assets'))} · ${total.toLocaleString(numLocale())}${bytes?' · '+(bytes/1048576).toLocaleString(numLocale(),{maximumFractionDigits:1})+' MB':''}</h2>${list.length ? `<div style="overflow-x:auto"><table><thead><tr><th>${esc(mt(L, 'name'))}</th><th>${esc(mt(L, 'source'))}</th><th>${esc(mt(L, 'product'))}</th><th>${esc(mt(L, 'dur'))}</th><th>${esc(mt(L, 'used'))}</th><th>${esc(mt(L, 'by'))}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="muted">${esc(mt(L, 'none'))}</p>`}
 <p class="muted" style="font-size:12px">${esc(mt(L, 'reuse_note', { n: warn }))}</p></div>`;
   const scents = canUploadMedia(u) ? await scentList(c.env) : [];
   const td = canUploadMedia(u) ? await tagDict(c.env) : { groups: [] as Array<[string, string[]]>, i18n: undefined };
@@ -276,7 +236,7 @@ if(file.type.indexOf('video')===0){var v=document.createElement('video');v.prelo
     : '';
   const store = canReviewCut(u) ? usageCard(await readR2Usage(c.env), L) : '';
   const nav = `${assetsNav(L, 'files', canReviewCut(u))}${todoTag ? `<p><a href="/own/assets">${esc(ft(L, 'all'))}</a></p>` : ''}`;
-  return render(c, 'assets', mt(L, 'assets'), `${nav}${await footageTodos(c.env, u, L)}${filters}${up}${table}${store}`);
+  return render(c, 'assets', mt(L, 'assets'), `${nav}${await footageTodos(c.env, u, L)}${filters}${table}${paging}${up}${store}`);
 });
 
 media.put('/assets/upload', async (c) => {

@@ -1,3 +1,4 @@
+import {unitCost} from './unit_cost';
 import {dailyBatch} from '../hub/daily';
 // 商品管理：店铺商品 / SKU 的状态、价格、库存、销量、拒收退货、成本毛利、库存可售天数（只读）
 import type { Env, SessionUser } from '../env';
@@ -100,6 +101,8 @@ export interface SkuRow {
   rej30: number;
   ret30: number;
   cost: number | null;
+  cost_at: number | null;
+  split_cost: number;
 }
 
 export async function skuRows(env: Env, shopIds: number[]): Promise<SkuRow[]> {
@@ -109,7 +112,8 @@ export async function skuRows(env: Env, shopIds: number[]): Promise<SkuRow[]> {
   const ph = shopIds.map(() => '?').join(',');
   const details=`       SELECT k.shop_id, s.name AS shop_name, k.product_id, p.title, p.status, k.image_k, p.images_json, k.sku_id, k.seller_sku, k.sku_name, k.currency, k.list_price_minor, k.sale_price_minor,
               k.stock, k.synced_at, IFNULL(a.u7, 0) AS u7, IFNULL(a.u14, 0) AS u14, IFNULL(a.u30, 0) AS u30, IFNULL(a.s30, 0) AS s30,
-              IFNULL(a.rej30, 0) AS rej30, IFNULL(a.ret30, 0) AS ret30, c.cost_minor AS cost
+              IFNULL(a.rej30, 0) AS rej30, IFNULL(a.ret30, 0) AS ret30, c.cost_minor AS cost,c.updated_at AS cost_at,
+              (c.cny_milli IS NOT NULL OR c.idr_part_minor IS NOT NULL OR COALESCE(c.currency,'IDR')!='IDR') AS split_cost
          FROM product_skus k JOIN products p ON p.shop_id = k.shop_id AND p.product_id = k.product_id JOIN shops s ON s.id = k.shop_id
          LEFT JOIN agg a ON a.shop_id = k.shop_id AND a.sku_id = k.sku_id
          LEFT JOIN sku_costs c ON c.shop_id = k.shop_id AND c.sku_id = k.sku_id
@@ -172,6 +176,8 @@ export async function productsPage(env: Env, u: SessionUser, L: Lang, q: Record<
   const pct = (n: number, d: number) => (d ? `${((n / d) * 100).toFixed(1)}%` : '—');
   const zh = await zhLines(env, L, rows.map((r) => r.title));
   const head = [pt(L, 'product'), pt(L, 'status'), pt(L, 'price'), pt(L, 'stock'), pt(L, 'days'), pt(L, 'u7'), pt(L, 'u30'), pt(L, 's30'), pt(L, 'rej'), pt(L, 'ret'), ...(biz ? [pt(L, 'cost'), pt(L, 'margin')] : [])];
+  const back=new URLSearchParams();
+  for(const key of ['shop','status','pg','all','q','trend','stock'])if(q[key])back.set(key,q[key]!.slice(0,100));
   const body = rows
     .map((r) => {
       const dos = daysOfStock(r);
@@ -191,7 +197,7 @@ export async function productsPage(env: Env, u: SessionUser, L: Lang, q: Record<
         [String(r.ret30), r.ret30],
         ...(biz
           ? ([
-              [r.cost == null ? `<a href="/orders/costs">—</a>` : money(r.cost, r.currency), r.cost ?? -1],
+              [unitCost(u,L,r,back.toString()), r.cost ?? -1],
               [r.cost == null || price == null ? '—' : `<span class="${price - r.cost < 0 ? 'bad' : ''}">${money(price - r.cost, r.currency)}</span>`, r.cost == null || price == null ? -1e12 : price - r.cost],
             ] as Array<[string, string | number]>)
           : []),

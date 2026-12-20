@@ -20,6 +20,11 @@ const css = `
 ${portraitCss}
 ${flowCSS}
 ${filterCSS}
+.inline-cost{white-space:normal}
+.inline-cost summary{color:var(--accent);cursor:pointer;white-space:nowrap}
+.inline-cost[open]{min-width:180px}
+.inline-cost form{display:grid;gap:8px;margin:8px 0;text-align:start}
+@media(max-width:680px){.inline-cost summary{display:flex;align-items:center;min-height:44px}}
 a.drill{color:inherit;text-decoration:underline;text-decoration-thickness:1px;text-decoration-color:var(--hairline);text-underline-offset:4px}
 a.drill:hover,a.drill:focus-visible{color:var(--accent);text-decoration-color:currentColor}
 /* 设计：Apple Liquid Glass（.claude/skills/apple-liquid-glass），token 值照搬 tokens.css，不要另起颜色 */

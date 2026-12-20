@@ -175,3 +175,5 @@
 - Selected text and warning counts over tinted backgrounds use `--sel-text` and `--bad-on-tint`. Aim for at least 4.5 to 1 contrast for small text, including nested segments. Keep plain links and primary actions unchanged.
 
 - On screens up to 680px wide, span the existing columns of a form grid with 1 / -1. A two-column span can create a second, implicit track when only one column fits. Keep store selectors readable, including in narrow WebKit viewports.
+
+- Let mobile product cards grow with their content. Disable content-visibility and the table row height estimate only on active cards. Keep long desktop tables and plain HTML fallbacks unchanged.

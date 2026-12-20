@@ -142,3 +142,9 @@ test('窄屏表单的宽字段只占已有列，避免在单列网格中挤窄�
     assert.match(html,/@media screen and \(max-width:680px\)[^@]+\.fgrid>\.wide\{grid-column:1\/-1\}/);
   }
 });
+test('商品卡片按实际内容计算整行高度，普通表格保留长列表绘制优化',()=>{
+  const html=page(user('admin'),'zh','/products','Test','');
+  assert.ok(html.includes('tr.cv88{content-visibility:auto;contain-intrinsic-size:auto 88px}'));
+  assert.ok(html.includes(cardsCSS));
+  assert.match(cardsCSS,/@media screen and \(max-width:679px\)[^@]+\.as-cards tr\.cv88\{content-visibility:visible;contain-intrinsic-size:none\}/);
+});

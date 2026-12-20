@@ -80,6 +80,8 @@ export const cardsCSS=`
   .workspace table.as-cards{min-width:0!important;width:100%;display:block;overflow:visible;white-space:normal}
   main table.as-cards.sortable :is(th,td):first-child{position:static;box-shadow:none}
   .as-cards :is(thead,tbody){display:block}
+  /* WebKit 会沿用原表格的行高，导致卡片底部展开按钮被裁掉。 */
+  .as-cards tr.cv88{content-visibility:visible;contain-intrinsic-size:none}
   .workspace .as-cards .grid-pin{position:static}
   .as-cards .card-head{display:flex;align-items:center;gap:4px;overflow:auto;scrollbar-width:thin;margin-bottom:10px}
   .as-cards .card-head[data-sort-label]::before{

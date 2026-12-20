@@ -92,7 +92,7 @@ test('KOC 新入口要求明确确认，拒绝需原因，截止与商品变化�
   const form=async()=>{const res=await call(path);assert.equal(res.status,200);
     const h=await res.text();return h.match(/name="stamp" value="([a-f0-9]{64})"/)![1];};
   const first=await form();
-  const approve={stamp:first,action:'approve',confirm:'1'};
+  const approve={stamp:first,action:'approve',confirm:'1',wa:'unreached'};
   await call(path,{...approve,confirm:'0'});
   await call(path,{...approve,action:'reject'});
   await call(path,{...approve,action:'invalid'});
@@ -249,7 +249,7 @@ test('读到最新详情后发生截止日、商品、归属或店铺变更，�
     "UPDATE shops SET status='deauthorized' WHERE id=1",
   ]) {
     db.exec(change);
-    await assert.rejects(reviewSample(env,bd,1,'test1',true,null,'',snapshot));
+    await assert.rejects(reviewSample(env,bd,1,'test1',true,null,'',snapshot,{state:'unreached'}));
     assert.equal(one().review_started,null);
     db.exec(`UPDATE kol_samples SET sku_name=NULL,approve_deadline=NULL,is_approvable=NULL WHERE id='test1';
       UPDATE creators SET owner_user_id=2 WHERE id=1;UPDATE shops SET status='active' WHERE id=1`);
@@ -551,4 +551,110 @@ test('进度表逐次对拍 0089 视图，涵盖状态变更、回访改期、�
     } finally {db.exec('ROLLBACK TO trial; RELEASE trial');}
   }),{numRuns:100});
   compare();
+});
+
+import {whatsAppStatus,checkApprovalBatch,checkWhatsApp,saveWhatsApp,revealWhatsApp} from '../../src/kol/sample_whatsapp';
+
+const phone='0812 0000 3456',digits='6281200003456';
+test('单笔和批量逐人标记，漏填、错号或重复行在首个外发前拦截，拒绝仍走原入口',async t=>{
+  const {env,db,row}=await start();
+  const call=client(env,boss);
+  const outbound:any[]=[];
+  t.mock.method(globalThis,'fetch',async(_url:any,init?:RequestInit)=>{
+    outbound.push(JSON.parse(String(init?.body)));
+    // 先加密落库，再请求平台。
+    assert.equal(row('SELECT COUNT(*) n FROM kol_sample_whatsapp').n,outbound.length);
+    return Response.json({code:0,data:{}});
+  });
+  const path='/1/test1',stamp=await formStamp(call,path);
+  for(const bad of [{},{wa:'other'},{wa:'reached',phone:'123'},{wa:'unreached',phone},
+    {wa:'reached',phone:'abc081200003456'},{wa:'reached',phone:'00000000000'}]) {
+    const res=await call(path,{stamp,confirm:'1',action:'approve',...bad});
+    assert.match(res.headers.get('location')!,/err=1/);
+  }
+  await assert.rejects(reviewSample(env,boss,1,'test1',true,null),/WhatsApp/);
+  const app=new Hono<any>();
+  app.use('*',async(c,next)=>{c.set('lang','zh');c.set('user',boss);await next();});
+  app.route('/kol',kol);
+  const batch=(data:Record<string,string>,ids=['1:test1','1:test2'])=>{
+    const body=new URLSearchParams({confirm:'1','wa:1:test1':'reached','phone:1:test1':phone,...data});
+    for(const id of ids) body.append('ids',id);
+    return app.request('/kol/samples/approve',{method:'POST',body},env);
+  };
+  for(const res of [await batch({}),await batch({'wa:1:test2':'reached'}),
+    await batch({'wa:2:test2':'unreached'}),await batch({},['1:test1','1:test1'])]) {
+    assert.match(res.headers.get('location')!,/err=1/);
+    assert.ok(!res.headers.get('location')!.includes('00003456'));
+  }
+  assert.equal(outbound.length,0);
+  assert.equal(row('SELECT COUNT(*) n FROM kol_sample_whatsapp').n,0);
+  assert.equal(row("SELECT COUNT(*) n FROM audit_log WHERE action='kol.sample.review'").n,0);
+  const ok=await batch({'wa:1:test2':'unreached'});
+  assert.doesNotMatch(ok.headers.get('location')!,/err=1/);
+  assert.deepEqual(outbound,[{review_result:'APPROVE'},{review_result:'APPROVE'}]);
+  assert.equal(row("SELECT state FROM kol_sample_whatsapp WHERE sample_id='test1'").state,'reached');
+  assert.equal(row("SELECT phone_enc FROM kol_sample_whatsapp WHERE sample_id='test2'").phone_enc,null);
+  assert.equal(row('SELECT COUNT(*) n FROM kol_sample_whatsapp WHERE shop_id=2').n,0);
+  assert.ok(!JSON.stringify(db.prepare('SELECT * FROM audit_log').all()).includes('00003456'));
+  assert.throws(()=>checkApprovalBatch({ids:Array(51).fill('1:test1')}));
+  assert.throws(()=>checkApprovalBatch({ids:'1:test1','wa:1:test1':['reached','unreached']}));
+  assert.equal(checkWhatsApp({state:'reached',phone:'+62-812 0000 3456'}).phone,digits);
+});
+
+test('历史补录与查看走在职权限、版本和审计，不能跨店、串号或覆盖已有达人号码',async()=>{
+  const {env,db,row}=await start();
+  db.exec(`UPDATE creators SET whatsapp='6200000000001' WHERE id=1;
+    UPDATE kol_samples SET creator_id=1,status='SHIPPED' WHERE shop_id=1 AND id='test1';
+    UPDATE kol_samples SET status='REJECT_CANCELLED' WHERE id='test2';
+    UPDATE kol_samples SET creator_id=2,status='AWAITING_SHIPMENT' WHERE shop_id=2`);
+  const list=(who:any,wa:string)=>kocList(env,who,{wa});
+  assert.equal((await list(boss,'missing')).total,2);
+  assert.equal((await list(bd,'missing')).total,1);
+  const call=client(env,bd),path='/1/test1',post=path+'/whatsapp';
+  const s=await kocDetail(env,bd,1,'test1');
+  const stamp=await sampleStamp(s);
+  assert.equal((await whatsAppStatus(env,bd,s))?.state,null);
+  const data={stamp,wa:'reached',phone,intent:'update',confirm:'1',revision:''};
+  assert.match((await call(post,{...data,confirm:''})).headers.get('location')!,/err=1/);
+  assert.equal((await client(env,bm)(post,data)).status,404);
+  assert.equal((await call('/2/test1/whatsapp',data)).status,404);
+  const res=await Promise.all([call(post,data),call(post,data)]);
+  assert.equal(res.filter(r=>!r.headers.get('location')!.includes('err=1')).length,1);
+  const encrypted=row('SELECT phone_enc FROM kol_sample_whatsapp').phone_enc;
+  assert.ok(encrypted && !encrypted.includes(digits));
+  assert.equal(row('SELECT whatsapp FROM creators WHERE id=1').whatsapp,'6200000000001');
+  assert.equal((await list(boss,'missing')).total,1);
+  assert.equal((await list(bd,'reached')).total,1);
+  assert.equal((await list(bd,'unreached')).total,0);
+  assert.equal(row("SELECT COUNT(*) n FROM audit_log WHERE action='kol.sample.whatsapp.edit'").n,1);
+  const revision=(await whatsAppStatus(env,bd,s))!.revision!;
+  for(const lang of ['zh','en','id']) {
+    for(const url of [path,'?wa=reached','?stage=all']) {
+      const html=await (await client(env,bd,lang)(url)).text();
+      assert.ok(!html.includes('00003456')&&!html.includes(encrypted));
+    }
+  }
+  const view=await call(post,{intent:'reveal',stamp,revision});
+  assert.equal(view.status,200);
+  assert.match(view.headers.get('cache-control')!,/no-store/);
+  assert.ok((await view.text()).includes('+'+digits));
+  const count=()=>row("SELECT COUNT(*) n FROM audit_log WHERE action='kol.sample.whatsapp.view'").n;
+  assert.equal(count(),1);
+  db.exec('UPDATE users SET active=0 WHERE id=2');
+  await assert.rejects(revealWhatsApp(env,bd,s,revision));
+  await assert.rejects(saveWhatsApp(env,bd,s,revision,{state:'unreached'}));
+  db.exec('UPDATE users SET active=1 WHERE id=2; UPDATE creators SET owner_user_id=5 WHERE id=1');
+  await assert.rejects(revealWhatsApp(env,bd,s,revision));
+  await assert.rejects(saveWhatsApp(env,bd,s,revision,{state:'unreached'}));
+  assert.equal((await list(bd,'reached')).total,0);
+  assert.equal(count(),1);
+  assert.equal(await revealWhatsApp(env,sup,s,revision),digits);
+  await saveWhatsApp(env,sup,s,revision,{state:'unreached'});
+  assert.equal((await list(sup,'unreached')).total,1);
+  await assert.rejects(revealWhatsApp(env,sup,s,revision));
+  await assert.rejects(saveWhatsApp(env,sup,s,revision,{state:'reached',phone}));
+  assert.equal(row('SELECT phone_enc FROM kol_sample_whatsapp').phone_enc,null);
+  assert.equal(row('SELECT whatsapp FROM creators WHERE id=1').whatsapp,'6200000000001');
+  assert.equal(row('SELECT COUNT(*) n FROM kol_sample_records').n,3);
+  assert.ok(!JSON.stringify(db.prepare('SELECT * FROM audit_log').all()).includes('00003456'));
 });

@@ -60,7 +60,7 @@ test('平台样品通过与拒绝同时提交，只有一次对外写入，迟�
     return Response.json({code:0,data:{}});
   });
   const decisions=await Promise.allSettled([
-    reviewSample(env,bd,1,'test1',true,null),reviewSample(env,sup,1,'test1',false,'OTHER')
+    reviewSample(env,bd,1,'test1',true,null,'',undefined,{state:'unreached'}),reviewSample(env,sup,1,'test1',false,'OTHER')
   ]);
   assert.equal(decisions.filter(x=>x.status==='fulfilled').length,1);
   assert.equal(votes.length,1);
@@ -78,15 +78,17 @@ test('样品申请超时只允许主管核实后解锁，旧表单不能重放�
     n++; if(n===1) throw new Error('interrupted');
     return Response.json({code:0,data:{}});
   });
-  const op=(v='')=>reviewSample(env,bd,1,'test1',true,null,v);
+  const op=(v='')=>reviewSample(env,bd,1,'test1',true,null,v,undefined,{state:'unreached'});
   await assert.rejects(op(),/核实/);
   const token=one().review_token;
+  assert.equal(db.prepare("SELECT state FROM kol_sample_whatsapp WHERE sample_id='test1'").get().state,'unreached');
   await assert.rejects(releaseReview(env,sup,1,'test1',token,'too soon'),/刷新/);
   db.prepare("UPDATE kol_samples SET review_started=? WHERE review_token=?").run(now()-sampleQuiet-1,token);
   await assert.rejects(op(),/核实/);
   await assert.rejects(releaseReview(env,bd,1,'test1',token,'不能代审'),/权限/);
   await assert.rejects(releaseReview(env,sup,1,'test1',token,' '),/刷新/);
   await releaseReview(env,sup,1,'test1',token,'TikTok 仍待处理');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM kol_sample_whatsapp').get().n,0);
   await assert.rejects(releaseReview(env,sup,1,'test1',token,'旧页面'),/刷新/);
   await assert.rejects(op(),/刷新/);
   assert.equal(n,1);
@@ -100,11 +102,24 @@ test('平台审批成功但审计失败时不重发，同步可确认实际状�
   t.mock.method(globalThis,'fetch',async()=>{n++;return Response.json({code:0,data:{}});});
   db.exec(`CREATE TRIGGER offline_audit BEFORE INSERT ON audit_log WHEN NEW.action='kol.sample.approve'
     BEGIN SELECT RAISE(ABORT,'offline'); END;`);
-  await assert.rejects(reviewSample(env,bd,1,'test1',true,null),/核实/);
+  await assert.rejects(reviewSample(env,bd,1,'test1',true,null,'',undefined,{state:'unreached'}),/核实/);
   await assert.rejects(reviewSample(env,bd,1,'test1',false,'OTHER'),/核实/);
   assert.equal(one().status,'PENDING');
   await upsertSample(env,1,{id:'test1',status:'SHIPPED',creator:{username:'alpha'}});
   assert.equal(one().status,'SHIPPED');
+  assert.equal(db.prepare("SELECT state FROM kol_sample_whatsapp WHERE sample_id='test1'").get().state,'unreached');
   await assert.rejects(reviewSample(env,bd,1,'test1',true,null),/待审核/);
   assert.equal(n,1);
+});
+
+test('审批联系记录写入失败则回滚领取，禁止在没有先保存 WhatsApp 标记时提交审批',async t=>{
+  const {db,env,row,one}=await start();
+  let n=0;
+  t.mock.method(globalThis,'fetch',async()=>{n++;return Response.json({code:0});});
+  db.exec("CREATE TRIGGER simulate_storage_error BEFORE INSERT ON kol_sample_whatsapp BEGIN SELECT RAISE(ABORT,'full'); END");
+  await assert.rejects(reviewSample(env,bd,1,'test1',true,null,'',undefined,{state:'reached',phone:'081200003456'}));
+  assert.equal(n,0);
+  assert.equal(one().review_started,null);
+  assert.equal(row("SELECT COUNT(*) n FROM audit_log WHERE action='kol.sample.review'").n,0);
+  assert.equal(row('SELECT COUNT(*) n FROM kol_sample_whatsapp').n,0);
 });

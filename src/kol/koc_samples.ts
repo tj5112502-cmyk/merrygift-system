@@ -4,6 +4,7 @@ import {inShopScope} from '../lib/db';
 import {canFollow} from './followups';
 import {KolError} from './service';
 import {sampleScope,scopedSamples} from './sample_review';
+import {waJoin,waScope,waStates,type ContactFilter} from './sample_whatsapp';
 
 // 一笔申样或一个主动寄出的包裹占一行。不能从申样反推已签约 KOC，或从同步时刻反推实际签收日。
 export const groups={
@@ -48,6 +49,7 @@ export type Row={
   tracking_number:string|null;collab_id:number|null;is_koc:number|null;approve_deadline:number|null;
   ship_deadline:number|null;status_changed_at:number;dispatched_at:number|null;received_at:number|null;
   next_on:string|null;signed_on:string|null;videos:number;
+  wa?:ContactFilter|null;
 };
 export type Sample=Row & {
   creator_id:number|null;creator_open_id:string|null;product_id:string|null;sku_id:string|null;
@@ -95,13 +97,18 @@ export const visits=['due','future'] as const;
 export async function kocList(env:Env,u:SessionUser,q:Record<string,string>) {
   const store=Number(q.store??0),{conditions,args}=await sampleAccess(env,u,store);
   const visit=visits.find(v=>v===q.visit)??'';
+  const wa=waStates.find(v=>v===q.wa)??'',contact=waScope(u);
+  if(wa) {
+    conditions.push(contact.sql,"COALESCE(w.state,'missing')=?");
+    args.push(...contact.args,wa);
+  }
   const peer=q.peer||'';
   if(peer) {
     const match=peerScope(await kocDetail(env,u,store,peer));
     if(!match) throw new KolError(stale);
     conditions.push(match.sql);args.push(...match.args);
   }
-  const stage=stages.find(f=>q.stage===f)??(visit||peer?'all':'review');
+  const stage=stages.find(f=>q.stage===f)??(visit||peer||wa?'all':'review');
   const selected=stage==='all'?lanes:stage in groups?groups[stage as keyof typeof groups]:[stage];
   const src=q.src==='manual'||q.src==='tiktok'?q.src:'';
   const search=(q.q??'').trim().slice(0,100);
@@ -125,7 +132,7 @@ export async function kocList(env:Env,u:SessionUser,q:Record<string,string>) {
     SELECT s.shop_id,s.id,${lane} lane,COALESCE(s.approve_deadline,s.ship_deadline,s.status_changed_at) deadline,
       s.status_changed_at changed,p.next_on,p.signed_on,COALESCE(p.videos,0) videos,
       CASE WHEN p.next_on<=date('now','+7 hours') THEN 'due' WHEN p.next_on IS NOT NULL THEN 'future' END visit
-      FROM ${from} AND ${visibleProgress}
+      FROM ${from} AND ${visibleProgress} ${wa?waJoin:''}
       WHERE ${conditions.join(' AND ')}
     ), wanted AS MATERIALIZED (SELECT value FROM json_each(?)),
     totals AS MATERIALIZED (
@@ -144,12 +151,15 @@ export async function kocList(env:Env,u:SessionUser,q:Record<string,string>) {
       LIMIT ? OFFSET MIN(?,(SELECT CAST(MAX(0,hits-1)/? AS INTEGER)*? FROM totals)))
     SELECT totals.counts,totals.due,totals.future,q.lane,q.next_on,q.signed_on,q.videos,s.shop_id,s.id,s.status,s.source,sh.name shop_name,s.creator_username,s.product_title,
       s.sku_name,s.courier,s.tracking_number,s.collab_id,c.is_koc,s.approve_deadline,s.ship_deadline,
-      s.status_changed_at,s.dispatched_at,s.received_at FROM totals LEFT JOIN subset q ON 1=1
+      s.status_changed_at,s.dispatched_at,s.received_at,
+      CASE WHEN ${contact.sql} THEN COALESCE(w.state,'missing') END wa
+      FROM totals LEFT JOIN subset q ON 1=1
       LEFT JOIN kol_samples s ON s.shop_id=q.shop_id AND s.id=q.id LEFT JOIN shops sh ON sh.id=s.shop_id
       LEFT JOIN kol_collabs c ON c.id=s.collab_id AND c.shop_id=s.shop_id
+      ${waJoin}
     ORDER BY q.visit_order,q.priority,q.position,q.shop_id,q.id`)
     .bind(+(u.role!=='bd'),u.id,...args,JSON.stringify(selected),visit,visit,visit,visit,visit,
-      samplePageSize,offset,samplePageSize,samplePageSize)
+      samplePageSize,offset,samplePageSize,samplePageSize,...contact.args)
     .all<Row & {counts:string;due:number;future:number}>();
   const byLane=JSON.parse(result.results[0].counts) as Partial<Record<Lane,number>>;
   const counts={} as Record<Stage,number>;
@@ -157,7 +167,7 @@ export async function kocList(env:Env,u:SessionUser,q:Record<string,string>) {
   for(const [group,keys] of Object.entries(groups)) counts[group as keyof typeof groups]=keys.reduce((n,key)=>n+counts[key],0);
   counts.all=lanes.reduce((n,key)=>n+counts[key],0);
   const {due,future}=result.results[0];
-  return {store,stage,src,search,visit,peer,due,future,counts,total:counts[stage],rows:result.results.filter(s=>s.id!=null) as Row[]} as const;
+  return {store,stage,src,search,visit,peer,wa,due,future,counts,total:counts[stage],rows:result.results.filter(s=>s.id!=null) as Row[]} as const;
 }
 
 export async function kocDetail(env:Env,u:SessionUser,shop:number,id:string) {

@@ -71,6 +71,8 @@ import { registerBoard } from './kol_board';
 import { registerFollowups } from './kol_followups';
 import { registerKocSamples } from './kol_koc_samples';
 import { kocText } from './koc_i18n';
+import { checkApprovalBatch } from '../kol/sample_whatsapp';
+import { waFields,waControls } from './kol_sample_whatsapp';
 import { canFollow } from '../kol/followups';
 import { registerRadar } from './kol_radar';
 import { liveCardFor, registerLives } from './kol_lives';
@@ -1541,7 +1543,7 @@ kol.get('/samples', async (c) => {
   const names = await userNames(c.env);
   const days = (sec: number) => Math.floor((now() - sec) / 86400);
   const canWrite = u.role !== 'brand_manager';
-  const head = `<tr>${tab === 'pending' && canWrite ? `<th><input type="checkbox" aria-label="${k(L,'klSelect')}" onclick="document.querySelectorAll('.sp').forEach(x=>x.checked=this.checked)"></th>` : ''}<th>${k(L, 'handle')}</th><th>${k(L, 'product')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'fulfil_rate')}</th><th>${k(L, 'status')}</th><th>${tab === 'pending' ? k(L, 'deadline') : k(L, 'days_waiting')}</th><th></th></tr>`;
+  const head = `<tr>${tab === 'pending' && canWrite ? `<th><input type="checkbox" aria-label="${k(L,'klSelect')}" onclick="document.querySelectorAll('input.sp').forEach(x=>{x.checked=this.checked;x.dispatchEvent(new Event('change'))})"></th>` : ''}<th>${k(L, 'handle')}</th><th>${k(L, 'product')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'fulfil_rate')}</th><th>${k(L, 'status')}</th><th>${tab === 'pending' ? k(L, 'deadline') : k(L, 'days_waiting')}</th><th></th></tr>`;
   const body = rows
     .map((r) => {
       const handleCell = r.creator_username
@@ -1565,9 +1567,12 @@ kol.get('/samples', async (c) => {
             : r.reject_reason
               ? esc(k(L, ('rr_' + r.reject_reason) as any))
               : '';
-      const pick = tab === 'pending' && canWrite ? `<td>${r.status === 'PENDING' && r.review_started==null && r.reviewed_at==null && r.is_approvable !== 0 ? `<input class="sp" type="checkbox" form="sampleApproval" aria-label="${esc(r.shop_name)} #${esc(r.id)}" name="ids" value="${r.shop_id}:${esc(r.id)}${r.review_token?`:${esc(r.review_token)}`:''}">` : ''}</td>` : '';
+      const selectable=tab==='pending' && canWrite && r.source==='tiktok' && r.status==='PENDING'
+        && r.review_started==null && r.reviewed_at==null && r.is_approvable!==0;
+      const pick = tab === 'pending' && canWrite ? `<td>${selectable ? `<input class="sp" type="checkbox" form="sampleApproval" aria-label="${esc(r.shop_name)} #${esc(r.id)}" name="ids" value="${r.shop_id}:${esc(r.id)}${r.review_token?`:${esc(r.review_token)}`:''}">` : ''}</td>` : '';
+      const wa=selectable?waFields(L,r.shop_id+':'+r.id):'';
       const kocLink=canFollow(u)?`<a href="/kol/koc/${r.shop_id}/${encodeURIComponent(r.id)}">${kocText(L,'title')} →</a>`:'';
-      return `<tr>${pick}<td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ` · ${k(L, 'manual_tag')}` : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div>${kocLink}</td>
+      return `<tr>${pick}<td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ` · ${k(L, 'manual_tag')}` : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div>${kocLink}${wa}</td>
 <td>${esc(r.product_title ?? '')}${r.sku_name ? `<div class="muted">${esc(r.sku_name)}</div>` : ''}${r.tracking_number ? `<div class="muted">${esc(r.courier ?? '')} ${esc(r.tracking_number)}</div>` : ''}</td>
 <td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>
 <td><span class="pill">${esc(r.status)}</span>${r.fulfillment_status ? `<div class="muted">${esc(r.fulfillment_status)}</div>` : ''}</td>
@@ -1576,7 +1581,7 @@ kol.get('/samples', async (c) => {
     .join('');
   const table = rows.length
     ? tab === 'pending' && canWrite
-      ? `<div class="tbl-scroll"><table style="min-width:840px">${head}${body}</table></div><form id="sampleApproval" method="post" action="/kol/samples/approve"><p><label><input type="checkbox" name="confirm" value="1" required> ${k(L, 'confirm_tiktok')}</label> <button>${k(L, 'approve_samples')}</button></p></form>`
+      ? `<p class="muted">${kocText(L,'waBatch')} ${kocText(L,'waGuide')}</p><div class="tbl-scroll"><table style="min-width:840px">${head}${body}</table></div>${waControls}<form id="sampleApproval" method="post" action="/kol/samples/approve"><p><label><input type="checkbox" name="confirm" value="1" required> ${k(L, 'confirm_tiktok')}</label> <button>${k(L, 'approve_samples')}</button></p></form>`
       : `<div class="tbl-scroll"><table style="min-width:840px">${head}${body}</table></div>`
     : `<p class="muted">${k(L, 'none')}</p>`;
   const shopOpts = shops.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
@@ -1598,18 +1603,18 @@ kol.post('/samples/approve', async (c) => {
   if (u.role === 'brand_manager') return back(c, '/kol/samples', '没有权限', true);
   const f = await c.req.parseBody({ all: true });
   if (f.confirm !== '1') return back(c, '/kol/samples', '请勾选确认', true);
-  const ids = ([] as unknown[]).concat(f.ids ?? []).map(String).slice(0, 50);
+  let batch:ReturnType<typeof checkApprovalBatch>;
+  try {batch=checkApprovalBatch(f);}
+  catch {return back(c,'/kol/samples',kocText(c.get('lang'),'waInvalid'),true);}
+  if(batch.some(x=>!inShopScope(u.shop_scope,x.shop))) return back(c,'/kol/samples',kocText(c.get('lang'),'invalid'),true);
   let ok = 0;
   const errs: string[] = [];
-  for (const pair of ids) {
-    const [shopStr, id, token] = pair.split(':');
-    const shopId = Number(shopStr);
-    if (!inShopScope(u.shop_scope, shopId)) continue;
+  for (const {shop,id,token,contact} of batch) {
     try {
-      await reviewSample(c.env, u, shopId, id, true, null, token);
+      await reviewSample(c.env,u,shop,id,true,null,token,undefined,contact);
       ok++;
     } catch (e) {
-      errs.push(`${id}：${(e as Error).message}`);
+      errs.push(`${id} · ${e instanceof KolError?e.message:kocText(c.get('lang'),'failed')}`);
     }
   }
   return back(c, '/kol/samples', `已通过 ${ok} 个${errs.length ? `；失败 ${errs.length} 个：${errs.slice(0, 3).join('；')}` : ''}`, errs.length > 0 && ok === 0);

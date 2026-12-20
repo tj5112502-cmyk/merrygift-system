@@ -5,6 +5,7 @@ import { d1 } from './d1shim';
 import { getSetting, setSetting } from '../../src/lib/db';
 import { now } from '../../src/env';
 import { readVideo, recoverVideos } from '../../src/hub/video_recovery';
+import { creatorVideosFromOrders, collectDiscovered } from '../../src/hub/creator_videos';
 import { activeTargets } from '../../src/hub/video_watch';
 
 const id = '7712345678987654321';
@@ -204,4 +205,52 @@ test('固定原因分类只留结果，旧数据无分类可读，下一次成�
   await recoverVideos(env,mock(()=>page()));
   assert.deepEqual(Object.values(db.prepare('SELECT status,detail,attempts FROM video_recovery').get()),['verified',null,2]);
   db.close();
+});
+
+test('订单首次发现只接受同店同视频的唯一有效账号，老订单冲突也留空，原记录不覆盖',async()=>{
+  const {db,env,t,video}=await fixture();
+  const vid=(n:number)=>String((BigInt(t-9000)<<32n)+BigInt(n));
+  const order=db.prepare(`INSERT INTO orders(shop_id,order_id,status,create_time,synced_at) VALUES(?,?,'COMPLETED',?,1)`);
+  const line=db.prepare(`INSERT INTO affiliate_orders(shop_id,order_id,sku_id,creator_username,content_id,content_type,synced_at)
+    VALUES(?,?,?, ?,?,?,1)`);
+  let row=0;
+  const add=(n:number,account:string|null,shop=1,type='VIDEO',age=0)=>{
+    const key='o'+(++row);
+    order.run(shop,key,t-age);
+    line.run(shop,key,key,account,vid(n),type);
+  };
+  add(1,'alpha');add(1,'beta');
+  add(2,'@Alpha');add(2,'ALPHA');add(2,null);add(2,'beta',2);add(2,'elsewhere',1,'LIVE');
+  add(3,'alpha');add(3,'wrong',1,'video',8*86400);
+  add(4,'bad/user');add(5,null);add(6,'@ALPHA',1,'video');add(7,'@');add(8,'second');
+  video(vid(8),'first');
+  const before=db.prepare("SELECT * FROM creator_videos WHERE video_id=?").get(vid(8));
+  const source=db.prepare('SELECT * FROM affiliate_orders ORDER BY shop_id,order_id').all();
+  assert.equal(await creatorVideosFromOrders(env),8);
+  const aka=(n:number,shop=1)=>db.prepare("SELECT username FROM creator_videos WHERE video_id=? AND shop_id=?").get(vid(n),shop).username;
+  assert.deepEqual([1,2,3,4,5,6,7,8].map(n=>aka(n)),[null,'alpha',null,null,null,'alpha',null,'first']);
+  assert.equal(aka(2,2),'beta');
+  assert.equal(await creatorVideosFromOrders(env),0);
+  assert.deepEqual(db.prepare("SELECT * FROM creator_videos WHERE video_id=?").get(vid(8)),before);
+  assert.deepEqual(db.prepare('SELECT * FROM affiliate_orders ORDER BY shop_id,order_id').all(),source);
+  assert.equal(await collectDiscovered(env),3);
+  assert.deepEqual(db.prepare('SELECT video_id FROM video_tracks ORDER BY video_id').all().map((x:any)=>x.video_id),[vid(2),vid(6),vid(8)]);
+  db.close();
+});
+
+test('公开页返回期间新增冲突订单，补作者和补指标均在写入时放弃，不重写原采集',async()=>{
+  for(const kind of ['account','metrics']) {
+    const {db,env,video,failed}=await fixture();
+    if(kind==='metrics') failed(); else video();
+    const before=()=>['creator_videos','video_tracks','video_samples'].map(table=>db.prepare('SELECT * FROM '+table).all());
+    const history=before();
+    await recoverVideos(env,mock(()=>{
+      db.prepare(`INSERT INTO affiliate_orders(shop_id,order_id,sku_id,creator_username,content_id,content_type,synced_at)
+        VALUES(1,'o','a','@Alpha',?,'VIDEO',1),(1,'o','b','beta',?,'video',1)`).run(id,id);
+      return page();
+    }));
+    assert.equal(db.prepare("SELECT status FROM video_recovery WHERE purpose=?").get(kind).status,'stale');
+    assert.deepEqual(before(),history);
+    db.close();
+  }
 });

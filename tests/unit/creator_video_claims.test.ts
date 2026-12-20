@@ -271,3 +271,62 @@ test('分段入队中断可恢复，批内关闭开关后不再新增，回指�
   assert.equal(row('SELECT COUNT(*) n FROM creator_videos WHERE track_id IS NOT NULL').n,123);
   assert.equal(row('SELECT COUNT(*) n FROM video_stats').n,123);
 });
+
+test('仅本店管理员和主管可筛选采集账号差异，首条任务及历史不随页面核查改变',async()=>{
+  const {db,env}=setup();
+  const first=await watchVideo(env,video);
+  db.prepare('UPDATE creator_videos SET creator_id=1,track_id=?').run(first.id);
+  db.exec(`UPDATE video_tracks SET account='initial.acct';
+    INSERT INTO creator_videos(shop_id,video_id,kind,source,post_time,first_seen,updated_at)
+     VALUES(1,'7367234567891234568','kol','analytics',unixepoch()-1500,unixepoch(),unixepoch()),
+           (2,'7367234567891234569','kol','analytics',unixepoch(),unixepoch(),unixepoch());
+    INSERT INTO video_recovery(shop_id,video_id,purpose,status,source,attempts,checked_at,next_at)
+     VALUES(1,'7367234567891234568','account','unavailable','public',2,unixepoch()-300,unixepoch()+14100)`);
+  const app=new Hono<any>();
+  let actor:any=boss,lang='zh';
+  app.use('*',async(c,next)=>{c.set('user',actor);c.set('lang',lang);await next()});
+  registerCreatorVideos(app,{seesKol:()=>true,seesOwn:()=>false});
+  const render=async (qs='different=1')=>{
+    const res=await app.request('/creators?'+qs,{},env);
+    assert.equal(res.status,200);
+    return res.text();
+  };
+  const dump=()=>['creator_videos','video_tracks','video_samples','video_recovery'].map(table=>db.prepare('SELECT * FROM '+table).all());
+  const before=dump();
+  const one=await render();
+  assert.match(one,/采集账号不同/);
+  assert.match(one,/@initial\.acct/);
+  assert.match(one,/@alpha/);
+  assert.doesNotMatch(one,/736723456789123456[89]/);
+  assert.doesNotMatch(await render('different=1&s=2'),/@initial\.acct/);
+  actor={...sup,shop_scope:'1'};
+  const both=await render('different=1&missing=1');
+  assert.match(both,/@initial\.acct/);
+  assert.match(both,/最早复查/);
+  assert.match(both,/7367234567891234568/);
+  assert.doesNotMatch(both,/7367234567891234569/);
+  const blanks=await render('missing=1');
+  assert.doesNotMatch(blanks,/@initial\.acct/);
+  lang='en';
+  assert.match(await render(),/Original tracking account retained/);
+  lang='id';
+  assert.match(await render(),/Akun pemantauan awal tetap dipakai/);
+  lang='zh';
+  assert.deepEqual(dump(),before);
+  for(const viewer of [bd,bm,{...sup,shop_scope:'2'}]){
+    actor=viewer;
+    assert.doesNotMatch(await render(),/@initial\.acct/);
+  }
+  actor=bd;
+  assert.doesNotMatch(await render(),/name="different"/);
+  actor=boss;
+  db.exec("UPDATE video_tracks SET account='<img src=x onerror=bad>'");
+  assert.doesNotMatch(await render(),/<img src=x onerror/);
+  db.exec("UPDATE video_tracks SET account='@AlPhA'");
+  assert.doesNotMatch(await render(),/7367234567891234567/);
+  db.exec("UPDATE video_tracks SET account='stranger',shop_id=2");
+  assert.doesNotMatch(await render(),/stranger/);
+  db.exec("UPDATE video_tracks SET shop_id=1,video_id='7367234567891234570'");
+  assert.doesNotMatch(await render(),/stranger/);
+  db.close();
+});

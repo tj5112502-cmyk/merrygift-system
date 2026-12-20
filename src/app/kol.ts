@@ -373,7 +373,7 @@ ${rows
 <td>${money(r.quote_minor, r.currency)}</td><td>${esc(names.get(r.bd_user_id) ?? '—')}</td><td><a href="/kol/c/${r.id}">${k(L, 'open')}</a></td></tr>`,
   )
   .join('')}</table></div>${drafts.length ? `<p><button>${k(L, 'submit_list')}</button></p>` : ''}</form>`
-    : `<p class="muted">${k(L, 'no_collabs')}</p>`;
+    : `<p class="empty">${k(L, 'no_collabs')}</p>`;
   return c.html(
     page(
       u,
@@ -1635,7 +1635,7 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
     ? tab === 'pending' && canWrite
       ? `<p class="muted">${kocText(L,'waBatch')} ${kocText(L,'waGuide')}</p><div class="tbl-scroll"><table style="min-width:840px">${head}${body}</table></div>${waControls}<form id="sampleApproval" method="post" action="/kol/samples/approve"><p><label><input type="checkbox" name="confirm" value="1" required> ${k(L, 'confirm_tiktok')}</label> <button>${k(L, 'approve_samples')}</button></p></form>`
       : `<div class="tbl-scroll"><table style="min-width:840px">${head}${body}</table></div>`
-    : `<p class="muted">${k(L, 'none')}</p>`;
+    : `<p class="empty">${k(L, 'none')}</p>`;
   const shopOpts = shops.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
   const manual = canWrite
     ? `<details class="card"><summary><b>${k(L, 'manual_sample')}</b></summary><form method="post" action="/kol/samples/manual" class="inline" style="margin-top:10px">
@@ -1811,7 +1811,7 @@ ${cr ? `<div class="muted">${k(L, 'in_library')}${cr.owner_user_id ? ` · ${esc(
 <td>${x.unread_count ? `<span class="pill" style="background:var(--bad-bg)">${k(L, 'unread')} ${x.unread_count}</span>` : ''}</td></tr>`;
             })
             .join('')}</table>`
-        : `<p class="muted">${k(L, 'none')}</p>`;
+        : `<p class="empty">${k(L, 'none')}</p>`;
       if (r.next) listHtml += `<p><a href="/kol/inbox?${esc(nextQs.toString())}">${k(L, 'more')} →</a></p>`;
     } catch {
       listHtml = `<div class="flash err">${k(L,'inbox_live_err')}</div>`;
@@ -1924,7 +1924,7 @@ kol.on('GET',['/inbox/triage','/work/triage'], async (c) => {
 <td${r.wait > 86400 ? ' class="bad"' : ''}>${dur(r.wait)}</td></tr>`,
         )
         .join('')}</table>`
-    : `<p class="muted">${k(L, 'none')}</p>`;
+    : `<p class="empty">${k(L, 'none')}</p>`;
   return c.html(
     page(
       u,

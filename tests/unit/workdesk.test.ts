@@ -1,3 +1,6 @@
+import {freshness} from '../../src/app/freshness';
+import {observeSamples} from '../../src/kol/sample_status';
+import {emptyHelp} from '../../src/app/empty';
 import {todayPage,recentShops} from '../../src/app/today';
 import {jakDay} from '../../src/hub/own';
 import {navCounts} from '../../src/app/notice_counts';
@@ -311,4 +314,27 @@ test('今日近七天包含取消及零元订单，明细链接同店同日。�
   assert.doesNotMatch(page,/data-glance="2"|products\/trends|\/tickets/);
   assert.ok(page.includes('/orders/fulfillment'));
   assert.ok(!page.includes('data-frag="/orders'));
+});
+test('空状态保留真实成功时间，部分同步与失败不冒充成功，商店、角色和错误正文隔离',async()=>{
+  const {env,db}=fixture();
+  db.exec(`INSERT INTO sync_runs(shop_id,resource,started_at,finished_at,status,error)
+    VALUES (1,'products',1,600,'ok',NULL),(1,'products',603,604,'error','HIDDEN'),(2,'products',901,902,'ok',NULL)`);
+  const read=async(area:string)=>JSON.stringify(await freshness(env,bd,'zh',area));
+  assert.match(await read('catalog'),/07:10 WIB.*失败/);
+  assert.doesNotMatch(await read('catalog'),/HIDDEN|07:15 WIB/);
+  assert.match(JSON.stringify(await freshness(env,bd,'zh','catalog','2')),/没有可用店铺/);
+  assert.equal(await freshness(env,{...bd,role:'editor'},'zh','sample'),null);
+  assert.equal(await freshness(env,bd,'zh','tickets'),null);
+  assert.equal(await freshness(env,boss,'zh','arbitrary-key'),null);
+  assert.match(await read('sample'),/暂无完整/);
+  assert.equal(await observeSamples(env,1,'active',2,async done=>{done();done();return 31}),31);
+  assert.match(await read('sample'),/最近同步成功/);
+  await observeSamples(env,1,'active',2,async done=>done());
+  assert.match(await read('sample'),/最近同步成功.*只同步了部分/);
+  await assert.rejects(observeSamples(env,1,'active',1,async()=>{throw Error('UNSEEN')}));
+  const line=await read('sample');
+  assert.match(line,/最近同步成功.*同步失败/);
+  assert.doesNotMatch(line,/UNSEEN/);
+  assert.equal(emptyHelp(bd,'zh','<main>text</main>'),'');
+  assert.doesNotThrow(()=>new Function(emptyHelp(bd,'id','<p class="empty">—</p>').slice(8,-9)));
 });

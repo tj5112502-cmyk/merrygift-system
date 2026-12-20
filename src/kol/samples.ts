@@ -1,3 +1,4 @@
+import {observeSamples} from './sample_status';
 // 寄样（KOL-11）：同步达人在 TikTok 的样品申请；在系统里通过 / 拒绝（拒绝要选原因）；登记我们主动寄的样品
 import { rememberAvatars } from './avatars';
 import type { Env, SessionUser } from '../env';
@@ -98,28 +99,32 @@ export async function upsertSample(env: Env, shopId: number, a: any, scoped?:boo
 
 /** 同步样品申请。statuses 为空 = 不按状态筛（每天跑一次，用来拿到已完成 / 已取消的最终状态） */
 export async function syncSamples(env: Env, shopId: number, statuses: string[] | null, maxPages = 40, budgetMs = 120_000) {
-  const deadline = Date.now() + budgetMs;
-  const ctx = await loadShopCtx(env, shopId);
-  const accounts=await scopedSamples(env);
-  let n = 0;
-  for (const status of statuses ?? [null]) {
-    let pageToken: string | undefined;
-    for (let page = 0; page < maxPages && Date.now() < deadline; page++) {
-      const d = await ttsCall<{ sample_applications?: any[]; next_page_token?: string }>(env, ctx, '/affiliate_seller/202508/sample_applications/search', {
-        method: 'POST',
-        query: { page_size: 50, page_token: pageToken },
-        body: status ? { status } : {},
-      });
-      for (const a of d.sample_applications ?? []) {
-        await upsertSample(env, shopId, a, accounts);
-        n++;
+  const run=async(done:()=>void)=>{
+    const deadline = Date.now() + budgetMs;
+    const ctx = await loadShopCtx(env, shopId);
+    const accounts=await scopedSamples(env);
+    let n = 0;
+    for (const status of statuses ?? [null]) {
+      let pageToken: string | undefined;
+      for (let page = 0; page < maxPages && Date.now() < deadline; page++) {
+        const d = await ttsCall<{ sample_applications?: any[]; next_page_token?: string }>(env, ctx, '/affiliate_seller/202508/sample_applications/search', {
+          method: 'POST',
+          query: { page_size: 50, page_token: pageToken },
+          body: status ? { status } : {},
+        });
+        for (const a of d.sample_applications ?? []) {
+          await upsertSample(env, shopId, a, accounts);
+          n++;
+        }
+        await rememberAvatars(env,shopId,(d.sample_applications??[]).map(a=>a.creator),'sample');
+        pageToken = d.next_page_token || undefined;
+        if (!pageToken){if (Array.isArray(d.sample_applications))done();break;}
       }
-      await rememberAvatars(env,shopId,(d.sample_applications??[]).map(a=>a.creator),'sample');
-      pageToken = d.next_page_token || undefined;
-      if (!pageToken) break;
     }
-  }
-  return n;
+    return n;
+  };
+  if(statuses&&!ACTIVE_STATUSES.every(s=>statuses.includes(s)))return run(()=>{});
+  return observeSamples(env,shopId,statuses?'active':'full',statuses?.length??1,run);
 }
 
 export async function syncAllSamples(env: Env, full: boolean) {

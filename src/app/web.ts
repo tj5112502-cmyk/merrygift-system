@@ -1,3 +1,4 @@
+import {freshness} from './freshness';
 import {todayPage} from './today';
 import {fulfillmentTitle} from './fulfillment';
 import {findWorkspace} from './finder';
@@ -136,6 +137,13 @@ web.get('/nav/find',requireUser,async c=>{
   let q;
   try{q=decodeURIComponent(value)}catch{return c.body(null,400)}
   return c.json({viewer:viewerKey(u),items:await findWorkspace(c.env,u,q)});
+});
+web.get('/nav/freshness',requireUser,async c=>{
+  const u=c.get('user')!;
+  c.header('Cache-Control','private, no-store');
+  c.header('Vary','Cookie');
+  const lines=await freshness(c.env,u,c.get('lang'),c.req.query('area')??'',c.req.query('shop'));
+  return lines?c.json({viewer:viewerKey(u),lines}):c.notFound();
 });
 web.get('/nav/counts',requireUser,async c=>{
   const u=c.get('user')!;

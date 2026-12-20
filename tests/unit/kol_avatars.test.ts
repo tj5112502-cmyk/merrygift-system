@@ -129,3 +129,96 @@ test('补查加入新名单并补齐正确头像，既有业务表和主档不�
   assert.equal(db.prepare('SELECT COUNT(*) n FROM creators').get().n,0);
   assert.equal(db.prepare('SELECT orders FROM kol_partner_book').get().orders,5);
 });
+
+const market=(shop:number,n:number)=>`mkt:${shop}:${String(n).padStart(24,'0')}`;
+function cache(db:any,key:string,creators:unknown[],age=300){
+  db.prepare("INSERT INTO api_cache(key,body,at) VALUES(?,?,unixepoch()-?)").run(key,JSON.stringify({creators}),age);
+}
+
+test('只复用本店有效广场图，不改原页面缓存，档案任务繁忙也不会发起平台查询',async()=>{
+  const {env,db,get,files}=setup();
+  db.exec(`INSERT INTO kol_avatar_cache(shop_id,handle,open_id)
+           VALUES(1,'alpha','shop1-alpha'),(2,'alpha','shop2-alpha');
+           INSERT INTO api_cache(key,body,at) VALUES('tts:cooldown:mkt','2399946000',2)`);
+  const payload=[profile,{...profile,username:'unlisted',creator_open_id:'not-in-book'}];
+  cache(db,market(1,1),payload);
+  cache(db,market(1,2),[profile],500);
+  const stats=await refreshAvatars(env,false,null,async link=>{assert.equal(link,url);return jpg();});
+  assert.deepEqual(stats,{calls:0,stored:1});
+  assert.ok(get().stored_at>0);
+  assert.equal(get(2).stored_at,0);
+  assert.equal(get(2).url,null);
+  assert.equal(files.size,1);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM kol_avatar_cache').get().n,2);
+  assert.equal(db.prepare('SELECT body FROM api_cache WHERE key=?').get(market(1,1)).body,JSON.stringify({creators:payload}));
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM creators').get().n,0);
+  const before=env.DB.stats.queries;
+  await refreshAvatars(env,false,null,async()=>assert.fail('stored twice'));
+  assert.equal(env.DB.stats.queries-before,3); // 店铺和两条候选查询，不重读广场
+});
+
+test('不同平台身份、过期图、外站、未知来源及过旧结果不能填入本店',async()=>{
+  const {env,db,files}=setup();
+  db.exec(`INSERT INTO creators(id,handle,open_id,created_at,updated_at) VALUES(1,'legacy','other',1,1);
+    INSERT INTO kol_avatar_cache(shop_id,handle,open_id) VALUES(1,'alpha',NULL),(1,'legacy',NULL),
+      (1,'wrong','old'),(1,'expired',NULL),(1,'bad',NULL),(1,'old',NULL),(1,'changed',NULL),
+      (1,'unsigned',NULL),(1,'foreign',NULL),(1,'newer',NULL),(1,'shop',NULL);
+    UPDATE kol_avatar_cache SET observed_at=unixepoch() WHERE handle='newer';
+    INSERT INTO api_cache(key,body,at) VALUES('mkt:1:eeeeeeeeeeeeeeeeeeeeeeee','invalid',unixepoch())`);
+  const p=(username:string,link=url)=>({...profile,username,avatar:{url:link}});
+  cache(db,market(1,1),[profile,p('legacy'),p('wrong'),p('expired',url.replace('2399946000','9')),
+    p('bad','https://wrong.example.org/?x-expires=2399946000'),p('unsigned',url.split('?')[0]),p('newer')]);
+  cache(db,market(1,2),[{...profile,creator_open_id:'different'}]);
+  cache(db,market(1,3),[p('old')],8*86400);
+  cache(db,'mkt:1:invalid',[p('changed')]);
+  cache(db,'up:external',[p('foreign')]);
+  cache(db,market(2,1),[p('shop')]);
+  const got=await refreshAvatars(env,false,null,async()=>assert.fail('untrusted'));
+  assert.deepEqual(got,{calls:0,stored:0});
+  assert.equal(files.size,0);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM kol_avatar_cache WHERE url IS NOT NULL OR next_at>0').get().n,0);
+});
+
+test('两店现成图片同轮交替保存，合计不超过 20 张，下一轮继续',async()=>{
+  const {env,db}=setup();
+  for(const shop of [1,2]) for(let i=0;i<13;i++){
+    db.prepare('INSERT INTO kol_avatar_cache(shop_id,handle,open_id,url,expires_at) VALUES(?,?,?,?,2399946000)')
+      .run(shop,'creator'+i,'p'+shop+i,url+'&shop='+shop);
+  }
+  const order:number[]=[];
+  const fetchPic=async(link:any)=>{order.push(Number(new URL(link).searchParams.get('shop')));return jpg();};
+  const a=await refreshAvatars(env,false,null,fetchPic);
+  assert.deepEqual(a,{calls:0,stored:20});
+  assert.equal(order.filter(n=>n===1).length,10);
+  assert.ok(order.every((x,i)=>!i||order[i-1]!==x));
+  assert.deepEqual(await refreshAvatars(env,false,null,fetchPic),{calls:0,stored:6});
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM kol_avatar_cache WHERE stored_at>0').get().n,26);
+});
+
+test('缺图的广场补查两店共用五次额度，首店轮替，单店空时让出空位',async(t)=>{
+  const {env,db}=setup();
+  t.mock.timers.enable({apis:['Date'],now:1800000000000});
+  const delay=t.mock.method(globalThis,'setTimeout',(fn:()=>void,ms:number)=>{
+    assert.equal(ms,2000);
+    queueMicrotask(fn);
+  });
+  for(const s of [1,2]) for(let i=0;i<6;i++){
+    db.prepare('INSERT INTO kol_avatar_cache(shop_id,handle) VALUES(?,?)').run(s,'creator'+i);
+  }
+  const order:number[]=[];
+  const one=async()=>{
+    const got=await refreshAvatars(env,false,async(_,r)=>{
+      order.push(r.shop_id);
+      return {...profile,username:r.handle,creator_open_id:'id'+r.shop_id+r.handle};
+    },async()=>jpg());
+    assert.deepEqual(got,{calls:5,stored:5});
+  };
+  await one();
+  assert.deepEqual(order,[1,2,1,2,1]);
+  t.mock.timers.tick(600000);
+  await one();
+  assert.deepEqual(order.slice(5),[2,1,2,1,2]);
+  assert.equal(delay.mock.callCount(),8);
+  db.exec("DELETE FROM kol_avatar_cache WHERE shop_id=2");
+  assert.deepEqual(await refreshAvatars(env,false,async(_,r)=>({...profile,username:r.handle}),async()=>jpg()),{calls:1,stored:1});
+});

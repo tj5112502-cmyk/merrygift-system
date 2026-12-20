@@ -125,3 +125,5 @@
 - Default to key SKU fields. Keep every comparison column in the full view. Put trend labels next to the product and distinguish current stock and cost from period sales in details.
 
 - Creator desk uses one priority queue. Counted type filters share that queue and can overlap, such as a sample visit. Separate read-only history from the review form. Keep old detail and POST targets.
+
+- Group budget, video delivery and payment schedule under progress. Project-stage links drill into scoped collaborations. Preserve budget permissions and distinguish all deals from video delivery.

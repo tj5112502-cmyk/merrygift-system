@@ -52,9 +52,12 @@ export async function dealPage(env:Env,u:SessionUser,L:Lang,q:Query) {
   const text=q.q?.trim().slice(0,100)??'';
   const search=text.replace(/^@/,'').toLowerCase();
   const start=day(q.start),end=day(q.end);
-  const query={stage,start,end,q:text};
-  const link=(page:number,s=stage)=>listLink('/kol',{...query,stage:s},page,['stage','q','start','end']);
+  // 项目钻取与项目卡片一致，仅正式 KOL。仍叠加原合作可见范围。
+  const project=/^[1-9]\d{0,14}$/.test(q.project??'')?q.project!:'';
+  const query={stage,start,end,q:text,project};
+  const link=(page:number,s=stage)=>listLink('/kol',{...query,stage:s},page,['stage','q','start','end','project']);
   const form=`<form method="get" class="inline" action="/kol">
+    ${project?`<input type="hidden" name="project" value="${project}"><a class="pill on" href="/kol?stage=${esc(stage)}">${k(L,'project')} #${project} ×</a>`:''}
     <input type="hidden" name="stage" value="${esc(stage)}">
     <label>${k(L,'klSearch')}<input type="search" maxlength="100" name="q" value="${esc(text)}"></label>
     <label>${k(L,'klFrom')}<input name="start" type="date" value="${esc(start)}"></label>
@@ -62,6 +65,7 @@ export async function dealPage(env:Env,u:SessionUser,L:Lang,q:Query) {
     <button class="ghost">${k(L,'search')}</button></form>`;
   const {clause,args}=dealScope(u);
   const where=[clause];
+  if(project){where.push('k.project_id=? AND k.is_koc=0');args.push(Number(project));}
   if(start){where.push("k.created_at>=unixepoch(?||'T00:00:00+07:00')");args.push(start);}
   if(end){where.push("k.created_at<unixepoch(?||'T00:00:00+07:00')+86400");args.push(end);}
   if(search) {

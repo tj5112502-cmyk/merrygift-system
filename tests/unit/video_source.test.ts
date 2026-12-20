@@ -254,3 +254,47 @@ test('公开页返回期间新增冲突订单，补作者和补指标均在写�
     db.close();
   }
 });
+
+const owner='7001234567890123456';
+function alternate(video=id,item:Record<string,unknown>={},user:Record<string,unknown>={},pageInfo:Record<string,unknown>={}){
+  const state={VideoPage:{statusCode:0,...pageInfo},ItemModule:{[video]:{
+    id:video,author:'alpha',authorId:owner,privateItem:false,
+    stats:{playCount:160,commentCount:1,shareCount:3,diggCount:0},...item,
+  }},UserModule:{users:{alpha:{id:owner,uniqueId:'Alpha',privateAccount:false,...user}}}};
+  return `<script type="application/json" id="SIGI_STATE">${JSON.stringify(state)}</script>`;
+}
+const htmlResponse=(html:string)=>new Response(html,{headers:{'Content-Type':'text/html'}});
+
+test('兼容插件已识别的 SIGI_STATE，严格核对同一条视频及作者，推荐、非公开和账号冲突都不采',async()=>{
+  const read=(html:string,name?:string)=>readVideo(id,mock(()=>htmlResponse(html)),name);
+  assert.deepEqual(await read(alternate()),{account:'alpha',metrics:[160,0,1,3]});
+  assert.equal((await read(alternate(),'beta')).detail,'conflict');
+  for(const bad of [
+    alternate(two),alternate(id,{id:two}),alternate(id,{id:Number(id)}),
+    alternate(id,{author:'other'}),alternate(id,{authorId:''}),alternate(id,{authorId:Number(owner)}),
+    alternate(id,{},{id:'7001234567890123457'}),alternate(id,{},{uniqueId:'beta'}),
+    alternate(id,{},{privateAccount:true}),alternate(id,{},{privateAccount:null}),
+    alternate(id,{privateItem:true}),alternate(id,{privateItem:null}),alternate(id,{secret:true}),
+    alternate(id,{forFriend:true}),alternate(id,{isProhibited:true}),alternate(id,{isReviewing:true}),
+    alternate(id,{},{},{statusCode:10216}),alternate(id,{},{},{itemId:two}),
+    alternate(id,{},{},{videoId:two}),alternate().replace(' id=',' data-id='),
+    alternate().replace('"ItemModule":{','"ItemModule":{"other":{},'),
+  ]) assert.equal((await read(bad)).account,undefined);
+  assert.equal((await read(alternate(id,{stats:{playCount:64}}))).metrics,undefined);
+});
+
+test('主页面明确不公开、内容冲突或损坏时，不从同页其他脚本补账号或指标',async()=>{
+  const read=(html:string)=>readVideo(id,mock(()=>htmlResponse(html)));
+  for(const deny of [{secret:true},{isPrivate:true},{forFriend:true},{isProhibited:true},{isReviewing:true},
+    {author:{uniqueId:'alpha',secret:true}},{privateItem:true}]) {
+    const first=await page(id,'alpha',undefined,deny).text();
+    assert.equal((await read(first+alternate())).detail,'private');
+  }
+  for(const failed of [await page(two).text(),await page(id,'').text(),
+    '<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">oops</script>',
+    '<script id=__UNIVERSAL_DATA_FOR_REHYDRATION__>oops</script>',
+    '<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">{}</script>']) {
+    assert.equal((await read(alternate()+failed)).account,undefined);
+  }
+  assert.deepEqual(await read(await page(id,'alpha',{playCount:9}).text()+alternate()),{account:'alpha'});
+});

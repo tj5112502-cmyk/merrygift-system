@@ -38,6 +38,7 @@ document.querySelectorAll('form[data-live-filter]').forEach(function(form){
   function dates(){
     var valid=true,bounds={};
     form.querySelectorAll('input[type=date],input[type=month]').forEach(function(d){
+      if(!d.value&&d.hasAttribute('data-optional')&&d.validity.valid)return;
       if(!d.value||!d.validity.valid||!/^\\d{4}-/.test(d.value))valid=false;
       bounds[d.name]=d.value;
     });

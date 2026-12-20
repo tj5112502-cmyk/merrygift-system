@@ -1,3 +1,4 @@
+import {orderLink,refundDone as REFUND_DONE,orderSource} from './order_list';
 import {dailyBatch} from '../hub/daily';
 // 订单与经营：经营看板（趋势、来源、商品、达人、地区、利润）+ SKU 成本录入
 // 口径：GMV = 买家实付、不含平台补贴、含取消单（与 Seller Center 一致）；样品（0 元单）不算。
@@ -327,7 +328,6 @@ const SALE = `o.order_type = 'sale'`;
 // 售后状态归类（TikTok 状态名形如 RETURN_OR_REFUND_REQUEST_COMPLETE / CANCELLATION_REQUEST_CANCEL）
 const AS_BUCKET = `CASE WHEN a.status LIKE '%COMPLETE%' OR a.status LIKE '%SUCCESS%' THEN 'done'
   WHEN a.status LIKE '%REJECT%' OR a.status LIKE '%REQUEST_CANCEL' OR a.status LIKE '%CLOSE%' OR a.status LIKE '%CANCELLED' THEN 'closed' ELSE 'pending' END`;
-const REFUND_DONE = `(a.kind = 'return' AND (a.status LIKE '%COMPLETE%' OR a.status LIKE '%SUCCESS%'))`;
 
 async function refundTotal(env: Env, shopIds: number[], from: string, to: string) {
   const ph = shopIds.map(() => '?').join(',');
@@ -436,9 +436,7 @@ export async function sourceAgg(env: Env, shopIds: number[], from: string, to: s
   const ph = shopIds.map(() => '?').join(',');
   return (
     await env.DB.prepare(
-      `SELECT COALESCE(UPPER((SELECT MAX(aff.content_type) FROM affiliate_orders aff
-              WHERE aff.shop_id=o.shop_id AND aff.order_id=o.order_id)),
-              CASE WHEN o.creator_username IS NOT NULL THEN 'creator' ELSE 'own' END) AS src,
+      `SELECT ${orderSource} AS src,
               COUNT(*) AS n, SUM(IFNULL(o.total_minor, 0)) AS gmv
          FROM orders o
         WHERE o.shop_id IN (${ph}) AND ${SALE} AND o.day BETWEEN ? AND ? GROUP BY src`,
@@ -860,18 +858,21 @@ export async function bizPage(env: Env, u: SessionUser, L: Lang, q: Record<strin
   const b = sumDays(prev);
   const curCy = a.cur ?? b.cur ?? 'IDR';
 
-  // KPI
-  const kpi = (label: string, v: string, d: string) => `<div class="card kpi"><div class="l">${esc(label)}</div><div class="v" data-cu>${v}</div><div class="meta">${d || '&nbsp;'}</div></div>`;
+  // 与当前销售单的店铺、日期和履约口径保持一致，退款按订单去重。
+  const scope=shopIds.length===1?shopIds[0]:0;
+  type Fate=Parameters<typeof orderLink>[4];
+  const drill=(html:string,fate:Fate='all',day?:string)=>orderLink(html,scope,day||P.from,day||P.to,fate);
+  const kpi = (label: string, v: string, d: string, fate:Fate='all') => `<div class="card kpi"><div class="l">${esc(label)}</div><div class="v">${drill(`<span data-cu>${v}</span>`,fate)}</div><div class="meta">${d || '&nbsp;'}</div></div>`;
   const kpis = `<div class="grid sec-anchor" id="overview">
 ${kpi(bt(L, 'gmv'), money(a.gmv, curCy), delta(a.gmv, b.gmv))}
 ${kpi(bt(L, 'orders'), a.n.toLocaleString(numLocale()), delta(a.n, b.n))}
 ${kpi(bt(L, 'aov'), money(a.n ? Math.round(a.gmv / a.n / 100) * 100 : 0, curCy), delta(a.n ? a.gmv / a.n : 0, b.n ? b.gmv / b.n : 0))}
-${kpi(bt(L, 'cancel_rate'), pct(a.cancel, a.n), rateDelta(a.n ? a.cancel / a.n : 0, b.n ? b.cancel / b.n : 0))}
-${kpi(bt(L, 'reject_rate'), pct(a.rejected, a.n), rateDelta(a.n ? a.rejected / a.n : 0, b.n ? b.rejected / b.n : 0))}
-${kpi(bt(L, 'post_cancel_rate'), pct(a.post, a.n), rateDelta(a.n ? a.post / a.n : 0, b.n ? b.post / b.n : 0))}
-${kpi(bt(L, 'creator_share'), pct(a.creator_gmv, a.gmv), rateDelta(a.gmv ? a.creator_gmv / a.gmv : 0, b.gmv ? b.creator_gmv / b.gmv : 0, false))}
-${kpi(bt(L, 'refunds'), money(rfCur.refunded, curCy), delta(rfCur.refunded, rfPrev.refunded))}
-${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.refunded / a.gmv : 0, b.gmv ? rfPrev.refunded / b.gmv : 0))}
+${kpi(bt(L, 'cancel_rate'), pct(a.cancel, a.n), rateDelta(a.n ? a.cancel / a.n : 0, b.n ? b.cancel / b.n : 0), 'pre')}
+${kpi(bt(L, 'reject_rate'), pct(a.rejected, a.n), rateDelta(a.n ? a.rejected / a.n : 0, b.n ? b.rejected / b.n : 0), 'rejected')}
+${kpi(bt(L, 'post_cancel_rate'), pct(a.post, a.n), rateDelta(a.n ? a.post / a.n : 0, b.n ? b.post / b.n : 0), 'post')}
+${kpi(bt(L, 'creator_share'), pct(a.creator_gmv, a.gmv), rateDelta(a.gmv ? a.creator_gmv / a.gmv : 0, b.gmv ? b.creator_gmv / b.gmv : 0, false), 'creator')}
+${kpi(bt(L, 'refunds'), money(rfCur.refunded, curCy), delta(rfCur.refunded, rfPrev.refunded), 'refund')}
+${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.refunded / a.gmv : 0, b.gmv ? rfPrev.refunded / b.gmv : 0), 'refund')}
 </div>`;
 
   // 走势：补齐没有订单的日子
@@ -888,7 +889,7 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
   const dayRows = [...days].reverse().map((d) => {
     const r = byDay.get(d);
     const n = r?.n ?? 0;
-    return `<tr>${td(d, d)}${td(String(n), n)}${td(money(r?.gmv ?? 0, curCy), r?.gmv ?? 0)}${td(pct(r?.cancel ?? 0, n), n ? (r!.cancel / n) : 0)}${td(pct(r?.rejected ?? 0, n), n ? r!.rejected / n : 0)}${td(pct(r?.post ?? 0, n), n ? r!.post / n : 0)}</tr>`;
+    return `<tr>${td(d, d)}${td(drill(String(n),'all',d), n)}${td(drill(money(r?.gmv ?? 0, curCy),'all',d), r?.gmv ?? 0)}${td(drill(pct(r?.cancel ?? 0, n),'pre',d), n ? (r!.cancel / n) : 0)}${td(drill(pct(r?.rejected ?? 0, n),'rejected',d), n ? r!.rejected / n : 0)}${td(drill(pct(r?.post ?? 0, n),'post',d), n ? r!.post / n : 0)}</tr>`;
   });
   const gmvChart = lineChart({ series: pairSeries((r) => (r?.gmv ?? 0) / 100), yFmt: compactIdr, xFmt: xd, height: 230, aria: 'GMV' });
   const ordChart = lineChart({ series: pairSeries((r) => r?.n ?? 0), xFmt: xd, height: 230, aria: bt(L, 'orders') });
@@ -900,7 +901,7 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
   const prevSrc = new Map(srcPrev.map((r) => [r.src, r]));
   const srcRows = [...srcCur].sort((x, y) => y.gmv - x.gmv).map((r) => {
     const p = prevSrc.get(r.src);
-    return `<tr>${td(esc(srcLabel(r.src)), r.src)}${td(String(r.n), r.n)}${td(money(r.gmv, curCy), r.gmv)}${td(pct(r.gmv, a.gmv), a.gmv ? r.gmv / a.gmv : 0)}${td(money(p?.gmv ?? 0, curCy), p?.gmv ?? 0)}${td(delta(r.gmv, p?.gmv ?? 0), p?.gmv ? (r.gmv - p.gmv) / p.gmv : 0)}</tr>`;
+    return `<tr>${td(esc(srcLabel(r.src)), r.src)}${td(orderLink(String(r.n),scope,P.from,P.to,'all',{src:r.src}), r.n)}${td(orderLink(money(r.gmv, curCy),scope,P.from,P.to,'all',{src:r.src}), r.gmv)}${td(pct(r.gmv, a.gmv), a.gmv ? r.gmv / a.gmv : 0)}${td(money(p?.gmv ?? 0, curCy), p?.gmv ?? 0)}${td(delta(r.gmv, p?.gmv ?? 0), p?.gmv ? (r.gmv - p.gmv) / p.gmv : 0)}</tr>`;
   });
   const sources = `<div class="card sec-anchor" id="sources">${panelHead(bt(L, 'sources'))}${sortTable([bt(L, 'source'), bt(L, 'orders'), bt(L, 'gmv'), bt(L, 'share'), bt(L, 'prev'), bt(L, 'change')], srcRows, '—')}</div>`;
 
@@ -924,7 +925,7 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
     const full = r.product && r.product !== r.name ? `${r.name ?? ''} · ${r.product}` : r.name ?? r.sku_id;
     const name = `<div class="rk-name">${imgTag(thumb(r), 44)}<div><div class="t" title="${esc(full)}">${esc(r.name ?? r.sku_id)}</div><div class="s">${esc(r.seller_sku ?? r.sku_id)}${r.cost == null ? ` · <span class="pill">${esc(bt(L, 'no_cost'))}</span>` : ''}</div></div></div>`;
     const rc = (n: number) => ratio(n, r.units);
-    return `<tr>${td(name, r.name ?? '')}${td(String(r.units), r.units)}${td(money(r.sales, r.cur ?? curCy), r.sales)}${td(rateBar(sign, avg.sign, 'good'), sign ?? -1)}${td(rateBar(rc(r.cancel), avg.cancel, 'bad'), rc(r.cancel) ?? 0)}${td(rateBar(rc(r.rejected), avg.rej, 'bad'), rc(r.rejected) ?? 0)}${td(rateBar(rc(r.post), avg.post, 'bad'), rc(r.post) ?? 0)}${td(r.returned ? `${r.returned}（${pct(r.returned, r.units)}）` : '0', r.returned)}${td(String(pu), pu)}${td(delta(r.units, pu), pu ? (r.units - pu) / pu : 0)}</tr>`;
+    return `<tr>${td(name, r.name ?? '')}${td(orderLink(String(r.units),r.shop_id,P.from,P.to,'all',{sku:r.sku_id}), r.units)}${td(orderLink(money(r.sales, r.cur ?? curCy),r.shop_id,P.from,P.to,'all',{sku:r.sku_id}), r.sales)}${td(orderLink(rateBar(sign, avg.sign, 'good'),r.shop_id,P.from,P.to,'delivered',{sku:r.sku_id}), sign ?? -1)}${td(orderLink(rateBar(rc(r.cancel), avg.cancel, 'bad'),r.shop_id,P.from,P.to,'pre',{sku:r.sku_id}), rc(r.cancel) ?? 0)}${td(orderLink(rateBar(rc(r.rejected), avg.rej, 'bad'),r.shop_id,P.from,P.to,'rejected',{sku:r.sku_id}), rc(r.rejected) ?? 0)}${td(orderLink(rateBar(rc(r.post), avg.post, 'bad'),r.shop_id,P.from,P.to,'post',{sku:r.sku_id}), rc(r.post) ?? 0)}${td(r.returned ? `${r.returned}（${pct(r.returned, r.units)}）` : '0', r.returned)}${td(String(pu), pu)}${td(delta(r.units, pu), pu ? (r.units - pu) / pu : 0)}</tr>`;
   });
   // 链接保留当前店铺和时间段
   const keepQs = (o: Record<string, string>) => {

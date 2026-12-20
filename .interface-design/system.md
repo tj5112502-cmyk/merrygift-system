@@ -113,3 +113,5 @@
 - Quick filters apply only to audited same-origin GET forms marked data-live-filter. Keep an explicit submit action for compound inputs and an accessible fallback without script. On small screens, summarize active KOC filters above the list. Keep short status badges on one line and allow descriptive text to wrap.
 
 - Use native moderate prefetch on a short list of fixed read-only URLs, with a server-side check. Match a single title and current navigation item plus up to eight metrics across pages. Respect reduced motion and data saver.
+
+- Underline drill-down metrics with a fine divider. Carry the shop, date range and measure into the paginated order list. Preserve the original filter context when returning from an order.

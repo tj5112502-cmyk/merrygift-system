@@ -1,3 +1,4 @@
+import {orderList} from './order_list';
 import {prefetchAllowed,speculative} from './quick_pages';
 import {claimForm} from './actions';
 // 工作台（app.tobiahwork.com）：登录、角色权限、三语、店铺授权、订单、AI 大脑、设置、操作日志
@@ -450,31 +451,11 @@ web.get('/orders/finance-check', requireAdmin, async (c) => {
   const L = c.get('lang');
   return c.html(page(u, L, '/orders', '结算核对', `<h1>结算核对</h1>${bizSubnav(L, u, 'biz')}${await financeCheckPage(c.env, u, L, c.req.query())}`));
 });
-web.get('/orders/list', requireUser, async (c) => {
-  const u = c.get('user')!;
-  const L = c.get('lang');
-  const shops = (await c.env.DB.prepare('SELECT id, name FROM shops').all<{ id: number; name: string }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
-  const shopId = Number(c.req.query('shop') ?? 0);
-  const day = c.req.query('day') ?? '';
-  const ids = shopId && shops.some((s) => s.id === shopId) ? [shopId] : shops.map((s) => s.id);
-  let rows: any[] = [];
-  if (ids.length) {
-    const q = `SELECT o.*, s.name AS shop_name FROM orders o JOIN shops s ON s.id = o.shop_id WHERE o.shop_id IN (${ids.map(() => '?').join(',')})${day ? ' AND o.day = ?' : ''} ORDER BY o.create_time DESC LIMIT 200`;
-    rows = (await c.env.DB.prepare(q).bind(...ids, ...(day ? [day] : [])).all()).results;
-  }
-  const opts = [`<option value="0">${t(L, 'all_shops')}</option>`, ...shops.map((s) => `<option value="${s.id}" ${s.id === shopId ? 'selected' : ''}>${esc(s.name)}</option>`)].join('');
-  const trs = rows
-    .map(
-      (o) =>
-        `<tr><td class="nowrap">${esc(o.shop_name)}</td><td class="nowrap" style="font-variant-numeric:tabular-nums">${esc(o.order_id)}</td><td class="nowrap meta">${ts(o.create_time)}</td><td class="nowrap"><span class="pill${o.status === 'CANCELLED' ? ' bad' : o.status === 'COMPLETED' || o.status === 'DELIVERED' ? ' ok' : ''}">${esc(o.status)}</span>${o.order_type !== 'sale' ? ` <span class="pill">${esc(o.order_type)}</span>` : ''}</td><td class="num">${money(o.total_minor, o.currency)}</td><td>${o.creator_username ? `@${esc(o.creator_username)}` : '<span class="muted">—</span>'}</td><td>${esc(o.region_l1 ?? '')}</td></tr>`,
-    )
-    .join('');
-  return c.html(
-    page(u, L, '/orders', t(L, 'orders'), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'list')}<div class="card"><form class="fgrid" style="grid-template-columns:repeat(auto-fill,minmax(160px,220px))"><label>${t(L, 'shop')}<select name="shop">${opts}</select></label>
-<label>${t(L, 'day')}<input type="date" name="day" value="${esc(day)}"></label><label>&nbsp;<button class="ghost">OK</button></label></form></div>
-<div class="card"><div style="overflow-x:auto"><table class="list"><thead><tr><th>${t(L, 'shop')}</th><th>ID</th><th>${t(L, 'day')}</th><th>${t(L, 'status')}</th><th class="num">${t(L, 'amount')}</th><th>${t(L, 'creator')}</th><th>${L === 'zh' ? '省份' : 'Prov.'}</th></tr></thead><tbody>${trs || `<tr><td colspan="7" class="empty">${t(L, 'no_data')}</td></tr>`}</tbody></table></div>
-<p class="meta" style="margin:12px 0 0">${L === 'en' ? 'Up to 200 orders; buyer name, phone and address are never stored.' : L === 'id' ? 'Maks. 200 pesanan; nama, telepon dan alamat pembeli tidak disimpan.' : '最多显示 200 条；不存买家姓名、电话、地址。'}</p></div>`),
-  );
+web.get('/orders/list',requireUser,async c=>{
+  const u=c.get('user')!,L=c.get('lang');
+  const body=await orderList(c.env,u,L,c.req.query(),canSeeBiz(u));
+  if(body==null)return c.notFound();
+  return c.html(page(u,L,'/orders',t(L,'orders'),`<h1>${t(L,'orders')}</h1>${bizSubnav(L,u,'list')}${body}`));
 });
 
 // ---------- AI 大脑（骨架：选任务 → 发给对应模型） ----------

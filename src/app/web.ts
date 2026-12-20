@@ -264,6 +264,14 @@ for(const [source,destination] of [['koc','koc'],['inbox','inbox'],['inbox/triag
 for(const [source,destination] of [['overview',''],['payments','/payments'],['projects','/projects']]) {
   web.get('/kol/'+source,requireUser,c=>c.redirect('/kol/progress'+destination+new URL(c.req.url).search));
 }
+for(const [source,destination] of [['analytics','content'],['week','week'],['performance','performance'],['renewal','renewal']]) {
+  web.get('/kol/'+source,requireUser,c=>c.redirect('/kol/results/'+destination+new URL(c.req.url).search));
+}
+web.get('/kol/roi',requireUser,c=>{
+  const q=new URL(c.req.url).searchParams;
+  q.set('view','round');
+  return c.redirect('/kol/results?'+q);
+});
 web.route('/kol', kol);
 web.route('/kb', kb);
 web.route('/own', media);

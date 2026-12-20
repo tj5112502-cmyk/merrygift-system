@@ -1,3 +1,4 @@
+import {netSales} from '../kol/effect';
 import {stageTotals} from '../kol/progress';
 // 达人看板（短视频 KOL）：合作进度总览 /kol/overview、达人数据看板 /kol/analytics
 // 口径沿用旧版 MerryGift KOL 合作协同系统 v50（lib/progress-summary.ts、lib/analytics.ts），数据换成本系统的表：
@@ -396,7 +397,7 @@ ${pager(L,visible.length,paging,pg=>qs({focus,pg:String(pg)}))}</div>`;
   });
 
   // ================= 达人数据看板 =================
-  kol.get('/analytics', async (c) => {
+  kol.on('GET',['/analytics','/results/content'], async (c) => {
     const u: SessionUser = c.get('user');
     const L: Lang = c.get('lang');
     const q = c.req.query();
@@ -487,7 +488,7 @@ ${pager(L,visible.length,paging,pg=>qs({focus,pg:String(pg)}))}</div>`;
         for (const g of gmvBy.get(keyOfVideo(v)) ?? []) {
           if (g.day > cut) continue;
           paid += g.paid;
-          net += g.paid - g.cancelled - g.refunded;
+          net += netSales(g.paid,g.cancelled,g.refunded);
         }
       }
       content.push({ id: v.video_id, collab: v.collab_id, pub, views, paid, net, reached });

@@ -1,3 +1,5 @@
+import {summarizeRoi,groupMembers,effectCuts,itemsOf} from '../../src/kol/effect';
+import {roiReport} from '../../src/app/kol_roi';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { schemaDb } from './schema';
@@ -207,5 +209,38 @@ test('已核补款与收回差额只校正实际净支出，不重复增加或�
     entry.run('settle_ok',JSON.stringify({type:'refund',amount:2000}));
     const other=await roi();
     assert.deepEqual([other.paid,other.fee,other.adjustment],[79998000,79998000,-2000]);
+  }
+});
+test('效果页维度合计与归属明细一致。店铺和币种独立，组合商品只算一次，BD 无法猜编号钻取',async()=>{
+  const {db,env}=deals();
+  db.exec(`UPDATE kol_collabs SET products='[{"product_id":"9999999999999999999"},{"product_id":"A"}]' WHERE id=1;
+    UPDATE kol_collabs SET products='["A","9999999999999999999","A"]' WHERE id=2;
+    UPDATE kol_collabs SET products='invalid' WHERE id=3;
+    INSERT INTO products(shop_id,product_id,title,status,synced_at) VALUES
+       (1,'A','<blend>','ACTIVATE',1),(2,'A','foreign','ACTIVATE',2);
+    INSERT INTO video_tracks(shop_id,collab_id,video_id,url,started_at,track_until,created_at)
+      VALUES(1,1,'v1','url1',0,1,0);
+    UPDATE orders SET content_id='v1' WHERE shop_id=1`);
+  const all=await reportRows(env,sup);
+  const lookup=await roiBatch(env,all);
+  const total=[...summarizeRoi(all,lookup).values()][0];
+  assert.equal(total.gmv,15000000);
+  assert.deepEqual(itemsOf('oops'),[]);
+  for(const cut of effectCuts){
+    const groups=[...summarizeRoi(all,lookup,cut).values()];
+    assert.equal(groups.length,2);
+    for(const key of ['gmv','net','orders','cost','n','complete','coveredCost','coveredNet'] as const)
+      assert.equal(groups.reduce((sum,a)=>sum+a[key],0),total[key]);
+    assert.equal(groupMembers(all,cut,1).length,2);
+    const split=all.map(r=>r.id===1?{...r,currency:'USD'}:r);
+    assert.equal(summarizeRoi(split,lookup,cut).size,3);
+    assert.equal(groupMembers(await reportRows(env,bd),cut,2).length,0);
+  }
+  for(const L of ['zh','en','id'] as const){
+    const list=await roiReport(env,sup,L,{view:'product'},true);
+    assert.ok(list.includes('&lt;blend&gt;')&&list.includes('9999999999999999999'));
+    assert.doesNotMatch(list,/foreign|undefined|NaN|<blend>/);
+    const hidden=await roiReport(env,bd,L,{view:'round',from:'creator',member:'2',detail:'2'},true);
+    assert.doesNotMatch(hidden,/id="credited"|href="\/kol\/c\//);
   }
 });

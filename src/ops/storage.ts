@@ -8,7 +8,7 @@ import {readR2Usage} from './r2usage';
 export type Stats={
   day:string; at:number; size:number; counts?:Record<string,number>;
   backup?:{bytes:number;seconds:number;tables:number;verified?:boolean};
-  r2?:{at:number;all:number;raw:number;backup:number;archive:number;media:number};
+  r2?:{at:number;all:number;raw:number;backup:number;archive:number;media:number;rawAudit?:{over182:number;other:number}};
   rules: {name:string;removed:number;archived:number;pending:number|null;failures:number;lag:number;state:string}[];
 };
 const gb=1e9, mb=1e6;
@@ -30,6 +30,7 @@ export function storageMessage(s:Stats,prev:Stats|undefined,limits:StorageLimits
     '【MerryGift】存储周报 · '+s.day+'（雅加达）',
     `D1  ${fmt(s.size)} / ${limits.capacity} GB，${compareStorage(s,prev,limits)}`,
     s.r2 ? `R2  ${fmt(s.r2.all)} · 原始 ${fmt(s.r2.raw)} · 备份 ${fmt(s.r2.backup)} · 归档 ${fmt(s.r2.archive)} · 素材 ${fmt(s.r2.media)}（${jakartaDay(s.r2.at)} 扫描）`:'R2  暂无完整扫描',
+    ...(s.r2?.rawAudit ? [`原始响应  上传已超 182 天 ${s.r2.rawAudit.over182} 个 · 其他原始前缀 ${s.r2.rawAudit.other} 个`] : []),
     s.backup ? `最近备份  ${s.backup.tables} 表 · ${fmt(s.backup.bytes)} · ${s.backup.seconds} 秒 · ${s.backup.verified?'分片和附件巡检通过':'独立巡检待核实'}`:'备份  未找到当日有效清单',
     '数据表前十 · 行数与一周变化',
   ];
@@ -51,6 +52,8 @@ export function storageWarnings(s:Stats,l:StorageLimits) {
   if(s.backup)flag(s.backup.seconds/warnSeconds*100,l.backupWarn,l.backupUrgent,'备份 '+s.backup.seconds+' 秒');
   if(!s.backup)warn.push('备份清单未能读取或校验');
   else if(s.backup.verified===false)warn.push('备份清单缺少匹配的独立巡检回执');
+  if(s.r2?.rawAudit?.over182)warn.push('R2 仍有 '+s.r2.rawAudit.over182+' 个上传超过 182 天的原始响应，请核对索引和清理进度');
+  if(s.r2&&s.at-s.r2.at>3*DAY)warn.push('R2 容量已超过三天没有完整扫描');
   if(!s.rules.length) warn.push('未找到保留任务记录');
   for(const r of s.rules){
     if(r.failures>=l.failures)urgent.push(r.name+' 连续 '+r.failures+' 天失败');
@@ -133,7 +136,7 @@ async function takeSnapshot(env:Env,at:number,monday:boolean):Promise<Stats> {
   return {day:jakartaDay(at)!,at,size,counts:monday?await rowCounts(env.DB):undefined,
     backup:await backupStats(env,at).catch(()=>undefined),
     r2:u?{at:u.at,all:u.total,raw:part('raw'),backup:part('backup'),archive:part('archive'),
-      media:part('media')+part('cuts')+part('assets')}:undefined,
+      media:part('media')+part('cuts')+part('assets'),rawAudit:u.rawAudit}:undefined,
     rules:await retentionStats(env,at)};
 }
 

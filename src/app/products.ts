@@ -256,7 +256,7 @@ ${data?`<p class="note">${esc(pt(L,'change'))} <a href="/products/trends?shop=${
       return `<tr class="cv88">${cells.filter((_,i)=>cols(i)).map(([h, v]) => `<td data-v="${esc(v)}">${h}</td>`).join('')}</tr>`;
     })
     .join('');
-  return `${filter}<div class="card"><div style="overflow-x:auto"><table class="sortable products-list"><thead><tr>${head.filter((_,i)=>cols(i))
+  return `${filter}<div class="card"><div style="overflow-x:auto"><table class="sortable products-list" data-cards="products"><thead><tr>${head.filter((_,i)=>cols(i))
     .map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(h)}</th>`)
     .join('')}</tr></thead><tbody>${body}</tbody></table></div>${
     pager(L,total,pgi,n=>href({pg:String(n)}))+

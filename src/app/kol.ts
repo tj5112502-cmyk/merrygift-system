@@ -365,7 +365,7 @@ kol.get('/', async (c) => {
     .join(' ');
   const drafts = rows.filter((r) => r.stage === 'draft' && canOperate(u, r.bd_user_id));
   const table = rows.length
-    ? `<form method="post" action="/kol/submit-list"><div class="tbl-scroll"><table style="min-width:740px"><tr><th></th><th>${k(L, 'handle')}</th><th>${k(L, 'shop')}</th><th>${k(L, 'kind')}</th><th>${k(L, 'stage')}</th><th>${k(L, 'quote')}</th><th>${k(L, 'owner')}</th><th></th></tr>
+    ? `<form method="post" action="/kol/submit-list"><div class="tbl-scroll"><table style="min-width:740px" data-cards="deals"><tr><th></th><th>${k(L, 'handle')}</th><th>${k(L, 'shop')}</th><th>${k(L, 'kind')}</th><th>${k(L, 'stage')}</th><th>${k(L, 'quote')}</th><th>${k(L, 'owner')}</th><th></th></tr>
 ${rows
   .map(
     (r) => `<tr><td>${r.stage === 'draft' && canOperate(u, r.bd_user_id) ? `<input type="checkbox" name="ids" aria-label="#${r.id}" value="${r.id}">` : ''}</td>
@@ -784,7 +784,7 @@ kol.get('/approvals', async (c) => {
   const lscores = await latestScores(c.env, [...new Set(crIds.map((x) => x.creator_id))]);
   const otherRows = rows.filter((r) => r.step !== 'list');
   const listTable = listRows.length
-    ? `<div class="card"><h2>${stepLabel(L, 'list')}（${listRows.length}）</h2><form method="post" action="/kol/approvals/batch"><div class="tbl-scroll"><table style="min-width:760px">
+    ? `<div class="card"><h2>${stepLabel(L, 'list')}（${listRows.length}）</h2><form method="post" action="/kol/approvals/batch"><div class="tbl-scroll"><table style="min-width:760px" data-cards="review">
 <tr><th><input type="checkbox" aria-label="${k(L,'klSelect')}" onclick="document.querySelectorAll('.lb').forEach(x=>x.checked=this.checked)"></th><th>${k(L, 'handle')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'avg_views')}</th><th>${k(L, 'units_sold')}</th><th>${k(L, 'level')}</th><th>${k(L, 'ai_score')}</th><th>${k(L, 'owner')}</th><th></th></tr>
 ${listRows
   .map(
@@ -815,7 +815,7 @@ ${r.profile_synced_at ? '' : `<div class="bad" style="font-size:12px">${k(L, 'no
     aiPill.set(chk.version_id, ` <span class="pill ${n ? 'bad' : 'ok'}">AI ${n ? `${n} ⚠` : '✓'}</span>`);
   }
   const otherTable = (await kocWork(c.env,{...u,shop_scope:(selected?[selected.id]:shops.map(s=>s.id)).join(',')},L))+(otherRows.length
-    ? `<div class="card"><h2>${esc(k(L, 'pending'))}（${otherRows.length}）</h2><table><tr><th>${k(L, 'step')}</th><th>${k(L, 'handle')}</th><th>${k(L, 'shop')}</th><th>${k(L, 'amount')}</th><th></th></tr>
+    ? `<div class="card"><h2>${esc(k(L, 'pending'))}（${otherRows.length}）</h2><table data-cards="decision"><tr><th>${k(L, 'step')}</th><th>${k(L, 'handle')}</th><th>${k(L, 'shop')}</th><th>${k(L, 'amount')}</th><th></th></tr>
 ${otherRows
   .map(
     (r) => `<tr><td>${esc(stepLabel(L, r.step))}${r.pay_label ? ` · ${esc(r.pay_label)}` : ''}${r.step === 'script' ? aiPill.get(r.ref_id) ?? '' : ''}</td><td>${portrait(r.handle,r.shop_id)}@${esc(r.handle)}</td><td>${esc(r.shop_name)}</td>
@@ -834,7 +834,7 @@ ${otherRows
         ).results
       : [];
   const payTable = toPay.length
-    ? `<div class="card"><h2>${k(L, 'todo_pay')}（${toPay.length}）</h2><table><tr><th>${k(L, 'handle')}</th><th>${k(L, 'payments')}</th><th>${k(L, 'amount')}</th><th>${k(L, 'proof')}</th><th></th></tr>${toPay
+    ? `<div class="card"><h2>${k(L, 'todo_pay')}（${toPay.length}）</h2><table data-cards="payment"><tr><th>${k(L, 'handle')}</th><th>${k(L, 'payments')}</th><th>${k(L, 'amount')}</th><th>${k(L, 'proof')}</th><th></th></tr>${toPay
         .map(
           (p) => `<tr><td><a href="/kol/c/${p.collab_id}">${portrait(p.handle,p.shop_id)}@${esc(p.handle)}</a></td><td>${esc(p.label)}</td><td>${money(p.amount_minor, p.currency)}</td>
 <td><a href="/kol/payments/${p.id}/proof" target="_blank">${k(L, 'proof')}</a> · ${esc(p.paid_date ?? '')} · ${esc(p.payee_name ?? '')}<div class="muted" style="font-size:12px">${esc(names.get(p.paid_by) ?? '')} · ${ts(p.updated_at)}</div></td>
@@ -1634,8 +1634,8 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
     .join('');
   const table = rows.length
     ? tab === 'pending' && canWrite
-      ? `<p class="muted">${kocText(L,'waBatch')} ${kocText(L,'waGuide')}</p><div class="tbl-scroll"><table style="min-width:840px">${head}${body}</table></div>${waControls}<form id="sampleApproval" method="post" action="/kol/samples/approve"><p><label><input type="checkbox" name="confirm" value="1" required> ${k(L, 'confirm_tiktok')}</label> <button>${k(L, 'approve_samples')}</button></p></form>`
-      : `<div class="tbl-scroll"><table style="min-width:840px">${head}${body}</table></div>`
+      ? `<p class="muted">${kocText(L,'waBatch')} ${kocText(L,'waGuide')}</p><div class="tbl-scroll"><table style="min-width:840px" data-cards="samples">${head}${body}</table></div>${waControls}<form id="sampleApproval" method="post" action="/kol/samples/approve"><p><label><input type="checkbox" name="confirm" value="1" required> ${k(L, 'confirm_tiktok')}</label> <button>${k(L, 'approve_samples')}</button></p></form>`
+      : `<div class="tbl-scroll"><table style="min-width:840px" data-cards="samples">${head}${body}</table></div>`
     : `<p class="empty">${k(L, 'none')}</p>`;
   const shopOpts = shops.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
   const manual = canWrite

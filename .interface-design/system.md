@@ -155,3 +155,5 @@
 - Color schemes follow the device unless explicitly set under the account menu. Keep text, charts and surfaces token based. Dark mode uses a separate fill token for light text on solid buttons. Print on white.
 
 - Data sections can span 1600px with tables. Keep narrative pages at 1180px. Wide reports scroll inside the card with a pinned heading. Row height is a local preference and leaves touch control sizes alone.
+
+- At widths below 680px keep the identity, decision fields and actions at the top of each card. Use a disclosure button for secondary fields. Preserve the same form elements, approval decisions, select-all controls, links and sorting. Comparison reports remain tables.

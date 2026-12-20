@@ -1,3 +1,4 @@
+import {cardsCSS,cardsJS} from './list_cards';
 import {dataSection,tableCSS,tableJS} from './data_grid';
 import {themeInit,themeCSS,themeJS} from './appearance';
 import {emptyHelp,emptyCSS} from './empty';
@@ -335,13 +336,13 @@ export function page(user: SessionUser | null, lang: Lang, active: string, title
     .map((l) => (l === lang ? `<b>${l.toUpperCase()}</b>` : `<a href="/lang/${l}">${l.toUpperCase()}</a>`))
     .join(' · ');
   return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#f5f5f7">
-<title>${esc(title)} · ${esc(t(lang, 'app_name'))}</title>${themeInit}<style>${css}${user?navCSS+commandCSS+todayCSS+tableCSS+emptyCSS:''}${themeCSS}</style></head><body${user?' class="workspace"':''}>
+<title>${esc(title)} · ${esc(t(lang, 'app_name'))}</title>${themeInit}<style>${css}${user?navCSS+commandCSS+todayCSS+tableCSS+cardsCSS+emptyCSS:''}${themeCSS}</style></head><body${user?' class="workspace"':''}>
 <a class="skip" href="#main">${esc(t(lang, 'skip_main'))}</a>
 ${user?workspaceNav(user,lang,active,title,langs,commandButton(lang)):`<header><span class="brand">${esc(t(lang,'app_name'))}</span><span class="right">${langs}</span></header>`}
 <main id="main" tabindex="-1"${user&&dataSection(active)?' data-grid':''}>${flash ? `<div class="flash ${flash.err ? 'err' : ''}" role="${flash.err?'alert':'status'}" aria-live="${flash.err?'assertive':'polite'}">${esc(trMsg(lang, flash.msg))}</div>` : ''}${body}</main>
 <dialog class="flow-dialog" id="flow-confirm" aria-labelledby="flow-title" aria-describedby="flow-message" data-busy="${esc(t(lang,'flow_busy'))}" data-count="${esc(t(lang,'flow_count'))}" data-close="${esc(t(lang,'flow_close'))}" data-ok="${esc(t(lang,'flow_yes'))}">
 <h2 id="flow-title">${esc(t(lang,'flow_title'))}</h2><p id="flow-message"></p><footer><button type="button" class="ghost" data-no autofocus>${esc(t(lang,'flow_no'))}</button><button type="button" data-yes>${esc(t(lang,'flow_yes'))}</button></footer></dialog>
-${themeJS}${flowJS}${filterJS}${user?commandPanel(user,lang)+navJS+commandJS+emptyHelp(user,lang,body)+quickJS+motionJS+tableJS:''}<script>(function(){var h=document.querySelector('header');if(!h)return;var f=function(){h.classList.toggle('scrolled',scrollY>8)};addEventListener('scroll',f,{passive:true});f();var tl=document.querySelectorAll('.toc a');if(tl.length&&'IntersectionObserver' in window){var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){tl.forEach(function(a){a.classList.toggle('on',a.getAttribute('href')==='#'+e.target.id)})}})},{rootMargin:'-80px 0px -70% 0px'});tl.forEach(function(a){var t=document.querySelector(a.getAttribute('href'));if(t)io.observe(t)})}document.querySelectorAll('.seg a.on').forEach(function(a){var n=a.parentNode;if(n.scrollWidth>n.clientWidth)n.scrollLeft=a.offsetLeft-n.clientWidth/2+a.offsetWidth/2})})()</script></body></html>`;
+${themeJS}${flowJS}${filterJS}${user?commandPanel(user,lang)+navJS+commandJS+emptyHelp(user,lang,body)+quickJS+motionJS+tableJS+cardsJS(lang):''}<script>(function(){var h=document.querySelector('header');if(!h)return;var f=function(){h.classList.toggle('scrolled',scrollY>8)};addEventListener('scroll',f,{passive:true});f();var tl=document.querySelectorAll('.toc a');if(tl.length&&'IntersectionObserver' in window){var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){tl.forEach(function(a){a.classList.toggle('on',a.getAttribute('href')==='#'+e.target.id)})}})},{rootMargin:'-80px 0px -70% 0px'});tl.forEach(function(a){var t=document.querySelector(a.getAttribute('href'));if(t)io.observe(t)})}document.querySelectorAll('.seg a.on').forEach(function(a){var n=a.parentNode;if(n.scrollWidth>n.clientWidth)n.scrollLeft=a.offsetLeft-n.clientWidth/2+a.offsetWidth/2})})()</script></body></html>`;
 }
 
 /** 子菜单：一级（level 1）放页面顶，二级（2）放一级下面；badge>0 显示红色数字 */

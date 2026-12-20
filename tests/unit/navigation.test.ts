@@ -1,3 +1,4 @@
+import {cardsCSS,cardsJS} from '../../src/app/list_cards';
 import {tableCSS,tableJS} from '../../src/app/data_grid';
 import {themeInit,themeJS,themeCSS} from '../../src/app/appearance';
 import {readFileSync} from 'node:fs';
@@ -63,4 +64,14 @@ test('数据页按内容拓宽，长表支持固定首行、片段和紧凑行�
     assert.doesNotMatch(page(user('admin'),'id',area,'Test',''),/<main [^>]* data-grid>/);
   assert.ok(tableCSS.includes('1600px')&&tableJS.includes('frag:loaded'));
   assert.ok(!page(null,'zh','','','').includes('id="ui-density"'));
+});
+test('窄屏卡片只在指定清单生效，三语展开按钮不提交表单，报表保留表格',()=>{
+  for(const lang of ['zh','en','id'] as const){
+    const js=cardsJS(lang);
+    assert.doesNotThrow(()=>new Function(js.slice(8,-9)));
+    assert.ok(js.includes("btn.type='button'")&&js.includes("aria-expanded"));
+    assert.ok(js.includes('table[data-cards]')&&!js.includes('innerHTML'));
+    assert.ok(page(user('admin'),lang,'/kol','Test','').includes(js));
+  }
+  assert.ok(cardsCSS.includes('max-width:679px'));
 });

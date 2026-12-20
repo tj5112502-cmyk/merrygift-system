@@ -65,6 +65,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 分段筛选、标签与计数的叠底文字，浅色使用独立选中和警示前景，深色沿用主题色。 | src/app/appearance.ts、layout.ts |
 | 单店和跨店退款查询按店铺、订单号取售后。经营汇总每笔已完成退款，周报仅按已签收且完成退货的订单去重。 | src/app/biz.ts、weekly.ts、tests/unit/query_plans.test.ts |
 | 小屏表单中的宽字段跨全部已有列，避免采集器等页面的店铺选择被挤到额外的窄列。 | src/app/layout.ts、tests/unit/navigation.test.ts |
+| 商品列表转为手机卡片后按内容测量高度，确保展开、收起和行内成本可操作。普通表格保留长列表绘制优化。 | src/app/list_cards.ts、tests/unit/navigation.test.ts |
 | 入口、域名分流、cron 接线 | src/index.ts |
 | 视频补录和补采（0093、0095）。每 15 分钟文件同步成功后，在原开关开启时检查最多各 8 条。订单首次发现和补录按同店同视频全部联盟明细（含早期订单）核对，账号统一去掉 @ 并转小写，多账号或非法值留空，不覆盖已有记录。近 7 天无账号的达人视频按同店同视频唯一联盟明细或 TikTok 公开页核定作者，冲突不填，可在 /videos/creators?missing=1 查看最早复查时间或将超出 7 天的提示。仅授权店铺管理员和主管可用 different=1 核对同店同视频已关联的采集账号差异，同时勾选两项取并集，不改原采集或归属。仅连续失败 6 次、处于退避且本轮主端有心跳的自动达人任务可补四项完整指标。校验视频 ID、作者和时段，独立标记 origin=public，不改历史。平台限流或拒绝则暂停补查。有账号时优先用标准链接，缺账号时平台返回同域同 ID 标准链接可再核验一次，须详情作者一致。兼容完整 statsV2 整数字符串。仅在无主数据脚本时支持插件识别的 SIGI_STATE，要求视频、作者编号及账号一致且明确公开。受限或冲突不补。按权限显示核验时间和固定原因分类，不保存页面、错误原文或凭据。 | src/hub/creator_videos.ts、src/hub/video_recovery.ts、src/app/video_evidence.ts、src/app/creator_videos.ts、src/hub/video_monitor.ts、src/index.ts、migrations/0093_video_recovery.sql、migrations/0095_video_evidence.sql |
 | 达人 ID 与头像。用 portrait 显式标注当前可见账号，按请求和授权店铺批查一次，不解析正文或表单，不改账号文字、链接、导出。当前资料、同店有效图或有权限的唯一会话可显示，平台 ID 有冲突、历史别名、无图及加载失败回退账号前两字。R2 图片使用与当前用户、角色、店铺权限绑定的短期签名，浏览列表不逐个调用平台。仅在达人联盟和具备达人权限的相关视频页启用。 | src/app/portraits.ts、src/app/layout.ts、src/app/kol.ts、src/app/kol_*.ts、src/app/outreach.ts、src/app/creator_videos.ts、src/app/video_*.ts |

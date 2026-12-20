@@ -115,3 +115,5 @@
 - Use native moderate prefetch on a short list of fixed read-only URLs, with a server-side check. Match a single title and current navigation item plus up to eight metrics across pages. Respect reduced motion and data saver.
 
 - Underline drill-down metrics with a fine divider. Carry the shop, date range and measure into the paginated order list. Preserve the original filter context when returning from an order.
+
+- Open the daily copy form in Business. Label local order totals separately from delayed TikTok analytics. Weekly business rows link to exact orders and preserve the editable platform report below.

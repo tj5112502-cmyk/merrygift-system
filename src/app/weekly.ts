@@ -1,4 +1,5 @@
-import {dailyBatch} from '../hub/daily';
+import {orderLink} from './order_list';
+import {dailyBatch,saleTotals} from '../hub/daily';
 // 周报（/orders/weekly，2026-12-07，按机主周报表格的行和列）：
 // 每月一张：目标（手填）、动态达成率、整月、W1–W5（周一到周日，W1 从包含 1 号的那周周一开始，最后一周截到月底）
 // 数据来源：
@@ -21,6 +22,13 @@ import type { Lang } from './i18n';
 import { esc } from './layout';
 
 const W = {
+  ledger_sum:['周报周期合计','Reporting period total','Total periode laporan'],
+  ledger:['经营销售单','Business orders','Pesanan penjualan'],
+  ledger_note:['首周从包含 1 号的周一开始。买家实付含取消销售单，按雅加达下单日。下方 TikTok 报表按平台出数日期计算目标和动态达成率。','Week one begins on the Monday on or before the first. Buyer payments include cancelled sales by Jakarta order date. Targets and pacing below use the TikTok reporting cutoff.','Minggu pertama dimulai hari Senin pada atau sebelum tanggal satu. Pembayaran pembeli termasuk pesanan batal berdasarkan tanggal Jakarta. Target dan pencapaian di bawah mengikuti periode pelaporan TikTok.'],
+  ledger_n:['单数','Orders','Pesanan'],
+  period:['日期','Date','Tanggal'],
+  ledger_copy:['复制经营数据','Copy business data','Salin data bisnis'],
+  platform:['TikTok 渠道与目标','TikTok channels and targets','Kanal dan target TikTok'],
   title: ['周报', 'Weekly report', 'Laporan mingguan'],
   shop: ['店铺', 'Shop', 'Toko'],
   month: ['月份', 'Month', 'Bulan'],
@@ -248,7 +256,7 @@ async function shopRaw(env: Env, shopId: number, from: string, to: string, month
   return { perf, aff, own, vids, sold };
 }
 
-interface DbAgg { shipped: number; rejected: number; postCancel: number; returned: number; delivered: number; ownViews: number; mktPosted: number; orders: number; cancelled: number; liveGmv: number; liveOrders: number; liveSec: number; viewers: number; views: number; clicks: number; offPosted: number; offViews: number; kolCost: number; sigN: number; sigDlv: number; sigEst: number; sigShk: number; sigOk: boolean }
+interface DbAgg { gmv:number; shipped: number; rejected: number; postCancel: number; returned: number; delivered: number; ownViews: number; mktPosted: number; orders: number; cancelled: number; liveGmv: number; liveOrders: number; liveSec: number; viewers: number; views: number; clicks: number; offPosted: number; offViews: number; kolCost: number; sigN: number; sigDlv: number; sigEst: number; sigShk: number; sigOk: boolean }
 export async function dbAgg(env: Env, shopIds: number[], from: string, to: string): Promise<DbAgg> {
   const ph = shopIds.map(() => '?').join(',');
   const s = jakStart(from);
@@ -260,22 +268,22 @@ export async function dbAgg(env: Env, shopIds: number[], from: string, to: strin
     FROM order_days d CROSS JOIN json_each(d.signature_groups) j
     WHERE d.shop_id IN (${ph}) AND d.day BETWEEN ? AND ? GROUP BY aff`).bind(...shopIds,a,b);
   const fast=await dailyBatch(env,shopIds,addDays(from,-75),to,[
-    env.DB.prepare(`SELECT SUM(n) n,SUM(cancel) c,SUM(shipped) shp,SUM(rejected) rej,SUM(post) post,
+    env.DB.prepare(`SELECT ${saleTotals('days')},SUM(cancel) c,SUM(shipped) shp,SUM(rejected) rej,SUM(post) post,
       SUM(returned) ret,SUM(delivered) dlv FROM order_days WHERE shop_id IN (${ph}) AND day BETWEEN ? AND ?`)
       .bind(...shopIds,from,to),
     sig(from,to),sig(addDays(from,-75),addDays(from,-15))
   ]);
-  type Counts={ n: number; c: number; shp: number; rej: number; post: number; ret: number; dlv: number };
+  type Counts={ n: number; gmv:number; c: number; shp: number; rej: number; post: number; ret: number; dlv: number };
   const o = fast?fast[0].results[0] as Counts:await env.DB.prepare(
-    `WITH po AS (SELECT o.shop_id, o.order_id, ${FATE_SQL.preCancel} AS f_pre, ${FATE_SQL.shipped} AS f_shp, ${FATE_SQL.delivered} AS f_dlv,
+    `WITH po AS (SELECT o.shop_id, o.order_id, o.total_minor, ${FATE_SQL.preCancel} AS f_pre, ${FATE_SQL.shipped} AS f_shp, ${FATE_SQL.delivered} AS f_dlv,
                         ${FATE_SQL.rejected} AS f_rej, ${FATE_SQL.postCancel} AS f_post
                    FROM orders o WHERE o.shop_id IN (${ph}) AND o.order_type = 'sale' AND o.day BETWEEN ? AND ?),
           rt AS (SELECT DISTINCT a.shop_id, a.order_id FROM after_sales a JOIN po ON po.shop_id = a.shop_id AND po.order_id = a.order_id
                   WHERE a.kind = 'return' AND (a.status LIKE '%COMPLETE%' OR a.status LIKE '%SUCCESS%'))
-     SELECT COUNT(*) AS n, SUM(po.f_pre) AS c, SUM(po.f_shp) AS shp, SUM(po.f_rej) AS rej, SUM(po.f_post) AS post,
-            SUM(CASE WHEN po.f_dlv = 1 AND rt.order_id IS NOT NULL THEN 1 ELSE 0 END) AS ret, SUM(po.f_dlv) AS dlv
-       FROM po LEFT JOIN rt ON rt.shop_id = po.shop_id AND rt.order_id = po.order_id`,
-  ).bind(...shopIds, from, to).first<{ n: number; c: number; shp: number; rej: number; post: number; ret: number; dlv: number }>();
+     SELECT ${saleTotals('orders')}, SUM(o.f_pre) AS c, SUM(o.f_shp) AS shp, SUM(o.f_rej) AS rej, SUM(o.f_post) AS post,
+            SUM(CASE WHEN o.f_dlv = 1 AND rt.order_id IS NOT NULL THEN 1 ELSE 0 END) AS ret, SUM(o.f_dlv) AS dlv
+       FROM po o LEFT JOIN rt ON rt.shop_id = o.shop_id AND rt.order_id = o.order_id`,
+  ).bind(...shopIds, from, to).first<Counts>();
   // 预估签收率（机主 12-08 定，第二版）：去掉样品单（寄样记录里的订单号），分母 = 全部订单（含发货前取消）
   // 已有结果的用实际；未定的按「来源（达人单 / 非达人单）× 状态（已发货在途 / 未发货）」用历史比例估：
   //   在途 × 历史发货后签收率；未发货 × 历史发货率 × 历史发货后签收率
@@ -346,6 +354,7 @@ export async function dbAgg(env: Env, shopIds: number[], from: string, to: strin
   ).bind(...shopIds, s, e).first<{ v: number | null }>();
   const sum = (k: 'gmv_minor' | 'sku_orders' | 'viewers' | 'views' | 'clicks') => lives.reduce((a, x) => a + (x[k] ?? 0), 0);
   return {
+    gmv: o?.gmv ?? 0,
     shipped: o?.shp ?? 0,
     rejected: o?.rej ?? 0,
     postCancel: o?.post ?? 0,
@@ -410,7 +419,7 @@ async function weekRaw(env: Env, shopIds: number[], from: string, to: string, mo
     }
   }
   const dTo = minDay(to, today);
-  const db = await cached(env, `wr7:db:${shopIds.join('.')}:${from}:${dTo}`, () => dbAgg(env, shopIds, from, dTo), 3600) // 签收 / 拒收会在下单后几周内继续变化，不长期缓存;
+  const db = await cached(env, `wr7:db:${shopIds.join('.')}:${from}:${dTo}:sales`, () => dbAgg(env, shopIds, from, dTo), 3600) // 签收 / 拒收会在下单后几周内继续变化，不长期缓存;
   return { perf, aff, own, vids, sold, db, days: from <= yday ? span(from, minDay(to, yday)) : 0 };
 }
 
@@ -525,7 +534,7 @@ export async function weeklyPage(env: Env, u: SessionUser, L: Lang, q: Record<st
   const shop = q.shop === 'all' && shops.length > 1 ? 'all' : shops.some((s) => String(s.id) === q.shop) ? q.shop! : String(shops[0].id);
   const shopIds = shop === 'all' ? shops.map((s) => s.id) : [Number(shop)];
   const today = jakToday();
-  const month = /^\d{4}-\d{2}$/.test(q.month ?? '') ? q.month! : today.slice(0, 7);
+  const month = /^\d{4}-(0[1-9]|1[012])$/.test(q.month ?? '') ? q.month! : today.slice(0, 7);
   const { start, last, weeks } = weeksOf(month);
   const errs: string[] = [];
   const kol = await kolHandles(env, shopIds);
@@ -546,6 +555,7 @@ export async function weeklyPage(env: Env, u: SessionUser, L: Lang, q: Record<st
   // 整月：接口部分由各周加总（视频接口一次最多 30 天），库里的部分直接按整段算
   const got = raws.filter((r): r is Raw => !!r);
   let monthVals: Vals | null = null;
+  let ledgerMonth:DbAgg|null=null;
   let latest: string | null = null;
   if (got.length) {
     const all = (f: (r: Raw) => boolean) => got.every(f);
@@ -559,9 +569,10 @@ export async function weeklyPage(env: Env, u: SessionUser, L: Lang, q: Record<st
       own: all((r) => !!r.own || r.days === 0) && got.some((r) => r.own) ? { clicks: got.reduce((a, r) => a + (r.own?.clicks ?? 0), 0), orders: got.reduce((a, r) => a + (r.own?.orders ?? 0), 0) } : null,
       vids: got.flatMap((r) => r.vids ?? []),
       sold: null,
-      db: await cached(env, `wr7:db:${shopIds.join('.')}:${start}:${dTo}`, () => dbAgg(env, shopIds, start, dTo), 3600),
+      db: await cached(env, `wr7:db:${shopIds.join('.')}:${start}:${dTo}:sales`, () => dbAgg(env, shopIds, start, dTo), 3600),
       days: start <= yday ? span(start, minDay(last, yday)) : 0,
     };
+    ledgerMonth=mRaw.db;
     monthVals = derive(mRaw, start, last, soldOk ? soldSet.size : null, hitViews, kol);
     latest = start <= yday ? minDay(last, yday) : null;
   }
@@ -624,19 +635,41 @@ export async function weeklyPage(env: Env, u: SessionUser, L: Lang, q: Record<st
     return `<tr class="sec"><th colspan="${4 + weeks.length}">${esc(wt(L, s.sec))}</th></tr>${rows}`;
   }).join('');
 
+  const local=weeklyOrders(L,shop==='all'?0:Number(shop),today,
+    [...weeks.map((w,i)=>({...w,db:raws[i]?.db})),{from:start,to:last,db:ledgerMonth}]);
   const tsvText = tsv.map((r) => r.join('\t')).join('\n');
   const opt = (v: string, name: string) => `<option value="${v}" ${v === shop ? 'selected' : ''}>${esc(name)}</option>`;
-  return `<div class="card"><form class="fgrid" style="grid-template-columns:repeat(auto-fill,minmax(170px,220px))">
+  return `<div class="card"><form action="/orders" class="fgrid" style="grid-template-columns:repeat(auto-fill,minmax(170px,220px))"><input type="hidden" name="report" value="weekly">
 <label>${esc(wt(L, 'shop'))}<select name="shop">${shops.map((s) => opt(String(s.id), s.name)).join('')}${shops.length > 1 ? opt('all', 'All') : ''}</select></label>
 <label>${esc(wt(L, 'month'))}<input type="month" name="month" value="${month}"></label><label>&nbsp;<button class="ghost">OK</button></label></form>
 ${latest ? `<p class="meta" style="margin:10px 0 0">${esc(wt(L, 'asof'))} ${esc(latest)}</p>` : ''}
 ${errs.length ? `<p class="bad" style="font-size:12px">${esc(wt(L, 'errs'))}<br>${errs.map(esc).join('<br>')}</p>` : ''}</div>
-<div class="card"><form method="post" action="/orders/weekly"><input type="hidden" name="shop" value="${esc(shop)}"><input type="hidden" name="month" value="${esc(month)}">
+${local}
+<div class="card"><h2>${esc(wt(L,'platform'))}</h2><form method="post" action="/orders/weekly"><input type="hidden" name="shop" value="${esc(shop)}"><input type="hidden" name="month" value="${esc(month)}">
 <div style="overflow-x:auto"><table class="rpt"><thead>${head}</thead><tbody>${body}</tbody></table></div>
 <p style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap">${edit ? `<button>${esc(wt(L, 'save'))}</button> ` : `<span class="muted">${esc(wt(L, 'readonly'))}</span> `}
 <button type="button" class="ghost" onclick="navigator.clipboard.writeText(document.getElementById('wrTsv').value).then(()=>{this.textContent='✓ ${esc(wt(L, 'copied'))}'})">${esc(wt(L, 'copy'))}</button></p></form>
 <textarea id="wrTsv" hidden>${esc(tsvText)}</textarea>
 <details class="more" style="margin-top:14px"><summary>${esc(wt(L, 'note_h'))}</summary><p class="meta" style="margin:8px 0 0;max-width:900px;line-height:1.7">${esc(wt(L, 'note'))}</p></details></div>`;
+}
+
+function weeklyOrders(L:Lang,shop:number,today:string,periods:{from:string;to:string;db?:DbAgg|null}[]){
+  const columns=[wt(L,'period'),wt(L,'ledger_n'),'GMV'];
+  const data=[columns];
+  const rows=periods.map(({from,to,db},i)=>{
+    if(!db)return '';
+    const end=minDay(today,to),label=from+' – '+end;
+    const vals=[(i===periods.length-1?wt(L,'ledger_sum')+' ':'')+label,String(db.orders),String(money(db.gmv))];
+    data.push(vals);
+    const metric=(v:number)=>orderLink(esc(fmtVal('money',v)),shop,from,end);
+    return `<tr><th scope="row">${i===periods.length-1?esc(wt(L,'ledger_sum'))+' · ':''}<a href="/orders?shop=${shop}&amp;from=${from}&amp;to=${end}">${label}</a></th>
+      <td class="num">${metric(db.orders)}</td><td class="num">${metric(money(db.gmv))}</td></tr>`;
+  }).join('');
+  if(!rows)return '';
+  return `<section class="card"><h2>${esc(wt(L,'ledger'))}</h2><p class="note">${esc(wt(L,'ledger_note'))}</p>
+    <div style="overflow-x:auto"><table><thead><tr>${columns.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>
+    <textarea hidden id="weekly-orders">${esc(data.map(a=>a.join('\t')).join('\n'))}</textarea>
+    <button type="button" class="ghost" onclick="const x=document.getElementById('weekly-orders');if(navigator.clipboard)navigator.clipboard.writeText(x.value).then(()=>this.textContent='✓ ${esc(wt(L,'copied'))}').catch(()=>{x.hidden=false;x.select()});else{x.hidden=false;x.select()}">${esc(wt(L,'ledger_copy'))}</button></section>`;
 }
 
 export const weeklyTitle = (L: Lang) => wt(L, 'title');

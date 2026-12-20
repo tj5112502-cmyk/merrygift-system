@@ -4,7 +4,7 @@ from pathlib import Path
 
 def run():
     source=Path('scripts/desk-aggregate.json').read_bytes()
-    assert hashlib.sha256(source).hexdigest()=='fb0a72931ae42f71fc54146df165e0d6de33d88d51082f25dbaea7b566c424bb'
+    assert hashlib.sha256(source).hexdigest()=='64ef5f8215cd1601c41ecaccef2e6e6a861e3d150aee33e33c26a2e9327f4866'
     cfg=tomllib.loads(Path('wrangler.toml').read_text())
     acc=cfg['account_id']
     db=cfg['d1_databases'][0]
@@ -13,7 +13,7 @@ def run():
     route='/client/v4/accounts/'+acc+'/d1/database/'+db['database_id']+'/query'
     token=os.environ.pop('CLOUDFLARE_API_TOKEN','').strip()
     assert token and token.isascii() and token.isprintable()
-    labels={'monitor': ['ts', 'pulls_day', 'ok_day', 'error_day', 'skipped_day', 'running', 'pulls', 'ok', 'errors', 'skipped', 'added', 'invalid', 'conflicts', 'invalid_day', 'conflicts_day', 'last_pull', 'last_added', 'last_repeat_read', 'last_rows', 'compared', 'same', 'disagree', 'remote_only', 'local_only', 'no_data'], 'blanks': ['store', 'ts', 'cohort', 'analytics', 'unnamed', 'linked', 'official', 'joined', 'expired', 'near_expiry', 'from_aff', 'from_sales', 'cross_store', 'recovered'], 'historical': ['store', 'ts', 'cohort', 'consistent', 'exact_url', 'active', 'recovered', 'generic', 'upstream', 'limited', 'mismatch', 'same_author_ok', 'shop_has_views', 'oldest', 'newest'], 'rotation': ['ts', 'at_time', 'supplied', 'due', 'capacity', 'paused', 'wrapped', 'active']}
+    labels={'monitor': ['ts', 'pulls_day', 'ok_day', 'error_day', 'skipped_day', 'running', 'pulls', 'ok', 'errors', 'skipped', 'added', 'invalid', 'conflicts', 'invalid_day', 'conflicts_day', 'last_pull', 'last_added', 'last_repeat_read', 'last_rows', 'compared', 'same', 'disagree', 'remote_only', 'local_only', 'no_data'], 'rotation': ['ts', 'at_time', 'supplied', 'due', 'capacity', 'paused', 'wrapped', 'active'], 'cross_round': ['ts', 'videos', 'observations', 'repeated_slot', 'complete', 'first_batch', 'added_second', 'later', 'latest', 'rounds'], 'both_sources': ['ts', 'unique_videos', 'tasks', 'multi', 'multi_live', 'multi_auto', 'new_multi', 'same_slots', 'cross_track_slots', 'same_good_slots', 'day_slots', 'after_slots', 'after_good_slots', 'no_ids', 'no_slots', 'conflict_keys', 'shared_ids'], 'reviewed': ['store', 'slice', 'ts', 'people', 'checked', 'accounts', 'tracked', 'verified', 'unavailable', 'stale', 'incomplete', 'conflicting', 'errors', 'limited', 'by_orders', 'by_page', 'active', 'alternate_samples', 'alternate_returned', 'primary_sampled', 'primary_samples', 'returned', 'full_count', 'checked_last', 'next_review'], 'jobstate': ['ts', 'store', 'slice', 'attempts', 'verified', 'unavailable', 'errors', 'limited', 'conflicts', 'latest', 'blocked_until'], 'slots_recent': ['slot', 'n', 'videos', 'ok', 'kol', 'valid_kol', 'created', 'new_valid', 'new_automatic', 'first_seen', 'last_seen']}
     failed=False
     for name,sql in json.loads(source).items():
         assert name in labels

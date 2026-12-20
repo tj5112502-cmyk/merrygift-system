@@ -165,3 +165,5 @@
 - Reuse the confirmation dialog for imports, batch approvals and payment verification. Default to cancel. Count associated form controls, including those outside the form, and display the exact currency and amount for a payment.
 
 - Use the same badge values in the sidebar, dock and local creator tabs. Render known totals on the server, defer missing counts, and skip unread lookup outside the task area.
+
+- Touch targets on phones include the order drill-downs, compact menus, table actions, pagination, and text links. Preserve disclosure affordances and scrolling within data tables.

@@ -135,3 +135,10 @@ test('选中项与警示数字在浅色叠底上保留普通文字对比度，�
   }
   assert.ok(themeCSS.includes('--sel-text:var(--accent);--bad-on-tint:var(--bad)'));
 });
+test('窄屏表单的宽字段只占已有列，避免在单列网格中挤窄店铺选择',()=>{
+  for(const lang of ['zh','en','id'] as const){
+    const html=page(user('admin'),lang,'/videos/collector','Test','');
+    assert.match(html,/\.fgrid \.wide\{grid-column:span 2\}/);
+    assert.match(html,/@media screen and \(max-width:680px\)[^@]+\.fgrid>\.wide\{grid-column:1\/-1\}/);
+  }
+});

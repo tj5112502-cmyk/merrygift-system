@@ -336,6 +336,8 @@ button.link{background:none;border:none;box-shadow:none;padding:4px 2px;min-heig
   }
   #main :is(.menu>summary,.pager a,.pp-btn),header .right a{min-inline-size:44px}
   #main form :is(input[type=file],textarea,select){min-width:0;max-width:100%}
+  /* span 2 会在单列网格旁新建窄列，把店铺选择挤到只剩箭头。 */
+  .fgrid>.wide{grid-column:1/-1}
   #main p code{overflow-wrap:anywhere}
 }
 @media(prefers-reduced-transparency:reduce){header{background:var(--bg);backdrop-filter:none;-webkit-backdrop-filter:none}}

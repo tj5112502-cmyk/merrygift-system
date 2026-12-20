@@ -1,3 +1,4 @@
+import { seesOwn } from './section_access';
 import type { Context } from 'hono';
 import { findTrack,visibleTrack,type TrackRef } from './video_access';
 import {t as archiveT} from './i18n';
@@ -160,7 +161,7 @@ const METRICS = ['views', 'likes', 'comments', 'shares'] as const;
 const MLABEL = ['plays', 'likes', 'comments', 'shares'] as const;
 
 // 谁能看哪个板块、能不能操作（延长 / 停止 / 设置种草带货）
-const seesOwn = (u: SessionUser) => u.role !== 'warehouse';
+
 const seesKol = (u: SessionUser) => canSeeKol(u);
 function canOp(u: SessionUser, tr: { kind: string | null }, bd: number | null) {
   if (u.role === 'admin' || u.role === 'supervisor') return true;

@@ -1,4 +1,4 @@
-// 视频工作台（2026-12-07 合并）：顶部菜单「视频」一个入口，页签——全部视频 / 数据汇总 / 成片审核 / 素材库 / 采集器。
+// 视频工作台（2026-12-07 合并）：顶部菜单「视频」一个入口，页签——全部视频 / 数据汇总 / 成片审核 / 素材库。采集器保留在系统运行。
 // 原来分散在「视频监测」「自营 → 短视频 / 成片 / 素材库」「达人联盟 → 回收 → 视频曲线」，旧链接仍可用，页面统一挂这条子菜单。
 import type { Lang } from './i18n';
 import { subnav } from './layout';
@@ -27,12 +27,12 @@ export const VIDEO_MENU = '/video';
 
 /** 视频工作台标题 + 一级子菜单（cutsBadge = 待审成片数） */
 export function videoHead(L: Lang, on: VideoTab, cutsBadge = 0) {
+  if(on==='collector')return `<h1>${vt(L,'collector')}</h1>`;
   const view=on==='creators'||on==='hot'||on==='summary'?on:null;
   return `<h1>${vt(L, 'title')}</h1>${subnav([
     { href: '/video', label: vt(L, 'all'), on: on === 'all'||!!view },
     { href: '/own/cuts', label: vt(L, 'cuts'), on: on === 'cuts', badge: cutsBadge },
     { href: '/own/assets', label: vt(L, 'assets'), on: on === 'assets' },
-    { href: '/videos/collector', label: vt(L, 'collector'), on: on === 'collector' },
   ])}${view?allVideosNav(L,view):''}`;
 }
 

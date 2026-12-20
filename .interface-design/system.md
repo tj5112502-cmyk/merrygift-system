@@ -139,3 +139,5 @@
 - Place summary above the video list. New releases, breakouts and unclaimed videos are quick filters alongside summary and curves. Detail pages without a visible track show a timestamped platform snapshot.
 
 - One asset library for original footage and uploaded files. Keep rights and archive protection on creator files. Filter before paging and show the complete scoped count and size.
+
+- Six role-aware areas share a sidebar and a five-item mobile dock. Secondary lists stay swipeable. On small screens More opens a bottom sheet. Keep account, languages and sign-out together, with a working link fallback.

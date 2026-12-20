@@ -1,3 +1,4 @@
+import {navText} from './navigation';
 import {canSeeKol} from '../kol/rules';
 import {saveUnitCost} from './unit_cost';
 import { subnav as productTabs } from './layout';
@@ -80,7 +81,8 @@ web.use('*', async (c, next) => {
   }
   if(prefetch&&!user)return c.body(null,204,{'Cache-Control':'no-store'});
   c.set('user', user);
-  c.set('lang', ((getCookie(c, 'mg_lang') as Lang) || user?.lang || 'zh') as Lang);
+  const language=getCookie(c,'mg_lang')||user?.lang;
+  c.set('lang',language==='en'||language==='id'?language:'zh');
   // 写操作只接受本站来源的请求（防 CSRF）
   if (c.req.method === 'POST') {
     const origin = c.req.header('origin');
@@ -817,7 +819,7 @@ web.get('/admin/system', requireAdmin, async (c) => {
   ).results;
   const flash = c.req.query('m') ? { msg: String(c.req.query('m')) } : undefined;
   return c.html(
-    page(c.get('user'), L, '/admin', t(L, 'system'), `<h1>${t(L, 'settings')}</h1>${adminNav(L, 'system')}${withToc(`
+    page(c.get('user'), L, '/admin', t(L, 'system'), `<h1>${t(L, 'settings')}</h1>${adminNav(L, 'system')}<div class="card"><h2>${esc(navText(L,'operations'))}</h2><a href="/videos/collector">${esc(navText(L,'collector'))} →</a></div>${withToc(`
 <div class="card"><h2>合同审核：标准模板与审核规则</h2>
 <p class="muted">标准模板 ${tplLen ? `<span class="pill ok">已上传，${tplLen.toLocaleString(numLocale())} 字</span>` : '<span class="pill">未上传</span>'}。上传 Word 或可复制文字的 PDF，AI 审核时逐条对照。</p>
 <form method="post" action="/admin/system/contract-template" enctype="multipart/form-data" class="inline"><input type="file" name="file" accept=".pdf,.docx" required><button class="ghost">上传标准模板</button></form>

@@ -232,15 +232,15 @@ const subnav = (L: Lang, on: string, counts: NavCounts) => {
   const unread = typeof counts === 'number' ? null : counts.unread;
   const isOn = (key: string) => on === key || (key==='desk' && WORK_TABS.includes(on)) || (key==='creators' && ['radar','market'].includes(on)) || (key === 'collabs' && on === 'quotes') || (key==='progress' && PROGRESS_TABS.includes(on)) || (key==='results' && EFFECT_TABS.includes(on));
   const tab = (href: string, key: string, label: string, badge = 0): NavItem => ({ href, label, on: isOn(key), badge });
-  const main = segNav([
+  const main = `<div class="creator-sections">${segNav([
     tab('/kol/approvals', 'desk', k(L,'wd_title'), pendingCount),
     tab('/kol', 'collabs', k(L, 'collabs')),
     tab(lead?'/kol/progress/projects':'/kol/progress', 'progress', k(L,'progress')),
     tab('/kol/results', 'results', k(L,'effects')),
     tab('/kol/creators', 'creators', k(L, 'discover')),
     tab('/kol/lives', 'lives', k(L, 'creator_lives')),
-    tab('/kol/outreach', 'outreach', k(L, 'outreach')),
-  ]);
+    ...(unread===null?[]:[tab('/kol/outreach', 'outreach', k(L, 'outreach'))]),
+  ])}</div>`;
   if(EFFECT_TABS.includes(on))return main+segNav([
     tab('/kol/results','roi',k(L,'roi')),
     tab('/video?src=kol','videos',k(L,'videos')),

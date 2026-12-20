@@ -1,3 +1,4 @@
+import { canSeeTickets } from './section_access';
 // 售后工单页面（ORD-04）。能看：管理员、电商主管、运营、仓库；处理：被指派人或管理员 / 主管；改派：管理员 / 主管
 import { Hono } from 'hono';
 import type { Env, SessionUser } from '../env';
@@ -56,7 +57,7 @@ const T = {
 } as const;
 const tt = (L: Lang, k: keyof typeof T) => T[k][L === 'en' ? 1 : L === 'id' ? 2 : 0] as string;
 
-export const canSeeTickets = (u: SessionUser) => ['admin', 'supervisor', 'ops', 'warehouse'].includes(u.role);
+export { canSeeTickets } from './section_access';
 const canManage = (u: SessionUser) => ['admin', 'supervisor'].includes(u.role);
 
 type Vars = { user: SessionUser | null; lang: Lang };

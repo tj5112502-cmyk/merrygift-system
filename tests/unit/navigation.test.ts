@@ -1,0 +1,34 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { SessionUser } from '../../src/env';
+import { sections, navJS } from '../../src/app/navigation';
+import { page } from '../../src/app/layout';
+import { videoHead } from '../../src/app/video_nav';
+
+const user=(role:SessionUser['role'])=>({role,display_name:'"><script>',id:1,shop_scope:'1'} as SessionUser);
+test('导航六组共用权限。老板、主管、品牌、BD、剪辑、直播、运营、仓库各取自己的入口',()=>{
+  for(const role of ['admin','supervisor','brand_manager','bd','editor','live','ops','warehouse'] as const){
+    const groups=sections(user(role),'zh');
+    const paths=groups.flatMap(g=>g.links.map(i=>i.href));
+    assert.equal(groups.length,['admin','supervisor','brand_manager','bd'].includes(role)?6:5);
+    assert.equal(new Set(paths).size,paths.length);
+    assert.equal(paths.includes('/admin'),role==='admin');
+    assert.equal(paths.includes('/tickets'),['admin','supervisor','ops','warehouse'].includes(role));
+    assert.equal(paths.includes('/orders'),['admin','supervisor','brand_manager'].includes(role));
+    assert.equal(paths.includes('/videos/collector'),role!=='warehouse');
+    assert.equal(paths.includes('/video'),role!=='warehouse');
+    assert.equal(paths.includes('/kol/work/inbox'),['admin','supervisor','bd'].includes(role));
+    assert.equal(paths.includes('/kol/creators/radar'),paths.includes('/kol/work/inbox'));
+    assert.ok(paths.includes('/orders/list'));
+    const html=page(user(role),'en','/','Test','');
+    assert.equal((html.match(/ data-tab="/g)||[]).length,5);
+    assert.ok(!html.includes('"><script></strong>'));
+    assert.ok(html.includes('&lt;script&gt;'));
+    assert.ok(html.includes('href="/logout"'));
+  }
+});
+test('系统入口取代视频页的采集器，原 URL 保留。游客无内部导航',()=>{
+  assert.doesNotMatch(videoHead('id','all'),/videos\/collector/);
+  assert.doesNotMatch(page(null,'zh','','登录',''),/workspace-nav/);
+  assert.doesNotThrow(()=>new Function(navJS.slice(8,-9)));
+});

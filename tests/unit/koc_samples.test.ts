@@ -658,3 +658,41 @@ test('历史补录与查看走在职权限、版本和审计，不能跨店、�
   assert.equal(row('SELECT COUNT(*) n FROM kol_sample_records').n,3);
   assert.ok(!JSON.stringify(db.prepare('SELECT * FROM audit_log').all()).includes('00003456'));
 });
+
+test('待办回访按最新进度查日期，0090 前后各角色的列表和角标完全一致，改期与转交生效',async()=>{
+  const {db,env}=fixture(89);
+  const second={...bd,id:5,shop_scope:'*',username:'bd2'};
+  db.exec(`WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<120)
+    INSERT INTO kol_samples(shop_id,id,status,creator_username,creator_id,first_seen_at,status_changed_at,updated_at)
+    SELECT sh.id,'p'||i,'SHIPPED',CASE i%3 WHEN 1 THEN 'alpha' WHEN 2 THEN 'beta' ELSE 'free'||i END,
+      NULLIF(i%3,0),1,1,1 FROM shops sh CROSS JOIN seq;
+    WITH RECURSIVE rounds(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rounds WHERE n<6)
+    INSERT INTO kol_sample_records(shop_id,sample_id,kind,at,user_id,status,summary,next_on)
+    SELECT s.shop_id,s.id,'remind',n,2,s.status,'past','2001-01-01'
+      FROM kol_samples s CROSS JOIN rounds;
+    INSERT INTO kol_sample_records(shop_id,sample_id,kind,at,user_id,status,summary,next_on)
+    SELECT shop_id,id,CASE WHEN rowid%4=0 THEN 'clear' ELSE 'remind' END,7,5,status,'last',
+      CASE rowid%4 WHEN 0 THEN NULL WHEN 1 THEN '2099-10-10' ELSE '2020-01-01' END FROM kol_samples;
+    UPDATE kol_samples SET status='CONTENT_PENDING' WHERE shop_id=1;`);
+  async function compare(){
+    const list=[];
+    for(const who of [boss,sup,bd,second,bm]){
+      for(const page of [1,2,10]) list.push(await desk(env,who,{filter:'sampleVisit',page}));
+      list.push(await desk(env,who,{count:true}),await desk(env,who,{filter:'visits',count:true}));
+    }
+    return list;
+  }
+  const legacy=await compare();
+  assert.equal(legacy[0].total,120);
+  db.exec(readFileSync(join(__dirname,'../../migrations/0090_kol_sample_progress_cache.sql'),'utf8'));
+  assert.deepEqual(await compare(),legacy);
+  db.exec('UPDATE creators SET owner_user_id=5 WHERE id=1');
+  const handed=await desk(env,bd,{filter:'sampleVisit'});
+  assert.equal(handed.total,0);
+  assert.equal((await desk(env,second,{filter:'sampleVisit'})).total,120);
+  db.exec(`INSERT INTO kol_sample_records(shop_id,sample_id,kind,at,user_id,status,summary)
+    SELECT shop_id,id,'clear',9,5,status,'closed' FROM kol_samples WHERE shop_id=2`);
+  assert.equal((await desk(env,boss,{filter:'sampleVisit'})).total,60);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+  db.close();
+});

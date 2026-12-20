@@ -1,0 +1,34 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { claimForm, invitationMode } from '../../src/app/actions';
+import { page } from '../../src/app/layout';
+import { schemaDb } from './schema';
+import { d1 } from './d1shim';
+
+test('同一次表单提交并发重放只领取一次，不串用户，不保存正文',async()=>{
+  const db=schemaDb(),env:any={DB:d1(db)},id=randomUUID();
+  const attempts=await Promise.all(Array.from({length:20},()=>claimForm(env,1,id)));
+  assert.equal(attempts.filter(Boolean).length,1);
+  assert.equal(await claimForm(env,2,id),true);
+  assert.equal(await claimForm(env,1,'bad'),false);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM api_cache WHERE key LIKE 'form:%' AND body=''").get().n,2);
+  db.close();
+});
+test('批量邀约不能将缺失按钮、冲突按钮或数组视为确认发送',()=>{
+  for(const f of [{},{save_only:'1',send_now:'1'},{send_now:['1','1']},{save_only:'0'},{send_now:'true'},{send_now:1}])
+    assert.equal(invitationMode(f),null);
+  assert.equal(invitationMode({save_only:'1'}),'save');
+  assert.equal(invitationMode({send_now:'1'}),'send');
+});
+test('三语操作反馈保留无脚本提示和错误语义，未信任文本不进入脚本',()=>{
+  for(const lang of ['zh','en','id'] as const){
+    const msg='<img src=x onerror=alert(0)>';
+    const html=page(null,lang,'/','title','body',{msg,err:true});
+    assert.ok(!html.includes(msg));
+    assert.match(html,/role="alert" aria-live="assertive"/);
+    assert.match(html,/data-no autofocus/);
+    assert.match(page(null,lang,'/','title','body',{msg}),/role="status" aria-live="polite"/);
+    assert.ok(html.includes(({zh:'处理中…',en:'Working…',id:'Memproses…'})[lang]));
+  }
+});

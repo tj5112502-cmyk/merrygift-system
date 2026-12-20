@@ -1,3 +1,4 @@
+import {flowCSS,flowJS} from './actions';
 import type { SessionUser } from '../env';
 import { numLocale } from '../lib/fmt';
 import { t, type Lang } from './i18n';
@@ -15,6 +16,7 @@ export const portraitCss=`.kol-face{position:relative;display:inline-grid;place-
 `;
 const css = `
 ${portraitCss}
+${flowCSS}
 /* 设计：Apple Liquid Glass（.claude/skills/apple-liquid-glass），token 值照搬 tokens.css，不要另起颜色 */
 :root{--bg:#f5f5f7;--surface:#fff;--hover:#fbfbfd;--text:#1d1d1f;--text-body:#424245;--text-2:#6e6e73;--text-3:#86868b;--text-4:#aeaeb2;--faint:#d2d2d7;
 --hairline:rgba(0,0,0,0.07);--accent:#0071e3;--accent-link:#0066cc;--heat:#ff6b00;--heat-bg:rgba(255,107,0,0.1);--live:#30d158;--track:#e8e8ed;
@@ -348,7 +350,10 @@ export function page(user: SessionUser | null, lang: Lang, active: string, title
 <a class="skip" href="#main">${esc(t(lang, 'skip_main'))}</a>
 <header><span class="brand">${esc(t(lang, 'app_name'))}</span><nav>${nav}</nav>
 <span class="right">${langs}${user ? ` · ${esc(user.display_name)} · <a href="/logout">${esc(t(lang, 'logout'))}</a>` : ''}</span></header>
-<main id="main" tabindex="-1">${flash ? `<div class="flash ${flash.err ? 'err' : ''}" role="status" aria-live="polite">${esc(trMsg(lang, flash.msg))}</div>` : ''}${body}</main><script>(function(){var h=document.querySelector('header');if(!h)return;var f=function(){h.classList.toggle('scrolled',scrollY>8)};addEventListener('scroll',f,{passive:true});f();var tl=document.querySelectorAll('.toc a');if(tl.length&&'IntersectionObserver' in window){var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){tl.forEach(function(a){a.classList.toggle('on',a.getAttribute('href')==='#'+e.target.id)})}})},{rootMargin:'-80px 0px -70% 0px'});tl.forEach(function(a){var t=document.querySelector(a.getAttribute('href'));if(t)io.observe(t)})}document.querySelectorAll('.seg a.on').forEach(function(a){var n=a.parentNode;if(n.scrollWidth>n.clientWidth)n.scrollLeft=a.offsetLeft-n.clientWidth/2+a.offsetWidth/2})})()</script></body></html>`;
+<main id="main" tabindex="-1">${flash ? `<div class="flash ${flash.err ? 'err' : ''}" role="${flash.err?'alert':'status'}" aria-live="${flash.err?'assertive':'polite'}">${esc(trMsg(lang, flash.msg))}</div>` : ''}${body}</main>
+<dialog class="flow-dialog" id="flow-confirm" aria-labelledby="flow-title" aria-describedby="flow-message" data-busy="${esc(t(lang,'flow_busy'))}" data-count="${esc(t(lang,'flow_count'))}" data-close="${esc(t(lang,'flow_close'))}" data-ok="${esc(t(lang,'flow_yes'))}">
+<h2 id="flow-title">${esc(t(lang,'flow_title'))}</h2><p id="flow-message"></p><footer><button type="button" class="ghost" data-no autofocus>${esc(t(lang,'flow_no'))}</button><button type="button" data-yes>${esc(t(lang,'flow_yes'))}</button></footer></dialog>
+${flowJS}<script>(function(){var h=document.querySelector('header');if(!h)return;var f=function(){h.classList.toggle('scrolled',scrollY>8)};addEventListener('scroll',f,{passive:true});f();var tl=document.querySelectorAll('.toc a');if(tl.length&&'IntersectionObserver' in window){var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){tl.forEach(function(a){a.classList.toggle('on',a.getAttribute('href')==='#'+e.target.id)})}})},{rootMargin:'-80px 0px -70% 0px'});tl.forEach(function(a){var t=document.querySelector(a.getAttribute('href'));if(t)io.observe(t)})}document.querySelectorAll('.seg a.on').forEach(function(a){var n=a.parentNode;if(n.scrollWidth>n.clientWidth)n.scrollLeft=a.offsetLeft-n.clientWidth/2+a.offsetWidth/2})})()</script></body></html>`;
 }
 
 /** 子菜单：一级（level 1）放页面顶，二级（2）放一级下面；badge>0 显示红色数字 */

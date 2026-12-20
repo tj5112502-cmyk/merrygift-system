@@ -1,3 +1,4 @@
+import {t as actionText} from './i18n';
 // 工作台 · 达人联盟（第 1 期）：达人库、名单、审批、报价与合同、付款节点
 import { portrait, portraitResponse, withPortraits } from './portraits';
 import { pageOf as creatorPage,pager as creatorPager } from './layout';
@@ -864,6 +865,7 @@ import { reviewContent } from '../kol/content';
 kol.post('/approvals/:id', async (c) => {
   const u = c.get('user')!;
   const f = await c.req.parseBody();
+  if (f.decision!=='approve' && f.decision!=='reject') return back(c,'/kol/approvals',actionText(c.get('lang'),'flow_conflict'),true);
   const a = await c.env.DB.prepare('SELECT collab_id,step FROM kol_approvals WHERE id = ?').bind(Number(c.req.param('id'))).first<{ collab_id: number;step:string }>();
   if (!a) return back(c, '/kol/approvals', '审批不存在', true);
   if (a.step==='script' || a.step==='draft') {
@@ -2451,6 +2453,7 @@ kol.post('/c/:id/invite-record', async (c) => {
     if (col.stage !== 'contracted') throw new KolError('合同审批通过后才能登记邀约');
     const f = await c.req.parseBody();
     const id = String(f.target_collab_id ?? '').trim();
+    if (f.attempt && f.decision!=='sent' && f.decision!=='release') return back(c,path,actionText(c.get('lang'),'flow_conflict'),true);
     await reconcileInvite(c.env,u,col.id,String(f.attempt??''),id,String(f.reason??''),f.decision==='release');
     return back(c, path, '已登记');
   } catch (e) {
@@ -2902,7 +2905,7 @@ function assetRows(L: Lang, u: SessionUser, list: any[], names: Map<number, stri
 ${a.kind==='file' && ['admin','supervisor','brand_manager'].includes(u.role)?`<a href="/own/assets/kol/${a.id}#rights">${k(L,'usageRights')}</a>`:''}
 ${a.note ? `<div class="muted">${esc(a.note)}</div>` : ''}</td>
 ${withCollab ? `<td><a href="/kol/c/${a.collab_id}">${portrait(a.handle,a.shop_id)}@${esc(a.handle ?? '')}</a></td>` : ''}<td class="muted">${fmtSize(a.size)}</td><td class="muted">${esc(names.get(a.uploaded_by) ?? '')} · ${ts(a.created_at)}</td>
-<td>${canDeleteAsset(u, a) ? `<form method="post" action="/kol/assets/${a.id}/delete" onsubmit="return confirm('${esc(k(L, 'asset_delete_confirm'))}')"><button class="ghost">${k(L, 'delete')}</button></form>` : ''}</td></tr>`,
+<td>${canDeleteAsset(u, a) ? `<form method="post" action="/kol/assets/${a.id}/delete" data-q=+caption+ onsubmit="return (window.mgAsk?window.mgAsk(event,this.dataset.q):confirm(this.dataset.q))"><button class="ghost">${k(L, 'delete')}</button></form>` : ''}</td></tr>`,
     )
     .join('');
 }

@@ -23,7 +23,7 @@ const rules: Rule[] = [
     `finished_at IS NOT NULL AND status IN ('ok','error') AND EXISTS
      (SELECT 1 FROM sync_runs n WHERE n.shop_id IS sync_runs.shop_id AND n.resource=sync_runs.resource
        AND n.status='ok' AND n.id>sync_runs.id)` },
-  { table: 'api_cache', time: 'at', days: 1, observe: true, eligible: "key GLOB 'biz:*'" },
+  { table: 'api_cache', time: 'at', days: 1, observe: true, eligible: "(key GLOB 'biz:*' OR key GLOB 'form:*')" },
   { table: 'video_monitor_runs', time: 'started_at', days: 90, observe: true, eligible:
     `finished_at IS NOT NULL AND status IN ('ok','skipped','error') AND EXISTS
      (SELECT 1 FROM video_monitor_runs n WHERE n.source IS video_monitor_runs.source AND n.status='ok'

@@ -56,7 +56,7 @@ ${connected ? `<form method="post" action="/admin/ads/sync" class="inline"><butt
 <form method="post" action="/admin/ads/app" class="inline"><label>App ID<input name="app_id" value="${esc(appId)}" style="width:220px"></label><label>Secret<input name="secret" type="password" autocomplete="off" placeholder="${hasSecret ? '已保存（不改就留空）' : ''}" style="width:240px"></label><button>保存</button></form></div>
 <div class="card"><h2>2. 授权广告账户</h2><p class="muted" style="font-size:13px">点下面按钮跳到 TikTok 授权页，用管理广告账户的 TikTok for Business 账号登录并勾选要授权的广告账户（Merry Gift Indonesia 等）。系统只读报表，不改广告。</p>
 ${appId && hasSecret ? `<p><a class="btn" href="/admin/ads/auth"><button type="button">去授权</button></a></p>` : '<p class="muted">先保存 App ID 和 Secret。</p>'}
-${connected ? `<form method="post" action="/admin/ads/disconnect" onsubmit="return confirm('断开后需要重新授权，确定？')"><button class="ghost">断开连接</button></form>` : ''}</div>
+${connected ? `<form method="post" action="/admin/ads/disconnect" onsubmit="return (window.mgAsk?window.mgAsk(event,'断开后需要重新授权，确定？'):confirm('断开后需要重新授权，确定？'))"><button class="ghost">断开连接</button></form>` : ''}</div>
 <div class="card"><h2>3. GMV Max 店铺 → 本系统店铺</h2>${
       stores.length
         ? `<form method="post" action="/admin/ads/stores"><table><thead><tr><th>店铺 ID</th><th>名称</th><th>广告账户</th><th>对应</th></tr></thead><tbody>${stores

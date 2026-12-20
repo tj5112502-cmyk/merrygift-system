@@ -269,7 +269,7 @@ ${kpi(amt(a.cost, a.cur), at(L, 'cost'))}${kpi(a.ordN ? nf(a.orders) : '—', at
 <label>${esc(at(L, 'file'))}<input type="file" name="file" accept=".xlsx,.csv" required></label>
 <label>&nbsp;<button>${esc(at(L, 'upload'))}</button></label></form>
 <details class="more" style="margin-top:12px"><summary>${esc(at(L, 'del_h'))}</summary><p class="meta" style="margin:8px 0">${esc(at(L, 'del_note'))}</p>
-<form method="post" action="/ads/delete" class="fgrid" data-confirm-text="${esc(at(L, 'del_confirm'))}" onsubmit="return confirm(this.dataset.confirmText)">
+<form method="post" action="/ads/delete" class="fgrid" data-confirm-text="${esc(at(L, 'del_confirm'))}" onsubmit="return (window.mgAsk?window.mgAsk(event,this.dataset.confirmText):confirm(this.dataset.confirmText))">
 <label>${esc(at(L, 'shop'))}<select name="shop" required><option value="">—</option>${shops.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>
 <label>${esc(at(L, 'from'))}<input type="date" name="from" required></label><label>${esc(at(L, 'to'))}<input type="date" name="to" required></label>
 <label>&nbsp;<button class="ghost">${esc(at(L, 'del'))}</button></label></form></details>`

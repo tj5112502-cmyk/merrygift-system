@@ -2,7 +2,7 @@
 import type { Env } from '../env';
 import { now } from '../env';
 import { getSetting, setSetting } from '../lib/db';
-import { autotrackOn, trackCreatorVideo } from './creator_videos';
+import { autotrackOn, trackCreatorVideo, videoAuthors } from './creator_videos';
 import { monitorPaused } from './video_watch';
 import { failureStreakSql } from './monitor_retry';
 import { refreshStats } from './video_stats';
@@ -132,8 +132,7 @@ async function pending(env: Env, at: number, slot: number) {
 }
 
 // 同店、同视频的联盟明细必须只有一个确定的账号。不给混合归因随意选 MAX 或猜主档。
-const affiliate = `SELECT DISTINCT lower(ltrim(a.creator_username,'@')) account FROM affiliate_orders a
-  WHERE a.content_id=? AND a.shop_id=? AND upper(a.content_type)='VIDEO' AND NULLIF(a.creator_username,'') IS NOT NULL LIMIT 2`;
+const affiliate = videoAuthors('single');
 async function identify(env:Env, row:Candidate, request:typeof fetch):Promise<Evidence & {source:'affiliate'|'public'}> {
   const users = (await env.DB.prepare(affiliate).bind(row.video_id,row.shop_id).all<{account:string}>()).results;
   const name = handle(users[0]?.account);
@@ -143,8 +142,7 @@ async function identify(env:Env, row:Candidate, request:typeof fetch):Promise<Ev
   return { ...await readVideo(row.video_id,request,row.username), source:'public' };
 }
 
-const noDisagreement = `NOT EXISTS(SELECT 1 FROM affiliate_orders a WHERE a.content_id=v.video_id AND a.shop_id=v.shop_id
-  AND upper(a.content_type)='VIDEO' AND NULLIF(a.creator_username,'') IS NOT NULL AND lower(ltrim(a.creator_username,'@'))<>?)`;
+const noDisagreement = `NOT EXISTS(SELECT 1 FROM (${videoAuthors('current')}) WHERE account<>?)`;
 async function fill(env:Env, row:Candidate, account:string, at:number):Promise<Status> {
   const result = await env.DB.prepare(`UPDATE creator_videos AS v SET username=?,updated_at=?
     WHERE v.shop_id=? AND v.video_id=? AND v.post_time BETWEEN ? AND ? AND ${available}

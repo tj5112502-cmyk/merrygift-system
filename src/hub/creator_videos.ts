@@ -83,15 +83,30 @@ export async function syncCreatorVideos(env: Env, shopId: number, days: string[]
   return found;
 }
 
+// 首次发现、定时补录、写入前复核必须看同一组证据。只按同店和视频 ID 查，
+// 不受发现窗口限制，避免漏掉更早订单中的其他账号。发现两个不同值即可拒绝。
+export function videoAuthors(source:'batch'|'single'|'current'){
+  const shop=source==='batch'?'b.shop_id':source==='current'?'v.shop_id':'?';
+  const video=source==='batch'?'b.content_id':source==='current'?'v.video_id':'?';
+  return `SELECT DISTINCT lower(ltrim(a.creator_username,'@')) account
+    FROM affiliate_orders a INDEXED BY idx_aff_content
+    WHERE a.content_id=${video} AND a.shop_id=${shop} AND upper(a.content_type)='VIDEO'
+      AND NULLIF(a.creator_username,'') IS NOT NULL LIMIT 2`;
+}
+
 /** 联盟订单里带视频 ID、还没收录的 → 先记下（发布时间等数据分析接口补） */
 export async function creatorVideosFromOrders(env: Env, sinceDays = 7) {
   const t = now();
   const r = await env.DB.prepare(
     `INSERT OR IGNORE INTO creator_videos (shop_id, video_id, username, post_time, products_json, source, first_seen, updated_at)
-     SELECT a.shop_id, a.content_id, LOWER(MAX(a.creator_username)), ${POST_FROM_ID('a.content_id')}, json_group_array(json_object('id', a.product_id)), 'order', ?, ?
-       FROM affiliate_orders a JOIN orders o ON o.shop_id = a.shop_id AND o.order_id = a.order_id
-      WHERE UPPER(IFNULL(a.content_type, '')) = 'VIDEO' AND a.content_id IS NOT NULL AND a.content_id <> '' AND a.content_id <> '0'
-        AND o.create_time >= ? AND ${POST_FROM_ID('a.content_id')} >= ? GROUP BY a.shop_id, a.content_id`,
+     SELECT b.shop_id, b.content_id,
+       (SELECT MIN(account) FROM (${videoAuthors('batch')})
+          HAVING COUNT(*)=1 AND length(MIN(account)) BETWEEN 1 AND 64 AND MIN(account) NOT GLOB '*[^a-z0-9._]*'),
+       ${POST_FROM_ID('b.content_id')}, json_group_array(json_object('id', b.product_id)), 'order', ?, ?
+       FROM affiliate_orders b JOIN orders o ON o.shop_id = b.shop_id AND o.order_id = b.order_id
+      WHERE UPPER(IFNULL(b.content_type, '')) = 'VIDEO' AND b.content_id IS NOT NULL AND b.content_id <> '' AND b.content_id <> '0'
+        AND o.create_time >= ? AND ${POST_FROM_ID('b.content_id')} >= ? GROUP BY b.shop_id, b.content_id
+      HAVING NOT EXISTS(SELECT 1 FROM creator_videos v WHERE v.shop_id=b.shop_id AND v.video_id=b.content_id)`,
   )
     .bind(t, t, t - sinceDays * 86400, t - KEEP_DAYS * 86400)
     .run();

@@ -1,3 +1,4 @@
+import { portrait } from './portraits';
 import type { Hono } from 'hono';
 import type { Env,SessionUser } from '../env';
 import type { Lang } from './i18n';
@@ -26,7 +27,7 @@ export function registerIdentity(app:Router, shopsFor:(env:Env,u:SessionUser)=>P
       <input type="hidden" name="shop" value="${shop}"><input type="hidden" name="stopped" value="${r.stopped}"><input type="hidden" name="revision" value="${esc(r.identity_revision??'')}">`;
     const reason=`<label>${k(L,'idReason')}<input name="reason" maxlength="250" required></label>`;
     const body=`<p><a href="/kol/creators">← ${k(L,'creators')}</a></p>
-    <div class="card"><h2>@${esc(r.handle)} · ${k(L,'idTitle')}</h2>
+    <div class="card"><h2>${portrait(r.handle,shop,{creator:r.id,open:r.scoped,large:true})}@${esc(r.handle)} · ${k(L,'idTitle')}</h2>
     <form class="inline"><label>${k(L,'shop')}<select name="shop">${shops.map(s=>`<option value="${s.id}" ${s.id===shop?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label>
     <button class="ghost">${k(L,'open')}</button></form>
     <p>${k(L,'idAlias')} · ${esc(JSON.parse(r.prior_handles??'[]').join(' · ')||'—')}</p>

@@ -1,3 +1,4 @@
+import { portrait } from './portraits';
 import { now,type Env,type SessionUser } from '../env';
 import { creditedOrders,reportRows,roiBatch,unassignedSales,type Filters,type Roi } from '../kol/roi';
 import type { Lang } from './i18n';
@@ -86,7 +87,7 @@ export async function roiReport(env:Env,u:SessionUser,L:Lang,q:Record<string,str
       <div class="muted">${t('verified')}</div></div></div>`).join('');
   const rows=cols.slice(offset,offset+size).map(col=>{
     const r=lookup.get(col.id)!,m=(n:number|null)=>n==null?'—':money(n,col.currency);
-    return `<tr><td><a href="/kol/c/${col.id}">#${col.id} @${esc(col.handle)}</a>
+    return `<tr><td><a href="/kol/c/${col.id}">#${col.id} ${portrait(col.handle,col.shop_id)}@${esc(col.handle)}</a>
       <div class="muted">${esc(col.shop)} · ${esc(col.bd??'—')} · ${esc(stageName(L,col.stage))}</div></td>
       <td>${m(r.fee)}</td><td>${m(r.ad)}</td><td>${m(r.cost)}${coverageNote(L,r)}</td>
       <td><a href="${url({detail:col.id,orders:1},'#credited')}">${m(r.gmv)} · ${r.orders}</a></td><td>${m(r.netGmv)}</td>
@@ -108,7 +109,7 @@ export async function roiReport(env:Env,u:SessionUser,L:Lang,q:Record<string,str
   const unclaimed=open.orders?`<details class="card" id="unassigned" ${unknownPage>1?'open':''}>
     <summary>${t('unassigned')} · ${open.orders} · ${money(open.gmv,'IDR')}</summary><p class="muted">${t('unknown')}</p>
     <div style="overflow:auto"><table>${headings([k(L,'shop'),k(L,'handle'),t('ref'),t('orderday'),'ID','GMV'])}
-    <tbody>${open.rows.map(o=>`<tr><td>#${o.shop_id}</td><td>@${esc(o.handle)}</td><td>${esc(o.order_id)}</td>
+    <tbody>${open.rows.map(o=>`<tr><td>#${o.shop_id}</td><td>${portrait(o.handle,o.shop_id)}@${esc(o.handle)}</td><td>${esc(o.order_id)}</td>
     <td>${esc(o.day??'—')}</td><td>${esc(o.content_id??'—')}</td><td>${money(o.total_minor,'IDR')}</td></tr>`).join('')}</tbody>
     </table></div>${pager('unknown',unknownPage,open.orders,'#unassigned')}</details>`:'';
   return `<div class="card"><h2>${k(L,'roi')}</h2>${form}<p class="muted">${t('scope')} ${t('calculated')} · ${ts(now())}</p>

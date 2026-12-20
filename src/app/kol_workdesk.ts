@@ -1,3 +1,4 @@
+import { portrait } from './portraits';
 import { now,type Env,type SessionUser } from '../env';
 import { canActAs } from '../kol/rules';
 import { desk,deskFilters,deskSize,taskUrl,type Work } from '../kol/workdesk';
@@ -27,7 +28,7 @@ export async function taskPanel(env:Env,u:SessionUser,L:Lang,shops:{id:number;na
     const task=urgent&&t.task==='application'?'expired':t.task;
     return `<div class="li"><a href="${esc(taskUrl(t))}">
       <span><b>${esc(label(task))}</b>${detail?' · '+esc(detail):''}
-      <span class="target">${t.handle?' · @'+esc(t.handle):''}${t.deal?' · #'+t.deal:''} →</span></span>
+      <span class="target">${t.handle?' · '+portrait(t.handle,t.shop_id)+'@'+esc(t.handle):''}${t.deal?' · #'+t.deal:''} →</span></span>
       <span class="meta">${esc(t.shop)} · ${esc(t.owner??label('free'))}${role?' · '+esc(role):''} · ${signals?esc(label('checkSource')):t.due!=null?ts(t.due):esc(label('unscheduled'))}
       ${soon?`<span class="pill${urgent?' bad':''}">${esc(label(urgent?'overdue':'soon'))}</span>`:''}</span></a>
       ${t.note && !vote?`<div class="bad">${esc(t.note)}</div>`:''}</div>`;

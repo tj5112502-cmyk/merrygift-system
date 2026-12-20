@@ -2,6 +2,7 @@
 // - 总开关不碰服务器：暂停时 /v1/monitor/targets 给空清单，采集器这一轮就不采；Chrome 备用插件也不接手。
 // - 采集器状态看三样：采集器最近一次来取清单（心跳，setting monitor_heartbeat）、库里最近一条新数据、工作台最近一次同步。
 //   一直没有心跳 = 采集器没在跑，或服务器上还是旧版（写死清单、不来取清单，总开关对它无效）。
+import { portrait } from './portraits';
 import type { Hono } from 'hono';
 import { numLocale } from '../lib/fmt';
 import type { Env, SessionUser } from '../env';
@@ -395,7 +396,7 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
       const last = r.last_sample_at
         ? `<span title="${esc(ts(r.last_sample_at))}"${lagging ? ' class="bad"' : ' class="meta"'}>${esc(ago(L, r.last_sample_at))}</span>`
         : '<span class="muted">—</span>';
-      return `<tr${r.id === sel ? ' class="sel"' : ''}><td class="stick"><b>@${esc(r.account ?? '?')}</b>${r.collect_url ? '' : ` <span class="pill bad">${esc(ct(L, 'no_url'))}</span>`}<div class="meta"><a href="${esc(link)}" target="_blank" rel="noopener">${esc(r.video_id ?? '')} ↗</a></div></td>
+      return `<tr${r.id === sel ? ' class="sel"' : ''}><td class="stick"><b>${r.kind==='kol'?portrait(r.account,r.shop_id??0):''}@${esc(r.account ?? '?')}</b>${r.collect_url ? '' : ` <span class="pill bad">${esc(ct(L, 'no_url'))}</span>`}<div class="meta"><a href="${esc(link)}" target="_blank" rel="noopener">${esc(r.video_id ?? '')} ↗</a></div></td>
 <td>${project}</td><td class="nowrap">${shopName(r.shop_id) ? esc(shopName(r.shop_id)) : '<span class="muted">—</span>'}</td><td style="width:230px">${product}</td>
 <td class="nowrap"><span class="pill${r.kind === 'own' ? '' : ' ok'}">${esc(ct(L, r.kind === 'own' ? 'own' : 'kol'))}</span></td>
 <td class="nowrap meta">${r.posted ? esc(jt(r.posted)) : '—'}</td><td class="nowrap"><span class="pill${active ? ' ok' : ''}">${esc(cyc)}</span></td><td class="num">${n(r.plays)}</td><td class="nowrap">${freq}</td>

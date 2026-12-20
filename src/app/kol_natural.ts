@@ -1,3 +1,4 @@
+import { portrait } from './portraits';
 import type {Env,SessionUser} from '../env';
 import {numLocale} from '../lib/fmt';
 import {canFollow} from '../kol/followups';
@@ -59,7 +60,7 @@ function line(L:Lang,r:Prospect) {
   const sample='/kol/koc?stage=all&src=tiktok&store='+r.shop_id+'&q='+account;
   const profile=r.creator_id?'/kol/identities/'+r.creator_id+'?shop='+r.shop_id:'/kol/creators?q='+account;
   return `<div class="li partner-row">
-    <div class="partner-head"><div><b>@${esc(r.handle)}</b> ${esc(r.nickname??'')}
+    <div class="partner-head"><div><b>${portrait(r.handle,r.shop_id,{creator:r.creator_id})}@${esc(r.handle)}</b> ${esc(r.nickname??'')}
       <div class="muted">${esc(r.shop_name)} · ${l('first')} ${ts(r.first_paid)}</div></div>
       <div><b>${l('orders')} ${num(r.orders)} · ${l('within').replace('{n}','30')} ${num(r.recent_orders)}</b>
       <div class="muted">${l('active')} ${ts(r.last_paid)}</div></div></div>

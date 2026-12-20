@@ -1,3 +1,4 @@
+import { portrait } from './portraits';
 import { reconcile, reviewDelay } from '../kol/outreach_delivery';
 // 批量触达页面：达人广场全条件筛选 → 勾选或整批加入 → 批次里填邀约 / 私信内容 → 发送前检查 → 发起人确认一次 → 后台排队发送
 import { TtsError } from '../lib/tts';
@@ -519,8 +520,7 @@ ${await productPicker(c.env, L, shopId, [])}
           .map((x: MarketCreator) => {
             const data = esc(JSON.stringify({ o: x.creator_open_id, u: x.username, n: x.nickname ?? null, f: x.follower_count ?? null, g: x.gmv ?? null, l: x.creator_profile?.creator_level ?? null }));
             return `<tr><td>${x.creator_open_id ? `<input type="checkbox" name="pick" value="${data}">` : ''}</td><td>${
-              x.avatar?.url ? `<img src="${esc(x.avatar.url)}" alt="" style="width:30px;height:30px;border-radius:50%;float:left;margin-right:8px" referrerpolicy="no-referrer">` : ''
-            }${x.creator_open_id ? `<a href="/kol/market/creator/${encodeURIComponent(x.creator_open_id)}?shop=${shopId}" target="_blank"><b>@${esc(x.username)}</b></a>` : `<b>@${esc(x.username)}</b>`}<div class="muted" style="font-size:12px">${esc(x.nickname ?? '')}</div></td>
+              portrait(x.username,shopId,{open:x.creator_open_id,url:x.avatar?.url})}${x.creator_open_id ? `<a href="/kol/market/creator/${encodeURIComponent(x.creator_open_id)}?shop=${shopId}" target="_blank"><b>@${esc(x.username)}</b></a>` : `<b>@${esc(x.username)}</b>`}<div class="muted" style="font-size:12px">${esc(x.nickname ?? '')}</div></td>
 <td>${num(x.follower_count)}</td><td>${x.gmv ? `${rpShort(amountIdr(x.gmv, r.rate))}<div class="muted" style="font-size:11px">USD ${num(Math.round(Number(x.gmv.amount)))}</div>` : '—'}</td><td>${x.video_gmv ? rpShort(amountIdr(x.video_gmv, r.rate)) : '—'} / ${x.live_gmv ? rpShort(amountIdr(x.live_gmv, r.rate)) : '—'}</td><td>${num(x.avg_ec_video_view_count)}</td><td>${x.creator_profile?.creator_level ?? '—'}</td><td style="font-size:12px">${esc(x.creator_profile?.creator_bind_mcn_name ?? '')}</td></tr>`;
           })
           .join('');
@@ -719,10 +719,10 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
       const stopped = ['cancelled','done'].includes(b.status);
       content += `<div class="card"><h3>${esc(ot(L,'it_unknown'))}</h3><p>${esc(ot(L,stopped?'stopped_verify':'verify_steps'))}</p>
         ${review.some(i=>i.part==='legacy')?`<p>${esc(ot(L,'old_check'))}</p>`:''}${review.map(i =>
-        i.part==='legacy' && (!i.claimed_at || i.claimed_at > now()-reviewDelay) ? `<p><b>@${esc(i.handle)}</b> · ${esc(ot(L,'old_wait'))}</p>` :
+        i.part==='legacy' && (!i.claimed_at || i.claimed_at > now()-reviewDelay) ? `<p><b>${portrait(i.handle,b.shop_id,{open:i.open_id})}@${esc(i.handle)}</b> · ${esc(ot(L,'old_wait'))}</p>` :
         `<form method="post" action="/kol/outreach/${b.id}/verify" class="inline">
           <input type="hidden" name="oid" value="${esc(i.open_id)}"><input type="hidden" name="attempt" value="${esc(i.attempt)}">
-          <b>@${esc(i.handle)} · ${esc(ot(L, `step_${i.part}` as keyof typeof O))}</b>
+          <b>${portrait(i.handle,b.shop_id,{open:i.open_id})}@${esc(i.handle)} · ${esc(ot(L, `step_${i.part}` as keyof typeof O))}</b>
           ${b.kind==='invite'?`<label>${esc(ot(L,'invite_ref'))}<input name="ref_id" inputmode="numeric" maxlength="30" autocomplete="off"></label>`:''}
           ${i.status==='unknown' && i.part!=='open'?`<button name="decision" value="sent" class="ghost">${esc(ot(L,stopped||i.part==='legacy'?'record_only':'verified'))}</button>`:''}
           ${!stopped?`<button name="decision" value="retry" class="ghost">${esc(ot(L,'confirmed_not_sent'))}</button>`:''}
@@ -731,7 +731,7 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
     const list = `<div class="card"><form method="post" action="/kol/outreach/${b.id}/remove"><div style="overflow-x:auto"><table><thead><tr>${draft && mine ? `<th><input type="checkbox" onclick="this.closest('table').querySelectorAll('[name=rm]').forEach(x=>x.checked=this.checked)"></th>` : ''}<th>${esc(ot(L, 'handle'))}</th><th>${esc(ot(L, 'followers'))}</th><th>${esc(ot(L, 'gmv30'))}</th><th>${esc(ot(L, 'level'))}</th><th>${esc(ot(L, 'status'))}</th><th>${esc(ot(L, 'reason'))}</th><th>${esc(ot(L, 'sent_at'))}</th></tr></thead><tbody>${items
       .map(
         (i) =>
-          `<tr>${draft && mine ? `<td><input type="checkbox" name="rm" value="${esc(i.open_id)}"></td>` : ''}<td><a href="https://www.tiktok.com/@${encodeURIComponent(i.handle)}" target="_blank" rel="noopener">@${esc(i.handle)}</a><div class="muted" style="font-size:12px">${esc(i.nickname ?? '')}</div></td><td>${num(i.followers)}</td><td>${esc(i.gmv ?? '—')}</td><td>${i.level ?? '—'}</td><td><span class="pill ${i.status === 'sent' ? 'ok' : i.status === 'failed' ? 'bad' : ''}">${esc(
+          `<tr>${draft && mine ? `<td><input type="checkbox" name="rm" value="${esc(i.open_id)}"></td>` : ''}<td><a href="https://www.tiktok.com/@${encodeURIComponent(i.handle)}" target="_blank" rel="noopener">${portrait(i.handle,b.shop_id,{open:i.open_id})}@${esc(i.handle)}</a><div class="muted" style="font-size:12px">${esc(i.nickname ?? '')}</div></td><td>${num(i.followers)}</td><td>${esc(i.gmv ?? '—')}</td><td>${i.level ?? '—'}</td><td><span class="pill ${i.status === 'sent' ? 'ok' : i.status === 'failed' ? 'bad' : ''}">${esc(
             ot(L, `it_${i.status}` as keyof typeof O),
           )}</span></td><td style="font-size:12px">${esc(i.reason ?? '')}${(['text','product','card'] as const).map((k,n)=>i.sent_parts & (1<<n) ? `<div class="ok">${esc(ot(L,`step_${k}`))} ✓</div>`:'').join('')}</td><td class="muted">${i.sent_at ? ts(i.sent_at) : ''}</td></tr>`,
       )

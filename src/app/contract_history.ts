@@ -1,3 +1,4 @@
+import { portrait } from './portraits';
 import { jakartaDay } from '../env';
 import type { Collab } from '../kol/service';
 import { esc, money, page, ts } from './layout';
@@ -30,7 +31,7 @@ export function contractHistory(L:Lang,c:Collab,versions:Version[],approvals:any
     const data=JSON.parse(v.terms_json), cr=JSON.parse(v.creator_snapshot);
     const link=(kind:'contract'|'invoice')=>data[kind]?`<a href="/kol/c/${c.id}/file/${kind}?version=${v.id}">${k(L,kind)} ↗</a>`:'';
     return `<details><summary>${k(L,'contract_version')} #${v.id} · ${k(L,state)} · ${esc(money(data.gross,c.currency))}</summary>
-      <p>${ts(v.created_at)} · ${esc(names.get(v.created_by)??'')} · @${esc(cr.handle)} · ${k(L,'contract_followers')} ${esc(cr.followers??'—')} · GMV ${cr.gmv==null?'—':esc(money(cr.gmv,cr.currency||c.currency))}</p>
+      <p>${ts(v.created_at)} · ${esc(names.get(v.created_by)??'')} · ${portrait(cr.handle,c.shop_id,{creator:c.creator_id})}@${esc(cr.handle)} · ${k(L,'contract_followers')} ${esc(cr.followers??'—')} · GMV ${cr.gmv==null?'—':esc(money(cr.gmv,cr.currency||c.currency))}</p>
       <p>${link('contract')} ${link('invoice')} · ${k(L,'quote')} ${esc(money(data.quote,c.currency))} · ${esc(data.note??'')}</p>
       <p>${k(L,'project')} #${esc(data.project)} · ${esc(data.date??'—')} · ${k(L,'contract_items')} ${data.items.length}</p>
       ${data.archive?`<p>${k(L,'contractArchive')} · ${esc(data.archive.raw)} · ${esc(data.archive.rights.join(' / '))} · ${esc(data.archive.note)}</p>`:''}

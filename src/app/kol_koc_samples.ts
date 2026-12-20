@@ -1,3 +1,4 @@
+import { portrait } from './portraits';
 import type {Hono} from 'hono';
 import {jakartaDay,type Env,type SessionUser} from '../env';
 import {numLocale} from '../lib/fmt';
@@ -86,7 +87,7 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionU
       const due=r.status==='PENDING'?r.approve_deadline:r.status==='AWAITING_SHIPMENT'?r.ship_deadline:null;
       const alert=['verify','expired','incident','overdue','delayed'].includes(r.lane);
       return `<div class="li"><a href="${esc(path(r)+url(stage,p.pg))}">
-        <span><b>${r.creator_username?'@'+esc(r.creator_username):'—'}</b> · ${esc(r.product_title??'—')} ${esc(r.sku_name??'')}
+        <span><b>${r.creator_username?portrait(r.creator_username,r.shop_id,{sample:r.id})+'@'+esc(r.creator_username):'—'}</b> · ${esc(r.product_title??'—')} ${esc(r.sku_name??'')}
         <span class="target">${r.is_koc?' · KOC':''} →</span><br>
         <span class="muted">${esc(r.shop_name)} · ${r.source==='manual'?k(L,'manual_tag'):'TikTok'} · #${esc(r.id)}
         ${r.tracking_number?' · '+esc(r.courier??'')+' '+esc(r.tracking_number):''}</span></span>
@@ -128,7 +129,7 @@ function summary(L:Lang,s:Sample,fx:number,query:string) {
     · ${k(L,'gmv30')} ${money(toIdrMinor(s.gmv_minor,s.gmv_currency,fx),'IDR')}
     · ${k(L,'fulfil_rate')} ${s.fulfillment_pct==null?'—':esc(s.fulfillment_pct)+'%'}</p>`;
   return `${panelHead((s.creator_username?'@'+s.creator_username:'—')+' · '+kocText(L,s.lane),
-    [s.shop_name,s.source==='manual'?k(L,'manual_tag'):'TikTok','#'+s.id,s.status].join(' · '),links)}
+    [s.shop_name,s.source==='manual'?k(L,'manual_tag'):'TikTok','#'+s.id,s.status].join(' · '),links,portrait(s.creator_username,s.shop_id,{sample:s.id,large:true}))}
     <p><b>${esc(s.product_title??'—')}</b> · ${esc(s.sku_name??'')} ${esc(s.sku_id??'')}</p>${metrics}
     ${due?`<p><b>${k(L,'deadline')} ${ts(due)}</b></p>`:''}
     <p class="muted">${l('observed')} ${ts(s.first_seen_at)} · ${l('since')} ${ts(s.status_changed_at)}</p>
@@ -164,7 +165,7 @@ async function plans(env:Env,u:SessionUser,L:Lang,shops:Shops,q:Record<string,st
     <form class="inline"><label>${k(L,'shop')}<select name="store">${option(0,k(L,'wd_allShops'))+shopOptions(shops,store)}</select></label>
       <button>${k(L,'search')}</button></form>
     ${rows.map(r=>`<div class="li"><a href="/kol/c/${r.id}#sample-plan">
-      <span><b>@${esc(r.handle)}</b> · #${r.id} · ${esc(allowed.find(s=>s.id===r.shop_id)?.name)}
+      <span><b>${portrait(r.handle,r.shop_id)}@${esc(r.handle)}</b> · #${r.id} · ${esc(allowed.find(s=>s.id===r.shop_id)?.name)}
       · ${esc(r.items??'')} <span class="target">→</span></span>
       <span class="meta">${esc(stageName(L,r.stage))} ${r.plan_status?' · '+esc(k(L,`sp_${r.plan_status}`)):''}
       ${r.ship_by?' · '+k(L,'parcel_by')+' '+esc(r.ship_by):''}</span></a></div>`).join('')||`<p class="empty">${k(L,'none')}</p>`}

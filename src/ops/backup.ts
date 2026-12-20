@@ -284,8 +284,10 @@ async function report(env: Env, day: string, stage: string) {
   const text = `【MerryGift】备份异常（UTC ${day}）${stage}。请核查 Worker 日志和私有 R2 当日清单。`;
   console.error('[backup:error]', text);
   // 只记录机器人接口接受了请求，不代表群成员已读。
-  if (await sendLark(env, text).catch(() => false)) console.log('[backup:alert-accepted]', day);
+  const accepted=await sendLark(env, text).catch(()=>false);
+  if (accepted) console.log('[backup:alert-accepted]', day);
   else console.error('[backup:alert-failed]', day);
+  return accepted;
 }
 
 export async function dailyBackup(env: Env, started = now()) {
@@ -343,6 +345,23 @@ export async function dailyBackup(env: Env, started = now()) {
   }
 }
 
+// 只留最后一次巡检的结果和清单指纹，不存文件名、业务内容、原始错误。
+// 记录不可用时不能将有效备份误判为损坏，也不能影响原告警。
+async function receipt(env:Env,scheduled:number,detail:
+  {ok:true;digest:string;tables:number;rows:number;parts:number;attachments:number}|{ok:false;accepted:boolean}) {
+  try{
+    const checked=now();
+    const data=JSON.stringify({scheduled,checked,...detail});
+    const result=await env.DB.prepare(`INSERT INTO settings(key,value,encrypted,updated_at)
+      VALUES('backup_check_last',?,0,?) ON CONFLICT(key) DO UPDATE SET
+        value=excluded.value,updated_at=excluded.updated_at
+      WHERE settings.encrypted=0 AND CASE WHEN json_valid(settings.value)
+        THEN COALESCE(json_extract(settings.value,'$.scheduled'),0) ELSE 0 END<=?`)
+      .bind(data,checked,scheduled).run();
+    if(!result.meta.changes)console.warn('[backup:receipt-skipped]',utcDay(scheduled));
+  }catch{console.error('[backup:receipt-failed]',utcDay(scheduled))}
+}
+
 // 独立检查，覆盖漏跑、超时中断等没有机会执行 catch 的情况。
 export async function checkBackup(env: Env, scheduled: number) {
   const day = utcDay(scheduled);
@@ -355,12 +374,16 @@ export async function checkBackup(env: Env, scheduled: number) {
       if (obj.size === data.byteLength && toHex(obj.checksums.sha256) === (await sha(data)) && m.version === 1 && m.day === day) {
         await verifyTables(env.RAW, day, m.tables, await backupTables(env.DB));
         await verifyArchivedFiles(env.RAW, m);
+        const tables:BackupTable[]=m.tables;
+        await receipt(env,scheduled,{ok:true,digest:toHex(obj.checksums.sha256),tables:tables.length,
+          rows:tables.reduce((n,t)=>n+t.rows,0),parts:tables.reduce((n,t)=>n+t.parts.length,0),attachments:m.attachments});
         console.log('[backup:check-ok]', day);
         return;
       }
     }
   } catch { /* R2 故障或清单损坏，也要告警 */ }
-  await report(env, day, '当日清单、分片或附件校验失败，可能漏跑或中断');
+  const accepted=await report(env,day,'当日清单、分片或附件校验失败，可能漏跑或中断');
+  await receipt(env,scheduled,{ok:false,accepted});
 }
 
 async function pruneBackups(bucket: R2Bucket, cutoff: string) {

@@ -4,7 +4,7 @@ from pathlib import Path
 
 def run():
     source=Path('scripts/desk-aggregate.json').read_bytes()
-    assert hashlib.sha256(source).hexdigest()=='14fffd6051afe79fbc6cec4dc710834dc2125edde3e54925fe948201a124fd9b'
+    assert hashlib.sha256(source).hexdigest()=='4a845fb435f71fe14fc6397985cbbd5ea7a0b6b179c6b176e62d962ff1b52f2c'
     cfg=tomllib.loads(Path('wrangler.toml').read_text())
     acc=cfg['account_id']
     db=cfg['d1_databases'][0]
@@ -13,7 +13,7 @@ def run():
     route='/client/v4/accounts/'+acc+'/d1/database/'+db['database_id']+'/query'
     token=os.environ.pop('CLOUDFLARE_API_TOKEN','').strip()
     assert token and token.isascii() and token.isprintable()
-    labels={'partner': ['store', 'ts', 'candidates', 'sent_handles', 'kol_handles', 'five', 'matched', 'samples_only', 'deals_only', 'both', 'absent', 'pending', 'changed', 'exactly', 'outdated', 'visible', 'hidden', 'stored', 'last_qualified'], 'rotation': ['ts', 'at_time', 'supplied', 'due', 'capacity', 'paused', 'wrapped', 'active'], 'potential': ['store', 'ts', 'active', 'visible', 'matched', 'excess', 'ten', 'twenty', 'monthly', 'month_five', 'applied', 'identity_ok', 'overlap', 'promoted', 'stale', 'month_changed', 'first_at', 'all_five', 'repeat_eligible', 'repeat_visible', 'eligible', 'live_ten', 'absent'], 'schema_health': ['ts', 'named', 'tables', 'views', 'indices', 'business_tables']}
+    labels={'monitor': ['ts', 'pulls_day', 'ok_day', 'error_day', 'skipped_day', 'running', 'pulls', 'ok', 'errors', 'skipped', 'added', 'invalid', 'conflicts', 'invalid_day', 'conflicts_day', 'last_pull', 'last_added', 'last_repeat_read', 'last_rows', 'compared', 'same', 'disagree', 'remote_only', 'local_only', 'no_data'], 'rotation': ['ts', 'at_time', 'supplied', 'due', 'capacity', 'paused', 'wrapped', 'active'], 'cross_round': ['ts', 'videos', 'observations', 'repeated_slot', 'complete', 'first_batch', 'added_second', 'later', 'latest', 'rounds'], 'reviewed': ['store', 'slice', 'ts', 'people', 'checked', 'accounts', 'tracked', 'verified', 'unavailable', 'stale', 'incomplete', 'conflicting', 'errors', 'limited', 'by_orders', 'by_page', 'active', 'alternate_samples', 'alternate_returned', 'primary_sampled', 'primary_samples', 'returned', 'full_count', 'checked_last', 'next_review'], 'jobstate': ['ts', 'store', 'slice', 'attempts', 'verified', 'unavailable', 'errors', 'limited', 'conflicts', 'latest', 'blocked_until'], 'slots_recent': ['slot', 'n', 'videos', 'ok', 'kol', 'valid_kol', 'created', 'new_valid', 'new_automatic', 'first_seen', 'last_seen'], 'origin_totals': ['store', 'ts', 'total', 'rows_received', 'primary_rows', 'primary_valid', 'public_rows', 'public_valid', 'first_success', 'valid_tasks'], 'loss_attempts': ['store', 'slice', 'ts', 'total', 'one_check', 'two_check', 'three_check', 'busy', 'stopped', 'past_first', 'no_sample', 'held', 'due_again', 'latest_ok', 'outside', 'earliest', 'latest', 'first_next', 'last_next', 'latest_sample', 'earliest_sample', 'first_end', 'last_end']}
     failed=False
     for name,sql in json.loads(source).items():
         assert name in labels

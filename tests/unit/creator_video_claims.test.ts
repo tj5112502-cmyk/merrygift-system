@@ -219,3 +219,55 @@ test('领取定时任务前重查归属，旧候选、取消合作、账号变�
     assert.equal(target(),undefined);
   }
 });
+
+test('同步连续处理 245 条，跨店同视频只留首笔，失效合作和已占链接不阻塞，汇总分批刷新',async()=>{
+  const {db,env,row,target}=posted();
+  db.exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<244)
+    INSERT INTO creator_videos(shop_id,video_id,kind,source,username,post_time,first_seen,updated_at)
+      SELECT 1,CAST(7445678901234567800+n AS TEXT),'kol','analytics','test'||n,unixepoch(),1,1 FROM seq;
+    INSERT INTO creator_videos(shop_id,video_id,kind,source,username,post_time,first_seen,updated_at)
+      SELECT 2,video_id,'kol','analytics','second',post_time,first_seen+1,1 FROM creator_videos WHERE username='test1';
+    WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<105)
+    INSERT INTO creator_videos(shop_id,video_id,kind,source,username,post_time,first_seen,updated_at,collab_id)
+      SELECT 1,CAST(7012345678901234500+n AS TEXT),'kol','analytics','notmatching',unixepoch(),0,1,1 FROM seq;
+    INSERT INTO creator_videos(shop_id,video_id,kind,source,username,post_time,first_seen,updated_at)
+      VALUES(1,'7345678901234567899','kol','order','taken',unixepoch(),1,1);
+    INSERT INTO video_tracks(shop_id,source,url,started_at,track_until,created_at,paused)
+      VALUES(1,'kol','https://www.tiktok.com/@taken/video/7345678901234567899',1,2,1,1)`);
+  const batch=env.DB.batch;
+  let batches=0;
+  env.DB.batch=(list:any[])=>{batches++;assert.ok(list.length<=40);return batch(list);};
+  assert.equal(await collectDiscovered(env,15_000),245);
+  assert.ok(batches<25);
+  assert.equal((await activeTargets(env)).length,245);
+  assert.equal(row('SELECT COUNT(*) n FROM video_stats').n,245);
+  assert.equal(row('SELECT COUNT(*) n FROM creator_videos WHERE track_id IS NOT NULL').n,245);
+  assert.equal(row("SELECT COUNT(*) n FROM creator_videos WHERE shop_id=2 AND track_id IS NOT NULL").n,0);
+  assert.ok(target().id<row("SELECT MIN(id) first FROM video_tracks WHERE account LIKE 'test%'").first);
+  assert.equal(await collectDiscovered(env,15_000),0);
+  assert.equal(row("SELECT COUNT(*) n FROM video_tracks WHERE paused=1").n,1);
+});
+
+test('分段入队中断可恢复，批内关闭开关后不再新增，回指与首条任务一同保存',async()=>{
+  const {db,env,row}=posted();
+  db.exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<122)
+    INSERT INTO creator_videos(shop_id,video_id,kind,source,username,post_time,first_seen,updated_at)
+      SELECT 1,CAST(7345678901234567800+n AS TEXT),'kol','order','v'||n,unixepoch(),1,1 FROM seq;
+    CREATE TRIGGER stop_test AFTER INSERT ON video_tracks WHEN NEW.id=12
+      BEGIN INSERT INTO settings VALUES('creator_videos_autotrack','0',0,1); END`);
+  assert.equal(await collectDiscovered(env,15_000),12);
+  assert.equal(row('SELECT COUNT(*) n FROM creator_videos WHERE track_id IS NOT NULL').n,12);
+  assert.equal(await collectDiscovered(env,15_000),0);
+  db.exec(`DROP TRIGGER stop_test; DELETE FROM settings WHERE key='creator_videos_autotrack';
+    CREATE TRIGGER rollback_test BEFORE INSERT ON video_tracks WHEN NEW.account='v42'
+    BEGIN SELECT RAISE(ABORT,'test'); END`);
+  await assert.rejects(collectDiscovered(env,15_000));
+  assert.equal(row('SELECT COUNT(*) n FROM creator_videos WHERE track_id IS NOT NULL').n,32);
+  assert.equal(row('SELECT COUNT(*) n FROM video_tracks').n,32);
+  assert.equal(row('SELECT COUNT(*) n FROM video_stats').n,32);
+  db.exec('DROP TRIGGER rollback_test');
+  assert.equal(await collectDiscovered(env,15_000),91);
+  assert.equal(row('SELECT COUNT(DISTINCT video_id) n FROM video_tracks').n,123);
+  assert.equal(row('SELECT COUNT(*) n FROM creator_videos WHERE track_id IS NOT NULL').n,123);
+  assert.equal(row('SELECT COUNT(*) n FROM video_stats').n,123);
+});

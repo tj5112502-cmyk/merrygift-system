@@ -1,3 +1,4 @@
+import {deskCSS} from './koc_desk_style';
 import {sampleScores,scoreKey,planScores,previewScore,type KocScore} from '../kol/koc_score';
 import {scoreBadge,scoreCard,scoreStyles,scorePreview} from './koc_score';
 import { productPicture } from './product_photos';
@@ -20,7 +21,7 @@ import {trackingCard} from './kol_sample_records';
 import {checkWhatsApp,revealWhatsApp,saveWhatsApp,whatsAppStatus,waStates} from '../kol/sample_whatsapp';
 import {waCard,waControls,waFields} from './kol_sample_whatsapp';
 import {partnerLink} from './kol_partner_book';
-import {esc,money,page,pageOf,pager,panelHead,subnav,ts} from './layout';
+import {esc,money,page,pageOf,pager,panelHead,ts} from './layout';
 
 type Router=Hono<{Bindings:Env;Variables:{user:SessionUser|null;lang:Lang;fx:number}}>;
 type Shops={id:number;name:string}[];
@@ -44,7 +45,7 @@ function params(q:Record<string,string>) {
 
 function manual(L:Lang,shops:Shops,store:number,retry:boolean) {
   const l=text(L);
-  return `<details class="more" id="manual"${retry?' open':''}><summary><b>${k(L,'manual_sample')}</b></summary>
+  return `<details class="more" id="manual"${retry?' open':''}><summary aria-label="${k(L,'manual_sample')}">＋ ${l('sendSample')}</summary>
     <p class="muted">${l('planHint')} <a href="${root}/plans?store=${store}">${l('plan')} →</a></p>
     <form action="${root}/manual" method="post"><div class="fgrid">
     <label>${k(L,'shop')}<select name="store" required>${option('','—')+shopOptions(shops,store|| (shops.length===1?shops[0].id:0))}</select></label>
@@ -62,46 +63,69 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionU
   const p=pageOf(q,total,samplePageSize);
   const url=(key:Stage,n=1,v=visit)=>params({stage:key,store:String(store),src,q:search,pg:String(n),visit:v,peer,wa});
   const group=Object.entries(groups).find(([,lanes])=>lanes.some(f=>f===stage))?.[0]??stage;
-  const tabs=subnav((['review','delivery','posting','archive'] as const).map(f=>({
-    href:root+url(f),label:kocText(L,f)+'\n'+num(counts[f]),on:f===group,
-  })),2);
-  const tools=`${partnerLink(u,L,store)}<a href="${root}?store=${store}&amp;stage=all&amp;wa=missing">WhatsApp · ${l('missing')} →</a>
-    <a href="${root}/plans?store=${store}">${l('plan')} →</a><a href="/kol/samples${store?'?shop='+store:''}">${k(L,'samples')} →</a>`;
-  return `<style>${scoreStyles}</style><section class="card kol-desk koc-panel">${panelHead(kocText(L,'title'),kocText(L,'intro'),tools)}
-    ${manual(L,shops,store,q.err==='1')}
-    ${tabs}
-    ${due||future||visit?`<div class="ph-act"><a href="${esc(root+url('all',1,'due'))}">${l('due')} · ${num(due)}</a>
+  const tabs=(['review','delivery','posting','archive'] as const).map((f,i)=>{
+    const labels=['stageReview','stageDelivery','stagePosting','stageArchive'] as const;
+    return `<a href="${esc(root+url(f))}"${f===group?' aria-current="page"':''} aria-label="${l(f)} ${num(counts[f])}">
+      <span>${l(labels[i])}</span><b>${num(counts[f])}</b></a>`;
+  }).join('');
+  const tools=`${partnerLink(u,L,store)}<a href="${root}?store=${store}&amp;stage=all&amp;wa=missing">WhatsApp · ${l('missing')}</a>
+    <a href="${root}/plans?store=${store}">${l('plan')}</a><a href="/kol/work/samples?tab=all${store?'&amp;shop='+store:''}">${k(L,'wd_archive')}</a>`;
+  const extra=[stage!==group?l(stage):'',src==='manual'?k(L,'manual_tag'):src==='tiktok'?'TikTok':'',
+    wa?'WhatsApp · '+l(wa):''].filter(Boolean).join(' · ');
+  const reset=`${root}?store=${store}&amp;stage=${group}`;
+  return `<style>${scoreStyles}${deskCSS}</style><section class="card koc-panel ks-board">
+    <div class="ks-head"><h2>${l('title')}</h2>
+      <a class="ks-batch" href="/kol/work/batch?tab=pending${store?'&amp;shop='+store:''}">${l('batch')} →</a>
+      ${manual(L,shops,store,q.err==='1')}
+      <details class="ks-more"><summary>${l('moreTools')}</summary><div>${tools}</div><p class="muted">${l('intro')}</p></details>
+    </div>
+    <nav class="ks-stages" aria-label="${l('stage')}">${tabs}</nav>
+    <form data-live-filter action="${root}" class="ks-filters">
+      <select aria-label="${k(L,'shop')}" name="store">${peer?shopOptions(shops.filter(s=>s.id===store),store):
+        option(0,k(L,'wd_allShops'))+shopOptions(shops,store)}</select>
+      <input name="q" type="search" aria-label="${l('search')}" placeholder="${l('simpleSearch')}" value="${esc(search)}" maxlength="100">
+      <button aria-label="${k(L,'search')}">${k(L,'search')}</button>
+      <details class="ks-options">
+        <summary>${l('filters')} ${extra?`<span class="muted">${esc(extra)}</span>`:''}</summary>
+        <div>
+          <label>${k(L,'source')}<select name="src">${option('',l('all'))+option('tiktok','TikTok',src==='tiktok')+option('manual',k(L,'manual_tag'),src==='manual')}</select></label>
+          <label>${l('stage')}<select name="stage">${stages.map(f=>option(f,kocText(L,f)+' · '+num(counts[f]),f===stage)).join('')}</select></label>
+          <label>WhatsApp<select name="wa" onchange="if(this.value)this.form.elements.stage.value='all'">${option('',l('waAll'))+
+            waStates.map(v=>option(v,kocText(L,v),wa===v)).join('')}</select></label>
+          <a href="${reset}">${l('clearFilters')}</a>
+        </div>
+      </details>
+      ${peer?`<input type="hidden" name="peer" value="${esc(peer)}">`:''}
+      ${visit?`<input type="hidden" name="visit" value="${visit}">`:''}
+    </form>
+    ${due||future||visit?`<div class="ks-tools"><a href="${esc(root+url('all',1,'due'))}">${l('due')} · ${num(due)}</a>
       <a href="${esc(root+url('all',1,'future'))}">${l('future')} · ${num(future)}</a>
       ${visit?`<a href="${esc(root+url('all',1,''))}">${l('all')} ×</a>`:''}</div>`:''}
     ${peer?`<p>${l('peer')} · #${esc(peer)} <a href="${root}?stage=all&amp;store=${store}">${l('exitPeer')} ×</a></p>`:''}
-    <details class="mf koc-search" open><summary>${l('filters')}<span class="muted">${esc([
-      store?shops.find(s=>s.id===store)?.name:k(L,'wd_allShops'),l(stage),src==='manual'?k(L,'manual_tag'):src==='tiktok'?'TikTok':'',
-      wa?kocText(L,wa):'',search].filter(Boolean).join(' · '))}</span></summary>
-    <form data-live-filter action="${root}" class="inline koc-filters">
-      <label>${k(L,'shop')}<select name="store">${peer?shopOptions(shops.filter(s=>s.id===store),store):option(0,k(L,'wd_allShops'))+shopOptions(shops,store)}</select></label>
-      <label>${k(L,'source')}<select name="src">${option('',l('all'))+option('tiktok','TikTok',src==='tiktok')+option('manual',k(L,'manual_tag'),src==='manual')}</select></label>
-      <label>${l('stage')}<select name="stage">${stages.map(f=>option(f,kocText(L,f)+' · '+num(counts[f]),f===stage)).join('')}</select></label>
-      <label>WhatsApp<select name="wa" onchange="if(this.value)this.form.elements.stage.value='all'">${option('',l('waAll'))+
-        waStates.map(v=>option(v,kocText(L,v),wa===v)).join('')}</select></label>
-      <label>${l('search')}<input name="q" type="search" value="${esc(search)}" maxlength="100"></label>
-      ${peer?`<input type="hidden" name="peer" value="${esc(peer)}">`:''}
-      ${visit?`<input type="hidden" name="visit" value="${visit}">`:''}
-      <button>${k(L,'search')}</button></form></details>
-    <h3>${visit?l(visit)+' · ':''}${l(stage)} · ${num(total)}</h3>
+    ${visit||search||extra||stage==='all'?`<h3 class="ks-result">${visit?l(visit)+' · ':''}${l(stage)} · ${num(total)}
+      ${(search||extra)&&!peer?`<a href="${reset}">${l('clearFilters')} ×</a>`:''}</h3>`:''}
     ${group==='delivery'||group==='posting'?`<p class="muted">${l('timing')}</p>`:''}
+    <div class="ks-results">
     ${rows.map(r=>{
       const due=r.status==='PENDING'?r.approve_deadline:r.status==='AWAITING_SHIPMENT'?r.ship_deadline:null;
       const alert=['verify','expired','incident','overdue','delayed'].includes(r.lane);
-      return `<div class="li"><a href="${esc(path(r)+url(stage,p.pg))}">
-        <span><b>${r.creator_username?portrait(r.creator_username,r.shop_id,{sample:r.id})+'@'+esc(r.creator_username):'—'}</b> ${scoreBadge(L,grades.get(scoreKey(r)))}<br>${parcelPictures(r,42)}${esc(r.product_title??'—')} ${esc(r.sku_name??'')}
-        <span class="target">${r.is_koc?' · KOC':''} →</span><br>
-        <span class="muted">${esc(r.shop_name)} · ${r.source==='manual'?k(L,'manual_tag'):'TikTok'} · #${esc(r.id)}
-        ${r.tracking_number?' · '+esc(r.courier??'')+' '+esc(r.tracking_number):''}</span></span>
-        <span class="meta"><b class="${alert?'bad':''}">${l(r.lane)}</b><br>
-        ${r.wa?`WhatsApp · ${l(r.wa)}<br>`:''}
-        ${r.next_on?`${l('visit')} ${esc(r.next_on)}<br>`:''}
-        ${due?k(L,'deadline')+' '+ts(due):l('since')+' '+ts(r.status_changed_at)}</span></a></div>`;
-    }).join('')||`<p class="empty">${k(L,'none')}</p>`}
+      const action=reviewable(r)?l('reviewNow'):['signed','content','overdue','delayed'].includes(r.lane)?l('followNow'):l('inspect');
+      return `<a class="ks-row" href="${esc(path(r)+url(stage,p.pg))}">
+        <span class="ks-who">
+          <span class="ks-handle">${r.creator_username?portrait(r.creator_username,r.shop_id,{sample:r.id})+'<b>@'+esc(r.creator_username)+'</b>':'—'}</span>
+          ${scoreBadge(L,grades.get(scoreKey(r)))}
+          <small>${esc(r.shop_name)} · ${r.source==='manual'?k(L,'manual_tag'):'TikTok'}${r.is_koc?' · KOC':''} · #${esc(r.id)}</small>
+        </span>
+        <span class="ks-item"><span class="ks-photos">${parcelPictures(r,44)}</span><span>
+          <b>${esc(r.product_title??r.product_id??'—')}</b>
+          ${r.sku_name?`<small>${esc(r.sku_name)}</small>`:''}
+          ${r.tracking_number?`<small>${esc(r.courier??'')} ${esc(r.tracking_number)}</small>`:''}
+        </span></span>
+        <span class="ks-state"><b class="${alert?'bad':''}">${l(r.lane)}</b>
+          <small>${due?k(L,'deadline')+' '+ts(due):l('since')+' '+ts(r.status_changed_at)}</small>
+          ${r.wa?`<small>WhatsApp · ${l(r.wa)}</small>`:''}${r.next_on?`<small>${l('visit')} ${esc(r.next_on)}</small>`:''}
+        </span><span class="ks-open">${action} →</span></a>`;
+    }).join('')||`<p class="empty">${k(L,'none')}</p>`}</div>
     ${pager(L,total,p,n=>root+url(stage,n))}</section>`;
 }
 
@@ -134,11 +158,17 @@ function summary(L:Lang,s:Sample,fx:number,query:string) {
   const metrics=s.source==='manual'?'':`<p>${k(L,'followers')} ${s.follower_count==null?'—':num(s.follower_count)}
     · ${k(L,'gmv30')} ${money(toIdrMinor(s.gmv_minor,s.gmv_currency,fx),'IDR')}
     · ${k(L,'fulfil_rate')} ${s.fulfillment_pct==null?'—':esc(s.fulfillment_pct)+'%'}</p>`;
-  return `${panelHead((s.creator_username?'@'+s.creator_username:'—')+' · '+kocText(L,s.lane),
-    [s.shop_name,s.source==='manual'?k(L,'manual_tag'):'TikTok','#'+s.id,s.status].join(' · '),links,portrait(s.creator_username,s.shop_id,{sample:s.id,large:true}))}
-    <p>${parcelPictures(s,64)}<b>${esc(s.product_title??'—')}</b> · ${esc(s.sku_name??'')} ${esc(s.sku_id??'')}</p>${metrics}
-    ${due?`<p><b>${k(L,'deadline')} ${ts(due)}</b></p>`:''}
-    <p class="muted">${l('observed')} ${ts(s.first_seen_at)} · ${l('since')} ${ts(s.status_changed_at)}</p>
+  return `<div class="ks-ops">${links}</div>
+    <div class="ks-key"><h2>${portrait(s.creator_username,s.shop_id,{sample:s.id,large:true})}${s.creator_username?'@'+esc(s.creator_username):'—'}</h2>
+      <span class="pill">${l(s.lane)}</span></div>
+    <div class="ks-meta"><small>${esc(s.shop_name)} · ${s.source==='manual'?k(L,'manual_tag'):'TikTok'} · #${esc(s.id)}</small>
+      ${due?`<b>${k(L,'deadline')} ${ts(due)}</b>`:''}</div>
+    <div class="ks-item"><span class="ks-photos">${parcelPictures(s,64)}</span><span>
+      <b>${esc(s.product_title??s.product_id??'—')}</b><small>${esc(s.sku_name??'')} ${esc(s.sku_id??'')}</small>
+    </span></div>${metrics}
+    <details class="more"><summary>${l('logInfo')}</summary>
+      <p class="muted">${esc(s.status)} · ${l('observed')} ${ts(s.first_seen_at)} · ${l('since')} ${ts(s.status_changed_at)}</p>
+    </details>
     ${s.operator?`<p>${l('operated')} ${esc(s.operator)} · ${ts(s.reviewed_at)}</p>`:''}
     ${reviewReason(s.reject_reason)?`<p>${k(L,'reject_reason')} · ${esc(k(L,`rr_${s.reject_reason}`))}</p>`:''}
     ${s.tracking_number?`<p>${k(L,'tracking')} · ${esc(s.courier??'')} ${esc(s.tracking_number)}
@@ -236,9 +266,11 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
       const stamp=await sampleStamp(s);
       const contact=s.can_track&&!reviewable(s)?await whatsAppStatus(c.env,u,s):null;
       const score=(await sampleScores(c.env,u,[s],c.get('fx'))).get(scoreKey(s));
-      const html=`<style>${scoreStyles}</style><section class="card koc-panel">${summary(L,s,c.get('fx'),query)}
-        ${scoreCard(L,score)}
-        ${actions(L,s,stamp,query)}</section>`+
+      const decision=actions(L,s,stamp,query);
+      const html=`<style>${scoreStyles}${deskCSS}</style><section class="card koc-panel ks-detail">
+        <div class="${decision?'ks-main':''}"><div>${summary(L,s,c.get('fx'),query)}${scoreCard(L,score)}</div>
+          ${decision?`<div class="ks-decision">${decision}</div>`:''}
+        </div></section>`+
         (contact?waCard(L,contact,path(s)+'/whatsapp'+query,stamp):'')+
         (s.can_track?await trackingCard(c.env,u,L,s,stamp,path(s),query,c.req.query('log')):'')+waControls;
       return c.html(page(u,L,'/kol',kocText(L,'title'),await nav(c)+html,flash(c)));

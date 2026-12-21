@@ -1,3 +1,4 @@
+import {batchCSS,batchControls} from './koc_desk_style';
 import {sampleScores,scoreKey,planScores} from '../kol/koc_score';
 import {scoreCard as initialScore,scorePreview,scoreStyles} from './koc_score';
 import { productPicture, withProductPictures } from './product_photos';
@@ -234,7 +235,8 @@ const PROGRESS_TABS=['overview','projects','payments'];
 const WORK_TABS = ['approvals','koc','samples','inbox','follow','batch'];
 const EFFECT_TABS=['roi','analytics','performance','renewal','week'];
 type NavCounts = { pending?:number; inbox:boolean; lead:boolean } | number;
-const subnav = (L: Lang, on: string, counts: NavCounts) => {
+const subnav = (L: Lang, on: string, counts: NavCounts, scope?:number) => {
+  const current=scope&&Number.isSafeInteger(scope)&&scope>0?scope:null;
   const lead=typeof counts!=='number'&&counts.lead;
   const pendingCount = typeof counts === 'number' ? counts : counts.pending;
   const inbox=typeof counts!=='number'&&counts.inbox;
@@ -272,8 +274,8 @@ const subnav = (L: Lang, on: string, counts: NavCounts) => {
   if(WORK_TABS.includes(on))return main+segNav([
     tab('/kol/approvals','approvals',k(L,'todo')),
     ...(!inbox?[]:[
-      tab('/kol/work/koc','koc','KOC'),
-      tab('/kol/work/batch?tab=pending','batch',k(L,'wd_bulkSamples')),
+      tab('/kol/work/koc'+(current?'?store='+current:''),'koc','KOC'),
+      tab('/kol/work/batch?tab=pending'+(current?'&shop='+current:''),'batch',k(L,'wd_bulkSamples')),
       tab('/kol/work/follow','follow',k(L,'wd_follow')),
       tab('/kol/work/inbox','inbox',k(L,'inbox')),
     ]),
@@ -283,7 +285,7 @@ const subnav = (L: Lang, on: string, counts: NavCounts) => {
 };
 
 registerFollowups(kol,visibleShops,async c=>subnav(c.get('lang'),'follow',menuFor(c.get('user')!)),back,flashOf);
-registerKocSamples(kol,visibleShops,async c=>subnav(c.get('lang'),'koc',menuFor(c.get('user')!)),back,flashOf);
+registerKocSamples(kol,visibleShops,async c=>subnav(c.get('lang'),'koc',menuFor(c.get('user')!),Number(c.req.param('shop')??c.req.query('store'))),back,flashOf);
 
 // 批量触达（筛选 → 批量邀约 / 私信）页面在 outreach.ts
 registerOutreach(kol, async (c) => subnav(c.get('lang'), /\/(?:creators\/market|outreach\/search)$/.test(c.req.path)?'market':'outreach', menuFor(c.get('user')!)));
@@ -1684,8 +1686,7 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
   const shopName=esc(shops.find(s=>s.id===scopedShop)?.name??'');
   const choose=archive?'':`<nav class="inline" aria-label="${k(L,'shop')}" data-batch-shops>
     ${shops.map(s=>`<a class="pill${s.id===scopedShop?' on':''}" href="${listPath}?tab=${tab}&amp;shop=${s.id}"${s.id===scopedShop?' aria-current="page"':''}>${esc(s.name)}</a>`).join('')}
-    <a href="/kol/work/koc?store=${scopedShop}">${kocText(L,'title')} →</a></nav>
-    <p class="muted">${kocText(L,'oneShop')}</p>`;
+    <a href="/kol/work/koc?store=${scopedShop}">KOC →</a></nav>`;
   const statuses=SAMPLE_TABS[tab].statuses;
   const cutoff=now()-STUCK_DAYS*86400;
   // 互斥的状态组允许分别按索引范围取页，包括少数超期样品；标签总数仍覆盖所有可见状态。
@@ -1746,7 +1747,8 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
   const days = (sec: number) => Math.floor((now() - sec) / 86400);
   const canWrite = !archive && u.role !== 'brand_manager';
   const grades=canWrite?await sampleScores(c.env,u,rows,c.get('fx')):null;
-  const head = `<tr>${tab === 'pending' && canWrite ? `<th><input type="checkbox" aria-label="${k(L,'klSelect')}" onclick="document.querySelectorAll('input.sp').forEach(x=>{x.checked=this.checked;x.dispatchEvent(new Event('change'))})"></th>` : ''}<th>${k(L, 'handle')}</th><th>${k(L, 'product')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'fulfil_rate')}</th><th>${k(L, 'status')}</th><th>${tab === 'pending' ? k(L, 'deadline') : k(L, 'days_waiting')}</th><th></th></tr>`;
+  const reviewing=tab==='pending'&&canWrite,clock=now();
+  const head = `<tr><th>${k(L, 'handle')}</th><th>${k(L, 'product')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'fulfil_rate')}</th><th>${k(L, 'status')}</th><th>${tab === 'pending' ? k(L, 'deadline') : k(L, 'days_waiting')}</th><th></th></tr>`;
   const body = rows
     .map((r) => {
       const handleCell = r.creator_username
@@ -1770,12 +1772,35 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
             : r.reject_reason
               ? esc(k(L, ('rr_' + r.reject_reason) as any))
               : '';
-      const selectable=tab==='pending' && canWrite && r.source==='tiktok' && r.status==='PENDING'
+      const expired=r.approve_deadline!=null&&r.approve_deadline<=clock;
+      const selectable=reviewing&&!expired&&r.source==='tiktok'&&r.status==='PENDING'
         && r.review_started==null && r.reviewed_at==null && r.is_approvable!==0;
-      const pick = tab === 'pending' && canWrite ? `<td>${selectable ? `<input class="sp" type="checkbox" form="sampleApproval" aria-label="${esc(r.shop_name)} #${esc(r.id)}" name="ids" value="${r.shop_id}:${esc(r.id)}${r.review_token?`:${esc(r.review_token)}`:''}">` : ''}</td>` : '';
+      const pick = reviewing ? `<td class="ks-pick">${selectable ? `<label><input class="sp" type="checkbox" form="sampleApproval" aria-label="${esc(r.shop_name)} #${esc(r.id)}" name="ids" value="${r.shop_id}:${esc(r.id)}${r.review_token?`:${esc(r.review_token)}`:''}"></label>` : ''}</td>` : '';
       const wa=selectable?waFields(L,r.shop_id+':'+r.id):'';
       const kocLink=canFollow(u)?`<a href="/kol/koc/${r.shop_id}/${encodeURIComponent(r.id)}">${kocText(L,'title')} →</a>`:'';
-      return `<tr>${pick}<td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ` · ${k(L, 'manual_tag')}` : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div>${grades?initialScore(L,grades.get(scoreKey(r))):''}${kocLink}${wa}</td>
+      if(reviewing){
+        const locked=r.review_started!=null||r.reviewed_at!=null;
+        const decision=locked?actions:expired?`<span class="bad">${kocText(L,'expired')}</span>`:
+          selectable?`<details><summary>${kocText(L,'reject')}</summary>${actions}</details>`:actions;
+        return `<tr>${pick}
+          <td class="ks-person"><div class="ks-primary">
+            <a href="/kol/koc/${r.shop_id}/${encodeURIComponent(r.id)}">${r.creator_username?portrait(r.creator_username,r.shop_id,{sample:r.id})+'@'+esc(r.creator_username):'#'+esc(r.id)}</a>
+            ${grades?initialScore(L,grades.get(scoreKey(r))):''}</div>
+            ${r.owner_user_id?`<div class="muted">${k(L,'owner')} · ${esc(names.get(r.owner_user_id)??'')}</div>`:''}
+            <details class="ks-profile"><summary>${k(L,'creator_detail')}</summary>
+              ${handleCell}<div>${k(L,'followers')} ${r.follower_count?.toLocaleString(numLocale())??'—'}
+              · ${k(L,'gmv30')} ${money(toIdrMinor(r.gmv_minor,r.gmv_currency,c.get('fx')),'IDR')}
+              · ${k(L,'fulfil_rate')} ${r.fulfillment_pct!=null?esc(r.fulfillment_pct)+'%':'—'}</div>
+              ${esc(r.shop_name)} · #${esc(r.id)}</details>
+          </td>
+          <td class="ks-product"><div>${parcelPictures(r,46)}<span>${esc(r.product_title??r.product_id??'—')}
+            <small>${esc(r.sku_name??'')} ${esc(r.sku_id??'')}</small></span></div></td>
+          <td class="ks-due"><small>${k(L,'deadline')}</small>${ts(r.approve_deadline)}
+            ${r.fulfillment_status?`<small>${esc(r.fulfillment_status)}</small>`:''}</td>
+          <td class="ks-review">${decision}</td>
+          <td class="ks-contact">${wa}</td></tr>`;
+      }
+      return `<tr><td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ` · ${k(L, 'manual_tag')}` : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div>${grades?initialScore(L,grades.get(scoreKey(r))):''}${kocLink}</td>
 <td>${parcelPictures(r,42)}${esc(r.product_title ?? '')}${r.sku_name ? `<div class="muted">${esc(r.sku_name)}</div>` : ''}${r.tracking_number ? `<div class="muted">${esc(r.courier ?? '')} ${esc(r.tracking_number)}</div>` : ''}</td>
 <td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>
 <td><span class="pill">${esc(r.status)}</span>${r.fulfillment_status ? `<div class="muted">${esc(r.fulfillment_status)}</div>` : ''}</td>
@@ -1783,8 +1808,16 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
     })
     .join('');
   const table = rows.length
-    ? tab === 'pending' && canWrite
-      ? `<p class="muted">${kocText(L,'waBatch')} ${kocText(L,'waGuide')}</p><div class="tbl-scroll"><table style="min-width:840px" data-cards="samples">${head}${body}</table></div>${waControls}<form id="sampleApproval" method="post" action="/kol/samples/approve" data-review="TikTok" data-review-items><input type="hidden" name="shop" value="${scopedShop}"><input type="hidden" name="pg" value="${paging.pg}"><p><b>${shopName}</b> · <label><input type="checkbox" name="confirm" value="1" required> ${k(L, 'confirm_tiktok')}</label> <button>${k(L, 'approve_samples')}</button></p></form>`
+    ? reviewing
+      ? `<div class="ks-selection">
+           <label><input type="checkbox" data-sample-all aria-label="${k(L,'klSelect')}"> ${k(L,'klSelect')}</label>
+           <span aria-live="polite">${kocText(L,'selectHint')} <b data-picked>0</b></span>
+           <a href="#sampleApproval">${k(L,'approve_samples')} ↓</a>
+         </div>
+         <details class="ks-help"><summary>${kocText(L,'waBatch')}</summary>
+           <p>${kocText(L,'oneShop')}</p><p>${kocText(L,'waGuide')}</p></details>
+         <table class="ks-approvals" aria-label="${shopName} · ${kocText(L,'batch')}"><tbody>${body}</tbody></table>${waControls}${batchControls}
+         <form id="sampleApproval" method="post" action="/kol/samples/approve" data-review="TikTok · ${shopName}" data-review-items><input type="hidden" name="shop" value="${scopedShop}"><input type="hidden" name="pg" value="${paging.pg}"><p><b>${shopName}</b> · <label><input type="checkbox" name="confirm" value="1" required> ${k(L, 'confirm_tiktok')}</label> <button>${k(L, 'approve_samples')}</button></p></form>`
       : `<div class="tbl-scroll"><table style="min-width:840px" data-cards="samples">${head}${body}</table></div>`
     : `<p class="empty">${k(L, 'none')}</p>`;
   const shopOpts = shops.filter(s=>s.id===scopedShop).map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
@@ -1796,8 +1829,11 @@ ${scorePreview(L)}<label>${k(L, 'product')}<input name="product" required></labe
 ${parcelFields(L,'ship')}<label>${k(L, 'notes')}<input name="note"></label><button>${k(L, 'manual_sample')}</button></form></details>`
     : '';
   const syncBtn = !archive && (u.role === 'admin' || u.role === 'supervisor') ? `<form method="post" action="/kol/samples/sync" style="display:inline"><input type="hidden" name="shop" value="${scopedShop}"><button class="ghost">${k(L, 'sync_samples')}</button></form>` : '';
+  const links=archive?tabs:`<div class="ks-states">${tabs}</div>${syncBtn}`;
   return c.html(
-    page(u, L, '/kol', k(L, archive?'wd_archive':'samples'), `${subnav(L,archive?'samples':'batch',menuFor(u))}<style>${scoreStyles}</style><div class="card">${choose}<div style="line-height:2;margin-bottom:10px">${tabs} ${syncBtn}</div>${table}${nav}</div>${manual}`, flashOf(c)),
+    page(u, L, '/kol', k(L, archive?'wd_archive':tab==='pending'?'wd_bulkSamples':'samples'), `${subnav(L,archive?'samples':'batch',menuFor(u),scopedShop??undefined)}
+      <style>${scoreStyles}${archive?'':batchCSS}</style><div class="card${archive?'':' ks-bulk'}">${choose}
+      <div class="ks-tabs" style="line-height:2;margin-bottom:10px">${links}</div>${table}${nav}</div>${manual}`, flashOf(c)),
   );
 });
 

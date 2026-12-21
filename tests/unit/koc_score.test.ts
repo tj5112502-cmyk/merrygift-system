@@ -140,3 +140,30 @@ test('正式 KOC 寄样计划与合作审批复用同店初评，交接后前 BD
   assert.doesNotMatch(await (await page(plan)).text(),/初评分 <b>65/);
   assert.equal((await page('/c/201')).status,403);
 });
+test('分店工作台保留筛选和审核入口，全选仅覆盖本店仍可审批的申样',async()=>{
+  const {db,page}=fixture();
+  db.exec(`UPDATE kol_samples SET approve_deadline=1 WHERE shop_id=1 AND id='r2';
+    INSERT INTO kol_samples(shop_id,id,status,creator_username,first_seen_at,status_changed_at,updated_at,is_approvable)
+      VALUES(1,'locked','PENDING','blocked',1,1,1,0);
+    PRAGMA query_only=ON;`);
+  const work=await (await page('/work/koc?store=2&stage=review&q=r1',boss)).text();
+  const nav=work.match(/<nav class="ks-stages"[\s\S]*?<\/nav>/)?.[0]??'';
+  assert.equal(nav.match(/<a href=/g)?.length,4);
+  assert.equal(nav.match(/aria-current="page"/g)?.length,1);
+  for(const a of nav.matchAll(/href="([^"]+)"/g)){
+    assert.match(a[1],/store=2/);
+    assert.match(a[1],/q=r1/);
+  }
+  assert.ok(work.includes('class="ks-batch" href="/kol/work/batch?tab=pending&amp;shop=2"'));
+  assert.ok(work.includes('id="manual"')&&work.includes('name="wa"'));
+  assert.ok(work.includes('/kol/koc/2/r1')&&!work.includes('/kol/koc/1/r1'));
+  const bulk=await (await page('/work/batch?shop=1',boss)).text();
+  assert.ok(bulk.includes('data-sample-all')&&bulk.includes('data-picked>0</b>'));
+  assert.ok(bulk.includes('name="wa:1:r1" form="sampleApproval"'));
+  assert.equal(bulk.match(/name="ids" value="/g)?.length,1);
+  assert.ok(bulk.includes('name="ids" value="1:r1"')&&bulk.includes('/kol/samples/1/r1/reject'));
+  assert.ok(bulk.includes('/kol/koc/1/r2')&&bulk.includes('/kol/koc/1/locked'));
+  assert.doesNotMatch(bulk,/name="wa:1:(r2|locked)"|\/kol\/koc\/2\/r1/);
+  const detail=await (await page('/koc/2/r1',boss)).text();
+  assert.ok(detail.includes('/kol/work/batch?tab=pending&amp;shop=2'));
+});

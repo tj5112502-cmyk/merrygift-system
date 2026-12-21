@@ -561,6 +561,8 @@ const d = {
   suggestion: { zh: '建议', en: 'Suggestion', id: 'Saran' },
   print_report: { zh: '打印 / 存为 PDF', en: 'Print / save as PDF', id: 'Cetak / simpan PDF' },
   ai_prefilled: { zh: '下面的要点由 AI 从合同里提取，请逐项核对后再保存', en: 'These terms were extracted by AI — check each one before saving', id: 'Poin ini diekstrak oleh AI — periksa satu per satu sebelum menyimpan' },
+  reviewSaved: {zh:'文件已保存。',en:'File saved. ',id:'Berkas tersimpan. '},
+  reviewFollow: {zh:'请核对合同原件和要点。AI 审核与人工审批分开进行。',en:'Check the original contract and terms. AI review and manual approval are separate.',id:'Periksa kontrak asli dan rinciannya. Tinjauan AI dan persetujuan manual dilakukan terpisah.'},
   review_failed: { zh: '审核失败', en: 'Review failed', id: 'Tinjauan gagal' },
   no_issues: { zh: '没有发现问题', en: 'No issues found', id: 'Tidak ada masalah' },
   creator_detail: { zh: '达人详情', en: 'Creator details', id: 'Detail kreator' },

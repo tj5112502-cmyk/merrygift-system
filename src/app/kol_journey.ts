@@ -322,6 +322,7 @@ export function journeyCard(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData){
   const link=(id:string,text:string)=>`<a href="#${id}">${esc(text)}</a>`;
   const files=[
     !['draft','list_review'].includes(c.stage)?link('terms',k(L,'contract')):'',
+    c.contract_key&&['negotiating','contract_review','contracted'].includes(c.stage)?link('ai',k(L,'ai_review')):'',
     d.archive?link('archive',k(L,'arTitle')):'',
     d.payments.length?link('debt',k(L,'payments')):'',
     d.plans.length||['negotiating','contract_review','contracted','invited','content'].includes(c.stage)?link('sample-plan',k(L,'sample_plan')):'',

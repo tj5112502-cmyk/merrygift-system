@@ -1,3 +1,5 @@
+import {careMarks} from '../kol/koc_care';
+import {careBadge} from './koc_care';
 import { portrait } from './portraits';
 import type {Env,SessionUser} from '../env';
 import type {Lang} from './i18n';
@@ -61,7 +63,7 @@ export const partnerLink=(u:SessionUser,L:Lang,store=0)=>canFollow(u)?
 const keys=['store','q','category','product','wa','appearance','owner','policy','min','followers','sort','days'];
 const num=(v:number)=>v.toLocaleString(numLocale());
 
-function line(L:Lang,r:Partner,names:Map<number,string>,u:SessionUser) {
+function line(L:Lang,r:Partner,names:Map<number,string>,u:SessionUser,mark:string) {
   const l=(key:Label)=>esc(word(L,key));
   const hold=r.policy==='stop'||r.policy==='later';
   const profile=r.creator_id?'/kol/identities/'+r.creator_id+'?shop='+r.shop_id:'/kol/creators?from=partners&q='+encodeURIComponent(r.handle);
@@ -76,7 +78,7 @@ function line(L:Lang,r:Partner,names:Map<number,string>,u:SessionUser) {
       <button class="ghost">${l('propose')}</button>
     </form></details>`:'';
   return `<div class="li partner-row">
-    <div class="partner-head"><div><a href="${esc(profile)}"><b>${portrait(r.handle,r.shop_id,{creator:r.creator_id})}@${esc(r.handle)}</b></a>
+    <div class="partner-head"><div><a href="${esc(profile)}"><b>${portrait(r.handle,r.shop_id,{creator:r.creator_id})}@${esc(r.handle)}</b></a> ${mark}
       ${r.nickname?esc(r.nickname):''} ${rights?`<span class="pill${hold?' bad':''}">${rights}</span>`:''}
       <div class="muted">${esc(r.shop_name)} · ${k(L,'followers')} ${r.followers==null?'—':num(r.followers)}
         ${r.owner_user_id&&names.has(r.owner_user_id)?' · '+esc(names.get(r.owner_user_id)!):''}</div></div>
@@ -97,6 +99,7 @@ function line(L:Lang,r:Partner,names:Map<number,string>,u:SessionUser) {
 export async function partnerPanel(env:Env,u:SessionUser,L:Lang,q:Record<string,string>,
   shops:{id:number;name:string}[],names:Map<number,string>) {
   const {filter:f,rows,total}=await partners(env,u,q);
+  const {marks}=await careMarks(env,u,f.store,rows);
   const l=(key:Label)=>esc(word(L,key));
   const option=(v:string|number,label:string,on=false)=>`<option value="${esc(v)}"${on?' selected':''}>${esc(label)}</option>`;
   const all=option('',kocText(L,'all'));
@@ -124,7 +127,7 @@ export async function partnerPanel(env:Env,u:SessionUser,L:Lang,q:Record<string,
   return `<section class="card koc-panel partner-book">
     ${panelHead(word(L,'title'),word(L,'overview'),`${naturalLink(u,L,f.store)}<a href="/kol/creators">${l('profiles')} →</a>`)}
     ${form}<h3>${l('count')} · ${num(total)}</h3>
-    <p class="muted">${l('hint')}</p>${rows.map(r=>line(L,r,names,u)).join('')||`<p class="empty">${k(L,'none')}</p>`}
+    <p class="muted">${l('hint')}</p>${rows.map((r,i)=>line(L,r,names,u,careBadge(L,marks.get(i)))).join('')||`<p class="empty">${k(L,'none')}</p>`}
     ${pager(L,total,pageOf(q,total,partnerPageSize),pg=>listLink(root,q,pg,keys))}
   </section>`;
 }

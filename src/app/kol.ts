@@ -1,3 +1,5 @@
+import {careMarks} from '../kol/koc_care';
+import {careBadge} from './koc_care';
 import {batchCSS,batchControls} from './koc_desk_style';
 import {sampleScores,scoreKey,planScores} from '../kol/koc_score';
 import {scoreCard as initialScore,scorePreview,scoreStyles} from './koc_score';
@@ -1444,8 +1446,10 @@ ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" s
     contactHold:op&&['later','stop'].includes(cr.contact_state),hasAccount:op?!!cr.open_id:undefined,
     verifyAdjustment:canReview,
   });
+  const notice=isKoc&&canFollow(u)?(await careMarks(c.env,u,col.shop_id,
+    [{shop_id:col.shop_id,handle:cr.handle,creator_id:col.creator_id}])).marks.get(0):undefined;
   const initial=isKoc&&canFollow(u)?(await planScores(c.env,u,[{shop_id:col.shop_id,handle:cr.handle,bd_user_id:col.bd_user_id}],c.get('fx'))).get(col.shop_id+':'+cr.handle):null;
-  const main = `${initial?`<style>${scoreStyles}</style><section class="card">${initialScore(L,initial)}</section>`:''}${isKoc?nextStepBanner(L, col, approvals, payments, versions):''}${approveBox}${fieldsEditable ? contractCard : ''}${reviewCard}${payCard}${settlement}${inviteCard?`<div id="invite">${inviteCard}</div>`:''}${samplePlanCard}${contentCard}${recoverCard}${cancelBox}`;
+  const main = `${initial?`<style>${scoreStyles}</style><section class="card">${initialScore(L,initial)}${careBadge(L,notice,true)}</section>`:''}${isKoc?nextStepBanner(L, col, approvals, payments, versions):''}${approveBox}${fieldsEditable ? contractCard : ''}${reviewCard}${payCard}${settlement}${inviteCard?`<div id="invite">${inviteCard}</div>`:''}${samplePlanCard}${contentCard}${recoverCard}${cancelBox}`;
   const contactCard = contactBox(L, col.id, cr, names);
   const aside = `${summary}${contactCard}${fieldsEditable ? '' : contractCard}${scoreBox}<div id="decisions">${approvalHistory}</div><div id="timeline">${timeline}</div>`;
   return c.html(page(u, L, '/kol', `@${cr.handle}`, `${subnav(L, '', menuFor(u))}${head}${guide}<div class="split"><div class="split-main">${main}</div><aside class="split-aside">${aside}</aside></div>`, flashOf(c)));
@@ -1746,11 +1750,13 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
   const names = await userNames(c.env);
   const days = (sec: number) => Math.floor((now() - sec) / 86400);
   const canWrite = !archive && u.role !== 'brand_manager';
+  const notices=canFollow(u)&&rows.length?await careMarks(c.env,u,scopedShop??0,rows):null;
   const grades=canWrite?await sampleScores(c.env,u,rows,c.get('fx')):null;
   const reviewing=tab==='pending'&&canWrite,clock=now();
   const head = `<tr><th>${k(L, 'handle')}</th><th>${k(L, 'product')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'fulfil_rate')}</th><th>${k(L, 'status')}</th><th>${tab === 'pending' ? k(L, 'deadline') : k(L, 'days_waiting')}</th><th></th></tr>`;
   const body = rows
-    .map((r) => {
+    .map((r,i) => {
+      const flag=careBadge(L,notices?.marks.get(i),reviewing);
       const handleCell = r.creator_username
         ? `<b>${portrait(r.creator_username,r.shop_id,{sample:r.id})}@${esc(r.creator_username)}</b> ${canFollow(u)?`<a href="/kol/follow/${r.shop_id}/${encodeURIComponent(r.creator_username)}">${k(L,'fu_title')}</a>`:''} <a href="https://www.tiktok.com/@${encodeURIComponent(r.creator_username)}" target="_blank" rel="noopener" aria-label="TikTok">↗</a>${r.creator_open_id ? ` <a href="/kol/market/creator/${encodeURIComponent(r.creator_open_id)}?shop=${r.shop_id}">${k(L, 'creator_detail')}</a>` : ''}`
         : '—';
@@ -1785,7 +1791,7 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
         return `<tr>${pick}
           <td class="ks-person"><div class="ks-primary">
             <a href="/kol/koc/${r.shop_id}/${encodeURIComponent(r.id)}">${r.creator_username?portrait(r.creator_username,r.shop_id,{sample:r.id})+'@'+esc(r.creator_username):'#'+esc(r.id)}</a>
-            ${grades?initialScore(L,grades.get(scoreKey(r))):''}</div>
+            ${grades?initialScore(L,grades.get(scoreKey(r))):''}${flag}</div>
             ${r.owner_user_id?`<div class="muted">${k(L,'owner')} · ${esc(names.get(r.owner_user_id)??'')}</div>`:''}
             <details class="ks-profile"><summary>${k(L,'creator_detail')}</summary>
               ${handleCell}<div>${k(L,'followers')} ${r.follower_count?.toLocaleString(numLocale())??'—'}
@@ -1800,7 +1806,7 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
           <td class="ks-review">${decision}</td>
           <td class="ks-contact">${wa}</td></tr>`;
       }
-      return `<tr><td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ` · ${k(L, 'manual_tag')}` : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div>${grades?initialScore(L,grades.get(scoreKey(r))):''}${kocLink}</td>
+      return `<tr><td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ` · ${k(L, 'manual_tag')}` : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div>${grades?initialScore(L,grades.get(scoreKey(r))):''}${flag}${kocLink}</td>
 <td>${parcelPictures(r,42)}${esc(r.product_title ?? '')}${r.sku_name ? `<div class="muted">${esc(r.sku_name)}</div>` : ''}${r.tracking_number ? `<div class="muted">${esc(r.courier ?? '')} ${esc(r.tracking_number)}</div>` : ''}</td>
 <td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>
 <td><span class="pill">${esc(r.status)}</span>${r.fulfillment_status ? `<div class="muted">${esc(r.fulfillment_status)}</div>` : ''}</td>

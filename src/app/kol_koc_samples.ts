@@ -1,3 +1,6 @@
+import {careMarks} from '../kol/koc_care';
+import {careBadge,carePanel,registerCare} from './koc_care';
+import {careWord} from './koc_care_i18n';
 import {deskCSS} from './koc_desk_style';
 import {sampleScores,scoreKey,planScores,previewScore,type KocScore} from '../kol/koc_score';
 import {scoreBadge,scoreCard,scoreStyles,scorePreview} from './koc_score';
@@ -58,7 +61,7 @@ function manual(L:Lang,shops:Shops,store:number,retry:boolean) {
     <p class="muted">${l('privacy')}</p>${confirm(l('sent'))}<button>${k(L,'record_ship')}</button></form></details>`;
 }
 
-function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionUser,grades:Map<string,KocScore>) {
+function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionUser,grades:Map<string,KocScore>,care:Awaited<ReturnType<typeof careMarks>>) {
   const {store,stage,src,search,counts,total,rows,peer,visit,due,future,wa}=result,l=text(L);
   const p=pageOf(q,total,samplePageSize);
   const url=(key:Stage,n=1,v=visit)=>params({stage:key,store:String(store),src,q:search,pg:String(n),visit:v,peer,wa});
@@ -68,7 +71,8 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionU
     return `<a href="${esc(root+url(f))}"${f===group?' aria-current="page"':''} aria-label="${l(f)} ${num(counts[f])}">
       <span>${l(labels[i])}</span><b>${num(counts[f])}</b></a>`;
   }).join('');
-  const tools=`${partnerLink(u,L,store)}<a href="${root}?store=${store}&amp;stage=all&amp;wa=missing">WhatsApp · ${l('missing')}</a>
+  const careLink=`<a href="${root}/care?store=${store||shops[0].id}">${careWord(L,'title')}${store||shops.length===1?' · '+num(care.todo):' →'}</a>`;
+  const tools=`${care.todo?'':careLink}${partnerLink(u,L,store)}<a href="${root}?store=${store}&amp;stage=all&amp;wa=missing">WhatsApp · ${l('missing')}</a>
     <a href="${root}/plans?store=${store}">${l('plan')}</a><a href="/kol/work/samples?tab=all${store?'&amp;shop='+store:''}">${k(L,'wd_archive')}</a>`;
   const extra=[stage!==group?l(stage):'',src==='manual'?k(L,'manual_tag'):src==='tiktok'?'TikTok':'',
     wa?'WhatsApp · '+l(wa):''].filter(Boolean).join(' · ');
@@ -98,22 +102,22 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionU
       ${peer?`<input type="hidden" name="peer" value="${esc(peer)}">`:''}
       ${visit?`<input type="hidden" name="visit" value="${visit}">`:''}
     </form>
-    ${due||future||visit?`<div class="ks-tools"><a href="${esc(root+url('all',1,'due'))}">${l('due')} · ${num(due)}</a>
+    ${care.todo||due||future||visit?`<div class="ks-tools">${care.todo?careLink:''}${due||future||visit?`<a href="${esc(root+url('all',1,'due'))}">${l('due')} · ${num(due)}</a>
       <a href="${esc(root+url('all',1,'future'))}">${l('future')} · ${num(future)}</a>
-      ${visit?`<a href="${esc(root+url('all',1,''))}">${l('all')} ×</a>`:''}</div>`:''}
+      ${visit?`<a href="${esc(root+url('all',1,''))}">${l('all')} ×</a>`:''}`:''}</div>`:''}
     ${peer?`<p>${l('peer')} · #${esc(peer)} <a href="${root}?stage=all&amp;store=${store}">${l('exitPeer')} ×</a></p>`:''}
     ${visit||search||extra||stage==='all'?`<h3 class="ks-result">${visit?l(visit)+' · ':''}${l(stage)} · ${num(total)}
       ${(search||extra)&&!peer?`<a href="${reset}">${l('clearFilters')} ×</a>`:''}</h3>`:''}
     ${group==='delivery'||group==='posting'?`<p class="muted">${l('timing')}</p>`:''}
     <div class="ks-results">
-    ${rows.map(r=>{
+    ${rows.map((r,i)=>{
       const due=r.status==='PENDING'?r.approve_deadline:r.status==='AWAITING_SHIPMENT'?r.ship_deadline:null;
       const alert=['verify','expired','incident','overdue','delayed'].includes(r.lane);
       const action=reviewable(r)?l('reviewNow'):['signed','content','overdue','delayed'].includes(r.lane)?l('followNow'):l('inspect');
       return `<a class="ks-row" href="${esc(path(r)+url(stage,p.pg))}">
         <span class="ks-who">
           <span class="ks-handle">${r.creator_username?portrait(r.creator_username,r.shop_id,{sample:r.id})+'<b>@'+esc(r.creator_username)+'</b>':'—'}</span>
-          ${scoreBadge(L,grades.get(scoreKey(r)))}
+          ${scoreBadge(L,grades.get(scoreKey(r)))}${careBadge(L,care.marks.get(i))}
           <small>${esc(r.shop_name)} · ${r.source==='manual'?k(L,'manual_tag'):'TikTok'}${r.is_koc?' · KOC':''} · #${esc(r.id)}</small>
         </span>
         <span class="ks-item"><span class="ks-photos">${parcelPictures(r,44)}</span><span>
@@ -190,19 +194,20 @@ async function plans(env:Env,u:SessionUser,L:Lang,shops:Shops,q:Record<string,st
   const args=[JSON.stringify(allowed.map(s=>s.id)),+(u.role!=='bd'),u.id];
   const total=(await env.DB.prepare(`SELECT COUNT(*) n ${where}`).bind(...args).first<number>('n'))??0;
   const p=pageOf(q,total,samplePageSize);
-  type Plan={id:number;shop_id:number;bd_user_id:number|null;stage:string;handle:string;plan_status:'approved'|'pending'|'received'|'shipped'|'rejected'|null;items:string|null;planned_lines:string|null;ship_by:string|null};
+  type Plan={id:number;creator_id:number;shop_id:number;bd_user_id:number|null;stage:string;handle:string;plan_status:'approved'|'pending'|'received'|'shipped'|'rejected'|null;items:string|null;planned_lines:string|null;ship_by:string|null};
   const rows=total?(await env.DB.prepare(`WITH visible AS MATERIALIZED (SELECT c.id,c.shop_id,c.stage,c.creator_id,c.bd_user_id ${where}
       ORDER BY c.id DESC LIMIT ? OFFSET ?)
     SELECT v.*,r.handle,g.plan_status,p.items,p.planned_lines,p.ship_by FROM visible v JOIN creators r ON r.id=v.creator_id
       JOIN kol_koc_gate g ON g.id=v.id LEFT JOIN kol_sample_plans p ON p.id=g.plan_id ORDER BY v.id DESC`)
     .bind(...args,p.per,p.offset).all<Plan>()).results:[];
   const scores=await planScores(env,u,rows,fx);
+  const signals=await careMarks(env,u,store,rows.map(({shop_id,handle,creator_id})=>({shop_id,handle,creator_id})));
   return `<style>${scoreStyles}</style><section class="card kol-desk koc-panel">${panelHead(kocText(L,'plan')+' · '+num(total),kocText(L,'planHint'),
     `<a href="${root}?store=${store}">← ${l('back')}</a>`)}
     <form data-live-filter class="inline"><label>${k(L,'shop')}<select name="store">${option(0,k(L,'wd_allShops'))+shopOptions(shops,store)}</select></label>
       <button>${k(L,'search')}</button></form>
-    ${rows.map(r=>`<div class="li"><a href="/kol/c/${r.id}#sample-plan">
-      <span><b>${portrait(r.handle,r.shop_id)}@${esc(r.handle)}</b> ${scoreBadge(L,scores.get(r.shop_id+':'+r.handle))} · #${r.id} · ${esc(allowed.find(s=>s.id===r.shop_id)?.name)}
+    ${rows.map((r,i)=>`<div class="li"><a href="/kol/c/${r.id}#sample-plan">
+      <span><b>${portrait(r.handle,r.shop_id)}@${esc(r.handle)}</b> ${scoreBadge(L,scores.get(r.shop_id+':'+r.handle))} ${careBadge(L,signals.marks.get(i))} · #${r.id} · ${esc(allowed.find(s=>s.id===r.shop_id)?.name)}
       · ${r.items?parcelPictures({shop_id:r.shop_id,shipment_lines:r.planned_lines,product_title:r.items},36):''}${esc(r.items??'')} <span class="target">→</span></span>
       <span class="meta">${esc(stageName(L,r.stage))} ${r.plan_status?' · '+esc(k(L,`sp_${r.plan_status}`)):''}
       ${r.ship_by?' · '+k(L,'parcel_by')+' '+esc(r.ship_by):''}</span></a></div>`).join('')||`<p class="empty">${k(L,'none')}</p>`}
@@ -216,6 +221,7 @@ async function plans(env:Env,u:SessionUser,L:Lang,shops:Shops,q:Record<string,st
 
 export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>Promise<Shops>,
   nav:(c:any)=>Promise<string>,back:(c:any,path:string,msg:string,err?:boolean)=>Response,flash:(c:any)=>any) {
+  registerCare(app,shopsFor,nav,back,flash);
   app.on('GET',['/koc','/work/koc'],async c=>{
     const u=c.get('user')!,L=c.get('lang'),q=c.req.query();
     if(!canFollow(u)) return c.notFound();
@@ -224,7 +230,8 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
     try {
       const result=await kocList(c.env,u,q);
       const scores=await sampleScores(c.env,u,result.rows,c.get('fx'));
-      return c.html(page(u,L,'/kol',kocText(L,'title'),await nav(c)+board(L,result,shops,q,u,scores),flash(c)));
+      const signals=await careMarks(c.env,u,result.store,result.rows);
+      return c.html(page(u,L,'/kol',kocText(L,'title'),await nav(c)+board(L,result,shops,q,u,scores,signals),flash(c)));
     } catch(e) {if(e instanceof KolError) return c.notFound();throw e;}
   });
   app.get('/koc/estimate',async c=>{
@@ -233,7 +240,8 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
     if(!Number.isSafeInteger(store)||store<=0||handle.length>41)return c.notFound();
     try {
       const score=await previewScore(c.env,c.get('user')!,store,handle,c.get('fx'));
-      return c.json({card:scoreCard(c.get('lang'),score)});
+      const signals=await careMarks(c.env,c.get('user')!,store,[{shop_id:store,handle}]);
+      return c.json({card:scoreCard(c.get('lang'),score)+careBadge(c.get('lang'),signals.marks.get(0),true)});
     } catch(e) {if(e instanceof KolError)return c.notFound();throw e;}
   });
   app.get('/koc/plans',async c=>{
@@ -266,11 +274,13 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
       const stamp=await sampleStamp(s);
       const contact=s.can_track&&!reviewable(s)?await whatsAppStatus(c.env,u,s):null;
       const score=(await sampleScores(c.env,u,[s],c.get('fx'))).get(scoreKey(s));
+      const mark=(await careMarks(c.env,u,s.shop_id,[s])).marks.get(0);
       const decision=actions(L,s,stamp,query);
       const html=`<style>${scoreStyles}${deskCSS}</style><section class="card koc-panel ks-detail">
-        <div class="${decision?'ks-main':''}"><div>${summary(L,s,c.get('fx'),query)}${scoreCard(L,score)}</div>
+        <div class="${decision?'ks-main':''}"><div>${summary(L,s,c.get('fx'),query)}${scoreCard(L,score)}${careBadge(L,mark,reviewable(s))}</div>
           ${decision?`<div class="ks-decision">${decision}</div>`:''}
         </div></section>`+
+        await carePanel(c.env,u,L,s)+
         (contact?waCard(L,contact,path(s)+'/whatsapp'+query,stamp):'')+
         (s.can_track?await trackingCard(c.env,u,L,s,stamp,path(s),query,c.req.query('log')):'')+waControls;
       return c.html(page(u,L,'/kol',kocText(L,'title'),await nav(c)+html,flash(c)));

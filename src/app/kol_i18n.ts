@@ -196,6 +196,7 @@ const d = {
   wd_verifySample: { zh: "核实样品审批结果", en: "Verify sample decision", id: "Periksa hasil persetujuan sampel" },
   wd_application: { zh: "审核样品申请", en: "Review sample application", id: "Tinjau permintaan sampel" },
   wd_dispatch: { zh: "跟进平台发货", en: "Follow up shipment", id: "Cek pengiriman platform" },
+  wd_sampleCare: { zh: "签收满 7 天 · 提交出片跟进", en: "7 days since delivery · Log a follow-up", id: "7 hari sejak diterima · Catat tindak lanjut" },
   wd_sampleVisit: { zh: "寄样回访到期", en: "Sample follow-up due", id: "Waktunya tindak lanjut sampel" },
   wd_revisit: { zh: "复投回访", en: "Revisit collaboration", id: "Hubungi lagi" },
   wd_creator: { zh: "等达人回复", en: "Waiting for creator", id: "Menunggu kreator" },

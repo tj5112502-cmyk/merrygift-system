@@ -11,11 +11,11 @@ const stale='记录已变化，请刷新核对';
 export const recordKinds=['note','remind','clear','receipt','video','retract'] as const;
 export type RecordKind=typeof recordKinds[number];
 type Input={kind:string;summary?:string;date?:string;video?:string;target?:string};
-const received=(s:Sample)=>jakartaDay(s.received_at)??s.signed_on;
+const received=(s:Sample)=>jakartaDay(s.received_at)??s.signed_on??jakartaDay(s.verified_receipt??null);
 export const canRecordReceipt=(s:Sample)=>s.source==='tiktok'&&!s.incident&&!received(s)&&
   ['SHIPPED','CONTENT_PENDING','COMPLETED','OPS_COMPLETED'].includes(s.status);
 export const canRecordVideo=(s:Sample)=>!s.incident&&(['CONTENT_PENDING','COMPLETED','OPS_COMPLETED'].includes(s.status)||
-  (s.status==='SHIPPED'&&!!received(s)));
+  (['SHIPPED','UNFULFILL_CANCELLED','UNFULFILLABLE_CANCELLED','OVERDUE_CANCELLED'].includes(s.status)&&!!received(s)));
 
 function videoId(value:string,handle:string|null) {
   if(/^[1-9]\d{14,21}$/.test(value)) return value;
@@ -43,6 +43,9 @@ export async function recordSampleEvent(env:Env,u:SessionUser,s:Sample,f:Input) 
     if(!s.next_on) throw new KolError(invalid);
   } else if(kind==='video'||kind==='receipt') {
     const sent=jakartaDay(s.dispatched_at),signed=received(s);
+    conditions.push(`(SELECT z.received_at FROM kol_care_receipts z WHERE z.shop_id=s.shop_id AND z.sample_id=s.id
+      AND z.received_at BETWEEN 1 AND unixepoch()) IS NULLIF(?,0)`);
+    args.push(s.verified_receipt??0);
     if(dayStamp(day)<=0||day>today||(sent&&day<sent)) throw new KolError(invalid);
     if(kind==='receipt') {
       if(!canRecordReceipt(s)) throw new KolError(invalid);

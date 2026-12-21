@@ -7,6 +7,7 @@ import { roleNames,type Lang } from './i18n';
 import { esc,pageOf,pager,panelHead,subnav,ts } from './layout';
 import { k,stepLabel } from './kol_i18n';
 import { kocText } from './koc_i18n';
+import { jt } from './kol_journey';
 
 export async function taskPanel(env:Env,u:SessionUser,L:Lang,shops:{id:number;name:string}[],query:Record<string,string>) {
   const label=(key:string)=>k(L,('wd_'+key) as Parameters<typeof k>[1]);
@@ -36,6 +37,7 @@ export async function taskPanel(env:Env,u:SessionUser,L:Lang,shops:{id:number;na
   const links=u.role==='brand_manager'?'':deskTypes.map(f=>
     `<a class="pill${filter===f?' on':''}"${filter===f?' aria-current="page"':''} href="${esc(url(f))}">${esc(label(f))} · ${num(result.types[f])}</a>`).join(' ');
   const actions=[
+    `<a href="/kol?flow=kol${shop?'&amp;store='+shop:''}">${esc(jt(L,'flow'))} →</a>`,
     u.role!=='brand_manager'?`<a href="/kol/work/koc?store=${shop}">${kocText(L,'title')} →</a>`:'',
     result.links.follow && u.role!=='brand_manager'?`<a href="/kol/work/follow${shop?'?shop='+shop:''}">${esc(label('follow'))} →</a>`:'',
     u.role!=='brand_manager'?`<a href="/kol/work/batch?tab=pending${shop?'&amp;shop='+shop:''}">${esc(label('bulkSamples'))} →</a>`:'',

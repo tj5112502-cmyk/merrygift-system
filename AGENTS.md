@@ -146,6 +146,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 合同审批版本（0067）：仅谈判阶段可改；送审后按 kol_reviews 快照、附件及计划审批。撤回重提重新分级，双审须两人，旧在审单先撤回。新合同登记实际签署日才触发签约款，应付日可选实际首发或全部验收后 N 天，旧合同保持原推算日期。合同审核异常只显示固定提示，服务商异常正文不进审核记录、日志或网址 | src/kol/review.ts、src/kol/contract_rounds.ts、src/app/kol.ts、src/kol/payplan.ts |
 | 正式 KOL 名单送审、退回、审批和谈判前取消。以本轮审批编号和实际阶段为准，阶段、事件与审计在同一笔 D1 事务内写入，旧意见保留。主管或管理员按店审批，KOC 维持免合同流程。 | src/kol/list_review.ts、src/kol/service.ts、tests/unit/kol_list_review.test.ts |
 | 正式 KOL 合作详情 /kol/c/:id#journey。提报、审核、合作、回收从现有数据按经办人及角色生成，逐条显示意见、缺件、待谁处理并定位原表单。合同缺项、稿件绑定、复核分工、归档与结案沿用原校验，KOC 保留原引导。历史导入分开标注，查看正式合作已验收或已结束的旧链接不产生新交付行。 | src/app/kol.ts、src/app/kol_journey.ts、src/app/kol_settlements.ts、src/kol/imported_deals.ts、src/kol/contract_rounds.ts、src/kol/closure_checks.ts、src/kol/wrapup.ts、tests/unit/kol_journey.test.ts |
+| 正式 KOL 全流程 /kol?flow=kol。分提报、审核、合作、回收、已结束和历史导入，已验收待结案继续可见。沿用店铺和经办权限，仅对当页取事项和定位表单。历史导入按来源识别，保留查询及原记录，默认合作列表与 KOC 独立。 | src/app/kol.ts、src/app/kol_journey.ts、src/app/kol_lists.ts、src/app/kol_workdesk.ts、src/app/kol_workflow.ts、src/kol/imported_deals.ts、tests/unit/kol_lists.test.ts、tests/unit/kol_journey.test.ts |
 | 达人业务规则（审批层级、权限） | src/kol/rules.ts、service.ts |
 | 达人收件箱：每店完整拉完未读游标后原子更新，失败保留旧数；`kol_unread:{shop}` 记最近成功时间和同步状态。未读数、整理页及会话仅 BD、主管和管理员按店铺与负责人查看，含曾用名；打开不自动修改平台，仅本人确认后标已读，跟进待办独立 | src/kol/inbox_sync.ts、src/kol/messages.ts、src/app/kol.ts |
 | 达人 TikTok 接口 / 寄样 / 私信 / 合同审核 / 打分 / 每日提醒 | src/kol/tiktok.ts、samples.ts、messages.ts、review.ts、scoring.ts、reminders.ts |

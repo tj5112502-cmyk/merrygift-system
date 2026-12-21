@@ -68,6 +68,7 @@ import { applyImport, guessMapping, previewImport, importStamp, IMPORTABLE, IMPO
 import { collabRoi, type Roi } from '../kol/roi';
 import { roiReport,coverageNote } from './kol_roi';
 import {currentVote,jt,journeyCard,mayReview,paymentHold,type Recovery} from './kol_journey';
+import {workflowPanel} from './kol_workflow';
 import { addIssue, closeNeeds, closeCollab, ISSUE_CATEGORIES, rate, rateAs, raterRoles, ratingsOf } from '../kol/wrapup';
 import { curveSvg, getTrack, lastHourGain, markPotential, samplesOf, setPaused, trackForCollab, type Track } from '../kol/tracking';
 import { roleNames, type Lang } from './i18n';
@@ -231,7 +232,7 @@ const subnav = (L: Lang, on: string, counts: NavCounts) => {
   const lead=typeof counts!=='number'&&counts.lead;
   const pendingCount = typeof counts === 'number' ? counts : counts.pending;
   const inbox=typeof counts!=='number'&&counts.inbox;
-  const isOn = (key: string) => on === key || (key==='desk' && WORK_TABS.includes(on)) || (key==='creators' && ['radar','market'].includes(on)) || (key === 'collabs' && on === 'quotes') || (key==='progress' && PROGRESS_TABS.includes(on)) || (key==='results' && EFFECT_TABS.includes(on));
+  const isOn = (key: string) => on === key || (key==='desk' && WORK_TABS.includes(on)) || (key==='creators' && ['radar','market'].includes(on)) || (key === 'collabs' && ['quotes','workflow'].includes(on)) || (key==='progress' && PROGRESS_TABS.includes(on)) || (key==='results' && EFFECT_TABS.includes(on));
   const tab = (href: string, key: string, label: string, badge = 0): NavItem => ({ href, label, on: isOn(key), badge });
   const main = `<div class="creator-sections"${pendingCount===undefined?'':` data-people-count="${pendingCount}"`}>${segNav([
     tab('/kol/approvals', 'desk', k(L,'wd_title'), pendingCount),
@@ -242,6 +243,10 @@ const subnav = (L: Lang, on: string, counts: NavCounts) => {
     tab('/kol/lives', 'lives', k(L, 'creator_lives')),
     ...(!inbox?[]:[tab('/kol/outreach', 'outreach', k(L, 'outreach'))]),
   ])}</div>`;
+  if(on==='collabs'||on==='workflow')return main+segNav([
+    {href:'/kol',label:jt(L,'allDeals'),on:on==='collabs'},
+    tab('/kol?flow=kol','workflow',jt(L,'flow')),
+  ],2);
   if(EFFECT_TABS.includes(on))return main+segNav([
     tab('/kol/results','roi',k(L,'roi')),
     tab('/video?src=kol','videos',k(L,'videos')),
@@ -354,6 +359,13 @@ kol.post('/c/:id/koc',async c=>{
 kol.get('/', async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
+  const q=c.req.query();
+  if(q.flow==='kol'){
+    const [view,shops]=await Promise.all([dealPage(c.env,u,L,q),visibleShops(c.env,u)]);
+    const proposal=await proposeCard(c.env,L,u,{shops,store:view.store});
+    const board=await workflowPanel(c.env,L,u,view,shops,proposal);
+    return c.html(page(u,L,'/kol',jt(L,'flow'),subnav(L,'workflow',menuFor(u))+board,flashOf(c)));
+  }
   const [{stage,rows,cnt,link,form,nav},names]=await Promise.all([
     dealPage(c.env,u,L,c.req.query()),userNames(c.env),
   ]);
@@ -482,20 +494,21 @@ async function enrichMany(env: Env, shopId: number, creatorIds: number[], ctx?: 
 }
 
 // 一步提报：贴账号 → 建达人（已有就复用）→ 建合作 → 直接提交名单审核
-async function proposeCard(env: Env, L: Lang, u: SessionUser) {
+async function proposeCard(env: Env, L: Lang, u: SessionUser,flow?:{shops:{id:number;name:string}[];store:string}) {
   if (!['admin', 'supervisor', 'bd'].includes(u.role)) return '';
-  const shops = await visibleShops(env, u);
+  const shops = flow?.shops??await visibleShops(env,u);
   if (!shops.length) return '';
   const lark = seesAllCollabs(u) ? `<a class="pill" href="/kol/quotes">${k(L, 'import_lark')} →</a>` : '';
   return `<div class="card"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><h2 style="margin:0">${k(L, 'propose')}</h2>${lark}</div>
-<form id="propose" method="post" action="/kol/propose" class="inline" style="margin-top:10px"><label>${k(L, 'handle')}<textarea name="handles" required placeholder="@username" style="min-height:60px;width:280px"></textarea><span class="muted">${k(L, 'handle_hint')}</span></label>
-<label>${k(L, 'shop')}<select name="shop_id">${shops.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>
-<label>${k(L, 'kind')}<select name="kind"><option value="video">${k(L, 'kind_video')}</option><option value="live">${k(L, 'kind_live')}</option><option value="koc">${k(L, 'kind_koc')}</option></select></label>
+<form id="propose" method="post" action="/kol/propose" class="inline" style="margin-top:10px">${flow?'<input type="hidden" name="flow" value="kol">':''}<label>${k(L, 'handle')}<textarea name="handles" required placeholder="@username" style="min-height:60px;width:280px"></textarea><span class="muted">${k(L, 'handle_hint')}</span></label>
+<label>${k(L, 'shop')}<select name="shop_id">${shops.map((x) => `<option value="${x.id}"${flow?.store===String(x.id)?' selected':''}>${esc(x.name)}</option>`).join('')}</select></label>
+<label>${k(L, 'kind')}<select name="kind"><option value="video">${k(L, 'kind_video')}</option><option value="live">${k(L, 'kind_live')}</option>${flow?'':`<option value="koc">${k(L, 'kind_koc')}</option>`}</select></label>
 <label>${k(L, 'notes')}<input name="notes"></label><button>${k(L, 'propose_submit')}</button></form></div>`;
 }
 
 kol.post('/propose', async (c) => {
   const u = c.get('user')!;
+  let path='/kol';
   try {
     if (!['admin', 'supervisor', 'bd'].includes(u.role)) throw new KolError('没有权限提报');
     const f = await c.req.parseBody();
@@ -503,6 +516,8 @@ kol.post('/propose', async (c) => {
     if (!(await visibleShops(c.env, u)).some((x) => x.id === shopId)) throw new KolError('没有这个店铺的权限');
     const kind = f.kind === 'live' ? 'live' : 'video';
     const koc = f.kind === 'koc';
+    const workflow=f.flow==='kol'&&!koc;
+    if(workflow)path='/kol?flow=kol&store='+shopId;
     const handles = String(f.handles ?? '').split(/[\n,，\s]+/).map((h) => h.trim()).filter(Boolean);
     if (!handles.length) throw new KolError('请填达人账号');
     const ids: number[] = [];
@@ -525,9 +540,10 @@ kol.post('/propose', async (c) => {
     if (en.notFound.length) parts.push(`达人广场搜不到 ${en.notFound.length} 个（${en.notFound.slice(0, 5).join('、')}），审核时请人工看主页`);
     if (en.later) parts.push(`还有 ${en.later} 个资料在后台补全，稍后刷新`);
     if (skipped.length) parts.push(`跳过 ${skipped.length} 个：${skipped.slice(0, 5).join('；')}`);
-    return back(c, '/kol', parts.join('；'), !n);
+    if(workflow&&n)path=n===1&&ids.length===1?`/kol/c/${ids[0]}#journey`:path+'&stage=review';
+    return back(c, path, parts.join('；'), !n);
   } catch (e) {
-    return back(c, '/kol', (e as Error).message, true);
+    return back(c, path, (e as Error).message, true);
   }
 });
 

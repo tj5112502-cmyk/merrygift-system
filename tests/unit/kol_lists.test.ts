@@ -41,7 +41,7 @@ function setup() {
     UPDATE kol_collabs SET products='bad' WHERE id=2;
     UPDATE kol_collabs SET created_at=1767200399 WHERE id=3`);
   const app=new Hono<any>();
-  app.use('*',async(c,next)=>{c.set('lang','zh');c.set('user',c.env.actor??bd);await next();});
+  app.use('*',async(c,next)=>{c.set('lang',c.env.actor?.lang??'zh');c.set('user',c.env.actor??bd);await next();});
   app.route('/kol',kol);
   const html=async(path:string)=>{
     const res=await app.request('/kol'+path,{},f.env);
@@ -287,5 +287,133 @@ test('完整寄样在多店回退路径与索引归并下和旧筛选逐页一�
       }
     }
   }
+  db.close();
+});
+
+import {pageSteps} from '../../src/app/kol_workflow';
+import {STAGES} from '../../src/kol/rules';
+import {phaseKeys,phases} from '../../src/app/kol_journey';
+
+test('KOL 全流程按环节筛选，验收留在未结案，旧列表、按店权限和历史记录不变',async()=>{
+  const {env,db}=setup();
+  assert.deepEqual(phaseKeys.flatMap(p=>[...phases[p]]).sort(),[...STAGES].sort());
+  db.exec(`UPDATE kol_collabs SET is_koc=1,koc_mode='choose' WHERE id IN (3,104);
+    UPDATE kol_collabs SET stage=CASE id WHEN 4 THEN 'accepted' WHEN 5 THEN 'list_review' WHEN 6 THEN 'contract_review'
+      WHEN 7 THEN 'draft' WHEN 8 THEN 'cancelled' ELSE stage END`);
+  const original=await dealPage(env,bd,'zh',{});
+  assert.equal(original.cnt.get('all'),101);
+  assert.equal(original.cnt.get('active'),98);
+  const query=(stage:string,q:Record<string,string>={})=>dealPage(env,bd,'zh',{flow:'kol',stage,...q});
+  const all=await query('all');
+  assert.deepEqual(['all','open','proposal','review','work','wrap','end'].map(k=>all.cnt.get(k)),[100,98,1,2,94,1,2]);
+  assert.deepEqual((await query('wrap')).rows.map(r=>r.id),[4]);
+  assert.deepEqual((await query('review')).rows.map(r=>r.id),[6,5]);
+  assert.deepEqual((await query('end')).rows.map(r=>r.id),[101,8]);
+  assert.equal((await query('all',{store:'2'})).rows.length,0);
+  assert.equal((await query('all',{project:'2'})).rows.length,0);
+  const second=await query('work',{q:'@ALPHA',pg:'999',store:'1'});
+  assert.equal(second.rows.length,44);
+  assert.equal(second.link(2),'/kol?flow=kol&stage=work&store=1&q=%40ALPHA&pg=2');
+  assert.equal((await query('bad')).stage,'open');
+  assert.equal((await dealPage(env,bm,'en',{flow:'kol',store:'2'})).cnt.get('open'),549);
+  assert.equal((await dealPage(env,here,'id',{flow:'kol',stage:'all'})).cnt.get('all'),101);
+  assert.equal((await dealPage(env,{...bd,role:'ops'},'zh',{flow:'kol'})).rows.length,0);
+  db.close();
+});
+
+test('KOL 只取当前页事项，两次批处理覆盖 50 笔，按审批角色、店铺、经办人定位，不取无权的意见',async t=>{
+  const {env,db}=setup();
+  db.exec(`UPDATE kol_collabs SET stage='list_review' WHERE id>95;
+    UPDATE kol_collabs SET stage='list_review' WHERE id=1;
+    INSERT INTO kol_approvals(id,collab_id,step,role,status,created_at)
+      SELECT id,id,'list','supervisor','pending',1 FROM kol_collabs WHERE stage='list_review';
+    UPDATE kol_collabs SET stage='accepted',accepted_at=10,need_ad_code=1,quote_minor=600000000 WHERE id=90;
+    INSERT INTO kol_deliverables(id,collab_id,seq,kind,status,created_at,updated_at) VALUES(90,90,1,'video','accepted',1,1);
+    UPDATE kol_collabs SET stage='accepted',accepted_at=10,need_ad_code=1,ad_code='ready',publish_url='https://example.org/x' WHERE id=91;
+    INSERT INTO kol_approvals(collab_id,step,role,status,comment,created_at) VALUES
+      (85,'list','supervisor','rejected','补充方案 <b>请核对</b>',2),
+      (102,'list','supervisor','rejected','别的经办人',2),(103,'list','supervisor','rejected','另一店的记录',2);
+    UPDATE kol_collabs SET stage='draft' WHERE id IN (85,102,103)`);
+  const spy=t.mock.method(env.DB,'batch');
+  const mine=await dealPage(env,bd,'zh',{flow:'kol'});
+  const steps=await pageSteps(env,bd,'zh',mine.rows);
+  assert.equal(mine.rows.length,50);
+  assert.equal(spy.mock.callCount(),2);
+  const queries=spy.mock.calls[1].arguments[0] as {__sql:string;__args:any[]}[];
+  assert.equal(queries.length,8);
+  for(const q of queries){
+    const plan=db.prepare('EXPLAIN QUERY PLAN '+q.__sql).all(...q.__args).map((r:any)=>r.detail).join('\n');
+    assert.doesNotMatch(plan,/\bSCAN kol_(?:collabs|approvals|payments|versions|deliverables|sample_plans|ratings|changes|events)\b/,plan);
+  }
+  assert.equal(steps.size,50);
+  assert.equal(steps.get(100)?.[0]?.mine,false);
+  assert.equal(steps.get(85)?.[0]?.detail,'补充方案 <b>请核对</b>');
+  assert.equal(steps.get(90)?.find(x=>x.to==='codes')?.mine,true);
+  assert.ok(steps.get(90)?.some(x=>x.to==='ratings'&&x.mine));
+  assert.ok(steps.get(91)?.some(x=>x.to==='ratings'&&x.mine));
+  assert.ok(!steps.get(91)?.some(x=>x.to==='codes'||x.to==='deliverables'&&x.by==='电商主管'));
+  assert.equal(db.prepare('SELECT count(*) n FROM kol_deliverables WHERE collab_id=91').get().n,0);
+  assert.equal(steps.get(1),undefined);
+  assert.equal(steps.get(102),undefined);
+  assert.equal(steps.get(103),undefined);
+  const pending=await dealPage(env,here,'zh',{flow:'kol',stage:'review'});
+  const tasks=await pageSteps(env,here,'zh',pending.rows);
+  assert.equal(tasks.get(100)?.[0]?.to,'vote-100');
+  assert.equal(tasks.get(100)?.[0]?.mine,true);
+  assert.equal(tasks.get(104),undefined);
+  assert.equal((await pageSteps(env,bm,'zh',mine.rows)).get(90)?.find(x=>x.to==='ratings'&&x.mine)?.by,'品牌经理');
+  assert.deepEqual(await pageSteps(env,bd,'zh',[]),new Map());
+  db.close();
+});
+
+test('KOL 全流程入口、三语操作和退回定位保留店铺范围，读页面不建交付和平台任务',async()=>{
+  const {env,db,html}=setup();
+  db.exec(`UPDATE kol_collabs SET stage='draft' WHERE id IN (100,102,103);
+    INSERT INTO kol_approvals(collab_id,step,role,status,comment,created_at) VALUES
+      (100,'list','supervisor','rejected','补充 <script>说明',2),(102,'list','supervisor','rejected','他人意见',2),
+      (103,'list','supervisor','rejected','外店意见',2)`);
+  const before=db.prepare('SELECT total_changes() total').get().total;
+  assert.match(await html(''),/href="\/kol\?flow=kol"/);
+  const page=await html('?flow=kol&stage=proposal&store=1');
+  assert.match(page,/补充 &lt;script&gt;说明/);
+  assert.match(page,/href="\/kol\/c\/100#proposal" data-mine/);
+  assert.match(page,/name="flow" value="kol"/);
+  assert.doesNotMatch(page,/他人意见|外店意见|<option value="koc">|#102\b|#103\b/);
+  env.actor=bm;
+  const brand=await html('?flow=kol&stage=proposal&store=1');
+  assert.doesNotMatch(brand,/id="propose"|href="#propose"|外店意见|<a [^>]*data-mine/);
+  for(const [lang,title] of [['en','KOL workflow'],['id','Alur KOL']]){
+    env.actor={...bd,lang};
+    const area=await html('?flow=kol&stage=proposal&store=1');
+    assert.ok(area.includes(title));
+    assert.ok(area.includes('/kol/c/100#proposal'));
+  }
+  assert.equal(db.prepare('SELECT total_changes() total').get().total,before);
+  db.close();
+});
+
+test('历史导入单独可查，93 份已验收旧单不生成新回收或评价，正常重投和同名备注保留',async()=>{
+  const {env,db,html}=setup();
+  db.exec(`UPDATE kol_collabs SET quote_note='[导入:past-2026] 旧表',stage='accepted' WHERE id<=93;
+    UPDATE kol_collabs SET history_key='prior-import',stage='rejected' WHERE id=94;
+    UPDATE kol_collabs SET quote_note='[导入:past-2026] 活跃',stage='negotiating' WHERE id=95;
+    UPDATE kol_collabs SET quote_note='[导入:past-2026] 另一次',contract_nonce='new-terms',stage='accepted' WHERE id=96;
+    UPDATE kol_collabs SET is_koc=1,koc_mode='choose',stage='accepted',history_key='prior-koc' WHERE id=97`);
+  const {isImportedDeal}=await import('../../src/kol/imported_deals');
+  const page=(stage:string,pg='1')=>dealPage(env,bd,'zh',{flow:'kol',stage,pg});
+  const active=await page('open');
+  assert.equal(active.cnt.get('past'),94);
+  assert.deepEqual(active.rows.map(r=>r.id),[100,99,98,96,95]);
+  assert.deepEqual((await page('wrap')).rows.map(r=>r.id),[96]);
+  assert.equal((await page('past','2')).rows.length,44);
+  const old=await page('past');
+  assert.equal((await pageSteps(env,bd,'zh',old.rows)).size,0);
+  for(const r of [...active.rows,...old.rows]){
+    assert.equal(isImportedDeal(db.prepare('SELECT * FROM kol_collabs WHERE id=?').get(r.id)),!!r.imported);
+  }
+  const shown=await html('?flow=kol&stage=past');
+  assert.match(shown,/查看导入记录/);
+  assert.doesNotMatch(shown,/#ratings|href="[^"]+" data-mine/);
+  assert.equal((await dealPage(env,bd,'zh',{stage:'accepted'})).cnt.get('accepted'),95);
   db.close();
 });

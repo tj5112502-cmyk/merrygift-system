@@ -16,6 +16,12 @@ const labels={
   source:['沿用原导入记录。未录入的付款信息需核对原凭据。','Imported information. Check the original records for missing payment details.','Data impor. Periksa bukti asli jika informasi pembayaran belum tersedia.'],
   oldLink:['原发布记录，尚无逐条交付明细','Original post, no itemized deliveries on file','Publikasi asli, belum ada rincian per konten'],
   noLink:['请主管核对原发布记录','Ask a supervisor to verify the original post','Minta supervisor memeriksa publikasi asli'],
+  find:['搜索与日期','Search and dates','Pencarian dan tanggal'],
+  inspect:['查看导入记录','View imported record','Lihat catatan impor'],
+  allDeals:['全部合作','All deals','Semua kerja sama'],
+  start:['提报达人','Propose creators','Ajukan kreator'],
+  helper:['验收后继续回收。历史导入单独列出。','Accepted deals stay in wrap-up. Imports are listed separately.','Lanjutkan penyelesaian setelah verifikasi. Riwayat impor dicantumkan terpisah.'],
+  more:['查看全部事项','View all steps','Lihat semua langkah'],
   flow:['KOL 全流程','KOL workflow','Alur KOL'],
   owner:['经办人','Owner','Penanggung jawab'],
   assign:['待分配，由主管跟进','Unassigned, supervisor to follow up','Belum ditugaskan, ditangani supervisor'],
@@ -76,7 +82,8 @@ type Payment=PlanRow & {id:number;label:string;trigger:string;status:string;reje
 type Version=Parameters<typeof eligibleVersions>[0][number]&{revision_due?:string|null};
 type Plan={id:number;status:string;ship_by?:string|null};
 export type Recovery={ratings:{role:string}[];needs:CloseNeed[]};
-type Data={
+export type JourneyData={
+  summary?:boolean;
   approvals:Approval[];payments:Payment[];versions:Version[];delivs:(Slot & {actual_minutes?:number|null})[];
   plans:Plan[];changes:{status:string;kind:string}[];recovery?:Recovery;owner?:string;
   activeProject?:boolean;noProjects?:boolean;contactHold?:boolean;hasAccount?:boolean;
@@ -101,7 +108,7 @@ export function mayReview(u:SessionUser,a:Approval,all:Approval[]){
 }
 
 // 只用于展示拦截原因。退回凭证仍由原复核规则处理，实际写入由 payment_ledger 在事务中复核。
-export function paymentHold(L:Lang,c:InviteDeal,p:Payment,ps:Payment[],changes:Data['changes']) {
+export function paymentHold(L:Lang,c:InviteDeal,p:Payment,ps:Payment[],changes:JourneyData['changes']) {
   if(c.is_koc)return '';
   if(changes.some(a=>a.status==='pending'&&['quote','cancel'].includes(a.kind)))return jt(L,'change');
   if(p.trigger==='published'&&!c.accepted_at&&p.status!=='proof_submitted')return jt(L,'tail');
@@ -114,7 +121,7 @@ export function paymentHold(L:Lang,c:InviteDeal,p:Payment,ps:Payment[],changes:D
   return '';
 }
 
-export function actionsFor(L:Lang,u:SessionUser,c:InviteDeal,d:Data):Action[] {
+export function actionsFor(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData):Action[] {
   const tr=(key:keyof typeof labels)=>jt(L,key);
   const role=(key:string)=>roleNames[key]?.[L]??key;
   const sup=role('supervisor'),manager=canActAs(u,'supervisor');
@@ -261,7 +268,10 @@ export function actionsFor(L:Lang,u:SessionUser,c:InviteDeal,d:Data):Action[] {
         default:add(item.text,sup,'close',false);
       }
     }
-    if(!imported&&c.stage==='accepted'&&!recovery.needs.length)next(tr('close'),'close');
+    if(!imported&&c.stage==='accepted'&&!recovery.needs.length){
+      if(!d.summary)next(tr('close'),'close');
+      else if(!rows.length)next(k(L,'wd_close'),'recover');
+    }
   }
   return rows.sort((a,b)=>Number(b.mine)-Number(a.mine));
 }
@@ -293,12 +303,12 @@ const style=`<style>
 }
 </style>`;
 
-export function journeyCard(L:Lang,u:SessionUser,c:InviteDeal,d:Data){
+export function journeyCard(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData){
   if(c.is_koc)return '';
   const tr=(key:keyof typeof labels)=>jt(L,key);
   const phase=phaseOf(c.stage),steps=actionsFor(L,u,c,d);
   const imported=isImportedDeal(c);
-  const header=`<div class="kj-head"><h2>${esc(stageName(L,c.stage))} · #${c.id}</h2>
+  const header=`<div class="kj-head"><h2><a href="/kol?flow=kol">${tr('flow')}</a> · ${esc(stageName(L,c.stage))} · #${c.id}</h2>
     <span>${tr('owner')} · ${esc(d.owner||tr('assign'))}</span></div>`;
   const ordered=phase==='end'?phaseKeys:phaseKeys.slice(0,-1);
   const rail=imported?`<p class="muted"><b>${tr('past')}</b> · ${tr('source')}</p>`:`<ol class="kj-rail" aria-label="${tr('current')}">${ordered.map(p=>

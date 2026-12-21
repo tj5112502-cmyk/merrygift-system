@@ -1,6 +1,22 @@
 import type {Lang} from './i18n';
 
 const words={
+  stageReview:['申样','Review','Ajuan'],
+  stageDelivery:['物流','Delivery','Kirim'],
+  stagePosting:['出片','Videos','Video'],
+  stageArchive:['档案','History','Arsip'],
+  reviewNow:['去审核','Review','Tinjau'],
+  inspect:['查看','View','Lihat'],
+  followNow:['跟进','Follow up','Tindak lanjut'],
+  inStore:['按店铺','Shop','Toko'],
+  moreTools:['更多','More','Lainnya'],
+  sendSample:['主动寄样','Send sample','Kirim sampel'],
+  batch:['批量审核','Bulk review','Tinjau massal'],
+  simpleSearch:['达人、商品或单号','Creator, product or ID','Kreator, produk, ID'],
+  clearFilters:['重置筛选','Reset filters','Atur ulang'],
+  logInfo:['单据与同步记录','Record & sync','Riwayat sinkronisasi'],
+  fromShop:['查看本店申请','View shop requests','Lihat permintaan toko'],
+  selectHint:['已选','Selected','Dipilih'],
   filters:['筛选','Filters','Filter'],
   missing:['待补录','To record','Belum dicatat'],
   reached:['已联系到','Reached','Terhubung'],

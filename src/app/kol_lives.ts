@@ -1,3 +1,4 @@
+import { productPicture } from './product_photos';
 // 达人直播排期 / 验收页面（KOL-17 / KOL-18）：合作页里的「直播排期」卡片 + 达人联盟「达人直播」总览
 import { portrait } from './portraits';
 import type { Hono } from 'hono';
@@ -110,7 +111,7 @@ export async function liveCard(env: Env, L: Lang, col: Collab, op: boolean, revi
 <label>${esc(vt(L, 'date'))}<input type="date" name="date" value="${s.live_start ? wib(s.live_start).slice(0, 10) : ''}" required></label>
 <label>${esc(vt(L, 'from'))}<input type="time" name="from" value="${s.live_start ? wib(s.live_start).slice(11, 16) : '19:00'}" required></label>
 <label>${esc(vt(L, 'to'))}<input type="time" name="to" value="${s.live_end ? wib(s.live_end).slice(11, 16) : '21:00'}" required></label>
-<div>${products.map((p) => `<label style="display:block;font-size:13px"><input type="checkbox" name="products" value="${esc(p.product_id)}" ${!prods.length || prods.includes(String(p.product_id)) ? 'checked' : ''}> ${esc((titles.get(String(p.product_id)) ?? p.product_id).slice(0, 60))}</label>`).join('')}</div>
+<div>${products.map((p) => `<label style="display:block;font-size:13px"><input type="checkbox" name="products" value="${esc(p.product_id)}" ${!prods.length || prods.includes(String(p.product_id)) ? 'checked' : ''}> ${productPicture(col.shop_id,p.product_id,null,32)}${esc((titles.get(String(p.product_id)) ?? p.product_id).slice(0, 60))}</label>`).join('')}</div>
 <label>${esc(vt(L, 'price_note'))}<input name="price_note" value="${esc(s.price_note ?? '')}" style="width:220px"></label><button class="ghost">${esc(vt(L, 'save'))}</button></form></details>`
           : '';
       const actualForm=op && s.status==='pending' && !s.live_checked_by && s.live_start && s.live_start<now() ?
@@ -138,7 +139,7 @@ ${ord && ord.orders ? `<div>${esc(vt(L, 'orders'))}：${ord.orders} · ${money(o
     }),
   );
   const tcLine = tc?.length
-    ? `<p style="font-size:13px"><b>${esc(vt(L, 'tiktok_lives'))}</b>：${tc.map((x) => `${esc(x.title.slice(0, 30) || x.product_id)} ${x.live}`).join(' · ')}${maxLive != null && maxLive < need ? ` <span class="bad">${esc(vt(L, 'not_enough', { a: maxLive, b: need }))}</span>` : ''}</p>`
+    ? `<p style="font-size:13px"><b>${esc(vt(L, 'tiktok_lives'))}</b>：${tc.map((x) => `${productPicture(col.shop_id,x.product_id,null,32)}${esc(x.title.slice(0, 30) || x.product_id)} ${x.live}`).join(' · ')}${maxLive != null && maxLive < need ? ` <span class="bad">${esc(vt(L, 'not_enough', { a: maxLive, b: need }))}</span>` : ''}</p>`
     : '';
   return `<div class="card" id="lives"><h2>${esc(vt(L, 'title'))}</h2><p><b>${esc(vt(L, 'required'))}</b>：${esc(vt(L, 'req_line', { s: need, m: col.live_minutes ?? '—' }))}${col.live_requirement ? ` · ${esc(col.live_requirement)}` : ''}</p>${tcLine}
 <table><tr><th>#</th><th>${esc(vt(L, 'products'))}</th><th>${esc(vt(L, 'ready'))}</th><th>${esc(vt(L, 'evidence'))}</th></tr>${rows.join('')}</table><p class="muted" style="font-size:12px">${esc(vt(L, 'hint'))}</p></div>`;

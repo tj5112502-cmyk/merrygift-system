@@ -1,3 +1,4 @@
+import { productPicture } from './product_photos';
 import {effectCuts,cutOf,summarizeRoi,groupMembers,itemsOf} from '../kol/effect';
 import { portrait } from './portraits';
 import { now,type Env,type SessionUser } from '../env';
@@ -111,7 +112,7 @@ export async function roiReport(env:Env,u:SessionUser,L:Lang,q:Record<string,str
       const c=a.row,cur=c.currency,ids=itemsOf(c.products);
       const title=cut==='project'?esc(c.project??(c.project_id?'#'+c.project_id:k(L,'q_no_project'))):
         cut==='creator'?portrait(c.handle,c.shop_id)+'@'+esc(c.handle):
-        ids.length?ids.map(id=>esc(titles.get(c.shop_id+':'+id)||id)).join(' + '):t('unspecified');
+        ids.length?ids.map(id=>productPicture(c.shop_id,id,null,28)+esc(titles.get(c.shop_id+':'+id)||id)).join(' + '):t('unspecified');
       const to=groupUrl('',{from:cut,member:String(c.id)});
       return `<tr><td><a href="${to}">${title} →</a><div class="muted">${esc(c.shop)} · ${esc(cur)}</div></td>
         <td><a href="${to}">${a.n}</a></td><td>${a.orders}</td><td>${money(a.gmv,cur)}</td><td>${money(a.net,cur)}</td>

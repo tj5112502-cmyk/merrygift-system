@@ -151,7 +151,7 @@ export async function leadContext(env:Env,u:SessionUser,r:Lead,offset=0) {
     env.DB.prepare('SELECT id,name FROM kol_projects WHERE shop_id IS NULL OR shop_id=? ORDER BY id DESC LIMIT 150').bind(s),
     env.DB.prepare(`SELECT id FROM kol_conversations WHERE shop_id=? AND (creator_id=? OR (creator_id IS NULL AND username=?))
       ORDER BY synced_at DESC LIMIT 5`).bind(s,id,h),
-    env.DB.prepare(`SELECT s.id,s.status,s.product_title,s.product_id,s.first_seen_at FROM kol_samples s WHERE s.shop_id=?1
+    env.DB.prepare(`SELECT s.id,s.status,s.product_title,s.product_id,s.sku_id,s.first_seen_at FROM kol_samples s WHERE s.shop_id=?1
       AND (s.creator_id=?2 OR (s.creator_id IS NULL AND s.creator_username=?3))
       AND (?4 OR (s.collab_id IS NULL AND (s.source<>'manual' OR COALESCE(
           (SELECT owner_user_id FROM creators WHERE id=?2),s.reviewed_by)=?5)

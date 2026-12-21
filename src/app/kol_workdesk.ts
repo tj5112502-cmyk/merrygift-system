@@ -1,3 +1,4 @@
+import { parcelPictures } from './kol_shipments';
 import { portrait } from './portraits';
 import { now,type Env,type SessionUser } from '../env';
 import { canActAs } from '../kol/rules';
@@ -24,6 +25,8 @@ export async function taskPanel(env:Env,u:SessionUser,L:Lang,shops:{id:number;na
     const vote=t.task==='vote';
     const detail=vote?stepLabel(L,t.detail??''):t.area==='rating'?roleNames[t.detail??'']?.[L]:
       t.area==='review'?t.ref+' '+label('days'):t.detail;
+    const photo=['application','dispatch','sampleVisit','verifySample'].includes(t.task)?
+      parcelPictures({...t,product_title:t.detail},36):'';
     const formal=t.deal!=null&&t.koc===0;
     const role=vote?roleNames[t.note??'']?.[L]:
       formal&&['verify','adjustment','checkInvite','shortLive'].includes(t.task)?roleNames.supervisor[L]:
@@ -33,7 +36,7 @@ export async function taskPanel(env:Env,u:SessionUser,L:Lang,shops:{id:number;na
     const soon=t.due!=null && t.due<=time+172800;
     const task=urgent&&t.task==='application'?'expired':t.task;
     return `<div class="li"><a href="${esc(deskActionUrl(t))}">
-      <span><b>${esc(task==='verifyPost'?jt(L,'verifyPost'):label(task))}</b>${detail?' · '+esc(detail):''}
+      <span><b>${esc(task==='verifyPost'?jt(L,'verifyPost'):label(task))}</b>${detail||photo?' · '+photo+esc(detail??''):''}
       <span class="target">${t.handle?' · '+portrait(t.handle,t.shop_id)+'@'+esc(t.handle):''}${t.deal?' · #'+t.deal:''} →</span></span>
       <span class="meta">${esc(t.shop)} · ${formal?esc(jt(L,'owner'))+' · ':''}${esc(owner)}${role?' · '+esc(role):''} · ${signals?esc(label('checkSource')):t.due!=null?ts(t.due):esc(label('unscheduled'))}
       ${soon?`<span class="pill${urgent?' bad':''}">${esc(label(urgent?'overdue':'soon'))}</span>`:''}</span></a>

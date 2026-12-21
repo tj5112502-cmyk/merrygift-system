@@ -1,3 +1,4 @@
+import { productPhotoCSS } from './product_photos';
 import {homeResources} from './install';
 import {cardsCSS,cardsJS} from './list_cards';
 import {dataSection,tableCSS,tableJS} from './data_grid';
@@ -24,7 +25,7 @@ export const portraitCss=`.kol-face{position:relative;display:inline-grid;place-
 .kol-face img{display:block;position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:inherit;background:var(--surface)}
 .rk-name>.kol-face{margin:0}
 `;
-const css = `
+const css = `${productPhotoCSS}
 ${portraitCss}
 ${flowCSS}
 ${filterCSS}

@@ -103,23 +103,31 @@ export async function upsertCreator(
 import { checkKocSample } from './koc';
 // ---------- 合作 ----------
 export async function createCollab(env: Env, user: SessionUser, creatorId: number, shopId: number, kind: 'video' | 'live', koc = false) {
-  const open = await env.DB.prepare(
-    `SELECT id FROM kol_collabs WHERE creator_id = ? AND shop_id = ? AND kind = ? AND stage NOT IN ('accepted','closed','rejected','cancelled')`,
-  )
-    .bind(creatorId, shopId, kind)
-    .first<{ id: number }>();
-  if (open) throw new KolError(`这个达人在该店已有进行中的${kind === 'live' ? '直播' : '短视频'}合作（#${open.id}）`);
-  const t = now();
-  const bd = user.role === 'bd' ? user.id : (await env.DB.prepare('SELECT owner_user_id FROM creators WHERE id = ?').bind(creatorId).first<{ owner_user_id: number | null }>())?.owner_user_id ?? null;
-  const r = await env.DB.prepare(
-    `INSERT INTO kol_collabs (shop_id, creator_id, kind, stage, bd_user_id, is_koc, script_rounds, draft_rounds, created_at, updated_at,koc_mode) VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?,?)`,
-  )
-    .bind(shopId, creatorId, kind, bd, koc ? 1 : 0, koc ? 0 : null, koc ? 0 : null, t, t,koc?'choose':null)
-    .run();
-  const id = r.meta.last_row_id as number;
-  await event(env, id, user.id, 'create', koc ? '加入名单（KOC：只换样品，不签合同不付款）' : '加入名单');
-  await audit(env, { actor_type: 'user', actor_id: user.id, action: 'kol.collab.create', target: String(id), shop_id: shopId });
-  return id;
+  const at=now(),db=env.DB;
+  // 查重条件沿用原有的同店、同达人、同类型和在办阶段。历史重复记录只提示，不合并或改写。
+  const active="creator_id=? AND shop_id=? AND kind=? AND stage NOT IN ('accepted','closed','rejected','cancelled')";
+  const key=[creatorId,shopId,kind];
+  const result=await db.batch<{id:number;created:number;bd_user_id:number|null}>([
+    db.prepare(`INSERT INTO kol_collabs (shop_id,creator_id,kind,stage,bd_user_id,is_koc,script_rounds,draft_rounds,created_at,updated_at,koc_mode)
+      SELECT ?,?,?,'draft',COALESCE(?,(SELECT owner_user_id FROM creators WHERE id=?)),?,?,?,?,?,?
+      WHERE NOT EXISTS(SELECT 1 FROM kol_collabs WHERE ${active})`)
+      .bind(shopId,creatorId,kind,user.role==='bd'?user.id:null,creatorId,koc?1:0,koc?0:null,koc?0:null,at,at,koc?'choose':null,...key),
+    // 只有上一条恰好写入一行，才为本次新单记事件和审计。任何失败由 D1 整批回滚。
+    db.prepare(`INSERT INTO kol_events(collab_id,at,user_id,kind,text)
+      SELECT id,?,?,'create',? FROM kol_collabs WHERE changes()=1 AND ${active}`)
+      .bind(at,user.id,koc?'加入名单（KOC：只换样品，不签合同不付款）':'加入名单',...key),
+    db.prepare(`INSERT INTO audit_log(at,actor_type,actor_id,action,target,shop_id)
+      SELECT ?,'user',?,'kol.collab.create',CAST(id AS TEXT),shop_id FROM kol_collabs WHERE changes()=1 AND ${active}`)
+      .bind(at,String(user.id),...key),
+    db.prepare(`SELECT id,bd_user_id,changes() created FROM kol_collabs WHERE ${active} ORDER BY id LIMIT 1`).bind(...key),
+  ]);
+  const row=result.at(-1)?.results[0];
+  if(!row)throw new KolError('合作状态已变化，请刷新核对');
+  if(row.created!==1){
+    const number=user.role==='bd'&&row.bd_user_id!==user.id?'':`（#${row.id}）`;
+    throw new KolError(`这个达人在该店已有进行中的${kind==='live'?'直播':'短视频'}合作${number}`);
+  }
+  return row.id;
 }
 
 /** 从 Lark 报价表导入的合作：价格已在 Lark 里谈定，直接进入「谈判中」，留下来源记录 */

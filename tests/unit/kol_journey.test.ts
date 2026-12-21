@@ -458,3 +458,67 @@ test('合同文件已存但 AI 审核未完成，返回本单审核区。重试�
   assert.equal(stored.length,1);
   db.close();
 });
+
+test('原片上传移交主管。缺件与待核对分开，链接、图片、其他合作和未核原片不能提前结案',async()=>{
+  const {env,view,db,c,row}=web();
+  const {agree,verifyOriginal}=await import('../../src/kol/closure');
+  const {closeBlockers}=await import('../../src/kol/wrapup');
+  const {pageSteps}=await import('../../src/app/kol_workflow');
+  const {dealPage}=await import('../../src/app/kol_lists');
+  db.exec(`INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,kind,stage,quote_minor,gross_minor,created_at,updated_at)
+    VALUES(1,1,1,2,'video','negotiating',50000000,50000000,1,1),(2,2,2,5,'video','accepted',0,0,1,1)`);
+  await agree(env,bd,await c(),{raw:2,rights:[],note:'两份原片',previous:''});
+  db.exec(`INSERT INTO kol_deliverables(id,collab_id,seq,kind,status,created_at,updated_at)
+    VALUES(1,1,1,'video','accepted',1,1);
+    INSERT INTO kol_payments(collab_id,seq,label,amount_minor,trigger,status,created_at,updated_at)
+      VALUES(1,1,'paid',50000000,'signing','paid',1,1);
+    UPDATE kol_collabs SET stage='accepted',published_at=2,accepted_at=3 WHERE id=1;
+    INSERT INTO kol_assets(id,collab_id,creator_id,kind,name,r2_key,size,mime,uploaded_by,created_at) VALUES
+    (1,1,1,'file','img.png','img',10,'image/png',2,1),(2,1,1,'link','url',NULL,NULL,NULL,2,1),
+    (3,2,2,'file','other.mp4','other',10,'video/mp4',5,1),(4,1,1,'file','empty.mp4',NULL,0,'video/mp4',2,1)`);
+  const opened=await view(bd,'/c/1?m=old&err=1');
+  const initial=opened.guide;
+  assert.ok(opened.html.includes('/kol/c/1?m='+encodeURIComponent('素材文件已上传')+'#originals'));
+  assert.match(initial,/还需上传视频原片 · 2/);
+  assert.doesNotMatch(initial,/待核对原片/);
+  const upload=(id:number)=>db.prepare(`INSERT INTO kol_assets(id,collab_id,creator_id,kind,name,r2_key,size,mime,uploaded_by,created_at)
+    VALUES(?,1,1,'file','demo.mp4',?,10,'video/mp4',2,1)`).run(id,'file-'+id);
+  upload(5);
+  const mixed=(await view(bd)).guide;
+  assert.match(mixed,/待核对原片/);
+  assert.match(mixed,/还需上传视频原片 · 1/);
+  assert.match(mixed,/href="#originals" data-mine/);
+  upload(6);
+  const before=row('SELECT total_changes() n').n;
+  for(const user of [bd,sup,bm,boss]){
+    const {guide}=await view(user);
+    assert.match(guide,/待核对原片/);
+    assert.match(guide,/已上传待核对 · 2/);
+    assert.doesNotMatch(guide,/还需上传视频原片|href="#close" data-mine|other\.mp4|file-5/);
+    const review=user===sup||user===boss;
+    assert.equal(guide.includes('href="#originals" data-mine'),review);
+    const page=await dealPage(env,user,'zh',{flow:'kol',stage:'wrap',store:'1'});
+    const actions=(await pageSteps(env,user,'zh',page.rows)).get(1)!;
+    const raw=actions.filter(x=>x.to==='originals');
+    assert.equal(raw.length,1);
+    assert.equal(raw[0]?.mine,review);
+    assert.equal(raw[0]?.by,'电商主管');
+    assert.match(raw[0]!.detail,/已上传待核对 · 2/);
+  }
+  assert.equal(row('SELECT total_changes() n').n,before);
+  assert.ok((await closeBlockers(env,await c())).includes('约定原片未齐'));
+  assert.match((await view({...sup,lang:'en'})).guide,/Uploaded, awaiting review · 2/);
+  assert.match((await view({...sup,lang:'id'})).guide,/Diunggah, menunggu verifikasi · 2/);
+  const deal=await c();
+  env.RAW.head=async()=>null;
+  await assert.rejects(verifyOriginal(env,sup,deal,5),/原片缺失/);
+  assert.equal(row('SELECT archive_by FROM kol_assets WHERE id=5').archive_by,null);
+  env.RAW.head=async(key:string)=>({size:10,etag:key});
+  await assert.rejects(verifyOriginal(env,bd,deal,5));
+  await verifyOriginal(env,sup,deal,5);
+  assert.match((await view(sup)).guide,/已上传待核对 · 1/);
+  await verifyOriginal(env,sup,deal,6);
+  assert.doesNotMatch((await view(bd)).guide,/待核对原片|还需上传视频原片/);
+  assert.ok(!(await closeBlockers(env,await c())).includes('约定原片未齐'));
+  db.close();
+});

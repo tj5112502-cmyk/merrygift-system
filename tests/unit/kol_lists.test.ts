@@ -343,7 +343,8 @@ test('KOL 只取当前页事项，两次批处理覆盖 50 笔，按审批角色
   assert.equal(queries.length,8);
   for(const q of queries){
     const plan=db.prepare('EXPLAIN QUERY PLAN '+q.__sql).all(...q.__args).map((r:any)=>r.detail).join('\n');
-    assert.doesNotMatch(plan,/\bSCAN kol_(?:collabs|approvals|payments|versions|deliverables|sample_plans|ratings|changes|events)\b/,plan);
+    assert.doesNotMatch(plan,/\bSCAN kol_(?:collabs|approvals|payments|versions|deliverables|sample_plans|ratings|changes|events|assets)\b/,plan);
+    if(q.__sql.includes('FROM kol_assets a'))assert.match(plan,/SEARCH a USING INDEX idx_assets_collab/,plan);
   }
   assert.equal(steps.size,50);
   assert.equal(steps.get(100)?.[0]?.mine,false);

@@ -14,6 +14,11 @@ import {esc} from './layout';
 const labels={
   past:['历史导入','Imported history','Riwayat impor'],
   source:['沿用原导入记录。未录入的付款信息需核对原凭据。','Imported information. Check the original records for missing payment details.','Data impor. Periksa bukti asli jika informasi pembayaran belum tersedia.'],
+  rawSaved:['素材文件已上传','Media file uploaded','Berkas media diunggah'],
+  rawReview:['待核对原片','Review uploaded originals','Periksa berkas asli yang diunggah'],
+  rawPending:['已上传待核对','Uploaded, awaiting review','Diunggah, menunggu verifikasi'],
+  rawUpload:['还需上传视频原片','Original videos still to upload','Video asli yang masih perlu diunggah'],
+  rawGap:['仍需归档','Still to archive','Masih perlu diarsipkan'],
   oldLink:['原发布记录，尚无逐条交付明细','Original post, no itemized deliveries on file','Publikasi asli, belum ada rincian per konten'],
   noLink:['请主管核对原发布记录','Ask a supervisor to verify the original post','Minta supervisor memeriksa publikasi asli'],
   find:['搜索与日期','Search and dates','Pencarian dan tanggal'],
@@ -81,7 +86,9 @@ type Approval={id:number;step:string;role:string;ref_id:number|null;status:strin
 type Payment=PlanRow & {id:number;label:string;trigger:string;status:string;reject_note?:string|null;paid_by?:number|null;approved_minor?:number|null};
 type Version=Parameters<typeof eligibleVersions>[0][number]&{revision_due?:string|null};
 type Plan={id:number;status:string;ship_by?:string|null};
-export type Recovery={ratings:{role:string}[];needs:CloseNeed[]};
+// 仅用于交接提示。归档仍须主管逐份核实 R2 对象并去重。
+export const pendingOriginalSql = "a.kind='file' AND a.archive_by IS NULL AND substr(a.mime,1,6)='video/' AND a.size>0 AND length(a.r2_key)>0";
+export type Recovery={ratings:{role:string}[];needs:CloseNeed[];pendingFiles?:number};
 export type JourneyData={
   summary?:boolean;
   approvals:Approval[];payments:Payment[];versions:Version[];delivs:(Slot & {actual_minutes?:number|null})[];
@@ -263,7 +270,12 @@ export function actionsFor(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData):Acti
         case 'settlement':add(item.text,sup,d.settlement?'settlement':'close',!!d.verifyAdjustment);break;
         case 'balance':add(item.text,bd,d.repair?'repair':d.settlement?'settlement':'close',!!d.repair);break;
         case 'rights':add(item.text,sup,d.archive?'archive':'originals',manager&&!!d.archive);break;
-        case 'file':next(item.text,'originals');break;
+        case 'file':{
+          const pending=recovery.pendingFiles??0,missing=item.missingFiles??1;
+          if(pending)add(tr('rawReview'),sup,'originals',manager,tr('rawPending')+' · '+pending+' / '+tr('rawGap')+' · '+missing);
+          if(missing>pending)next(item.text,'originals',tr('rawUpload')+' · '+(missing-pending));
+          break;
+        }
         case 'publish':add(item.text,bd,'deliverables',false);break;
         default:add(item.text,sup,'close',false);
       }

@@ -67,7 +67,8 @@ import { pageOf as quotePage, pager as quotePager } from './layout';
 import { applyImport, guessMapping, previewImport, importStamp, IMPORTABLE, IMPORT_STAGES, IMPORT_PAGE, type Mapping, type QuoteScope } from '../kol/quotes';
 import { collabRoi, type Roi } from '../kol/roi';
 import { roiReport,coverageNote } from './kol_roi';
-import { addIssue, closeBlockers, closeCollab, ISSUE_CATEGORIES, rate, rateAs, raterRoles, ratingsOf } from '../kol/wrapup';
+import {currentVote,jt,journeyCard,mayReview,paymentHold,type Recovery} from './kol_journey';
+import { addIssue, closeNeeds, closeCollab, ISSUE_CATEGORIES, rate, rateAs, raterRoles, ratingsOf } from '../kol/wrapup';
 import { curveSvg, getTrack, lastHourGain, markPotential, samplesOf, setPaused, trackForCollab, type Track } from '../kol/tracking';
 import { roleNames, type Lang } from './i18n';
 import { registerOutreach } from './outreach';
@@ -127,7 +128,7 @@ const back = (c: any, path: string, msg: string, err = false) => {
 };
 const flashOf = (c: any) => (c.req.query('m') ? { msg: c.req.query('m') as string, err: c.req.query('err') === '1' } : undefined);
 
-import { settlementCard,registerSettlements } from './kol_settlements';
+import { settlementSection,registerSettlements } from './kol_settlements';
 registerSettlements(kol,{loadForOp,back,parseIdr});
 
 async function visibleShops(env: Env, u: SessionUser) {
@@ -919,7 +920,7 @@ kol.get('/c/:id', async (c) => {
       DB.prepare('SELECT * FROM kol_payments WHERE collab_id = ? ORDER BY seq').bind(col.id),
       DB.prepare('SELECT * FROM kol_events WHERE collab_id = ? ORDER BY at DESC LIMIT 100').bind(col.id),
       DB.prepare('SELECT * FROM kol_versions WHERE collab_id = ? ORDER BY kind, version DESC').bind(col.id),
-      DB.prepare('SELECT * FROM kol_deliverables WHERE collab_id = ?').bind(col.id),
+      DB.prepare('SELECT * FROM kol_deliverables WHERE collab_id = ? ORDER BY seq').bind(col.id),
       DB.prepare('SELECT * FROM kol_sample_plans WHERE collab_id = ? ORDER BY id DESC').bind(col.id),
       DB.prepare('SELECT * FROM kol_changes WHERE collab_id = ? ORDER BY id DESC').bind(col.id),
     ]),
@@ -937,7 +938,9 @@ kol.get('/c/:id', async (c) => {
   const op = canOperate(u, col.bd_user_id);
 
   // 我能处理的待审批
-  const mine = approvals.filter(a => a.status==='pending' && canActAs(u,a.role) &&
+  const hold=(p:any)=>paymentHold(L,col,p,payments,changes);
+  const mine = approvals.filter(a => !col.is_koc?currentVote(col,a) && mayReview(u,a,approvals) &&
+    (a.step!=='payment'||payments.some(p=>p.id===a.ref_id&&p.status==='pending_approval'&&!hold(p))):a.status==='pending' && canActAs(u,a.role) &&
     (a.step!=='contract' || (a.ref_id && !approvals.some(x=>x.step==='contract' && x.ref_id===a.ref_id && x.decided_by===u.id))));
   // 合同审批时给审批人看项目预算：已占用 + 本单 → 通过后剩余
   const pb = mine.some((a) => a.step === 'contract') && col.project_id ? await projectBudget(c.env, col.project_id, u.shop_scope) : null;
@@ -967,10 +970,10 @@ kol.get('/c/:id', async (c) => {
                 : a.step === 'contract'
                 ? `${budgetLine}<p>${k(L,'contract_version')} #${a.ref_id} · ${k(L,'contract_proxy')}</p>`
                 : '';
-          return `${ver ? `<div class="card" style="background:var(--hover)">${ver.delivery_seq?'#'+ver.delivery_seq+' · ':''}${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" ${pay?`data-review="#${pay.id} · ${esc(pay.label)} · ${esc(money(pay.amount_minor,col.currency))}"`:''} class="inline" style="margin-bottom:8px">${ver?`<label>${k(L,'contentDue')}<input type="date" name="content_due" value="${esc(col.delivery_date||'')}"></label>`:''}<b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
+          return `<div id="vote-${a.id}">${ver ? `<div class="card" style="background:var(--hover)">${ver.delivery_seq?'#'+ver.delivery_seq+' · ':''}${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" ${pay?`data-review="#${pay.id} · ${esc(pay.label)} · ${esc(money(pay.amount_minor,col.currency))}"`:''} class="inline" style="margin-bottom:8px">${ver?`<label>${k(L,'contentDue')}<input type="date" name="content_due" value="${esc(col.delivery_date||'')}"></label>`:''}<b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
 <span class="muted">（${esc(roleNames[a.role]?.[L] ?? a.role)}）</span><input name="comment" placeholder="${esc(k(L, 'comment'))}" style="min-width:260px">
 ${a.delivery_key ? `<label>${k(L,'deliveryDue')}<input type="date" name="revision_due" value="${esc(col.delivery_date||'')}"></label>` : ''}
-<button name="decision" value="approve">${k(L, 'approve')}</button><button name="decision" value="reject" class="ghost">${k(L, 'reject')}</button></form>`;
+<button name="decision" value="approve">${k(L, 'approve')}</button><button name="decision" value="reject" class="ghost">${k(L, 'reject')}</button></form></div>`;
         })
         .join('')}<p class="muted">${k(L, 'comment_required')}</p></div>`
     : '';
@@ -1016,10 +1019,10 @@ ${a.delivery_key ? `<label>${k(L,'deliveryDue')}<input type="date" name="revisio
   const contractCard =
     ['draft', 'list_review'].includes(col.stage) || (col as any).is_koc
       ? ''
-      : `<div class="card"><h2>${k(L, 'contract_fields')}</h2>
+      : `<div class="card" id="terms"><h2>${k(L, 'contract_fields')}</h2>
 <div class="grid"><div><div class="muted">${k(L, 'contract')}</div>${fileLink('contract', col.contract_key)}</div>
 <div><div class="muted">${k(L, 'invoice')}</div>${fileLink('invoice', col.invoice_key)}</div></div>${uploadBoth}
-${contractHistory(L,col,contractVersions.results,approvals,op,revision,names)}
+<div id="signature">${contractHistory(L,col,contractVersions.results,approvals,op,revision,names)}</div>
 ${
   fieldsEditable
     ? `<form method="post" action="/kol/c/${col.id}/fields" style="margin-top:14px">${revisionField}<div class="grid">
@@ -1048,7 +1051,7 @@ ${
 <div style="margin-top:12px"><div class="muted" style="margin-bottom:6px">${k(L, 'payments')}</div><div style="overflow-x:auto"><table><thead><tr><th>${k(L, 'pay_name')}</th><th>${k(L, 'pay_pct')}</th><th>${k(L, 'pay_trigger')}</th><th>${k(L, 'pay_due')}</th><th>${k(L, 'due_value')}</th></tr></thead><tbody>${payRows()}</tbody></table></div>
 <span class="muted" style="font-size:12px">${k(L, 'pay_rows_hint')}</span></div>
 <p><button>${k(L, 'save_fields')}</button></p></form>
-${col.stage === 'negotiating' ? `<form method="post" action="/kol/c/${col.id}/submit-contract">${revisionField}<button>${k(L, 'submit_contract')}</button></form>` : ''}`
+${col.stage === 'negotiating' ? `<form id="send-contract" method="post" action="/kol/c/${col.id}/submit-contract">${revisionField}<button>${k(L, 'submit_contract')}</button></form>` : ''}`
     : `<table style="margin-top:10px"><tr><th>${k(L, 'quote')}</th><td>${money(col.quote_minor, col.currency)}${col.quote_note ? ` · ${esc(col.quote_note)}` : ''}</td></tr>
 <tr><th>${k(L, 'delivery_date')}</th><td>${esc(col.delivery_date ?? '—')}</td></tr>
 <tr><th>${k(L, 'script_rounds')} / ${k(L, 'draft_rounds')}</th><td>${col.script_rounds ?? '—'} / ${col.draft_rounds ?? '—'}</td></tr>
@@ -1071,6 +1074,7 @@ ${col.kind === 'live' ? `<tr><th>${k(L, 'live_sessions')}</th><td>${col.live_ses
   const resubmit = (p:any) => {
     const previous=approvals.find(x=>x.step==='payment' && x.ref_id===p.id);
     if (!op || previous?.status!=='rejected' || p.status!=='waiting' || ['cancelled','closed','rejected'].includes(col.stage)) return '';
+    if(hold(p))return `<p class="muted">${esc(hold(p))}</p>`;
     return `<p class="bad">${k(L,'payment_returned')} · ${esc(previous.comment??'')}</p>
       <form method="post" class="inline" action="/kol/payments/${p.id}/resubmit">
       <input type="hidden" name="prior" value="${previous.id}"><label>${k(L,'payment_addendum')}<input name="note" required maxlength="500"></label>
@@ -1082,11 +1086,13 @@ ${col.kind === 'live' ? `<tr><th>${k(L, 'live_sessions')}</th><td>${col.live_ses
     ? `<div id="debt" class="card"><h2>${k(L, 'payments')}</h2>${taxLine}<table><tr><th>#</th><th>${k(L, 'payments')}</th><th>%</th><th>${k(L, 'amount')}</th><th>${k(L, 'due_at')}</th><th>${k(L, 'status')}</th><th></th></tr>
 ${payments
   .map(
-    (p) => `<tr><td>${p.seq}</td><td>${esc(p.label)} <span class="muted">${k(L, `trig_${p.trigger}` as any)}</span></td><td>${p.percent_bp / 100}%</td><td>${money(p.amount_minor, col.currency)}</td><td>${dueCell(p)}</td>
+    (p) => `<tr id="pay-${p.id}"><td>${p.seq}</td><td>${esc(p.label)} <span class="muted">${k(L, `trig_${p.trigger}` as any)}</span></td><td>${p.percent_bp / 100}%</td><td>${money(p.amount_minor, col.currency)}</td><td>${dueCell(p)}</td>
 <td>${esc(k(L, p.status))}${resubmit(p)}${proofHistory(p)}${p.status==='paid'&&p.transfer_ref?`<div>${esc(p.transfer_ref)}</div>`:''}${p.paid_at ? `<div class="muted">${ts(p.paid_at)} ${esc(p.paid_note ?? '')}</div>` : ''}</td>
 <td>${
       p.status === 'paid'
         ? `${p.proof_key ? `<a href="/kol/payments/${p.id}/proof" target="_blank">${k(L, 'proof')}</a> · ` : ''}${esc(p.paid_date ?? '')} ${esc(p.payee_name ?? '')}${p.paid_by ? ` <span class="muted">(${esc(names.get(p.paid_by) ?? '')})</span>` : ''}`
+        : ['approved','proof_submitted'].includes(p.status)&&hold(p)
+          ? `<span class="muted">${esc(hold(p))}</span>`
         : p.status === 'proof_submitted'
           ? `${p.proof_key ? `<a href="/kol/payments/${p.id}/proof" target="_blank">${k(L, 'proof')}</a> · ` : ''}${esc(p.paid_date ?? '')} ${esc(p.payee_name ?? '')}${p.paid_by ? ` <span class="muted">(${esc(names.get(p.paid_by) ?? '')})</span>` : ''}${
               u.role === 'admin' || u.role === 'supervisor'
@@ -1146,6 +1152,8 @@ ${
   let contentCard = '';
   const liveCard=liveCardFor(u);
   let recoverCard = '';
+  let recovery:Recovery|undefined;
+  let slots=delivs;
   const isKoc = !!(col as any).is_koc;
   (col as any)._plans = plans.length;
   const samplePlanCard = (await samplePlansCard(c.env, L, col, plans, op)) + await parcelHistory(c.env,L,col,op,canActAs(u,'supervisor'));
@@ -1158,7 +1166,10 @@ ${
         (SELECT MAX(id) FROM kol_ai_checks WHERE collab_id=? GROUP BY version_id)`).bind(col.id).all<any>();
       for (const ch of latest.results) checks.set(ch.version_id,ch);
     }
-    const contentSlots = delivs.length ? delivs : await deliverablesOf(c.env,col);
+    // 打开旧档不能据链接补造逐条交付。现有收片、评价等人工操作仍通过原路由核验。
+    const archivedPost=!isKoc&&!delivs.length&&['accepted','closed'].includes(col.stage);
+    const contentSlots = delivs.length||archivedPost ? delivs : await deliverablesOf(c.env,col);
+    slots=contentSlots;
     const section = (kind: 'brief' | 'script' | 'draft') => {
       const list = versions.filter((v) => v.kind === kind);
       const rounds = kind === 'script' ? col.script_rounds : kind === 'draft' ? col.draft_rounds : null;
@@ -1171,7 +1182,7 @@ ${
           return `<p class="muted">${label}${k(L,'submitted')}</p>`;
         }
         return `<details><summary>${label}${k(L,'submit_version')} ${k(L,kind)}</summary>
-        <form method="post" action="/kol/c/${col.id}/version" enctype="multipart/form-data">
+        <form id="${kind}-form${seq?'-'+seq:''}" method="post" action="/kol/c/${col.id}/version" enctype="multipart/form-data">
           <input type="hidden" name="kind" value="${kind}"><input type="hidden" name="delivery_seq" value="${seq??''}">
           <input type="hidden" name="previous_id" value="${last?.id??0}">
           <label>${k(L,'text_or_link')}<textarea name="body" rows="3"></textarea></label>
@@ -1191,10 +1202,14 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
     };
     // KOC 不走 brief / 脚本 / 初稿审批
     if (!isKoc) contentCard = `<div id="content" class="card"><h2>${k(L, 'content')}</h2>${section('brief')}${col.script_rounds === 0 ? '' : section('script')}${col.draft_rounds === 0 ? '' : section('draft')}</div>`;
-    const ds = await deliverablesOf(c.env, col);
-    contentCard += await deliverablesCard(c.env, L, col, ds, approvals, op, versions, c.req.query('claim'));
+    const ds = contentSlots;
+    contentCard += archivedPost?previousPost(L,col):await deliverablesCard(c.env, L, col, ds, approvals, op, versions, c.req.query('claim'));
     if (col.kind === 'live') contentCard = (await liveCard(c.env, L, col, op)) + contentCard;
-    if (ds.some((d) => d.status !== 'pending')) recoverCard = await buildRecoverCard(c.env, L, u, col, ds, op);
+    if ((archivedPost&&col.publish_url&&col.accepted_at) || ds.some((d:any) => d.status !== 'pending')) {
+      const data=await buildRecoverCard(c.env, L, u, col, ds, op);
+      recoverCard=data.html;
+      recovery=data.recovery;
+    }
   }
   // 合同通过、还没发邀约时就可以先排直播
   if (col.kind === 'live' && col.stage === 'contracted') contentCard += await liveCard(c.env, L, col, op);
@@ -1283,7 +1298,7 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
     planSum!==col.gross_minor && !changes.some(x=>x.status==='pending') &&
     payments.some(p=>p.status==='waiting') && payments.every(p=>p.status==='paid'||(p.status==='waiting'&&!p.proof_key&&!p.paid_at)) &&
     payments.reduce((sum,p)=>sum+(p.status==='paid'?p.amount_minor:0),0)<col.gross_minor
-    ? `<details class="card" open><summary>${k(L,'repair_plan')}</summary>
+    ? `<details class="card" id="repair" open><summary>${k(L,'repair_plan')}</summary>
       <p>${k(L,'gross')} ${money(col.gross_minor,col.currency)} · ${k(L,'plan_sum')} ${money(planSum,col.currency)}</p>
       <p class="muted">${k(L,'repair_help')}</p>
       <form method="post" action="/kol/c/${col.id}/change" class="inline">
@@ -1311,16 +1326,26 @@ ${col.stage === 'negotiating' ? '' : `<label>${k(L, 'new_quote')}<input name="qu
   const messageButton=canMessage ? `<form method="post" action="/kol/inbox/open" style="display:inline"><input type="hidden" name="shop_id" value="${col.shop_id}"><input type="hidden" name="open_id" value="${esc(cr.open_id)}"><button class="ghost">${k(L, 'message_creator')}</button></form>` : '';
   const head = `<p><a href="/kol/identities/${col.creator_id}?shop=${col.shop_id}">${k(L,'idTitle')} →</a></p><div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 16px"><h1 style="margin:0"><a href="https://www.tiktok.com/@${encodeURIComponent(cr.handle)}" target="_blank" rel="noopener" style="color:inherit">${portrait(cr.handle,col.shop_id,{creator:col.creator_id,large:true})}@${esc(cr.handle)} ↗</a></h1><span class="pill">${esc(stageName(L, col.stage))}</span>${cr.open_id ? `<a href="/kol/market/creator/${encodeURIComponent(cr.open_id)}?shop=${col.shop_id}" style="font-size:14px">${k(L, 'creator_detail')}</a>${messageButton}` : ''}</div>`;
   const dl = (label: string, v: string) => `<div class="kv"><span class="muted">${label}</span><span>${v}</span></div>`;
-  const summary = `<div class="card"><h3>${k(L, 'summary')}</h3>${canFollow(u) && (!cr.owner_user_id || cr.owner_user_id===u.id || u.role!=='bd')?`<p><a href="/kol/follow/${col.shop_id}/${encodeURIComponent(cr.handle)}">${k(L,'fu_title')} →</a></p>`:''}${dl(k(L, 'shop'), esc(shop?.name ?? ''))}${dl(k(L, 'kind'), k(L, col.kind === 'live' ? 'kind_live' : 'kind_video'))}${dl(k(L, 'owner'), esc(names.get(col.bd_user_id ?? 0) ?? '—'))}${dl(k(L, 'followers'), cr.follower_count?.toLocaleString(numLocale()) ?? '—')}${dl(k(L, 'gmv30'), money(toIdrMinor(cr.gmv_minor, cr.gmv_currency, c.get('fx')), 'IDR'))}${dl(k(L, 'quote'), money(col.quote_minor, col.currency))}${col.delivery_date ? dl(k(L, 'delivery_date'), esc(col.delivery_date)) : ''}
+  const summary = `<div class="card" id="proposal"><h3>${k(L, 'summary')}</h3>${canFollow(u) && (!cr.owner_user_id || cr.owner_user_id===u.id || u.role!=='bd')?`<p><a href="/kol/follow/${col.shop_id}/${encodeURIComponent(cr.handle)}">${k(L,'fu_title')} →</a></p>`:''}${dl(k(L, 'shop'), esc(shop?.name ?? ''))}${dl(k(L, 'kind'), k(L, col.kind === 'live' ? 'kind_live' : 'kind_video'))}${dl(k(L, 'owner'), esc(names.get(col.bd_user_id ?? 0) ?? '—'))}${dl(k(L, 'followers'), cr.follower_count?.toLocaleString(numLocale()) ?? '—')}${dl(k(L, 'gmv30'), money(toIdrMinor(cr.gmv_minor, cr.gmv_currency, c.get('fx')), 'IDR'))}${dl(k(L, 'quote'), money(col.quote_minor, col.currency))}${col.delivery_date ? dl(k(L, 'delivery_date'), esc(col.delivery_date)) : ''}
 ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" style="margin-top:10px"><input type="hidden" name="ids" value="${col.id}"><button>${k(L, 'submit_list')}</button></form>` : ''}</div>`;
 
   const sc = (await latestScores(c.env, [col.creator_id])).get(col.creator_id);
-  const scoreBox = await archiveCard(c.env,L,u,col) + (['draft', 'list_review', 'negotiating', 'contract_review'].includes(col.stage) || sc ? scoreCard(L, sc, `/kol/c/${col.id}/score`) : '');
+  const archive=await archiveCard(c.env,L,u,col);
+  const scoreBox = archive + (['draft', 'list_review', 'negotiating', 'contract_review'].includes(col.stage) || sc ? scoreCard(L, sc, `/kol/c/${col.id}/score`) : '');
   // 两栏：左边是要做的事（待审批、合同、付款、内容、回收），右边固定看概况、合同要点（只读时）、打分、审批和进度记录
-  const main = `${nextStepBanner(L, col, approvals, payments, versions)}${approveBox}${fieldsEditable ? contractCard : ''}${reviewCard}${payCard}${await settlementCard(c.env,u,L,col,payments,changes,names)}${inviteCard}${samplePlanCard}${contentCard}${recoverCard}${cancelBox}`;
+  const {html:settlement,canReview}=await settlementSection(c.env,u,L,col,payments,changes,names);
+  const guide=isKoc?'':journeyCard(L,u,col,{
+    approvals,payments,versions,delivs:slots,plans,changes,recovery,owner:names.get(col.bd_user_id??0),
+    settlement:!!settlement,archive:!!archive,repair:!!repair,
+    activeProject:projects.some(p=>p.id===col.project_id&&p.status==='active'&&(p.shop_id===null||p.shop_id===col.shop_id)),
+    noProjects:!projects.some(p=>p.status==='active'&&(p.shop_id===null||p.shop_id===col.shop_id)),
+    contactHold:op&&['later','stop'].includes(cr.contact_state),hasAccount:op?!!cr.open_id:undefined,
+    verifyAdjustment:canReview,
+  });
+  const main = `${isKoc?nextStepBanner(L, col, approvals, payments, versions):''}${approveBox}${fieldsEditable ? contractCard : ''}${reviewCard}${payCard}${settlement}${inviteCard?`<div id="invite">${inviteCard}</div>`:''}${samplePlanCard}${contentCard}${recoverCard}${cancelBox}`;
   const contactCard = contactBox(L, col.id, cr, names);
-  const aside = `${summary}${contactCard}${fieldsEditable ? '' : contractCard}${scoreBox}${approvalHistory}${timeline}`;
-  return c.html(page(u, L, '/kol', `@${cr.handle}`, `${subnav(L, '', menuFor(u))}${head}<div class="split"><div class="split-main">${main}</div><aside class="split-aside">${aside}</aside></div>`, flashOf(c)));
+  const aside = `${summary}${contactCard}${fieldsEditable ? '' : contractCard}${scoreBox}<div id="decisions">${approvalHistory}</div><div id="timeline">${timeline}</div>`;
+  return c.html(page(u, L, '/kol', `@${cr.handle}`, `${subnav(L, '', menuFor(u))}${head}${guide}<div class="split"><div class="split-main">${main}</div><aside class="split-aside">${aside}</aside></div>`, flashOf(c)));
 });
 
 async function loadForOp(c: any) {
@@ -3119,7 +3144,7 @@ async function samplePlansCard(env: Env, L: Lang, col: any, plans: any[], op: bo
       if (op && p.status === 'approved')
         act = `<form method="post" action="/kol/c/${col.id}/sample-plan/${p.id}/ship" class="inline"><input name="courier" placeholder="${esc(k(L, 'courier'))}" size="10" required><input name="tracking" placeholder="${esc(k(L, 'tracking_no'))}" required>${parcelFields(L,'ship',p.planned_lines)}<button class="ghost">${k(L, 'record_ship')}</button></form>`;
       else if (op && p.status === 'shipped') act = `<form method="post" action="/kol/c/${col.id}/sample-plan/${p.id}/receive">${receiveFields(L)}<button class="ghost">${k(L, 'mark_received')}</button></form>`;
-      return `<tr><td style="white-space:pre-wrap">${esc(p.items)}${showItems(L,p.planned_lines,true)}${p.ship_by?`<div>${k(L,'parcel_by')} ${esc(p.ship_by)}</div>`:''}${p.note ? `<div class="muted">${esc(p.note)}</div>` : ''}</td><td>${esc(k(L, ('sp_' + p.status) as any))}</td><td class="muted">${ts(p.created_at)}</td><td>${act}</td></tr>`;
+      return `<tr id="sample-${p.id}"><td style="white-space:pre-wrap">${esc(p.items)}${showItems(L,p.planned_lines,true)}${p.ship_by?`<div>${k(L,'parcel_by')} ${esc(p.ship_by)}</div>`:''}${p.note ? `<div class="muted">${esc(p.note)}</div>` : ''}</td><td>${esc(k(L, ('sp_' + p.status) as any))}</td><td class="muted">${ts(p.created_at)}</td><td>${act}</td></tr>`;
     })
     .join('');
   const form =
@@ -3131,6 +3156,14 @@ async function samplePlansCard(env: Env, L: Lang, col: any, plans: any[], op: bo
 
 // ---------- 交付卡：每条视频 / 直播单独贴链接、单独核对 ----------
 import { claimList, eligibleVersions, type Slot } from '../kol/publication';
+function previousPost(L:Lang,c:Collab){
+  const url=c.publish_url??'';
+  const link=/^https:\/\/(?:[a-z0-9-]+\.)?tiktok\.com\//i.test(url)?
+    `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a>`:esc(url);
+  return `<div class="card" id="deliverables" style="overflow-wrap:anywhere"><h2>${k(L,'deliverables')}</h2>
+    <p class="muted">${jt(L,url?'oldLink':'noLink')}</p>${link}${c.published_at?' · '+ts(c.published_at):''}</div>`;
+}
+
 async function deliverablesCard(env:Env,L: Lang, col: Collab, ds: Slot[], approvals: any[], op: boolean, versions:any[], selected?:string) {
   const pendingCheck = (d: Slot) => approvals.some((a) => a.step === 'publish' && a.status === 'pending' && a.ref_id === d.id);
   const rows = ds.map(d => {
@@ -3152,8 +3185,8 @@ async function deliverablesCard(env:Env,L: Lang, col: Collab, ds: Slot[], approv
       return !options.length?'':`<label>${k(L,kind)}<select name="${kind}_id"><option value="">—</option>${options.map(v=>
         `<option value="${v.id}" ${v.id===current||options.length===1?'selected':''}>v${v.version}</option>`).join('')}</select></label>`;
     };
-    return `<details id="delivery-${d.id}" ${i===0?'open':''}><summary>${k(L,'publish')} #${d.seq}</summary>
-      <form method="post" action="/kol/c/${col.id}/publish">
+    return `<details ${i===0?'open':''}><summary>${k(L,'publish')} #${d.seq}</summary>
+      <form id="delivery-${d.id}" method="post" action="/kol/c/${col.id}/publish">
         <input type="hidden" name="deliverable_id" value="${d.id}"><input type="hidden" name="delivery_revision" value="${esc(d.delivery_key||'')}">
         <div class="inline">
           ${claims.length?`<label>${k(L,'deliveryClaim')}<select name="claim"><option value="">—</option>${claims.map(v=>
@@ -3195,9 +3228,15 @@ async function buildRecoverCard(env: Env, L: Lang, u: SessionUser, col: any, ds:
   const parts: string[] = [];
   // 广告码（每条视频一个）
   const vids = ds.filter((d) => d.kind === 'video' && d.status !== 'pending');
+  if(!ds.length&&col.kind==='video'&&col.publish_url&&col.accepted_at){
+    parts.push(`<div id="codes"><h3>${k(L,'ad_code')}</h3>${esc(col.ad_code||k(L,'none'))}
+      ${op?`<form method="post" action="/kol/c/${col.id}/adcode" class="inline">
+        <label>${k(L,'ad_code')}<input name="ad_code" value="${esc(col.ad_code??'')}" required></label>
+        <button class="ghost">${k(L,'save')}</button></form>`:''}</div>`);
+  }
   if (vids.length)
     parts.push(
-      `<div><h3 style="margin:0 0 8px">${k(L, 'ad_code')}</h3><table>${vids
+      `<div id="codes"><h3 style="margin:0 0 8px">${k(L, 'ad_code')}</h3><table>${vids
         .map(
           (d) => `<tr><td>#${d.seq}</td><td>${d.ad_code ? esc(d.ad_code) : `<span class="${col.need_ad_code ? 'bad' : 'muted'}">${k(L, 'none')}</span>`}</td>
 <td>${op ? `<form method="post" action="/kol/c/${col.id}/adcode" class="inline"><input type="hidden" name="deliverable_id" value="${d.id}"><input name="ad_code" value="${esc(d.ad_code ?? '')}" required size="16"><button class="ghost">${k(L, 'save')}</button></form>` : ''}</td></tr>`,
@@ -3215,12 +3254,12 @@ async function buildRecoverCard(env: Env, L: Lang, u: SessionUser, col: any, ds:
     );
   parts.push(asSection(await purposeBox(L, col, op)));
   parts.push(asSection(await roiCard(env, L, col, op)));
-  parts.push(asSection(await assetsCard(env, L, u, col)));
+  parts.push(`<div id="originals">${asSection(await assetsCard(env, L, u, col))}</div>`);
   // 问题记录
   const issues = (await env.DB.prepare('SELECT * FROM kol_issues WHERE collab_id = ? ORDER BY id DESC').bind(col.id).all<any>()).results;
   const names = await userNames(env);
   const canNote = op || seesAllCollabs(u);
-  parts.push(`<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)"><h3 style="margin:0 0 8px">${k(L, 'issues')}</h3>
+  parts.push(`<div id="issues" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)"><h3 style="margin:0 0 8px">${k(L, 'issues')}</h3>
 ${issues.length ? `<table>${issues.map((i) => `<tr><td style="width:110px"><span class="pill">${esc(k(L, ('iss_' + i.category) as any))}</span></td><td>${esc(i.text)}${issueResolution(L,u,col,i)}</td><td class="muted" style="width:170px">${esc(names.get(i.created_by) ?? '')} · ${ts(i.created_at)}</td></tr>`).join('')}</table>` : `<p class="muted">${k(L, 'none')}</p>`}
 ${canNote ? `<form method="post" action="/kol/c/${col.id}/issue" class="inline"><select name="category">${ISSUE_CATEGORIES.map((x) => `<option value="${x}">${k(L, ('iss_' + x) as any)}</option>`).join('')}</select><input name="text" required placeholder="${esc(k(L, 'issue_ph'))}"><label><input type="checkbox" name="serious" value="1"> ${k(L,'arSerious')}</label><button class="ghost">${k(L, 'add_issue')}</button></form>` : ''}</div>`);
   // 配合度评价
@@ -3229,19 +3268,23 @@ ${canNote ? `<form method="post" action="/kol/c/${col.id}/issue" class="inline">
   const asRole = ['published', 'accepted'].includes(col.stage) ? rateAs(u, col, done) : null;
   const need = raterRoles(col);
   const sel = (n: string) => `<select name="${n}" required><option value="">—</option>${[5, 4, 3, 2, 1].map((v) => `<option>${v}</option>`).join('')}</select>`;
-  parts.push(`<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)"><h3 style="margin:0 0 8px">${k(L, 'ratings')} <span class="muted" style="font-weight:400;font-size:13px">${need.map((r) => `${r === 'bd' ? 'BD' : roleNames[r]?.[L] ?? r}${done.has(r) ? ' ✓' : ' ○'}`).join(' · ')}</span></h3>
+  parts.push(`<div id="ratings" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)"><h3 style="margin:0 0 8px">${k(L, 'ratings')} <span class="muted" style="font-weight:400;font-size:13px">${need.map((r) => `${r === 'bd' ? 'BD' : roleNames[r]?.[L] ?? r}${done.has(r) ? ' ✓' : ' ○'}`).join(' · ')}</span></h3>
 ${rs.length ? `<table><tr><th></th><th>${k(L, 'r_coop')}</th><th>${k(L, 'r_quality')}</th><th>${k(L, 'r_punct')}</th><th>${k(L, 'r_rehire')}</th><th></th></tr>${rs.map((r) => `<tr><td>${esc(names.get(r.user_id) ?? '')}</td><td>${r.cooperation}</td><td>${r.quality}</td><td>${r.punctuality}</td><td>${esc(k(L, ('rh_' + r.rehire) as any))}</td><td>${esc(r.comment ?? '')}</td></tr>`).join('')}</table>` : ''}
 ${asRole ? `<form method="post" action="/kol/c/${col.id}/rate" class="inline"><label>${k(L, 'r_coop')}${sel('cooperation')}</label><label>${k(L, 'r_quality')}${sel('quality')}</label><label>${k(L, 'r_punct')}${sel('punctuality')}</label>
 <label>${k(L, 'r_rehire')}<select name="rehire" required><option value="">—</option><option value="yes">${k(L, 'rh_yes')}</option><option value="maybe">${k(L, 'rh_maybe')}</option><option value="no">${k(L, 'rh_no')}</option></select></label>
 <label>${k(L, 'comment')}<input name="comment" style="min-width:220px"></label><button class="ghost">${k(L, 'submit_rating')}</button></form>` : ''}</div>`);
   // 完成合作
+  const needs=col.stage==='accepted'?await closeNeeds(env,col,L,rs):[];
+  if(col.stage==='accepted'&&!ds.length&&col.kind==='video'&&col.need_ad_code&&!col.ad_code?.trim()){
+    needs.push({reason:'code',text:k(L,'need_ad_code')});
+  }
   if (col.stage === 'accepted') {
-    const b = await closeBlockers(env, col, L);
-    parts.push(`<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">${
+    const b = needs.map(n=>n.text);
+    parts.push(`<div id="close" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">${
       b.length ? `<p class="muted">${k(L, 'close_blocked')}：${esc(b.join('；'))}</p>` : op ? `<form method="post" action="/kol/c/${col.id}/close"><button>${k(L, 'close_collab')}</button></form>` : ''
     }</div>`);
   }
-  return `<div class="card" id="recover"><h2>${k(L, 'recover')}</h2>${parts.join('')}</div>`;
+  return {html:`<div class="card" id="recover"><h2>${k(L, 'recover')}</h2>${parts.join('')}</div>`,recovery:{needs,ratings:rs}};
 }
 
 kol.post('/c/:id/sample-plan', async (c) => {

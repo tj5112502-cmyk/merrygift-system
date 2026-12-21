@@ -1,0 +1,332 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { schemaDb } from './schema';
+import { d1 } from './d1shim';
+
+const boss = {id:1,role:'admin',shop_scope:'*',username:'boss',display_name:'Boss',lang:'zh'} as const;
+const bd = {...boss,id:2,role:'bd',username:'bd1',shop_scope:'1'} as const;
+const sup = {...boss,id:3,role:'supervisor',username:'sup'} as const;
+const bm = {...boss,id:4,role:'brand_manager',username:'bm'} as const;
+function fixture() {
+  const db = schemaDb();
+  db.exec(`PRAGMA foreign_keys=ON;
+    INSERT INTO apps VALUES(1,'a','a','unused','a',1,1),(2,'b','b','unused','b',1,1);
+    INSERT INTO shops(id,app_id,name,status,created_at,updated_at) VALUES(1,1,'A','active',1,1),(2,2,'B','active',1,1);
+    INSERT INTO users(id,username,display_name,role,shop_scope,pw_hash,active,created_at,updated_at) VALUES
+      (1,'boss','Boss','admin','*','x',1,0,0),(2,'bd1','A','bd','1','x',1,0,0),(3,'sup','Sup','supervisor','*','x',1,0,0),
+      (4,'bm','Brand','brand_manager','*','x',1,0,0),(5,'bd2','B','bd','*','x',1,0,0);
+    INSERT INTO creators(id,handle,open_id,owner_user_id,created_at,updated_at) VALUES(1,'alpha','id-a',2,0,0),(2,'beta','id-b',5,0,0);
+    -- 固定测试汇率和达人资料时间。真实汇率首次取到时会写 api_cache，不能让页面测试依赖外网。
+    INSERT INTO settings(key,value,updated_at) VALUES('usd_idr_rate','16500',1);
+    UPDATE creators SET profile_synced_at=unixepoch();
+    INSERT INTO kol_projects(id,name,shop_id,created_at,updated_at) VALUES (1,'P1',1,0,0),(2,'P2',2,0,0);`);
+  const env = { DB:d1(db) } as any;
+  const row = (sql:string,...args:unknown[]) => db.prepare(sql).get(...args);
+  return { db,env,row };
+}
+import {Hono} from 'hono';
+import {kol} from '../../src/app/kol';
+import {paymentStamp} from '../../src/kol/payment_ledger';
+import {contractStamp} from '../../src/kol/contract_rounds';
+import {jakartaDay,now,type SessionUser} from '../../src/env';
+import {getCollab} from '../../src/kol/service';
+
+function web(){
+  const f=fixture(),{db,env,row}=f;
+  const app=new Hono<any>();
+  const stored:string[]=[];
+  const files=new Map<string,ArrayBuffer>();
+  env.RAW={put:async(key:string,body:BodyInit)=>{
+    const bytes=await new Response(body).arrayBuffer();
+    files.set(key,bytes);stored.push(key);return {size:bytes.byteLength};
+  },get:async(key:string)=>{
+    const bytes=files.get(key);
+    return bytes?{size:bytes.byteLength,arrayBuffer:async()=>bytes,body:new Response(bytes).body}:null;
+  }};
+  app.use('*',async(c,next)=>{c.set('lang',c.env.actor.lang);c.set('user',c.env.actor);await next()});
+  app.route('/kol',kol);
+  async function send(u:SessionUser,path:string,fields?:Record<string,string|File>){
+    const waiting:Promise<unknown>[]=[];
+    const ctx={waitUntil(p:Promise<unknown>){waiting.push(p)},passThroughOnException(){},props:{}};
+    let body:FormData|undefined;
+    if(fields){
+      body=new FormData();
+      for(const [k,v] of Object.entries(fields))body.append(k,v);
+    }
+    const res=await app.request('/kol'+path,fields?{method:'POST',body}:{},{...env,actor:u},ctx as any);
+    // 先消费流式审核进度响应，写端的 waitUntil 才能完成。
+    if(path==='/c/1/upload'&&res.status===200)assert.match(await res.text(),/location.replace/);
+    await Promise.allSettled(waiting);
+    return res;
+  }
+  async function post(u:SessionUser,path:string,fields:Record<string,string|File>={}){
+    const r=await send(u,path,fields);
+    const url=new URL(r.headers.get('location')||'/','http://local.test');
+    const msg=path+' '+url.searchParams.get('m');
+    assert.equal(r.status,302,msg);
+    assert.notEqual(url.searchParams.get('err'),'1',msg);
+    return url;
+  }
+  const c=()=>getCollab(env,1);
+  const stamp=async()=>contractStamp(await c());
+  const pay=()=>row('SELECT * FROM kol_payments WHERE collab_id=1');
+  const pending=(step:string,role:string)=>row("SELECT * FROM kol_approvals WHERE collab_id=1 AND status='pending' AND step=? AND role=?",step,role);
+  async function view(u:SessionUser,path='/c/1'){
+    const r=await send(u,path);
+    assert.equal(r.status,200,path);
+    const html=await r.text();
+    const guide=html.match(/<section class="card" id="journey"[\s\S]*?<\/section>/)?.[0]||'';
+    for(const target of guide.matchAll(/href="#([^"]+)"/g)){
+      const id=target[1];
+      assert.match(id,/^[a-z]+[a-z0-9-]*$/);
+      assert.equal(html.split('id="'+id+'"').length,2,'Missing or ambiguous #'+id);
+    }
+    assert.doesNotMatch(guide,/undefined|<script|<form|<button|type="submit"|javascript:/i);
+    return {html,guide};
+  }
+  async function vote(u:SessionUser,step:string,ok=true,note=''){
+    const a=pending(step,u.role);
+    assert.ok(a,'pending '+step+' '+u.role);
+    const {html,guide}=await view(u);
+    assert.ok(guide.includes('href="#vote-'+a.id+'" data-mine'),step+' '+guide.slice(0,380));
+    assert.ok(html.includes('action="/kol/approvals/'+a.id+'"'));
+    await post(u,'/approvals/'+a.id,{decision:ok?'approve':'reject',comment:note,content_due:'2099-01-08',revision_due:'2099-01-08'});
+  }
+  return {...f,c,view,send,vote,post,stamp,pay,pending,stored};
+}
+
+test('正式 KOL 实际页面走完提报、退回、合同双审、复核付款、交付、广告码、分工评价与结案',async t=>{
+  t.mock.method(globalThis,'fetch',async()=>{throw new Error('network disabled')});
+  const {db,c,view,send,post,vote,pay,stamp,stored,row}=web();
+  await post(bd,'/propose',{shop_id:'1',handles:'@alpha',kind:'video'});
+  assert.equal((await c()).stage,'list_review');
+  assert.match((await view(bd)).guide,/等待处理 · 电商主管/);
+  await vote(sup,'list',false,'补充说明 <script>');
+  const draft=(await view(bd)).guide;
+  assert.match(draft,/补充说明 &lt;script&gt;/);
+  assert.match(draft,/href="#proposal" data-mine/);
+  await post(bd,'/submit-list',{ids:'1'});
+  await vote(sup,'list');
+  const gaps=(await view(bd)).guide;
+  for(const label of ['项目','税前报价','合同原件','付款计划'])assert.ok(gaps.includes(label),label+' '+gaps.slice(0,480));
+  const file=(n:string)=>new File(['%PDF-1.4\nDEMO '+n+'\n%%EOF'],n+'.pdf',{type:'application/pdf'});
+  assert.equal((await send(bd,'/c/1/upload',{revision:await stamp(),contract:file('contract')})).status,200);
+  await post(bd,'/c/1/fields',{revision:await stamp(),quote:'6000000',gross:'6000000',project_id:'1',
+    script_rounds:'1',draft_rounds:'1',video_count:'1',need_ad_code:'1',products:'99123456789 10',
+    pay_label_0:'DP',pay_pct_0:'100',pay_trig_0:'signing',pay_due_0:'signing',pay_dv_0:'1'});
+  assert.match((await view(bd)).guide,/href="#send-contract" data-mine/);
+  await post(bd,'/c/1/submit-contract',{revision:await stamp()});
+  await vote(sup,'contract');
+  assert.equal((await c()).stage,'contract_review');
+  assert.doesNotMatch((await view(sup)).guide,/href="#vote-/);
+  await vote(bm,'contract');
+  assert.equal((await c()).stage,'contracted');
+  const signed=(await view(bd)).guide;
+  assert.match(signed,/#signature/);
+  assert.match(signed,/#invite/);
+  const day=jakartaDay(now()-86400)!;
+  await post(bd,'/c/1/sign-contract',{revision:await stamp(),day});
+  await vote(sup,'payment');
+  assert.match((await view(bd)).guide,/href="#pay-\d+" data-mine/);
+  await post(bd,'/payments/'+pay().id+'/paid',{verified:'1',proof:file('proof'),stamp:paymentStamp(pay()),
+    paid_date:day,payee_name:'Sample Creator',transfer:'LOCAL-DEMO-12345'});
+  assert.match((await view(sup)).guide,/href="#pay-\d+" data-mine/);
+  await post(sup,'/payments/'+pay().id+'/confirm',{stamp:paymentStamp(pay()),decision:'approve',history_checked:'1'});
+  assert.equal(pay().status,'paid');
+  await post(bd,'/c/1/invite-record',{target_collab_id:'7111222333555666'});
+  assert.match((await view(bd)).guide,/href="#brief-form" data-mine/);
+  await post(bd,'/c/1/version',{kind:'brief',body:'DEMO ONLY'});
+  for(const kind of ['script','draft']){
+    assert.ok((await view(bd)).guide.includes('#'+kind+'-form-1'));
+    await post(bd,'/c/1/version',{kind,delivery_seq:'1',body:'LOCAL ONLY'});
+    await vote(bm,kind);
+    await vote(sup,kind);
+  }
+  const slot=row("SELECT id FROM kol_deliverables WHERE collab_id=1");
+  assert.ok((await view(bd)).guide.includes('#delivery-'+slot.id));
+  const vid=String((BigInt(now())<<32n)+9112n);
+  await post(bd,'/c/1/publish',{deliverable_id:String(slot.id),matches_draft:'1',product_ok:'1',
+    product_id:'99123456789',url:'https://www.tiktok.com/@alpha/video/'+vid});
+  await vote(sup,'publish');
+  await vote(bm,'publish');
+  assert.equal((await c()).stage,'accepted');
+  const wrap=(await view(bd)).guide;
+  assert.match(wrap,/#codes/);
+  assert.match(wrap,/#ratings/);
+  assert.doesNotMatch(wrap,/可以结案/);
+  await post(bd,'/c/1/adcode',{deliverable_id:String(slot.id),ad_code:'DEMO AD CODE'});
+  for(const user of [bd,sup,bm]){
+    assert.match((await view(user)).guide,/href="#ratings" data-mine/);
+    await post(user,'/c/1/rate',{cooperation:'5',quality:'4',punctuality:'5',rehire:'yes'});
+    assert.doesNotMatch((await view(user)).guide,/href="#ratings" data-mine/);
+  }
+  assert.match((await view(bd)).guide,/href="#close" data-mine/);
+  await post(bd,'/c/1/close');
+  assert.equal((await c()).stage,'closed');
+  assert.doesNotMatch((await view(bd)).guide,/data-mine/);
+  assert.equal(row('SELECT COUNT(*) n FROM video_tracks WHERE collab_id=1').n,1);
+  assert.equal(row('SELECT COUNT(*) n FROM kol_ratings WHERE collab_id=1').n,3);
+  assert.ok(stored.length>=2);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+  db.close();
+});
+
+test('同单多交付并行。退回的稿件、已送审的发布和本人不能复核的付款各归各，链接落在实际表单',async()=>{
+  const {db,view,send,c}=web();
+  db.exec(`INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,kind,stage,quote_minor,gross_minor,script_rounds,draft_rounds,need_ad_code,created_at,updated_at)
+    VALUES(1,1,1,2,'video','content',600000000,600000000,2,1,1,1,1);
+    INSERT INTO kol_deliverables(id,collab_id,seq,kind,status,created_at,updated_at)
+    VALUES(11,1,1,'video','pending',1,1),(12,1,2,'video','pending',1,1),(13,1,3,'video','published',1,1),(14,1,4,'video','pending',1,1);
+    INSERT INTO kol_versions(id,collab_id,kind,version,status,delivery_seq,created_at) VALUES
+      (1,1,'brief',1,'approved',NULL,1),(2,1,'script',1,'approved',1,1),(3,1,'script',2,'rejected',2,1),
+      (4,1,'script',3,'submitted',4,1);
+    UPDATE kol_versions SET revision_due='2099-02-15' WHERE id=3;
+    INSERT INTO kol_approvals(id,collab_id,step,ref_id,role,status,comment,decided_by,created_at) VALUES
+      (1,1,'script',3,'supervisor','rejected','请改第二条 <b>脚本</b>',3,1),(2,1,'script',3,'brand_manager','void',NULL,NULL,1),
+      (3,1,'publish',13,'brand_manager','pending',NULL,NULL,2),
+      (4,1,'script',4,'supervisor','approved',NULL,1,3),(5,1,'script',4,'brand_manager','pending',NULL,NULL,3);
+    INSERT INTO kol_payments(id,collab_id,seq,label,amount_minor,trigger,status,paid_by,created_at,updated_at)
+      VALUES(9,1,1,'首笔',600000000,'script_approved','proof_submitted',3,1,1);`);
+  const snapshot=()=>['kol_collabs','kol_approvals','kol_deliverables','kol_payments','kol_ratings'].map(t=>db.prepare('SELECT * FROM '+t).all());
+  const before=snapshot();
+  const {html,guide}=await view(bd);
+  assert.match(guide,/href="#draft-form-1" data-mine/);
+  assert.match(guide,/href="#script-form-2" data-mine/);
+  assert.match(guide,/请改第二条 &lt;b&gt;脚本&lt;\/b&gt; · 2099-02-15/);
+  assert.doesNotMatch(guide,/#script-form-4|#delivery-14|href="#pay-9" data-mine/);
+  assert.match(guide,/href="#codes" data-mine/);
+  assert.match(html,/name="delivery_seq" value="2"/);
+  const admin=(await view(boss)).guide;
+  assert.match(admin,/href="#vote-3" data-mine/);
+  assert.doesNotMatch(admin,/href="#vote-5"/);
+  assert.match(admin,/href="#pay-9" data-mine/);
+  const supervisor=(await view(sup)).guide;
+  assert.doesNotMatch(supervisor,/href="#pay-9" data-mine/);
+  assert.match(supervisor,/需另一位处理人/);
+  const brand=(await view(bm)).guide;
+  assert.match(brand,/href="#vote-5" data-mine/);
+  assert.doesNotMatch(brand,/href="#pay-9" data-mine|href="#draft-form-1"|href="#codes" data-mine/);
+  for(const actor of [{...bd,id:5},{...sup,shop_scope:'2'},{...bm,shop_scope:'2'}]){
+    const res=await send(actor,'/c/1');
+    assert.equal(res.status,403);
+    assert.doesNotMatch(await res.text(),/请改第二条|id="journey"/);
+  }
+  assert.equal((await c()).stage,'content');
+  assert.deepEqual(snapshot(),before);
+  db.close();
+});
+
+test('直播交付从核对实播进入发布，三语均可定位。KOC 跳过正式合作流程',async()=>{
+  const {db,view}=web();
+  db.exec(`INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,kind,stage,created_at,updated_at)
+    VALUES(1,1,1,2,'live','content',1,1),(2,2,2,5,'video','list_review',1,1);
+    UPDATE kol_collabs SET is_koc=1 WHERE id=2;
+    INSERT INTO kol_deliverables(id,collab_id,seq,kind,created_at,updated_at) VALUES(91,1,1,'live',1,1);
+    INSERT INTO kol_versions(collab_id,kind,version,status,created_at) VALUES(1,'brief',1,'approved',1)`);
+  for(const lang of ['zh','en','id'] as const){
+    const {guide}=await view({...bd,lang});
+    assert.match(guide,/href="#lives" data-mine/);
+    assert.doesNotMatch(guide,/href="#(delivery-|script-|draft-|codes)/);
+    if(lang!=='zh')assert.doesNotMatch(guide,/[\u4e00-\u9fff]/);
+  }
+  db.exec('UPDATE kol_deliverables SET actual_minutes=30 WHERE id=91');
+  assert.match((await view(bd)).guide,/href="#delivery-91" data-mine/);
+  assert.equal((await view(sup,'/c/2')).guide,'');
+  db.close();
+});
+
+test('已验收仍显示原片、授权、重大问题和待评角色。只给有权限的人显示对应操作',async()=>{
+  const {env,view,db,c}=web();
+  const {agree}=await import('../../src/kol/closure');
+  const {addIssue,closeBlockers}=await import('../../src/kol/wrapup');
+  db.exec(`INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,kind,stage,quote_minor,gross_minor,created_at,updated_at)
+      VALUES(1,1,1,2,'video','negotiating',50000000,50000000,1,1)`);
+  await agree(env,bd,await c(),{raw:1,rights:['post'],note:'约定交原片',previous:''});
+  db.exec(`INSERT INTO kol_deliverables(id,collab_id,seq,kind,status,created_at,updated_at)
+    VALUES(1,1,1,'video','accepted',1,1);
+    INSERT INTO kol_payments(collab_id,seq,label,amount_minor,trigger,status,created_at,updated_at)
+    VALUES(1,1,'paid',50000000,'signing','paid',1,1);
+    UPDATE kol_collabs SET stage='accepted',published_at=2,accepted_at=3`);
+  await addIssue(env,sup,await c(),'other','平台申诉待回复',true);
+  const before=await closeBlockers(env,await c());
+  const {guide}=await view(bd);
+  assert.match(guide,/href="#originals" data-mine/);
+  assert.match(guide,/约定原片未齐/);
+  assert.match(guide,/授权证明待核实/);
+  assert.doesNotMatch(guide,/href="#issues" data-mine|href="#archive" data-mine|href="#close" data-mine/);
+  const manager=(await view(sup)).guide;
+  assert.match(manager,/href="#issues" data-mine/);
+  assert.match(manager,/href="#archive" data-mine/);
+  assert.doesNotMatch((await view(bm)).guide,/data-mine/);
+  assert.deepEqual(await closeBlockers(env,await c()),before);
+  db.close();
+});
+
+test('尾款只能在发布验收后提示登记，审批金额有差异时先核账，已退回可补交',async()=>{
+  const {db,view}=web();
+  db.exec(`INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,kind,stage,quote_minor,gross_minor,created_at,updated_at)
+    VALUES(1,1,1,2,'video','published',50000000,50000000,1,1);
+    INSERT INTO kol_deliverables(id,collab_id,seq,kind,status,created_at,updated_at)
+      VALUES(1,1,1,'video','published',1,1);
+    INSERT INTO kol_payments(id,collab_id,seq,label,amount_minor,trigger,status,created_at,updated_at)
+      VALUES(10,1,1,'尾款',50000000,'published','approved',1,1)`);
+  const before=await view(bd);
+  assert.match(before.guide,/发布验收后才能办理尾款/);
+  assert.doesNotMatch(before.guide,/href="#pay-10" data-mine/);
+  assert.doesNotMatch(before.html,/action="\/kol\/payments\/10\/paid"/);
+  db.exec(`UPDATE kol_collabs SET stage='accepted',accepted_at=4;
+    UPDATE kol_deliverables SET status='accepted';
+    UPDATE kol_payments SET approved_minor=40000000`);
+  assert.match((await view(bd)).guide,/请先核账/);
+  assert.doesNotMatch((await view(bd)).html,/action="\/kol\/payments\/10\/paid"/);
+  db.exec("UPDATE kol_payments SET approved_minor=amount_minor,reject_note='凭据不清楚'");
+  const ready=await view(bd);
+  assert.match(ready.guide,/href="#pay-10" data-mine/);
+  assert.match(ready.guide,/凭据不清楚/);
+  assert.match(ready.html,/action="\/kol\/payments\/10\/paid"/);
+  assert.doesNotMatch((await view(bm)).guide,/href="#pay-10" data-mine/);
+  db.close();
+});
+
+test('本店无可用项目时明确找主管，其他店铺的项目不允许作为本店选项',async()=>{
+  const {db,view}=web();
+  db.exec(`UPDATE kol_projects SET status='closed' WHERE id=1;
+    INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,kind,stage,quote_minor,gross_minor,project_id,created_at,updated_at)
+    VALUES(1,1,1,2,'video','negotiating',50000000,50000000,1,1,1)`);
+  const b=(await view(bd)).guide;
+  assert.match(b,/请改选本店进行中的项目/);
+  assert.match(b,/等待处理 · 电商主管/);
+  assert.doesNotMatch(b,/\/kol\/progress\/projects|href="#send-contract"/);
+  assert.match((await view(sup)).guide,/href="\/kol\/progress\/projects" data-mine/);
+  assert.doesNotMatch((await view(bm)).guide,/data-mine/);
+  db.close();
+});
+
+test('查看历史导入不补造逐条交付、不新建欠款和评价任务，历史链接和回收入口保留',async()=>{
+  const {db,view,row}=web();
+  db.exec(`INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,kind,stage,quote_note,history_key,publish_url,accepted_at,published_at,created_at,updated_at)
+    VALUES(1,1,1,2,'video','accepted','[导入:past] 已验收',NULL,'https://www.tiktok.com/@alpha/video/7200000000000000001',3,2,1,1),
+      (2,2,2,5,'video','accepted','导入', 'source-key','javascript:alert(1)',4,3,1,1),
+      (3,2,2,5,'video','accepted',NULL,NULL,NULL,4,NULL,1,1);
+    INSERT INTO kol_approvals(id,collab_id,step,role,status,created_at) VALUES(1,1,'list','supervisor','pending',1)`);
+  db.exec('PRAGMA query_only=ON');
+  const was=row('SELECT total_changes() n').n;
+  for(const u of [bd,sup,bm,boss]){
+    const {guide,html}=await view(u);
+    assert.match(guide,/历史导入/);
+    assert.match(guide,/href="#recover"/);
+    assert.match(html,/原发布记录，尚无逐条交付明细/);
+    assert.match(html,/href="https:\/\/www.tiktok.com\/@alpha\/video\/7200000000000000001"/);
+    assert.doesNotMatch(guide,/已齐|待补.*付款|href="#ratings"|href="#vote-1"/);
+    assert.doesNotMatch(html,/action="\/kol\/approvals\/1"/);
+  }
+  const imported=await view(sup,'/c/2');
+  assert.match(imported.guide,/历史导入/);
+  assert.doesNotMatch(imported.html,/href="javascript:/i);
+  const empty=await view(sup,'/c/3');
+  assert.match(empty.guide,/请主管核对原发布记录/);
+  assert.doesNotMatch(empty.guide,/可以结案/);
+  assert.equal(row('SELECT total_changes() n').n,was);
+  assert.equal(row('SELECT COUNT(*) n FROM kol_deliverables').n,0);
+  db.close();
+});

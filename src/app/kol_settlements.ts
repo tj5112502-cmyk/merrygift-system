@@ -8,7 +8,11 @@ import { k } from './kol_i18n';
 import { esc,money,ts } from './layout';
 
 export async function settlementCard(env:Env,u:SessionUser,L:Lang,c:Collab,payments:any[],changes:any[],names:Map<number,string>) {
-  if (!maySettle(c,u)) return '';
+  return (await settlementSection(env,u,L,c,payments,changes,names)).html;
+}
+
+export async function settlementSection(env:Env,u:SessionUser,L:Lang,c:Collab,payments:any[],changes:any[],names:Map<number,string>) {
+  if (!maySettle(c,u)) return {html:'',canReview:false};
   const entries=(await env.DB.prepare(`SELECT r.id,r.at,r.text,r.user_id,r.settlement_status,
     d.user_id reviewer,d.at reviewed,json_extract(d.text,'$.note') reply
     FROM kol_events r LEFT JOIN kol_events d ON d.collab_id=r.collab_id AND d.kind IN ('settle_ok','settle_return')
@@ -31,7 +35,8 @@ export async function settlementCard(env:Env,u:SessionUser,L:Lang,c:Collab,payme
       <b>${k(L,`adj_${sums.remedy}`)} · ${m(Math.abs(sums.diff!))}</b>
       <label><input type="checkbox" name="recorded" value="1" required> ${k(L,'adj_record')}</label>${fields}
     </form>` : '';
-  return `<details id="settlement" class="card" ${pending || sums.blocked?'open':''}>
+  const reviewable=(r:Adjustment)=>canActAs(u,'supervisor') && r.user_id!==u.id && r.settlement_status==='pending';
+  const html=`<details id="settlement" class="card" ${pending || sums.blocked?'open':''}>
     <summary>${k(L,'adj_title')} · ${k(L,'adj_cash')} ${m(sums.cash)} ${pending?' · '+k(L,'pending'):''}</summary>
     <p>${k(L,'paid')} ${m(sums.paid)} · ${k(L,'adj_remaining')} ${m(sums.remaining)}
       ${sums.planDiff===null?'':` · <span class="${sums.planDiff?'bad':'ok'}">${k(L,'adj_diff')} ${m(sums.planDiff)}</span>`}</p>
@@ -46,7 +51,7 @@ export async function settlementCard(env:Env,u:SessionUser,L:Lang,c:Collab,payme
       <div>${esc(a.reason)} ${a.change?' · #'+Number(a.change):''}</div>
       <div class="muted">${esc(names.get(r.user_id)??'')} · ${ts(r.at)}
         ${r.reviewer?' → '+esc(names.get(r.reviewer)??'')+' · '+ts(r.reviewed)+' '+esc(r.reply??''):''}</div>
-      ${canActAs(u,'supervisor') && r.user_id!==u.id && r.settlement_status==='pending'?
+      ${reviewable(r)?
         `<form class="inline" method="post" action="${root}/${r.id}/review" data-review="#${r.id} · ${esc(k(L,('adj_'+a.type) as any))} · ${esc(m(a.amount))}"><label>${k(L,'reason')}<input name="note" maxlength="500" autocomplete="off" ${isCorrection(a.type)?'required':''}></label>
           <label><input type="checkbox" name="history_checked" value="1"> ${k(L,'history_checked')}</label>
           <button name="vote" value="ok">${k(L,'approve')}</button><button name="vote" value="return" class="ghost">${k(L,'reject')}</button></form>`:''}
@@ -59,6 +64,7 @@ export async function settlementCard(env:Env,u:SessionUser,L:Lang,c:Collab,payme
       ${down.map(x=>`<option value="${x.id}">#${x.id} · ${m(Number(x.old_value)-x.new_quote_minor)}</option>`).join('')}</select></label>`:''}
     <label>${k(L,'amount')} (IDR)<input name="amount" required></label>
     ${fields}</form></details>`;
+  return {html,canReview:entries.some(reviewable)};
 }
 
 export function registerSettlements(kol:Hono<{Bindings:Env;Variables:any}>,ops:{

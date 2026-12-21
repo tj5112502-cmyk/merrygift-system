@@ -30,6 +30,7 @@ import {
   event,
   getCollab,
   KolError,
+  OpenCollabError,
   submitPaymentProof,
   confirmPayment,
   saveContractFields,
@@ -61,6 +62,7 @@ import { trMsg } from './msg_i18n';
 import { reviewNotice } from '../kol/review';
 import { latestReview, runContractReview, type ReviewResult } from '../kol/review';
 import { canReconcile,inviteReview,reconcileInvite,type InviteDeal } from '../kol/contract_invite';
+import { proposalProfiles } from '../kol/proposal_profiles';
 import { enrichCreator, enrichOrQueue, getMarketCreator, getQuota, inviteEndTime, searchMarketplace, sendTargetInvite } from '../kol/tiktok';
 import { getSetting } from '../lib/db';
 import { LarkError, listTabs, quoteSheets, readTab, resolveSheet } from '../lark/sheets';
@@ -365,7 +367,12 @@ kol.get('/', async (c) => {
     const [view,shops]=await Promise.all([dealPage(c.env,u,L,q),visibleShops(c.env,u)]);
     const proposal=await proposeCard(c.env,L,u,{shops,store:view.store});
     const board=await workflowPanel(c.env,L,u,view,shops,proposal);
-    return c.html(page(u,L,'/kol',jt(L,'flow'),subnav(L,'workflow',menuFor(u))+board,flashOf(c)));
+    // 批量结果随页面保留，逐项核对时不受四秒浮动提示限制。
+    const flash=flashOf(c);
+    const receipt=proposal&&q.batch==='1'&&flash?`<section id="proposal-result" class="card" role="${flash.err?'alert':'status'}" style="scroll-margin-top:132px">
+      <h2>${k(L,'proposalBatch')}</h2><div style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(flash.msg)}</div>
+    </section>`:'';
+    return c.html(page(u,L,'/kol',jt(L,'flow'),subnav(L,'workflow',menuFor(u))+receipt+board,receipt?undefined:flash));
   }
   const [{stage,rows,cnt,link,form,nav},names]=await Promise.all([
     dealPage(c.env,u,L,c.req.query()),userNames(c.env),
@@ -510,6 +517,9 @@ function proposalBlock(L:Lang,a?:{proposal_note?:string|null}){
     <b>${k(L,'proposalNote')}</b><div style="white-space:pre-wrap">${esc(a.proposal_note)}</div></div>`:'';
 }
 
+const maxProposals=100;
+const proposalCap=(L:Lang)=>k(L,'proposalCap').replace('{n}',String(maxProposals));
+
 // 一步提报：贴账号 → 建达人（已有就复用）→ 建合作 → 直接提交名单审核
 async function proposeCard(env: Env, L: Lang, u: SessionUser,flow?:{shops:{id:number;name:string}[];store:string}) {
   if (!['admin', 'supervisor', 'bd'].includes(u.role)) return '';
@@ -517,10 +527,15 @@ async function proposeCard(env: Env, L: Lang, u: SessionUser,flow?:{shops:{id:nu
   if (!shops.length) return '';
   const lark = seesAllCollabs(u) ? `<a class="pill" href="/kol/quotes">${k(L, 'import_lark')} →</a>` : '';
   return `<div class="card"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><h2 style="margin:0">${k(L, 'propose')}</h2>${lark}</div>
-<form id="propose" method="post" action="/kol/propose" class="inline" style="margin-top:10px">${flow?'<input type="hidden" name="flow" value="kol">':''}<label>${k(L, 'handle')}<textarea name="handles" required placeholder="@username" style="min-height:60px;width:280px"></textarea><span class="muted">${k(L, 'handle_hint')}</span></label>
+<form id="propose" method="post" action="/kol/propose" class="inline" style="margin-top:10px">${flow?'<input type="hidden" name="flow" value="kol">':''}<label>${k(L, 'handle')}<textarea name="handles" required placeholder="@username" style="min-height:60px;width:280px"></textarea><span class="muted">${k(L, 'handle_hint')}${flow?' '+esc(proposalCap(L)):''}</span></label>
 <label>${k(L, 'shop')}<select name="shop_id">${shops.map((x) => `<option value="${x.id}"${flow?.store===String(x.id)?' selected':''}>${esc(x.name)}</option>`).join('')}</select></label>
 <label>${k(L, 'kind')}<select name="kind"><option value="video">${k(L, 'kind_video')}</option><option value="live">${k(L, 'kind_live')}</option>${flow?'':`<option value="koc">${k(L, 'kind_koc')}</option>`}</select></label>
-${flow?proposalEditor(L):`<label>${k(L, 'notes')}<input name="notes"></label>`}<button>${k(L, 'propose_submit')}</button></form></div>`;
+${flow?proposalEditor(L):`<label>${k(L, 'notes')}<input name="notes"></label>`}<button>${k(L, 'propose_submit')}</button></form>
+${flow?`<script>(function(){
+  var box=document.querySelector('#propose textarea[name=handles]');
+  function count(){box.setCustomValidity(box.value.split(/[\\s,，]+/).filter(Boolean).length>${maxProposals}?${JSON.stringify(proposalCap(L))}:'')}
+  box.addEventListener('input',count);count()
+})()</script>`:''}</div>`;
 }
 
 kol.post('/propose', async (c) => {
@@ -538,28 +553,53 @@ kol.post('/propose', async (c) => {
     const note=workflow?readProposal(f.proposal_note):'';
     if(note===null)return back(c,path+'#propose',k(c.get('lang'),'proposalLong'),true);
     const handles = String(f.handles ?? '').split(/[\n,，\s]+/).map((h) => h.trim()).filter(Boolean);
+    const L=c.get('lang');
+    if(workflow&&handles.length>maxProposals)return back(c,path+'#propose',proposalCap(L)+' '+k(L,'proposalZero'),true);
     if (!handles.length) throw new KolError('请填达人账号');
     const ids: number[] = [];
     const creatorIds: number[] = [];
     const skipped: string[] = [];
-    for (const h of handles.slice(0, 100)) {
+    const duplicates:number[]=[],unprocessed:number[]=[];
+    const positions=new Map<number,number>();
+    for (const [i,h] of handles.slice(0,maxProposals).entries()) {
       try {
         const cr = await upsertCreator(c.env, u, { handle: h, notes: workflow?undefined:String(f.notes ?? '').trim() || undefined });
         ids.push(await createCollab(c.env, u, cr.id, shopId, kind, koc));
         creatorIds.push(cr.id);
+        if(workflow)positions.set(cr.id,i+1);
       } catch (e) {
-        skipped.push(`${h}（${(e as Error).message}）`);
+        if(!workflow){skipped.push(`${h}（${(e as Error).message}）`);continue}
+        if(e instanceof OpenCollabError){
+          if(handles.length===1&&e.dealId!==null)return back(c,`/kol/c/${e.dealId}#journey`,k(L,'proposalExisting'),true);
+          duplicates.push(i+1);
+        }else unprocessed.push(i+1);
       }
     }
-    // 从达人广场（联盟后台）拉资料：粉丝、GMV、等级、平均播放等，一起带进名单审核；7 天内拉过的不重拉
-    const en = await enrichMany(c.env, shopId, creatorIds, c.executionCtx);
-    const n = ids.length ? await submitList(c.env, u, ids,workflow?{round:0,note}:undefined) : 0;
-    const parts = [`已提报 ${n} 个，等主管审核`];
+    if(workflow){
+      // 先提交名单。达人广场慢、限流或暂时不可用，均不应让已建的合作滞留在草稿。
+      const n=ids.length?await submitList(c.env,u,ids,{round:0,note}):0;
+      const parts=[k(L,'proposalResult').replace('{sent}',String(n)).replace('{skip}',String(handles.length-n))
+        .replace('{dup}',String(duplicates.length))];
+      if(duplicates.length)parts.push(k(L,'proposalDup')+' · '+duplicates.join(', '));
+      if(unprocessed.length)parts.push(k(L,'proposalCheck')+' · '+unprocessed.join(', '));
+      if(n)parts.push(k(L,'proposalAwait'));
+      if(n<ids.length)parts.push(k(L,'proposalStale'));
+      const en=await proposalProfiles(c.env,shopId,positions);
+      if(en.done)parts.push(k(L,'proposalProfiles').replace('{n}',String(en.done)));
+      if(en.manual.length)parts.push(k(L,'proposalManual')+' · '+en.manual.join(', '));
+      if(en.later)parts.push(k(L,'proposalLater').replace('{n}',String(en.later)));
+      if(handles.length>1)path+='&stage='+(n?'review':'proposal')+'&batch=1#proposal-result';
+      else path=n?`/kol/c/${ids[0]}#journey`:path+'#propose';
+      return back(c,path,parts.join(handles.length>1?'\n':' '),!n);
+    }
+    // 旧入口和 KOC 保留原来的执行顺序和提示。
+    const en=await enrichMany(c.env,shopId,creatorIds,c.executionCtx);
+    const n=ids.length?await submitList(c.env,u,ids):0;
+    const parts=[`已提报 ${n} 个，等主管审核`];
     if (en.done) parts.push(`已带上联盟后台资料 ${en.done} 个`);
     if (en.notFound.length) parts.push(`达人广场搜不到 ${en.notFound.length} 个（${en.notFound.slice(0, 5).join('、')}），审核时请人工看主页`);
     if (en.later) parts.push(`还有 ${en.later} 个资料在后台补全，稍后刷新`);
     if (skipped.length) parts.push(`跳过 ${skipped.length} 个：${skipped.slice(0, 5).join('；')}`);
-    if(workflow&&n)path=n===1&&ids.length===1?`/kol/c/${ids[0]}#journey`:path+'&stage=review';
     return back(c, path, parts.join('；'), !n);
   } catch (e) {
     return back(c, path, (e as Error).message, true);
@@ -812,6 +852,7 @@ kol.get('/approvals', async (c) => {
     await c.env.DB.prepare(
       `SELECT a.*, k.shop_id, k.quote_minor, k.currency, k.kind, k.bd_user_id, cr.handle, cr.nickname, cr.follower_count, cr.gmv_minor, cr.gmv_currency,
               cr.video_gmv_minor, cr.live_gmv_minor, cr.avg_video_views, cr.units_sold_range, cr.creator_level, cr.has_collaborated, cr.mcn_name, cr.profile_synced_at, cr.notes AS cr_notes, s.name AS shop_name,
+              (k.is_koc=0 AND a.step='list' AND cr.enrich_pending IS NOT NULL AND cr.enrich_shop=k.shop_id) AS profile_queued,
               p.label AS pay_label, p.amount_minor AS pay_amount
          FROM kol_approvals a JOIN kol_collabs k ON k.id = a.collab_id JOIN creators cr ON cr.id = k.creator_id JOIN shops s ON s.id = k.shop_id
          LEFT JOIN kol_payments p ON a.step = 'payment' AND p.id = a.ref_id
@@ -837,7 +878,7 @@ ${listRows
     (r) => `<tr><td><input class="lb" type="checkbox" name="ids" aria-label="#${r.id}" value="${r.id}"></td>
 <td><a href="/kol/c/${r.collab_id}">${portrait(r.handle,r.shop_id)}@${esc(r.handle)}</a> <a href="https://www.tiktok.com/@${encodeURIComponent(r.handle)}" target="_blank" rel="noopener" aria-label="TikTok">↗</a>${r.nickname ? ` <span class="muted">${esc(r.nickname)}</span>` : ''}
 <div class="muted" style="font-size:12px">${esc(r.shop_name)} · ${k(L, r.kind === 'live' ? 'kind_live' : 'kind_video')}${r.has_collaborated ? ` · ${k(L, 'collab_before')}` : ''}${r.mcn_name ? ` · MCN ${esc(r.mcn_name)}` : ''}</div>
-${r.profile_synced_at ? '' : `<div class="bad" style="font-size:12px">${k(L, 'no_market_data')}</div>`}${r.cr_notes ? `<div class="muted" style="font-size:12px">${esc(String(r.cr_notes).slice(0, 80))}</div>` : ''}</td>
+${r.profile_queued ? `<div class="muted">${k(L, 'enrich_pending')}</div>` : r.profile_synced_at ? '' : `<div class="bad" style="font-size:12px">${k(L, 'no_market_data')}</div>`}${r.cr_notes ? `<div class="muted" style="font-size:12px">${esc(String(r.cr_notes).slice(0, 80))}</div>` : ''}</td>
 <td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td>
 <td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}${r.video_gmv_minor != null ? `<div class="muted" style="font-size:12px">${k(L, 'kind_video')} ${money(toIdrMinor(r.video_gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}${r.live_gmv_minor ? ` · ${k(L, 'kind_live')} ${money(toIdrMinor(r.live_gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}` : ''}</div>` : ''}</td>
 <td>${r.avg_video_views?.toLocaleString(numLocale()) ?? '—'}</td><td>${esc(r.units_sold_range ?? '—')}</td><td>${r.creator_level ?? '—'}</td>
@@ -1024,7 +1065,8 @@ kol.get('/c/:id', async (c) => {
                 : a.step === 'contract'
                 ? `${budgetLine}<p>${k(L,'contract_version')} #${a.ref_id} · ${k(L,'contract_proxy')}</p>`
                 : '';
-          return `<div id="vote-${a.id}">${proposalBlock(L,a)}${ver ? `<div class="card" style="background:var(--hover)">${ver.delivery_seq?'#'+ver.delivery_seq+' · ':''}${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" ${pay?`data-review="#${pay.id} · ${esc(pay.label)} · ${esc(money(pay.amount_minor,col.currency))}"`:''} class="inline" style="margin-bottom:8px">${ver?`<label>${k(L,'contentDue')}<input type="date" name="content_due" value="${esc(col.delivery_date||'')}"></label>`:''}<b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
+          const queued=!col.is_koc&&a.step==='list'&&cr.enrich_pending!=null&&cr.enrich_shop===col.shop_id;
+          return `<div id="vote-${a.id}">${queued?`<p class="muted">${k(L,'enrich_pending')}</p>`:''}${proposalBlock(L,a)}${ver ? `<div class="card" style="background:var(--hover)">${ver.delivery_seq?'#'+ver.delivery_seq+' · ':''}${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" ${pay?`data-review="#${pay.id} · ${esc(pay.label)} · ${esc(money(pay.amount_minor,col.currency))}"`:''} class="inline" style="margin-bottom:8px">${ver?`<label>${k(L,'contentDue')}<input type="date" name="content_due" value="${esc(col.delivery_date||'')}"></label>`:''}<b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
 <span class="muted">（${esc(roleNames[a.role]?.[L] ?? a.role)}）</span><input name="comment" placeholder="${esc(k(L, 'comment'))}" style="min-width:260px">
 ${a.delivery_key ? `<label>${k(L,'deliveryDue')}<input type="date" name="revision_due" value="${esc(col.delivery_date||'')}"></label>` : ''}
 <button name="decision" value="approve">${k(L, 'approve')}</button><button name="decision" value="reject" class="ghost">${k(L, 'reject')}</button></form></div>`;

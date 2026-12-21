@@ -597,3 +597,189 @@ test('直播合作可以先排期。开播前显示样品和加车，播后再�
   assert.match((await view(bd)).guide,/href="#delivery-91" data-mine/);
   db.close();
 });
+
+test('单人重复提报只打开本人有权查看的在办原单，既不覆盖说明也不重发审核',async()=>{
+  const {db,send,post,row}=web();
+  const submit={shop_id:'1',kind:'video',handles:'alpha',flow:'kol',proposal_note:'独立第一轮礼盒提案'};
+  const a=await post(bd,'/propose',submit);
+  const before=row('SELECT total_changes() n').n;
+  const again=async(user:SessionUser,extra:Record<string,string>={})=>{
+    const res=await send(user,'/propose',{...submit,proposal_note:'独立第二轮礼盒提案',...extra});
+    assert.equal(res.status,302);
+    const u=new URL(res.headers.get('location')!,'http://local.test');
+    assert.equal(u.searchParams.get('err'),'1');
+    assert.doesNotMatch(u.searchParams.get('m')!,/等主管审核|独立第二轮礼盒提案|独立第一轮礼盒提案/);
+    return u;
+  };
+  for(const user of [bd,sup,boss]){
+    const next=await again(user);
+    assert.equal(next.pathname,a.pathname);
+    assert.equal(next.hash,'#journey');
+    assert.match(next.searchParams.get('m')!,/已打开原合作/);
+  }
+  const other=await again({...bd,id:5,shop_scope:'*'});
+  assert.equal(other.pathname,'/kol');
+  assert.doesNotMatch(other.searchParams.get('m')!,/#\d|原合作/);
+  assert.match(other.searchParams.get('m')!,/重复 1/);
+  assert.equal((await again(bd,{shop_id:'2'})).pathname,'/kol');
+  assert.equal(row('SELECT total_changes() n').n,before);
+  assert.equal(row('SELECT COUNT(*) n FROM kol_approvals').n,1);
+  assert.equal(row("SELECT json_extract(text,'$.note') n FROM kol_events WHERE kind='proposal_note'").n,'独立第一轮礼盒提案');
+  db.exec("INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,kind,stage,is_koc,created_at,updated_at) VALUES(99,2,1,2,'video','content',1,1,1)");
+  assert.equal((await again(bd,{handles:'beta'})).pathname,'/kol');
+  db.close();
+});
+
+test('新入口批量提报明确上限和实际送审数，超量不截断，混合名单可识别未送审项',async()=>{
+  const {db,send,post,row,view}=web();
+  const form={shop_id:'1',kind:'video',flow:'kol',proposal_note:'本批要求'};
+  const all=Array.from({length:101},(_,i)=>'@pilot_'+i).join('，');
+  const before=row('SELECT total_changes() n').n;
+  for(const lang of ['zh','en','id'] as const){
+    const user={...bd,lang};
+    const {html}=await view(user,'?flow=kol&stage=proposal');
+    assert.match(html,/id="propose"[\s\S]*?100[\s\S]*?<\/form>/);
+    const r=await send(user,'/propose',{...form,handles:all});
+    const out=new URL(r.headers.get('location')!,'http://local.test');
+    assert.equal(out.searchParams.get('err'),'1');
+    assert.equal(out.hash,'#propose');
+    assert.match(out.searchParams.get('m')!,/100/);
+    if(lang!=='zh')assert.doesNotMatch(out.searchParams.get('m')!,/[\u4e00-\u9fff]/);
+  }
+  assert.equal(row('SELECT total_changes() n').n,before);
+  const mixed=await post(bd,'/propose',{...form,handles:'alpha， @ALPHA, beta\n!'});
+  assert.match(mixed.searchParams.get('m')!,/已送审 2.*未送审 2.*重复 1/);
+  assert.match(mixed.searchParams.get('m')!,/已有在办合作的输入序号 · 2[\s\S]*请核对账号或联系主管，输入序号 · 4/);
+  assert.equal(mixed.hash,'#proposal-result');
+  const {html}=await view(bd,mixed.search);
+  assert.match(html,/id="proposal-result"[^>]*role="status"[^>]*>[\s\S]*已送审 2[\s\S]*输入序号 · 4/);
+  assert.equal(html.split('已送审 2').length,2);
+  assert.doesNotMatch(html,/class="flash "/);
+  const fake=await view(bd,'?flow=kol&batch=1&err=1&m='+encodeURIComponent('<script>alert(1)</script>'));
+  assert.match(fake.html,/id="proposal-result"[^>]*role="alert"/);
+  assert.doesNotMatch(fake.html,/<script>alert\(1\)<\/script>/);
+  assert.doesNotMatch(mixed.searchParams.get('m')!,/本批要求/);
+  assert.equal(row("SELECT COUNT(*) n FROM kol_collabs WHERE stage='list_review'").n,2);
+  assert.equal(row("SELECT COUNT(*) n FROM kol_events WHERE kind='proposal_note'").n,2);
+  const legacy=await send(bd,'/propose',{shop_id:'1',handles:'alpha',kind:'video'});
+  assert.equal(new URL(legacy.headers.get('location')!,'http://local.test').pathname,'/kol');
+  db.close();
+});
+
+test('提报上限 100 个可以全部送审，每个账号只有一轮，重复提交时反馈全部重复序号',async()=>{
+  const {db,send,post,row,view}=web();
+  db.exec(`WITH RECURSIVE batch(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM batch WHERE i<100)
+    INSERT INTO creators(handle,owner_user_id,profile_synced_at,created_at,updated_at)
+    SELECT 'demo_'||i,2,unixepoch(),1,1 FROM batch`);
+  const handles=Array.from({length:100},(_,i)=>'@demo_'+(i+1)).join('\n');
+  const form={shop_id:'1',kind:'video',flow:'kol',handles,proposal_note:'礼盒开箱'};
+  const submitted=await post(bd,'/propose',form);
+  assert.match(submitted.searchParams.get('m')!,/已送审 100.*未送审 0/);
+  const before=row('SELECT total_changes() n').n;
+  const res=await send(bd,'/propose',form);
+  const again=new URL(res.headers.get('location')!,'http://local.test');
+  const msg=again.searchParams.get('m')!;
+  assert.match(msg,/已送审 0.*未送审 100.*重复 100[\s\S]*98, 99, 100/);
+  assert.doesNotMatch(msg,/等待电商主管|demo_|礼盒开箱/);
+  assert.equal(row('SELECT total_changes() n').n,before);
+  assert.equal(again.hash,'#proposal-result');
+  const {html}=await view(bd,again.search);
+  assert.match(html,/id="proposal-result"[^>]*role="alert"[^>]*>[\s\S]*98, 99, 100/);
+  assert.equal(row("SELECT COUNT(*) n FROM kol_collabs WHERE stage='list_review'").n,100);
+  assert.equal(row("SELECT COUNT(DISTINCT collab_id) n FROM kol_approvals WHERE step='list' AND status='pending'").n,100);
+  assert.equal(row("SELECT COUNT(*) n FROM kol_events WHERE kind='proposal_note'").n,100);
+  db.close();
+});
+
+test('达人广场未匹配或读取失败不影响提报，按原输入序号复核，跳转中不包含账号、链接或说明',async t=>{
+  t.mock.method(globalThis,'fetch',async()=>{throw new Error('Offline for proposal')});
+  for(const lang of ['zh','en','id'] as const){
+    const {db,post,view,row}=web();
+    const user={...bd,lang};
+    const receipt=await post(user,'/propose',{shop_id:'1',flow:'kol',kind:'video',
+      handles:'! @alpha @alpha https://www.tiktok.com/@demo_no_profile?token=untrusted',
+      proposal_note:'示例说明'});
+    const msg=receipt.searchParams.get('m')!;
+    assert.match(msg,/ · 3\n/);
+    assert.match(msg,/ · 1\n/);
+    assert.match(msg,/ · 4$/);
+    if(lang==='zh')assert.match(msg,/请人工查看主页/);
+    else assert.doesNotMatch(msg,/[\u4e00-\u9fff]/);
+    assert.doesNotMatch(decodeURIComponent(receipt.href),/demo_no_profile|alpha|token|untrusted|示例说明|Offline/);
+    const {html}=await view(user,receipt.search);
+    assert.match(html,/id="proposal-result"/);
+    assert.equal(row("SELECT count(*) n FROM kol_approvals WHERE step='list' AND status='pending'").n,2);
+    db.close();
+  }
+});
+
+test('100 个全新账号先完成审批入队，再补资料。D1 调用留余量，后台补全不重送名单',async t=>{
+  const {db,env,post,row}=web();
+  const {encryptString}=await import('../../src/lib/crypto');
+  env.MASTER_KEY=Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64');
+  env.TTS_API_BASE='https://example.invalid';
+  const enc=await encryptString(env.MASTER_KEY,'LOCAL_ONLY');
+  db.prepare('UPDATE apps SET app_secret_enc=?').run(enc);
+  db.prepare('INSERT INTO shop_credentials(shop_id,access_token_enc,refresh_token_enc,access_expires_at,refresh_expires_at,refreshed_at) VALUES(1,?,?,1,1,1)').run(enc,enc);
+  db.exec("UPDATE shops SET shop_cipher='DEMO' WHERE id=1");
+  const batch=env.DB.batch;
+  let discount=0;
+  env.DB.batch=async(items:any[])=>{
+    discount+=items.length-1; // D1 一次 batch 按一次调用计
+    return batch(items);
+  };
+  const pending=()=>row("SELECT COUNT(*) n FROM kol_approvals WHERE step='list' AND status='pending'").n;
+  const seen:number[]=[],paths:string[]=[];
+  t.mock.method(globalThis,'fetch',async(url:string,options:RequestInit)=>{
+    seen.push(pending());
+    paths.push(new URL(url).pathname);
+    const name=JSON.parse(String(options.body)).keyword;
+    return Response.json({code:0,message:'ok',data:{creators:[{
+      username:name,creator_open_id:'local_'+name,nickname:'Local',follower_count:1000,
+    }]}});
+  });
+  const handles=Array.from({length:100},(_,i)=>'local_profile_'+(i+1)).join('\n');
+  const form={shop_id:'1',kind:'video',flow:'kol',handles,proposal_note:'短视频开箱'};
+  const location=await post(bd,'/propose',form);
+  const queries=env.DB.stats.queries-discount;
+  assert.ok(queries>0&&queries<900,'D1 calls: '+queries);
+  assert.deepEqual(seen,Array(10).fill(100));
+  assert.ok(paths.every(p=>p.endsWith('/marketplace_creators/search')));
+  assert.match(location.searchParams.get('m')!,/已送审 100[\s\S]*已补充达人资料 · 10[\s\S]*资料待补全 · 90/);
+  assert.doesNotMatch(decodeURIComponent(location.href),/local_profile_|短视频开箱/);
+  assert.equal(row("SELECT count(*) n FROM creators WHERE handle GLOB 'local_profile_*' AND enrich_pending IS NOT NULL AND enrich_shop=1").n,90);
+  assert.equal(row("SELECT count(*) n FROM creators WHERE handle GLOB 'local_profile_*' AND profile_synced_at IS NOT NULL").n,10);
+  assert.equal(row("SELECT count(*) n FROM kol_collabs WHERE stage='draft'").n,0);
+  assert.equal(pending(),100);
+  db.close();
+});
+
+test('提报遇到冷却、其他店铺排队或排队失败，仍能按实际送审结果交接',async t=>{
+  const {db,post,view,row}=web();
+  const remote=t.mock.method(globalThis,'fetch',async()=>{throw new Error('no network')});
+  db.exec(`UPDATE creators SET profile_synced_at=NULL;
+    UPDATE creators SET enrich_pending=987,enrich_shop=2 WHERE handle='beta';
+    INSERT INTO api_cache(key,body,at) VALUES('tts:cooldown:mkt',unixepoch()+7200,unixepoch())`);
+  const input={shop_id:'1',kind:'video',flow:'kol',handles:'alpha beta'};
+  const location=await post(bd,'/propose',input);
+  assert.match(location.searchParams.get('m')!,/已送审 2[\s\S]*请人工查看主页，输入序号 · 2[\s\S]*资料待补全 · 1/);
+  const created=row("SELECT enrich_pending n FROM creators WHERE id=1").n;
+  assert.ok(created>0);
+  assert.equal(row("SELECT enrich_shop n FROM creators WHERE id=1").n,1);
+  assert.equal(row("SELECT enrich_pending n FROM creators WHERE id=2 AND enrich_shop=2").n,987);
+  const {html}=await view(sup,'/approvals?task=approval&store=1');
+  assert.equal(html.split('排队补全中').length,2);
+  assert.match((await view(sup,'/c/1')).html,/id="vote-\d+"><p class="muted">排队补全中<\/p>/);
+  assert.doesNotMatch((await view(sup,'/c/2')).html,/排队补全中/);
+  await post(bd,'/propose',{...input,kind:'live',handles:'alpha'});
+  assert.equal(row("SELECT enrich_pending n FROM creators WHERE id=1").n,created);
+  db.exec(`INSERT INTO creators(handle,owner_user_id,profile_synced_at,enrich_pending,enrich_shop,created_at,updated_at)
+      VALUES('local_warm',2,unixepoch(),NULL,NULL,1,1),('local_queued',2,NULL,321,1,1,1);
+    CREATE TRIGGER no_queue BEFORE UPDATE OF enrich_pending ON creators BEGIN SELECT RAISE(ABORT,'LOCAL_QUEUE_ERROR'); END`);
+  const failure=await post(bd,'/propose',{...input,handles:'local_warm local_queued local_one local_two'});
+  assert.match(failure.searchParams.get('m')!,/已送审 4[\s\S]*请人工查看主页，输入序号 · 3, 4[\s\S]*资料待补全 · 1/);
+  assert.doesNotMatch(failure.searchParams.get('m')!,/LOCAL_QUEUE_ERROR|local_one|local_two/);
+  assert.equal(row("SELECT count(*) n FROM kol_approvals WHERE step='list' AND status='pending'").n,7);
+  assert.equal(remote.mock.callCount(),0);
+  db.close();
+});

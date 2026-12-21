@@ -12,7 +12,7 @@ jobs:
       github.actor == 'tj5112502-cmyk' && github.triggering_actor == github.actor &&
       github.ref == 'refs/heads/codex/video-ops-readback-20261220' &&
       github.event.forced == false && github.event.commits[0].id == github.sha &&
-      github.event.before == '0448cac449b519b8c1f5c2139814aaefa05f79e1' && github.run_attempt == 1
+      github.event.before == 'bd6e3871e75ceb81415fb541e32ee75ca3024655' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

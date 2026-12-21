@@ -196,6 +196,10 @@ function seedOtherModules({ db, files }: ReturnType<typeof setup>) {
       VALUES(1,'organic',8,5,4,10,12,1);
     INSERT INTO kol_sample_whatsapp(shop_id,sample_id,state,phone_enc,updated_by,updated_at,revision)
     VALUES(1,'a','reached','opaque-test-record',1,1,'rev');
+    INSERT INTO kol_sample_care_events(id,shop_id,sample_id,received_at,prev_id,kind,at,actor_id,owner_id)
+      VALUES(1,1,'a',1,0,'assign',2,1,1);
+    INSERT INTO kol_sample_care_events(id,shop_id,sample_id,received_at,prev_id,kind,at,actor_id,owner_id,channel,outcome,summary)
+      VALUES(3,1,'a',1,1,'follow',3,1,1,'tiktok','contacted','sample follow-up');
     INSERT INTO kol_sample_records(id,shop_id,sample_id,kind,at,user_id,status,summary)
     VALUES(1,1,'a','note',2,1,'SHIPPED','demo');
     INSERT INTO kol_sample_records(id,shop_id,sample_id,kind,at,user_id,status,summary,target_id)
@@ -276,6 +280,7 @@ test('原 11 张表及所有业务板块可按清单恢复到全新隔离库，�
     assert.deepEqual(restored.prepare(sql).all(), db.prepare(sql).all(), table);
   }
   assert.deepEqual(restored.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.equal(restored.prepare("SELECT summary FROM kol_sample_care_events WHERE prev_id=1").get().summary,'sample follow-up');
   const enc=restored.prepare("SELECT phone_enc FROM kol_sample_whatsapp WHERE sample_id='a'").get().phone_enc;
   assert.equal(await decryptString(key,enc),number);
   assert.ok(![...files.values()].some(buf=>buf.includes(number)));
@@ -672,6 +677,7 @@ test('缺寄样档案、进度表、视频补采记录、联系密文表、视�
   t.mock.method(console,'error',()=>{});
   const send=t.mock.method(globalThis,'fetch',async()=>Response.json({code:0}));
   const failures=['DROP TRIGGER kol_sample_record_state','DROP VIEW kol_sample_progress','DROP VIEW kol_sample_assignment',
+      'DROP TABLE kol_sample_care_events','DROP VIEW kol_care_receipts','DROP TRIGGER kol_care_no_replace',
       'DROP TRIGGER kol_sample_progress_refresh','DROP TABLE kol_sample_progress_cache','DROP TABLE kol_sample_whatsapp',
       'ALTER TABLE kol_sample_records RENAME TO hidden','DROP TABLE kol_partner_book','DROP TABLE video_recovery','ALTER TABLE video_recovery DROP COLUMN detail',
       'ALTER TABLE video_recovery DROP COLUMN shop_snapshot','ALTER TABLE video_recovery DROP COLUMN list_result',

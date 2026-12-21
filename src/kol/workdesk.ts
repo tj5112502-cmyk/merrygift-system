@@ -3,6 +3,7 @@ import type {Env,SessionUser} from '../env';
 import {canActAs,canSeeKol,JT} from './rules';
 import {importedSql} from './imported_deals';
 import {sampleCreatorIds,sampleScope} from './sample_review';
+import {careQueue} from './care_query';
 import {progressKey,progressOwner} from './koc_samples';
 
 export type Work={
@@ -17,7 +18,7 @@ const returned=`(SELECT a.comment FROM kol_approvals a WHERE a.collab_id=k.id AN
   AND a.step IN ('list','contract') AND a.id=(SELECT MAX(x.id) FROM kol_approvals x WHERE x.collab_id=k.id AND x.step=a.step
     AND (k.is_koc=1 OR x.status<>'void'))
   ORDER BY a.id DESC LIMIT 1)`;
-export const deskFilters=['priority','later','signals','all','kolWork','rating','kocTasks','applications','expired','verifySample','dispatch','sampleVisit',
+export const deskFilters=['priority','later','signals','all','kolWork','rating','kocTasks','applications','expired','verifySample','dispatch','sampleVisit','sampleCare',
   'leadChat','leadSample','leadBoth','approval','replies','visits','overdue','soon','duePay','free','returned','follow','delivery','samples','payment','risk','review'] as const;
 export type DeskSummary={priority:number;later:number;signals:number;koc:number};
 export const deskSize=50;
@@ -29,7 +30,7 @@ async function features(env:Env) {
   // 分支可独立审核。只从静态清单选已启用的业务来源，不把缺失的字段当成金额或日期。
   const items=(await env.DB.prepare(`SELECT name,sql FROM sqlite_schema WHERE name IN (
     'kol_events','kol_collabs','kol_deliverables','kol_approvals','kol_ratings','kol_versions','kol_samples','kol_sample_plans','kol_issues',
-    'kol_intake','kol_follow_queue','kol_koc_gate','kol_usage_rights','kol_review_due','kol_contact_rules','outreach_items','kol_sample_assignment','kol_sample_progress_cache')`)
+    'kol_intake','kol_follow_queue','kol_koc_gate','kol_usage_rights','kol_review_due','kol_contact_rules','outreach_items','kol_sample_assignment','kol_sample_progress_cache','kol_sample_care_events','kol_care_receipts')`)
     .all<{name:string;sql:string}>()).results;
   const found=new Map(items.map(x=>[x.name,x.sql]));
   return (name:string,key='')=>!!found.get(name)?.includes(key);
@@ -169,6 +170,14 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
         AND p.id=(SELECT MAX(x.id) FROM kol_sample_plans x WHERE x.collab_id=k.id))`,
     'p.id',has('kol_sample_plans','ship_by')?`CASE WHEN p.status='approved' THEN ${end('p.ship_by')} END`:'NULL','NULL',
     `(SELECT a.comment FROM kol_approvals a WHERE a.collab_id=k.id AND a.step='sample' AND a.ref_id=p.id AND a.status='rejected' ORDER BY a.id DESC LIMIT 1)`);
+  // 仅经办 BD 和管理者有本单催办。未分配由主管处理。普通备注或阅读不会消掉这项任务。
+  if(!escalation&&!brand&&has('kol_care_receipts')&&has('kol_sample_care_events')) {
+    const allowed='r.shop_id IN (SELECT id FROM allowed)';
+    const scoped=manager?allowed:allowed+' AND '+sampleScope(true).replaceAll('?','(SELECT uid FROM who)');
+    add('samples','sampleCare',`(${careQueue(scoped)}) t CROSS JOIN who w
+      WHERE NOT t.reported AND (w.manager OR w.uid=t.owner_id)`,'t.id','t.received_at+604800',
+      't.product_title','NULL','t.shop_id,t.owner_id,t.collab_id,t.creator_username');
+  }
   const held=has('kol_samples','review_started')?'(s.review_started IS NOT NULL OR s.reviewed_at IS NOT NULL)':'0';
   // 只展示经办人明确安排且已到日期的回访。跟随合作或达人交接，无负责人时归安排人，不进入升级通知。
   if(has('kol_sample_progress_cache')||has('kol_sample_assignment')) {
@@ -232,10 +241,10 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
 const filters:Record<string,string>={
   priority:"q.bucket='priority'",later:"q.bucket='later'",signals:"q.bucket='signals'",
   leadChat:"q.task='leadChat'",leadSample:"q.task='leadSample'",leadBoth:"q.task='leadBoth'",
-  kolWork:"q.deal IS NOT NULL AND q.koc=0 AND q.task NOT IN ('application','verifySample','dispatch','sampleVisit')",
+  kolWork:"q.deal IS NOT NULL AND q.koc=0 AND q.task NOT IN ('application','verifySample','dispatch','sampleVisit','sampleCare')",
   kocTasks:'q.koc=1',applications:"q.task IN ('application','verifySample')",
   expired:"q.task='application' AND q.due<unixepoch()",verifySample:"q.task='verifySample'",dispatch:"q.task='dispatch'",
-  replies:"q.task='reply'",visits:"q.task IN ('sampleVisit','revisit')",
+  replies:"q.task='reply'",visits:"q.task IN ('sampleVisit','sampleCare','revisit')",sampleCare:"q.task='sampleCare'",
   sampleVisit:"q.task='sampleVisit'",
   escalate:`q.bucket='priority' AND q.task<>'sampleVisit' AND ((q.area IN ('follow','samples','review') OR q.task IN ('fixDelivery','fixContent','verify','adjustment','issue'))
       AND q.due<unixepoch() OR q.owner_id IS NULL AND q.area IN ('follow','samples','delivery')
@@ -305,7 +314,7 @@ export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;today?:boo
     SELECT q.*,t.*,sh.name shop,us.display_name owner
         ${pictures?",pic.product_id,pic.sku_id,CASE WHEN pic.source='manual' THEN pic.shipment_lines END shipment_lines":''}
       FROM totals t LEFT JOIN current_page q ON ${within}
-      ${pictures?`LEFT JOIN kol_samples pic ON q.task IN ('application','dispatch','sampleVisit','verifySample')
+      ${pictures?`LEFT JOIN kol_samples pic ON q.task IN ('application','dispatch','sampleVisit','sampleCare','verifySample')
         AND pic.shop_id=q.shop_id AND pic.id=q.ref`:''}
       LEFT JOIN allowed sh ON sh.id=q.shop_id LEFT JOIN users us ON us.id=q.owner_id ORDER BY ${order}`}`;
   const rows=await env.DB.prepare(query).bind(u.id,u.role,Number(canActAs(u,'supervisor')),Number(u.shop_scope==='*'),
@@ -340,6 +349,7 @@ export function deskActionUrl(t:Work) {
 export function taskUrl(t:Work){
   if(t.area==='follow') return `/kol/follow/${t.shop_id}/${encodeURIComponent(t.handle??'')}`;
   if(t.task==='intake') return `/kol/intake/${Number(t.ref)}`;
+  if(t.task==='sampleCare') return `/kol/koc/${t.shop_id}/${encodeURIComponent(String(t.ref))}#care`;
   if(t.task==='sampleVisit') return `/kol/koc/${t.shop_id}/${encodeURIComponent(String(t.ref))}#tracking`;
   if(t.task==='batch') return `/kol/outreach/${Number(t.ref)}`;
   if(t.task==='conflict') return `/kol/identities/${Number(t.ref)}?shop=${t.shop_id}`;

@@ -1,3 +1,6 @@
+import {careMarks} from '../kol/koc_care';
+import {careBadge} from './koc_care';
+import {canFollow} from '../kol/followups';
 import { productPicture } from './product_photos';
 import { portrait } from './portraits';
 import type { Hono } from 'hono';
@@ -19,6 +22,7 @@ export function registerIdentity(app:Router, shopsFor:(env:Env,u:SessionUser)=>P
     if(!shops.some(s=>s.id===shop)) return c.notFound();
     const r=await identity(c.env,id,shop).catch(()=>null);
     if(!r) return c.notFound();
+    const mark=canFollow(u)?(await careMarks(c.env,u,shop,[{shop_id:shop,creator_id:id,handle:r.handle}])).marks.get(0):undefined;
     const manage=await canManageIdentity(c.env,u,r,shop), supervisor=canActAs(u,'supervisor');
     const relations=(await c.env.DB.prepare(`SELECT k.id,k.stage,k.products,k.bd_user_id,u.display_name bd,p.name project
       FROM kol_collabs k LEFT JOIN users u ON u.id=k.bd_user_id LEFT JOIN kol_projects p ON p.id=k.project_id
@@ -28,7 +32,7 @@ export function registerIdentity(app:Router, shopsFor:(env:Env,u:SessionUser)=>P
       <input type="hidden" name="shop" value="${shop}"><input type="hidden" name="stopped" value="${r.stopped}"><input type="hidden" name="revision" value="${esc(r.identity_revision??'')}">`;
     const reason=`<label>${k(L,'idReason')}<input name="reason" maxlength="250" required></label>`;
     const body=`<p><a href="/kol/creators">← ${k(L,'creators')}</a></p>
-    <div class="card"><h2>${portrait(r.handle,shop,{creator:r.id,open:r.scoped,large:true})}@${esc(r.handle)} · ${k(L,'idTitle')}</h2>
+    <div class="card"><h2>${portrait(r.handle,shop,{creator:r.id,open:r.scoped,large:true})}@${esc(r.handle)} · ${k(L,'idTitle')}</h2>${careBadge(L,mark,true)}
     <form class="inline"><label>${k(L,'shop')}<select name="shop">${shops.map(s=>`<option value="${s.id}" ${s.id===shop?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label>
     <button class="ghost">${k(L,'open')}</button></form>
     <p>${k(L,'idAlias')} · ${esc(JSON.parse(r.prior_handles??'[]').join(' · ')||'—')}</p>

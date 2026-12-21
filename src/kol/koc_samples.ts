@@ -57,7 +57,7 @@ export type Sample=Row & {
   review_token:string|null;review_intent:string|null;reject_reason:string|null;sample_revision:string|null;
   first_seen_at:number;incident:string|null;freight_minor:number|null;shipment_lines:string|null;
   fulfillment_pct:string|null;gmv_minor:number|null;gmv_currency:string|null;follower_count:number|null;
-  receipt_note:string|null;note:string|null;operator:string|null;record_id:number;can_track:number;
+  verified_receipt?:number|null;receipt_note:string|null;note:string|null;operator:string|null;record_id:number;can_track:number;
 };
 
 export async function sampleAccess(env:Env,u:SessionUser,store:number) {
@@ -176,6 +176,8 @@ export async function kocDetail(env:Env,u:SessionUser,shop:number,id:string) {
   const s=await env.DB.prepare(`SELECT s.*,${lane} lane,sh.name shop_name,c.is_koc,op.display_name operator,
     (p.revision IS NOT NULL OR NOT EXISTS(SELECT 1 FROM kol_sample_progress_cache x
       WHERE x.shop_id=s.shop_id AND x.sample_id=s.id)) can_track,
+    (SELECT r.received_at FROM kol_care_receipts r WHERE r.shop_id=s.shop_id AND r.sample_id=s.id
+      AND r.received_at BETWEEN 1 AND unixepoch()) verified_receipt,
     p.next_on,p.signed_on,COALESCE(p.revision,0) record_id,COALESCE(p.videos,0) videos
     FROM kol_samples s ${progress} AND ${visibleProgress}
     JOIN shops sh ON sh.id=s.shop_id LEFT JOIN users op ON op.id=s.reviewed_by
@@ -190,5 +192,5 @@ export async function kocDetail(env:Env,u:SessionUser,shop:number,id:string) {
 export function sampleStamp(s:Sample) {
   return sha256Hex(JSON.stringify([s.shop_id,s.id,s.source,s.status,s.creator_id,s.creator_open_id,s.creator_username,
     s.collab_id,s.product_id,s.product_title,s.sku_id,s.sku_name,s.is_approvable,s.approve_deadline,s.review_started,
-    s.reviewed_at,s.review_token,s.sample_revision,s.tracking_number,s.dispatched_at,s.received_at,s.incident,s.record_id,s.can_track]));
+    s.reviewed_at,s.review_token,s.sample_revision,s.tracking_number,s.dispatched_at,s.received_at,s.incident,s.record_id,s.can_track,s.verified_receipt]));
 }

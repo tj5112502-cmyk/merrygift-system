@@ -1,3 +1,5 @@
+import {careMarks} from '../kol/koc_care';
+import {careBadge} from './koc_care';
 import { portrait } from './portraits';
 import type {Env,SessionUser} from '../env';
 import {numLocale} from '../lib/fmt';
@@ -52,7 +54,7 @@ const num=(n:number)=>n.toLocaleString(numLocale());
 export const naturalLink=(u:SessionUser,L:Lang,store=0)=>canFollow(u)?
   `<a href="${root}${store?'?store='+store:''}"><b>${esc(word(L,'title'))} →</b></a>`:'';
 
-function line(L:Lang,r:Prospect) {
+function line(L:Lang,r:Prospect,mark:string) {
   const l=(key:Label)=>esc(word(L,key));
   const hold=r.policy==='stop'||r.policy==='later';
   const account=encodeURIComponent(r.handle);
@@ -60,7 +62,7 @@ function line(L:Lang,r:Prospect) {
   const sample='/kol/koc?stage=all&src=tiktok&store='+r.shop_id+'&q='+account;
   const profile=r.creator_id?'/kol/identities/'+r.creator_id+'?shop='+r.shop_id:'/kol/creators?q='+account;
   return `<div class="li partner-row">
-    <div class="partner-head"><div><b>${portrait(r.handle,r.shop_id,{creator:r.creator_id})}@${esc(r.handle)}</b> ${esc(r.nickname??'')}
+    <div class="partner-head"><div><b>${portrait(r.handle,r.shop_id,{creator:r.creator_id})}@${esc(r.handle)}</b> ${mark} ${esc(r.nickname??'')}
       <div class="muted">${esc(r.shop_name)} · ${l('first')} ${ts(r.first_paid)}</div></div>
       <div><b>${l('orders')} ${num(r.orders)} · ${l('within').replace('{n}','30')} ${num(r.recent_orders)}</b>
       <div class="muted">${l('active')} ${ts(r.last_paid)}</div></div></div>
@@ -75,6 +77,7 @@ function line(L:Lang,r:Prospect) {
 
 export async function naturalPanel(env:Env,u:SessionUser,L:Lang,q:Record<string,string>,shops:{id:number;name:string}[]) {
   const {filter:f,rows,total,ten,recent}=await naturalList(env,u,q);
+  const {marks}=await careMarks(env,u,f.store,rows);
   const l=(key:Label)=>esc(word(L,key));
   const option=(v:string|number,label:string,on=false)=>`<option value="${esc(v)}"${on?' selected':''}>${esc(label)}</option>`;
   const all=option('',kocText(L,'all'));
@@ -98,7 +101,7 @@ export async function naturalPanel(env:Env,u:SessionUser,L:Lang,q:Record<string,
     </div></details><div class="ph-act"><button>${k(L,'search')}</button><a href="${root}">${l('reset')}</a></div></form>
     <h3>${l('count')} ${num(total)} · ${l('ten')} ${num(ten)} · ${l('recent')} ${num(recent)}</h3>
     <p class="muted">${l('hint')}</p>
-    ${rows.map(r=>line(L,r)).join('')||`<p class="empty">${k(L,'none')}</p>`}
+    ${rows.map((r,i)=>line(L,r,careBadge(L,marks.get(i)))).join('')||`<p class="empty">${k(L,'none')}</p>`}
     ${pager(L,total,pageOf(q,total,naturalPageSize),pg=>listLink(root,q,pg,keys))}
   </section>`;
 }

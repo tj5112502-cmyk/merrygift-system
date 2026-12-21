@@ -1195,12 +1195,12 @@ ${
     } else if (review?.status === 'running') {
       result = `<p class="muted">${k(L, 'reviewing')}</p>`;
     }
-    reviewCard = `<div class="card"><h2>${k(L, 'ai_review')}</h2><p class="muted">${k(L, 'ai_review_hint')}</p>${result}
+    reviewCard = `<section class="card" id="ai"><h2>${k(L, 'ai_review')}</h2><p class="muted">${k(L, 'ai_review_hint')}</p>${result}
 ${
   op && ['negotiating', 'contract_review'].includes(col.stage)
     ? `<form method="post" action="/kol/c/${col.id}/review" class="inline"><label>${k(L, 'invoice_amount')}<input name="invoice_amount" placeholder="5000000"></label><button class="ghost">${k(L, review ? 'rerun_review' : 'run_review')}</button></form>`
     : ''
-}</div>`;
+}${col.is_koc?'':`<p>${review?.status==='error'?k(L,'reviewFollow')+' ':''}<a href="#terms">${k(L,'contract_fields')}</a> · <a href="#journey">${jt(L,'flow')}</a></p>`}</section>`;
   }
 
   let contentCard = '';
@@ -2339,7 +2339,7 @@ kol.post('/c/:id/adcode', async (c) => {
 
 // 合同 AI 审核：先把页面头部发出去，再等 DeepSeek（30–90 秒），完成后跳回合作页，避免网关超时
 // 合同 AI 审核（流式页面，避免网关超时）；上传合同后也直接走这里
-function streamReview(c: any, ctx: { u: SessionUser; col: Collab }, inv: number | null) {
+function streamReview(c: any, ctx: { u: SessionUser; col: Collab }, inv: number | null, uploaded=false) {
   const path = `/kol/c/${ctx.col.id}`;
   const L = c.get('lang');
   const { readable, writable } = new TransformStream();
@@ -2347,7 +2347,7 @@ function streamReview(c: any, ctx: { u: SessionUser; col: Collab }, inv: number 
   const enc = new TextEncoder();
   const go = (msg: string, err: boolean) =>
     `<script>addEventListener("pageshow",function(){
-       function done(){location.replace(${JSON.stringify(`${path}?m=${encodeURIComponent(msg)}${err ? '&err=1' : ''}#ai`)})}
+       function done(){location.replace(${JSON.stringify(`${path}?m=${encodeURIComponent(uploaded?k(L,'reviewSaved')+trMsg(L,msg):msg)}${err ? '&err=1' : ''}#ai`)})}
        var v=document.activeViewTransition;if(v)v.finished.then(done,done);else done();
     },{once:true})</script></body></html>`;
   const work = (async () => {
@@ -2495,7 +2495,7 @@ kol.post('/c/:id/upload', async (c) => {
       keys[which] = key;
     }
     await attachContract(c.env,u,col,keys);
-    if (col.contract_key) return streamReview(c, { u, col }, parseIdr(f.invoice_amount));
+    if (col.contract_key) return streamReview(c, { u, col }, parseIdr(f.invoice_amount),true);
     return back(c, path, '已上传；传了合同后会自动开始 AI 审核');
   } catch (e) {
     return back(c, path, (e as Error).message, true);

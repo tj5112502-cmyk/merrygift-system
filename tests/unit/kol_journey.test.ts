@@ -34,7 +34,7 @@ import {getCollab} from '../../src/kol/service';
 function web(){
   const f=fixture(),{db,env,row}=f;
   const app=new Hono<any>();
-  const stored:string[]=[];
+  const stored:string[]=[],redirects:URL[]=[];
   const files=new Map<string,ArrayBuffer>();
   env.RAW={put:async(key:string,body:BodyInit)=>{
     const bytes=await new Response(body).arrayBuffer();
@@ -55,7 +55,11 @@ function web(){
     }
     const res=await app.request('/kol'+path,fields?{method:'POST',body}:{},{...env,actor:u},ctx as any);
     // 先消费流式审核进度响应，写端的 waitUntil 才能完成。
-    if(path==='/c/1/upload'&&res.status===200)assert.match(await res.text(),/location.replace/);
+    if((path==='/c/1/upload'||path==='/c/1/review')&&res.status===200){
+      const next=(await res.text()).match(/location\.replace\("([^"]+)"\)/);
+      assert.ok(next);
+      redirects.push(new URL(next[1],'http://local.test'));
+    }
     await Promise.allSettled(waiting);
     return res;
   }
@@ -92,7 +96,7 @@ function web(){
     assert.ok(html.includes('action="/kol/approvals/'+a.id+'"'));
     await post(u,'/approvals/'+a.id,{decision:ok?'approve':'reject',comment:note,content_due:'2099-01-08',revision_due:'2099-01-08'});
   }
-  return {...f,c,view,send,vote,post,stamp,pay,pending,stored};
+  return {...f,c,view,send,vote,post,stamp,pay,pending,stored,redirects};
 }
 
 test('正式 KOL 实际页面走完提报、退回、合同双审、复核付款、交付、广告码、分工评价与结案',async t=>{
@@ -419,5 +423,38 @@ test('提报说明服务端限长先于建档。批量按合作隔离，新单�
   await post(sup,'/propose',{shop_id:'2',kind:'koc',handles:'beta',flow:'kol',proposal_note:'不应记录'});
   assert.equal(row("SELECT count(*) n FROM kol_events WHERE kind='proposal_note'").n,2);
   assert.doesNotMatch((await view(sup,'/c/4')).html,/同批方案|不应记录|name="proposal_note"/);
+  db.close();
+});
+
+test('合同文件已存但 AI 审核未完成，返回本单审核区。重试和上传失败不误报文件已存',async t=>{
+  t.mock.method(globalThis,'fetch',async()=>{throw new Error('local only')});
+  const {db,view,send,stamp,redirects,stored}=web();
+  db.exec("INSERT INTO kol_collabs(id,shop_id,creator_id,bd_user_id,stage,created_at,updated_at) VALUES(1,1,1,2,'negotiating',1,1)");
+  assert.doesNotMatch((await view(bd)).html,/id="ai"/);
+  const file=new File(['%PDF-1.4\nTEST\n%%EOF'],'local.pdf',{type:'application/pdf'});
+  assert.equal((await send(bd,'/c/1/upload',{revision:await stamp(),contract:file})).status,200);
+  assert.equal(stored.length,1);
+  const target=redirects[0];
+  assert.equal(target.pathname+target.hash,'/kol/c/1#ai');
+  assert.equal(target.searchParams.get('err'),'1');
+  assert.match(target.searchParams.get('m')!,/文件已保存/);
+  for(const lang of ['zh','en','id'] as const){
+    const {html,guide}=await view({...bd,lang});
+    assert.equal(html.split('id="ai"').length,2);
+    assert.match(guide,/href="#ai"/);
+    const panel=html.split('id="ai"')[1].split('</section>')[0];
+    assert.match(panel,/href="#terms"/);
+    assert.match(panel,/href="#journey"/);
+    assert.ok(panel.includes(lang==='zh'?'核对合同原件':lang==='en'?'original contract':'kontrak asli'));
+    assert.match(html,/href="\/kol\/c\/1\/file\/contract"/);
+    assert.doesNotMatch(panel,/local only/);
+  }
+  assert.equal((await send(bd,'/c/1/review',{})).status,200);
+  assert.equal(redirects[1].hash,'#ai');
+  assert.doesNotMatch(redirects[1].searchParams.get('m')!,/文件已保存/);
+  const stale=await send(bd,'/c/1/upload',{revision:'old',contract:file});
+  assert.equal(stale.status,302);
+  assert.doesNotMatch(decodeURIComponent(stale.headers.get('location')!),/文件已保存/);
+  assert.equal(stored.length,1);
   db.close();
 });

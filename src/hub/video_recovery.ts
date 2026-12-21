@@ -132,9 +132,9 @@ type Candidate = {
   shop_id: number; video_id: string; username: string | null; products_json: string | null;
   purpose: 'account' | 'metrics'; track_id: number | null; last_sample_at: number | null;
 };
-const enabled = `NOT EXISTS(SELECT 1 FROM settings WHERE
+export const recoveryEnabled = `NOT EXISTS(SELECT 1 FROM settings WHERE
   (key='monitor_paused' AND value='1') OR (key='creator_videos_autotrack' AND value='0'))`;
-const available = `v.kind='kol' AND v.track_id IS NULL AND NULLIF(v.username,'') IS NULL
+export const missingAccount = `v.kind='kol' AND v.track_id IS NULL AND NULLIF(v.username,'') IS NULL
   AND v.collab_id IS NULL AND v.creator_id IS NULL
   AND NOT EXISTS(SELECT 1 FROM video_tracks z WHERE z.video_id=v.video_id)`;
 const stalled = `t.kind='kol' AND t.origin='auto' AND t.paused=0 AND t.ended_at IS NULL
@@ -148,7 +148,7 @@ async function pending(env: Env, at: number, slot: number) {
     env.DB.prepare(`SELECT v.shop_id,v.video_id,v.username,v.products_json,'account' purpose,v.track_id,NULL last_sample_at
       FROM creator_videos v JOIN shops sh ON sh.id=v.shop_id AND sh.status='active'
       LEFT JOIN video_recovery q ON q.shop_id=v.shop_id AND q.video_id=v.video_id AND q.purpose='account'
-      WHERE ${available} AND length(v.video_id) BETWEEN 8 AND 25 AND v.video_id NOT GLOB '*[^0-9]*'
+      WHERE ${missingAccount} AND length(v.video_id) BETWEEN 8 AND 25 AND v.video_id NOT GLOB '*[^0-9]*'
         AND v.post_time BETWEEN ? AND ? AND COALESCE(q.next_at,0)<=?
       ORDER BY COALESCE(q.checked_at,0),v.post_time,v.shop_id,v.video_id LIMIT 8`).bind(at-WEEK,at,at),
     env.DB.prepare(`SELECT v.shop_id,v.video_id,v.username,NULL products_json,'metrics' purpose,v.track_id,t.last_sample_at
@@ -175,15 +175,21 @@ async function identify(env:Env, row:Candidate, request:typeof fetch):Promise<Ev
   return { ...await readVideo(row.video_id,request,row.username), source:'public' };
 }
 
-const noDisagreement = `NOT EXISTS(SELECT 1 FROM (${videoAuthors('current')}) WHERE account<>?)`;
-async function fill(env:Env, row:Candidate, account:string, at:number):Promise<Status> {
+export const noDisagreement = `NOT EXISTS(SELECT 1 FROM (${videoAuthors('current')}) WHERE account<>?)`;
+export async function fillVideoAccount(env:Env, row:Candidate, account:string, at:number,
+  shopCheck?:{checked_at:number;lease:number;post_time:number}):Promise<Status> {
+  // 店铺数据可能延后。只对刚过期的空白记录补身份，绝不延长自动入队窗口。
+  const guard=shopCheck?`AND v.post_time=? AND EXISTS (SELECT 1 FROM video_recovery q
+    WHERE q.shop_id=v.shop_id AND q.video_id=v.video_id AND q.purpose='account'
+      AND q.checked_at=? AND q.shop_next_at=? AND q.status NOT IN ('checking','verified'))`:'';
+  const args=shopCheck?[shopCheck.post_time,shopCheck.checked_at,shopCheck.lease]:[];
   const result = await env.DB.prepare(`UPDATE creator_videos AS v SET username=?,updated_at=?
-    WHERE v.shop_id=? AND v.video_id=? AND v.post_time BETWEEN ? AND ? AND ${available}
-      AND EXISTS(SELECT 1 FROM shops WHERE id=v.shop_id AND status='active') AND ${enabled} AND ${noDisagreement}`)
-    .bind(account,at,row.shop_id,row.video_id,at-WEEK,at,account).run();
+    WHERE v.shop_id=? AND v.video_id=? AND v.post_time BETWEEN ? AND ? AND ${missingAccount}
+      AND EXISTS(SELECT 1 FROM shops WHERE id=v.shop_id AND status='active') AND ${recoveryEnabled} AND ${noDisagreement} ${guard}`)
+    .bind(account,at,row.shop_id,row.video_id,at-WEEK-(shopCheck?2*86400:0),at,account,...args).run();
   if (!result.meta.changes) return 'stale';
   // 复用原有先到先留逻辑。来源并发时不占用已存在的任务或改写归属。
-  await trackCreatorVideo(env,{...row,username:account,collab_id:null,kind:'kol'},null);
+  if(!shopCheck||shopCheck.post_time>=now()-WEEK) await trackCreatorVideo(env,{...row,username:account,collab_id:null,kind:'kol'},null);
   return 'verified';
 }
 
@@ -196,7 +202,7 @@ async function sample(env:Env, row:Candidate, metrics:number[], slot:number, at:
       FROM video_tracks t JOIN creator_videos v ON v.shop_id=t.shop_id AND v.track_id=t.id AND v.video_id=t.video_id
       JOIN shops sh ON sh.id=t.shop_id AND sh.status='active'
       WHERE t.id=? AND t.shop_id=? AND t.video_id=? AND t.account=? AND t.last_sample_at=? AND t.track_until>?
-        AND ${stalled} AND ${enabled} AND ${noDisagreement} AND ${failureStreakSql}>=6
+        AND ${stalled} AND ${recoveryEnabled} AND ${noDisagreement} AND ${failureStreakSql}>=6
         AND NOT EXISTS(SELECT 1 FROM video_samples x WHERE x.track_id=t.id AND (x.at>=? OR x.slot_unix=?))
       ON CONFLICT(track_id,at) DO NOTHING`)
       .bind(at,...metrics,slot,row.track_id,row.shop_id,row.video_id,row.username,row.last_sample_at,at,row.username,slot,slot),
@@ -220,7 +226,7 @@ export async function recoverVideos(env: Env, request: typeof fetch = fetch) {
     const key = [row.shop_id,row.video_id,row.purpose];
     const claimed = await env.DB.prepare(`INSERT INTO video_recovery
       (shop_id,video_id,purpose,status,source,checked_at,next_at)
-      SELECT ?,?,?,'checking','public',?,? WHERE ${enabled}
+      SELECT ?,?,?,'checking','public',?,? WHERE ${recoveryEnabled}
       ON CONFLICT(shop_id,video_id,purpose) DO UPDATE SET
         status='checking',source='public',detail=NULL,checked_at=excluded.checked_at,next_at=excluded.next_at,attempts=attempts+1
       WHERE next_at<=excluded.checked_at`).bind(...key,at,at+SLOT).run();
@@ -235,7 +241,7 @@ export async function recoverVideos(env: Env, request: typeof fetch = fetch) {
         detail = info.detail??null;
         pause = info.wait ?? 0;
       } else if (!info.account || (row.username && row.username!==info.account)) status = 'conflict';
-      else if (row.purpose==='account') status = await fill(env,row,info.account,now());
+      else if (row.purpose==='account') status = await fillVideoAccount(env,row,info.account,now());
       else if (!info.metrics) status = 'incomplete';
       else status = await sample(env,row,info.metrics,slot,now());
     } catch { status='error'; }

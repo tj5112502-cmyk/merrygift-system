@@ -5,6 +5,7 @@ import { reportNewKolVideos, runCreatorVideos } from './hub/creator_videos';
 import { handleLarkEvent } from './lark/bot';
 import { ttsCooling } from './lib/tts';
 import { recoverVideos } from './hub/video_recovery';
+import { refreshShopVideos } from './hub/shop_video_evidence';
 import { pullSource } from './hub/video_monitor';
 import { scheduledReviews } from './kol/result_windows';
 import { refreshPartnerBook } from './kol/partner_book';
@@ -117,7 +118,10 @@ export default {
             // 寄样申请（机主 2026-12-08 定）：雅加达 9:00–18:00 每半小时，其余时间 00:00、06:00 各一次（每天 03:00 还有 45 天回看）
             const sampleDue = jm % 30 === 0 && ((jh >= 9 && jh < 18) || (jh === 18 && jm === 0) || (jm === 0 && (jh === 0 || jh === 6)));
             if (sampleDue && !(await ttsCooling(env))) await syncAllSamples(env, false);
-            if (synced && !synced.skipped) await recoverVideos(env).catch(() => console.warn('[video_recovery] failed'));
+            if (synced && !synced.skipped) {
+              await recoverVideos(env).catch(() => console.warn('[video_recovery] failed'));
+              await refreshShopVideos(env).catch(() => console.warn('[shop_video_evidence] failed'));
+            }
           })(),
         );
         break;

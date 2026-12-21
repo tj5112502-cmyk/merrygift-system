@@ -135,7 +135,7 @@ export async function workflowPanel(env:Env,L:Lang,u:SessionUser,view:Awaited<Re
     </article>`;
   };
   return css+`<section class="card kf-list">
-    ${panelHead(t('flow'),t('helper'),`<div class="kf-entry">${proposal?`<a href="#propose">${t('start')} →</a>`:''}<a href="/kol/approvals">${k(L,'wd_title')} →</a></div>`)}
+    ${panelHead(t('flow'),t('helper'),`<div class="kf-entry">${proposal?`<a href="#propose">${t('start')} →</a>`:''}<a href="/kol/approvals?task=kolWork${store?'&amp;store='+store:''}">${k(L,'wd_kolWork')} →</a></div>`)}
     ${menu}<div class="kf-shops">${places}</div>
     <details class="more"${view.filtered?' open':''}><summary>${t('find')}</summary>${form}</details>
     ${rows.map(row).join('')||`<p class="empty">${k(L,'no_collabs')}</p>`}${nav}

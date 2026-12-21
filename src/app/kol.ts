@@ -1,3 +1,4 @@
+import { productPicture, withProductPictures } from './product_photos';
 import {reportTheme} from './appearance';
 import {assetTools,canDeleteAsset} from './asset_library';
 import {findTabs,findForm,filterCreators,searchUrl} from './creator_search';
@@ -114,7 +115,7 @@ kol.use('*', async (c, next) => {
   const file=/^\/(?:c\/\d+\/(?:vfile\/\d+|file\/(?:contract|invoice)|review\/\d+\/print|settlement\/\d+\/proof)|payments\/\d+\/proof|assets\/\d+)$/.test(path);
   if(/^\/c\/\d+\/file\//.test(path)&&!file) return c.notFound();
   if(u.role==='brand_manager' && file && path.endsWith('/proof')) return c.notFound();
-  const response=await withPortraits(c.env,u,async()=>{await next();return c.res;});
+  const response=await withProductPictures(c.env,u,c.get('lang'),()=>withPortraits(c.env,u,async()=>{await next();return c.res;}));
   if(response!==c.res)c.res=response;
   if(file && c.req.method==='GET' && [200,206].includes(c.res.status)) {
     const ref=c.req.query('version')||c.req.query('event');
@@ -1059,7 +1060,7 @@ kol.get('/c/:id', async (c) => {
             a.step === 'publish'
               ? `<div class="card" style="background:var(--hover)">${dv ? `${k(L, 'deliverable')} #${dv.seq} · ` : ''}<a href="${esc(dv?.publish_url ?? col.publish_url ?? '')}" target="_blank" rel="noopener">${esc(dv?.publish_url ?? col.publish_url ?? '')}</a><br>${k(L, 'ad_code')}：${(dv?.ad_code ?? col.ad_code) ? esc(dv?.ad_code ?? col.ad_code) : `<span class="${col.need_ad_code ? 'bad' : 'muted'}">${k(L, 'none')}${col.need_ad_code ? ` · ${k(L, 'need_ad_code')}` : ''}</span>`}<br><span class="muted">${k(L, 'publish_check_items')}</span></div>`
               : pl
-                ? `<div class="card" style="background:var(--hover);white-space:pre-wrap">${esc(pl.items)}${pl.note ? `<div class="muted">${esc(pl.note)}</div>` : ''}</div>`
+                ? `<div class="card" style="background:var(--hover);white-space:pre-wrap">${pl.planned_lines?'':productPicture(col.shop_id,null,null,36,pl.items)}${esc(pl.items)}${showItems(L,pl.planned_lines,true,col.shop_id)}${pl.note ? `<div class="muted">${esc(pl.note)}</div>` : ''}</div>`
                 : a.step === 'change'
                 ? `<div class="card" style="background:var(--hover)">${k(L, 'see_change_below')}</div>`
                 : a.step === 'contract'
@@ -1153,7 +1154,7 @@ ${col.stage === 'negotiating' ? `<form id="send-contract" method="post" action="
 <tr><th>${k(L, 'script_rounds')} / ${k(L, 'draft_rounds')}</th><td>${col.script_rounds ?? '—'} / ${col.draft_rounds ?? '—'}</td></tr>
 <tr><th>${k(L, 'need_ad_code')}</th><td>${col.need_ad_code ? '✓' : '—'}</td></tr>
 ${col.kind === 'live' ? `<tr><th>${k(L, 'live_sessions')}</th><td>${col.live_sessions ?? '—'} × ${col.live_minutes ?? '—'} min ${esc(col.live_requirement ?? '')}</td></tr>` : ''}
-<tr><th>${k(L, 'products')}</th><td>${products.map((p) => `${esc(p.product_id)} · ${p.commission_bp / 100}%`).join('<br>') || '—'}</td></tr></table>`
+<tr><th>${k(L, 'products')}</th><td>${products.map((p) => `${productPicture(col.shop_id,p.product_id,null,36)}${esc(p.product_id)} · ${p.commission_bp / 100}%`).join('<br>') || '—'}</td></tr></table>`
 }</div>`;
 
   const signedAt = payments.length ? (await signedAtMap(c.env, [col.id])).get(col.id) ?? null : null;
@@ -1331,7 +1332,7 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
     const endDay = new Date((inviteEndTime(col.delivery_date) + 7 * 3600) * 1000).toISOString().slice(0, 10);
     inviteCard = `<div class="card" style="border-color:var(--accent)"><h2>${k(L, 'invite_send')}</h2><p class="muted">${k(L, 'invite_preview')}</p>
 <table><tr><th>${k(L, 'handle')}</th><td>${portrait(cr.handle,col.shop_id,{creator:col.creator_id})}@${esc(cr.handle)} ${cr.open_id ? '' : `<span class="bad">· ${k(L, 'enrich')}</span>`}</td></tr>
-<tr><th>${k(L, 'products')}</th><td>${products.map((p) => `${esc(p.product_id)} · ${p.commission_bp / 100}%`).join('<br>') || '<span class="bad">—</span>'}</td></tr>
+<tr><th>${k(L, 'products')}</th><td>${products.map((p) => `${productPicture(col.shop_id,p.product_id,null,36)}${esc(p.product_id)} · ${p.commission_bp / 100}%`).join('<br>') || '<span class="bad">—</span>'}</td></tr>
 <tr><th>${k(L, 'invite_end')}</th><td>${endDay}</td></tr><tr><th>${k(L, 'quota_left')}</th><td>${esc(quotaText)}</td></tr></table>
 <form method="post" action="/kol/c/${col.id}/invite" style="margin-top:10px"><label>${k(L, 'invite_message')}<textarea name="message" style="min-height:60px" maxlength="500"></textarea></label>
 <input type="hidden" name="reviewed" value="${await inviteReview(col,cr.open_id)}"><label><input type="checkbox" name="confirm" value="1" required> ${k(L, 'confirm_invite')}</label> <button>${k(L, 'invite_send')}</button></form>
@@ -1755,7 +1756,7 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
       const wa=selectable?waFields(L,r.shop_id+':'+r.id):'';
       const kocLink=canFollow(u)?`<a href="/kol/koc/${r.shop_id}/${encodeURIComponent(r.id)}">${kocText(L,'title')} →</a>`:'';
       return `<tr>${pick}<td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ` · ${k(L, 'manual_tag')}` : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div>${kocLink}${wa}</td>
-<td>${esc(r.product_title ?? '')}${r.sku_name ? `<div class="muted">${esc(r.sku_name)}</div>` : ''}${r.tracking_number ? `<div class="muted">${esc(r.courier ?? '')} ${esc(r.tracking_number)}</div>` : ''}</td>
+<td>${parcelPictures(r,42)}${esc(r.product_title ?? '')}${r.sku_name ? `<div class="muted">${esc(r.sku_name)}</div>` : ''}${r.tracking_number ? `<div class="muted">${esc(r.courier ?? '')} ${esc(r.tracking_number)}</div>` : ''}</td>
 <td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>
 <td><span class="pill">${esc(r.status)}</span>${r.fulfillment_status ? `<div class="muted">${esc(r.fulfillment_status)}</div>` : ''}</td>
 <td>${tab === 'pending' ? ts(r.approve_deadline) : days(r.status_changed_at)}</td><td>${actions}</td></tr>`;
@@ -1868,7 +1869,7 @@ kol.post('/samples/sync', async (c) => {
 });
 
 // ---------- 私信（KOL-10） ----------
-function renderMsg(type: string, raw: string | null) {
+function renderMsg(type: string, raw: string | null,shop:number) {
   let c: any = {};
   try {
     c = raw ? JSON.parse(raw) : {};
@@ -1884,7 +1885,7 @@ function renderMsg(type: string, raw: string | null) {
     case 'EMOTICONS':
       return c.url ? `<img src="${esc(c.url)}" alt="" style="max-width:220px;max-height:220px;border-radius:6px" referrerpolicy="no-referrer">` : '[图片]';
     case 'PRODUCT_CARD':
-      return `🛍 商品 / Produk ${esc(c.product_id ?? '')}`;
+      return `${productPicture(shop,c.product_id)}商品 / Produk ${esc(c.product_id ?? '')}`;
     case 'TARGET_COLLABORATION_CARD':
       return `🤝 定向邀约 / Undangan ${esc(c.invitation_group_id ?? c.target_collaboration_id ?? '')}`;
     case 'FREE_SAMPLE_CARD':
@@ -2097,7 +2098,7 @@ kol.get('/inbox/:shop/:id', async (c) => {
     .map((m) => {
       const mine = !m.from_creator;
       return `<div style="display:flex;justify-content:${mine ? 'flex-end' : 'flex-start'};margin:6px 0"><div style="max-width:72%;padding:8px 12px;border-radius:12px;background:${mine ? 'var(--sel)' : 'var(--track)'}">
-${renderMsg(m.type, m.content)}<div class="muted" style="font-size:11px;margin-top:2px">${mine ? esc(m.sent_by ? names.get(m.sent_by) ?? k(L, 'from_us') : k(L, 'from_us')) : k(L, 'from_creator')} · ${ts(m.create_time)}</div></div></div>`;
+${renderMsg(m.type, m.content,shopId)}<div class="muted" style="font-size:11px;margin-top:2px">${mine ? esc(m.sent_by ? names.get(m.sent_by) ?? k(L, 'from_us') : k(L, 'from_us')) : k(L, 'from_creator')} · ${ts(m.create_time)}</div></div></div>`;
     })
     .join('');
   const canSend = u.role !== 'brand_manager';
@@ -3213,7 +3214,7 @@ ${list.length ? `<div class="tbl-scroll"><table>${assetRows(L, u, list, names, t
 });
 
 // ---------- 寄样计划卡 ----------
-import { parcelFields,parcelHistory,receiveFields,showItems } from './kol_shipments';
+import { parcelFields,parcelHistory,parcelPictures,receiveFields,showItems } from './kol_shipments';
 import { adjustShipment } from '../kol/shipments';
 function parcelInput(f:Record<string,unknown>) {
   return {lines:String(f.lines??''),sent:String(f.sent??''),freight:String(f.freight??'')};
@@ -3248,7 +3249,7 @@ async function samplePlansCard(env: Env, L: Lang, col: any, plans: any[], op: bo
       if (op && p.status === 'approved')
         act = `<form method="post" action="/kol/c/${col.id}/sample-plan/${p.id}/ship" class="inline"><input name="courier" placeholder="${esc(k(L, 'courier'))}" size="10" required><input name="tracking" placeholder="${esc(k(L, 'tracking_no'))}" required>${parcelFields(L,'ship',p.planned_lines)}<button class="ghost">${k(L, 'record_ship')}</button></form>`;
       else if (op && p.status === 'shipped') act = `<form method="post" action="/kol/c/${col.id}/sample-plan/${p.id}/receive">${receiveFields(L)}<button class="ghost">${k(L, 'mark_received')}</button></form>`;
-      return `<tr id="sample-${p.id}"><td style="white-space:pre-wrap">${esc(p.items)}${showItems(L,p.planned_lines,true)}${p.ship_by?`<div>${k(L,'parcel_by')} ${esc(p.ship_by)}</div>`:''}${p.note ? `<div class="muted">${esc(p.note)}</div>` : ''}</td><td>${esc(k(L, ('sp_' + p.status) as any))}</td><td class="muted">${ts(p.created_at)}</td><td>${act}</td></tr>`;
+      return `<tr id="sample-${p.id}"><td style="white-space:pre-wrap">${p.planned_lines?'':productPicture(col.shop_id,null,null,36,p.items)}${esc(p.items)}${showItems(L,p.planned_lines,true,col.shop_id)}${p.ship_by?`<div>${k(L,'parcel_by')} ${esc(p.ship_by)}</div>`:''}${p.note ? `<div class="muted">${esc(p.note)}</div>` : ''}</td><td>${esc(k(L, ('sp_' + p.status) as any))}</td><td class="muted">${ts(p.created_at)}</td><td>${act}</td></tr>`;
     })
     .join('');
   const form =
@@ -3275,7 +3276,7 @@ async function deliverablesCard(env:Env,L: Lang, col: Collab, ds: Slot[], approv
     return `<tr><td>#${d.seq} ${k(L, d.kind === 'live' ? 'kind_live' : 'kind_video')}
       <div class="muted">${k(L,'script')}${esc(ref(d.script_ref))} · ${k(L,'draft')}${esc(ref(d.draft_ref))}</div></td>
       <td>${d.publish_url?`<a href="${esc(d.publish_url)}" target="_blank" rel="noopener">${esc(d.platform_video_id||d.publish_url)}</a> · ${ts(d.published_at)}`:'—'}
-        <div class="muted">${esc(d.product_id??'')} ${esc(d.authorization_ref??'')}</div></td>
+        <div class="muted">${d.product_id?productPicture(col.shop_id,d.product_id,null,36):''}${esc(d.product_id??'')} ${esc(d.authorization_ref??'')}</div></td>
       <td>${d.ad_code?esc(d.ad_code):d.kind==='video' && d.status!=='pending' && col.need_ad_code?`<span class="bad">${k(L,'none')}</span>`:'—'}</td>
       <td>${esc(k(L, ('dv_' + d.status) as any))}${d.status==='published' && !pendingCheck(d)?` <span class="bad">${k(L, 'no_check_yet')}</span>`:''}
         ${d.return_note?`<div class="bad">${esc(d.return_note)} · ${esc(d.revision_due||'')}</div>`:''}</td></tr>`;

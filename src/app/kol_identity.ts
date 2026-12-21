@@ -1,3 +1,4 @@
+import { productPicture } from './product_photos';
 import { portrait } from './portraits';
 import type { Hono } from 'hono';
 import type { Env,SessionUser } from '../env';
@@ -51,7 +52,7 @@ export function registerIdentity(app:Router, shopsFor:(env:Env,u:SessionUser)=>P
     ${relations.map(v=>{
       let products:string[]=[];
       try{ products=JSON.parse(v.products||'[]').map((x:any)=>x.product_id).filter(Boolean); } catch { /* 旧文本不展示 */ }
-      const label=`${esc(v.bd||'—')} · ${esc(v.project||'—')} · ${esc(products.join(', ')||'—')}`;
+      const label=`${esc(v.bd||'—')} · ${esc(v.project||'—')} · ${products.map(pid=>productPicture(shop,pid,null,32)+esc(pid)).join(', ')||'—'}`;
       return `<p>${u.role!=='bd'||v.bd_user_id===u.id?`<a href="/kol/c/${v.id}">#${v.id} ${esc(stageName(L,v.stage))}</a> · `:''}${label}</p>`;
     }).join('')||k(L,'none')}</div>`;
     return c.html(page(u,L,'/kol',k(L,'idTitle'),body,flash(c)));

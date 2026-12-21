@@ -1,3 +1,4 @@
+import { productPicture } from './product_photos';
 import { portrait } from './portraits';
 import type {Hono} from 'hono';
 import {jakartaDay,type Env,type SessionUser} from '../env';
@@ -12,7 +13,7 @@ import {KolError} from '../kol/service';
 import type {Lang} from './i18n';
 import {k,stageName} from './kol_i18n';
 import {kocText,type KocKey} from './koc_i18n';
-import {parcelFields,receiveFields,showItems} from './kol_shipments';
+import {parcelFields,receiveFields,showItems,parcelPictures} from './kol_shipments';
 import {trackingCard} from './kol_sample_records';
 import {checkWhatsApp,revealWhatsApp,saveWhatsApp,whatsAppStatus,waStates} from '../kol/sample_whatsapp';
 import {waCard,waControls,waFields} from './kol_sample_whatsapp';
@@ -90,7 +91,7 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionU
       const due=r.status==='PENDING'?r.approve_deadline:r.status==='AWAITING_SHIPMENT'?r.ship_deadline:null;
       const alert=['verify','expired','incident','overdue','delayed'].includes(r.lane);
       return `<div class="li"><a href="${esc(path(r)+url(stage,p.pg))}">
-        <span><b>${r.creator_username?portrait(r.creator_username,r.shop_id,{sample:r.id})+'@'+esc(r.creator_username):'—'}</b> · ${esc(r.product_title??'—')} ${esc(r.sku_name??'')}
+        <span><b>${r.creator_username?portrait(r.creator_username,r.shop_id,{sample:r.id})+'@'+esc(r.creator_username):'—'}</b> · ${parcelPictures(r,42)}${esc(r.product_title??'—')} ${esc(r.sku_name??'')}
         <span class="target">${r.is_koc?' · KOC':''} →</span><br>
         <span class="muted">${esc(r.shop_name)} · ${r.source==='manual'?k(L,'manual_tag'):'TikTok'} · #${esc(r.id)}
         ${r.tracking_number?' · '+esc(r.courier??'')+' '+esc(r.tracking_number):''}</span></span>
@@ -133,14 +134,14 @@ function summary(L:Lang,s:Sample,fx:number,query:string) {
     · ${k(L,'fulfil_rate')} ${s.fulfillment_pct==null?'—':esc(s.fulfillment_pct)+'%'}</p>`;
   return `${panelHead((s.creator_username?'@'+s.creator_username:'—')+' · '+kocText(L,s.lane),
     [s.shop_name,s.source==='manual'?k(L,'manual_tag'):'TikTok','#'+s.id,s.status].join(' · '),links,portrait(s.creator_username,s.shop_id,{sample:s.id,large:true}))}
-    <p><b>${esc(s.product_title??'—')}</b> · ${esc(s.sku_name??'')} ${esc(s.sku_id??'')}</p>${metrics}
+    <p>${parcelPictures(s,64)}<b>${esc(s.product_title??'—')}</b> · ${esc(s.sku_name??'')} ${esc(s.sku_id??'')}</p>${metrics}
     ${due?`<p><b>${k(L,'deadline')} ${ts(due)}</b></p>`:''}
     <p class="muted">${l('observed')} ${ts(s.first_seen_at)} · ${l('since')} ${ts(s.status_changed_at)}</p>
     ${s.operator?`<p>${l('operated')} ${esc(s.operator)} · ${ts(s.reviewed_at)}</p>`:''}
     ${reviewReason(s.reject_reason)?`<p>${k(L,'reject_reason')} · ${esc(k(L,`rr_${s.reject_reason}`))}</p>`:''}
     ${s.tracking_number?`<p>${k(L,'tracking')} · ${esc(s.courier??'')} ${esc(s.tracking_number)}
       · ${k(L,'shipping')} ${money(s.freight_minor,'IDR')}</p>`:''}
-    ${showItems(L,s.shipment_lines)}
+    ${showItems(L,s.shipment_lines,false,s.shop_id)}
     ${s.dispatched_at?`<p>${k(L,'parcel_sent')} ${jakartaDay(s.dispatched_at)}</p>`:''}
     ${s.received_at?`<p>${k(L,'parcel_received')} ${jakartaDay(s.received_at)} · ${esc(s.receipt_note??'')}</p>`:''}
     ${s.signed_on?`<p>${l('receipt')} · ${esc(s.signed_on)}</p>`:''}
@@ -157,10 +158,10 @@ async function plans(env:Env,u:SessionUser,L:Lang,shops:Shops,q:Record<string,st
   const args=[JSON.stringify(allowed.map(s=>s.id)),+(u.role!=='bd'),u.id];
   const total=(await env.DB.prepare(`SELECT COUNT(*) n ${where}`).bind(...args).first<number>('n'))??0;
   const p=pageOf(q,total,samplePageSize);
-  type Plan={id:number;shop_id:number;stage:string;handle:string;plan_status:'approved'|'pending'|'received'|'shipped'|'rejected'|null;items:string|null;ship_by:string|null};
+  type Plan={id:number;shop_id:number;stage:string;handle:string;plan_status:'approved'|'pending'|'received'|'shipped'|'rejected'|null;items:string|null;planned_lines:string|null;ship_by:string|null};
   const rows=total?(await env.DB.prepare(`WITH visible AS MATERIALIZED (SELECT c.id,c.shop_id,c.stage,c.creator_id ${where}
       ORDER BY c.id DESC LIMIT ? OFFSET ?)
-    SELECT v.*,r.handle,g.plan_status,p.items,p.ship_by FROM visible v JOIN creators r ON r.id=v.creator_id
+    SELECT v.*,r.handle,g.plan_status,p.items,p.planned_lines,p.ship_by FROM visible v JOIN creators r ON r.id=v.creator_id
       JOIN kol_koc_gate g ON g.id=v.id LEFT JOIN kol_sample_plans p ON p.id=g.plan_id ORDER BY v.id DESC`)
     .bind(...args,p.per,p.offset).all<Plan>()).results:[];
   return `<section class="card kol-desk koc-panel">${panelHead(kocText(L,'plan')+' · '+num(total),kocText(L,'planHint'),
@@ -169,7 +170,7 @@ async function plans(env:Env,u:SessionUser,L:Lang,shops:Shops,q:Record<string,st
       <button>${k(L,'search')}</button></form>
     ${rows.map(r=>`<div class="li"><a href="/kol/c/${r.id}#sample-plan">
       <span><b>${portrait(r.handle,r.shop_id)}@${esc(r.handle)}</b> · #${r.id} · ${esc(allowed.find(s=>s.id===r.shop_id)?.name)}
-      · ${esc(r.items??'')} <span class="target">→</span></span>
+      · ${r.items?parcelPictures({shop_id:r.shop_id,shipment_lines:r.planned_lines,product_title:r.items},36):''}${esc(r.items??'')} <span class="target">→</span></span>
       <span class="meta">${esc(stageName(L,r.stage))} ${r.plan_status?' · '+esc(k(L,`sp_${r.plan_status}`)):''}
       ${r.ship_by?' · '+k(L,'parcel_by')+' '+esc(r.ship_by):''}</span></a></div>`).join('')||`<p class="empty">${k(L,'none')}</p>`}
     ${pager(L,total,p,n=>root+'/plans?store='+store+'&pg='+n)}</section>

@@ -9,6 +9,7 @@ export type Work={
   area:string;task:string;shop_id:number;owner_id:number|null;deal:number|null;handle:string|null;
   ref:string|number|null;due:number|null;detail:string|null;note:string|null;
   owner:string|null;shop:string;total:number;koc?:number;
+  product_id?:string|null;sku_id?:string|null;shipment_lines?:string|null;
 };
 const end=(day:string)=>`unixepoch((${day})||'T23:59:59+07:00')`;
 const roleDue='a.created_at+172800';
@@ -283,6 +284,7 @@ export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;today?:boo
   const within=requested?`(q.pos-1)/${deskSize}=MIN(?,(t.total-1)/${deskSize})`:'1';
   // 常用总览复用已筛选的可见队列。单项筛选交给 SQLite 提前过滤，避免为少量 KOL 任务展开所有申样。
   const share=!opts.count&&(filter==='priority'||filter==='all');
+  const pictures=has('kol_samples','shipment_lines')&&filter!=='escalate';
   const query=`WITH who AS (SELECT ? uid,? role,? manager),allowed AS (
       SELECT id,name FROM shops WHERE status='active' AND (? OR id IN (SELECT value FROM json_each(?))) AND (?=0 OR id=?)),
     all_deals AS (SELECT k.*,c.handle FROM kol_collabs k JOIN creators c ON c.id=k.creator_id JOIN allowed sh ON sh.id=k.shop_id),
@@ -300,7 +302,11 @@ export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;today?:boo
       COUNT(*) FILTER(WHERE bucket='later') later,COUNT(*) FILTER(WHERE bucket='signals') signals,
       ${breakdown} FROM scoped q),
     current_page AS (${pageRows})
-    SELECT q.*,t.*,sh.name shop,us.display_name owner FROM totals t LEFT JOIN current_page q ON ${within}
+    SELECT q.*,t.*,sh.name shop,us.display_name owner
+        ${pictures?",pic.product_id,pic.sku_id,CASE WHEN pic.source='manual' THEN pic.shipment_lines END shipment_lines":''}
+      FROM totals t LEFT JOIN current_page q ON ${within}
+      ${pictures?`LEFT JOIN kol_samples pic ON q.task IN ('application','dispatch','sampleVisit','verifySample')
+        AND pic.shop_id=q.shop_id AND pic.id=q.ref`:''}
       LEFT JOIN allowed sh ON sh.id=q.shop_id LEFT JOIN users us ON us.id=q.owner_id ORDER BY ${order}`}`;
   const rows=await env.DB.prepare(query).bind(u.id,u.role,Number(canActAs(u,'supervisor')),Number(u.shop_scope==='*'),
     JSON.stringify(u.shop_scope.split(',').map(Number).filter(Number.isSafeInteger)),opts.shop||0,opts.shop||0,

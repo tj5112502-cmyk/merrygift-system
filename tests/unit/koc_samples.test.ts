@@ -696,3 +696,77 @@ test('待办回访按最新进度查日期，0090 前后各角色的列表和角
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
   db.close();
 });
+
+import { pictureSql, productPicture, withProductPictures } from '../../src/app/product_photos';
+
+function photoFixture(db:any){
+  const a='1'.repeat(24),b='2'.repeat(24),c='a'.repeat(24),d='b'.repeat(24);
+  db.exec(`INSERT INTO products(shop_id,product_id,title,synced_at,images_json) VALUES
+    (1,'p','A',1,'[{"k":"${a}"}]'),(2,'p','A',1,'[{"k":"${b}"}]'),
+    (1,'q','B',1,'[{"k":"${d}"}]'),(1,'r','B',1,'[]'),(1,'bad','bad',1,'[{"k":"../../invalid"}]');
+    INSERT INTO product_skus(shop_id,product_id,sku_id,seller_sku,synced_at,image_k) VALUES
+    (1,'p','k','blue',1,'${c}'),(1,'q','y','red',1,NULL),(1,'p','t','red',1,NULL),(2,'p','k','blue',1,NULL);
+    UPDATE kol_samples SET product_id='p',sku_id='k',product_title='A',sku_name='Blue' WHERE id='test1';
+    UPDATE kol_samples SET product_id='q',sku_id='k',product_title='B' WHERE id='test2';
+    UPDATE kol_samples SET product_id='bad',product_title='<script>secret</script>' WHERE id='test3'`);
+  return {a,b,c,d};
+}
+
+test('KOC 审核、详情、批量、待办按同店商品配图，SKU 不匹配退回商品图，隔离不同请求',async()=>{
+  const {db,env,row}=await start(),{a,b,c,d}=photoFixture(db);
+  const run=(user:any,path:string)=>client(env,user)(path).then(r=>r.text());
+  const before=row('SELECT total_changes() c').c;
+  db.exec('PRAGMA query_only=ON');
+  const [list,limited,detail,other]=await Promise.all([run(boss,'?stage=all'),run(bd,'?stage=all'),run(bd,'/1/test1'),run(boss,'/2/test1')]);
+  assert.ok(list.includes('/img/'+c+'_t.jpg')&&list.includes('/img/'+b+'_t.jpg')&&list.includes('/img/'+d+'_t.jpg'));
+  assert.ok(list.includes('暂无商品图')&&!list.includes('../../invalid')&&!list.includes('<script>secret'));
+  assert.ok(limited.includes(c)&&!limited.includes(b)&&!limited.includes(d));
+  assert.ok(detail.includes('src="/img/'+c+'_t.jpg"')&&detail.includes('data-cover="/img/'+a+'_t.jpg"')&&!detail.includes(b));
+  assert.ok(other.includes('/img/'+b+'_t.jpg')&&!other.includes(c));
+  const app=new Hono<any>();
+  app.use('*',async(ctx,next)=>{ctx.set('lang','id');ctx.set('user',boss);await next()});
+  app.route('/kol',kol);
+  for(const path of ['/work/batch?shop=1','/work/samples?shop=1','/approvals?task=applications&store=1']){
+    const r=await app.request('/kol'+path,{},env),html=await r.text();
+    assert.equal(r.status,200,path);
+    assert.ok(html.includes('/img/'+c+'_t.jpg')&&!html.includes('/img/'+b+'_t.jpg'),path);
+    assert.ok(!html.includes('<!--')||!html.match(/<!--[\da-f-]{36}:\d+-->/),path);
+  }
+  assert.equal(row('SELECT total_changes() c').c,before);
+});
+
+test('寄样图片批量查找，主查询走复合索引，商家 SKU 和手填标题必须准确且唯一，异常仍可办理',async()=>{
+  const {db,env}=fixture(),{a,b,c}=photoFixture(db);
+  const plan=db.prepare('EXPLAIN QUERY PLAN '+pictureSql).all('[{"shop":1,"pid":"p","sku":"k"}]').map((x:any)=>x.detail).join('\n');
+  assert.match(plan,/SEARCH k .*shop_id=\? AND sku_id=\?/);
+  assert.match(plan,/SEARCH p .*shop_id=\? AND product_id=\?/);
+  assert.doesNotMatch(plan,/SCAN (k|p)\b/);
+  let calls=0,ids=0;
+  const batch=env.DB.batch;
+  env.DB.batch=async(q:any[])=>{calls++;ids=JSON.parse(q[0].__args[0]).length;return batch(q)};
+  const html=()=>withProductPictures(env,bd,'en',async()=>new Response([
+    productPicture(1,null,'blue'),productPicture(1,null,null,40,'A'),productPicture(1,null,'red'),
+    productPicture(1,null,null,40,'B'),productPicture(1,'bad'),productPicture(2,'p'),productPicture(1,null,'blue')
+  ].join('|'),{headers:{'Content-Type':'text/html'}}));
+  const res=await html(),body=await res.text(),parts=body.split('|');
+  assert.match(res.headers.get('Cache-Control')!,/private, no-store/);
+  assert.equal(calls,1);assert.equal(ids,5);
+  assert.ok(parts[0].includes('/img/'+c)&&parts[6]===parts[0]&&parts[1].includes('/img/'+a));
+  assert.ok(!body.includes(b)&&!body.includes('invalid'));
+  for(const x of parts.slice(2,6))assert.ok(!x.includes('<img')&&x.includes('Product image unavailable'));
+  env.DB.batch=async()=>{throw Error('offline')};
+  const fallback=await (await html()).text();
+  assert.ok(!fallback.includes('<img')&&fallback.includes('Product image unavailable')&&!fallback.includes('<!--'));
+});
+
+test('多件手工寄样在工作台和详情按每一行显示商品图，保留原数量',async()=>{
+  const {db,env}=await start(),{c,d}=photoFixture(db);
+  db.exec(`UPDATE kol_samples SET source='manual',status='SHIPPED',product_id=NULL,sku_id=NULL,product_title='Box',
+    shipment_lines='[{"sku":"blue","spec":"One","qty":1,"unit":null},{"sku":"y","spec":"Two","qty":2,"unit":null}]'
+    WHERE shop_id=1 AND id='test1'`);
+  for(const path of ['?stage=all','/1/test1']){
+    const html=await (await client(env,bd)(path)).text();
+    assert.ok(html.includes('/img/'+c)&&html.includes('/img/'+d),path);
+    if(path[0]==='/')assert.match(html,/Two × 2/);
+  }
+});

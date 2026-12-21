@@ -45,14 +45,14 @@ const lane=`CASE
 
 export type Row={
   shop_id:number;id:string;shop_name:string;source:'manual'|'tiktok';lane:Lane;status:string;
-  creator_username:string|null;product_title:string|null;sku_name:string|null;courier:string|null;
+  creator_username:string|null;product_id:string|null;sku_id:string|null;product_title:string|null;sku_name:string|null;courier:string|null;
   tracking_number:string|null;collab_id:number|null;is_koc:number|null;approve_deadline:number|null;
   ship_deadline:number|null;status_changed_at:number;dispatched_at:number|null;received_at:number|null;
   next_on:string|null;signed_on:string|null;videos:number;
-  wa?:ContactFilter|null;
+  wa?:ContactFilter|null;shipment_lines?:string|null;
 };
 export type Sample=Row & {
-  creator_id:number|null;creator_open_id:string|null;product_id:string|null;sku_id:string|null;
+  creator_id:number|null;creator_open_id:string|null;
   is_approvable:number|null;disapprovable:string|null;reviewed_at:number|null;review_started:number|null;
   review_token:string|null;review_intent:string|null;reject_reason:string|null;sample_revision:string|null;
   first_seen_at:number;incident:string|null;freight_minor:number|null;shipment_lines:string|null;
@@ -149,9 +149,9 @@ export async function kocList(env:Env,u:SessionUser,q:Record<string,string>) {
       FROM matches WHERE (?='' OR visit=?) AND lane IN (SELECT value FROM wanted)
       ORDER BY visit_order,priority,position,shop_id,id
       LIMIT ? OFFSET MIN(?,(SELECT CAST(MAX(0,hits-1)/? AS INTEGER)*? FROM totals)))
-    SELECT totals.counts,totals.due,totals.future,q.lane,q.next_on,q.signed_on,q.videos,s.shop_id,s.id,s.status,s.source,sh.name shop_name,s.creator_username,s.product_title,
+    SELECT totals.counts,totals.due,totals.future,q.lane,q.next_on,q.signed_on,q.videos,s.shop_id,s.id,s.status,s.source,sh.name shop_name,s.creator_username,s.product_id,s.sku_id,s.product_title,
       s.sku_name,s.courier,s.tracking_number,s.collab_id,c.is_koc,s.approve_deadline,s.ship_deadline,
-      s.status_changed_at,s.dispatched_at,s.received_at,
+      s.status_changed_at,s.dispatched_at,s.received_at,CASE WHEN s.source='manual' THEN s.shipment_lines END shipment_lines,
       CASE WHEN ${contact.sql} THEN COALESCE(w.state,'missing') END wa
       FROM totals LEFT JOIN subset q ON 1=1
       LEFT JOIN kol_samples s ON s.shop_id=q.shop_id AND s.id=q.id LEFT JOIN shops sh ON sh.id=s.shop_id

@@ -1,3 +1,4 @@
+import { productPicture } from './product_photos';
 import type { Env } from '../env';
 import { jakartaDay,now } from '../env';
 import { shipped,type ShipLine } from '../kol/shipments';
@@ -19,9 +20,21 @@ export function receiveFields(L:Lang) {
     <label>${k(L,'parcel_receipt')}<input name="receipt" maxlength="300"></label>`;
 }
 
-export function showItems(L:Lang,lines?:string|null,planned=false) {
+// 手工包裹可能含多款，逐项显示。缩略图不输出成本、运单和其它内部字段。
+export function parcelPictures(r:{shop_id:number;product_id?:string|null;sku_id?:string|null;product_title?:string|null;shipment_lines?:string|null},size:number){
+  if(!r.product_id&&r.shipment_lines){
+    try {
+      const lines=JSON.parse(r.shipment_lines) as ShipLine[];
+      if(Array.isArray(lines)&&lines.length)
+        return lines.map(l=>productPicture(r.shop_id,null,l.sku,size,l.sku?null:l.spec||r.product_title)).join('');
+    } catch { /* 旧单仍可按商品编号或标题定位 */ }
+  }
+  return productPicture(r.shop_id,r.product_id,r.sku_id,size,r.product_title);
+}
+
+export function showItems(L:Lang,lines?:string|null,planned=false,shop?:number) {
   if (!lines) return '';
-  return (JSON.parse(lines) as ShipLine[]).map(l=>`<div>${esc(l.sku??'—')} · ${esc(l.spec)} × ${esc(l.qty)}
+  return (JSON.parse(lines) as ShipLine[]).map(l=>`<div>${shop?productPicture(shop,null,l.sku,36,l.spec):''}${esc(l.sku??'—')} · ${esc(l.spec)} × ${esc(l.qty)}
     ${planned?'':l.unit===null?`<span class="bad">${k(L,'roi_no_cost')}</span>`:money(l.unit,'IDR')}</div>`).join('');
 }
 
@@ -38,10 +51,10 @@ export async function parcelHistory(env:Env,L:Lang,c:Collab,op:boolean,manager:b
       ${s.incident?`<span class="pill bad">${k(L,('parcel_'+s.incident) as any)}</span>`:''}
       ${s.cost_decision?`<span class="pill">${k(L,('parcel_'+s.cost_decision) as any)}</span>`:
         dispatched && /CANCEL/.test(s.status)?`<span class="pill bad">${k(L,'parcel_verify')}</span>`:''}
-      <div>${esc(s.product_title??'')} · ${esc(s.courier??'')} ${esc(s.tracking_number??'')}</div>
+      <div>${s.shipment_lines?'':parcelPictures(s,40)}${esc(s.product_title??'')} · ${esc(s.courier??'')} ${esc(s.tracking_number??'')}</div>
       <div class="muted">${k(L,'parcel_sent')} ${jakartaDay(s.dispatched_at)??'—'} · ${k(L,'parcel_received')} ${jakartaDay(s.received_at)??'—'} ${esc(s.receipt_note??'')}
       · ${k(L,'shipping')} ${s.freight_minor==null?'—':money(s.freight_minor,'IDR')}</div>
-      ${showItems(L,s.shipment_lines)}
+      ${showItems(L,s.shipment_lines,false,c.shop_id)}
       ${!op||!dispatched?'':`<details><summary>${k(L,'parcel_adjust')}</summary><form class="inline" method="post" action="${root}/adjust">
         <input type="hidden" name="revision" value="${esc(s.sample_revision??'legacy')}"><select name="action" aria-label="${k(L,'parcel_adjust')}" required>
         <option value="">—</option>${['damaged','returned','lost',...(manager?['incurred','waived']:[])].map(a=>`<option value="${a}">${k(L,('parcel_'+a) as any)}</option>`).join('')}</select>

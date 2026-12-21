@@ -1,3 +1,4 @@
+import { productPicture } from './product_photos';
 import { portrait } from './portraits';
 import type {Hono} from 'hono';
 import {now,type Env,type SessionUser} from '../env';
@@ -45,14 +46,14 @@ function form(L:Lang,r:Lead,hash:string,collabs:any[],projects:any[]) {
     </details><button>${k(L,'save')}</button></form></div>`;
 }
 
-function history(L:Lang,t:any) {
+function history(L:Lang,t:any,shop:number) {
   const l=(x:string)=>label(L,x);
   return `<div class="li"><div><b>${esc(l(t.kind))}</b> · ${esc(t.who)} · ${esc(t.channel??'')} · ${ts(t.at)}
     <p>${esc(t.summary)}</p>
     ${t.round_no?`<p>#${t.round_no} · ${money(t.amount_minor,'IDR')} · ${l(t.tax_basis)} · ${l('taxAmount')} ${money(t.tax_minor,'IDR')}
     · ${l('videos')} ${t.videos??'—'} · ${l('minutes')} ${t.live_minutes??'—'}
     · ${l('raw')} ${l(t.raw_rights)} · ${l('ads')} ${l(t.ad_rights)}</p>`:''}
-    <p class="muted">${esc([t.collab_id?'#'+t.collab_id:'',t.project,t.product,t.proof_ref,t.reason,t.state?l(t.state):'',t.next_step].filter(Boolean).join(' · '))}
+    <p class="muted">${t.product?productPicture(shop,null,null,30,t.product):''}${esc([t.collab_id?'#'+t.collab_id:'',t.project,t.product,t.proof_ref,t.reason,t.state?l(t.state):'',t.next_step].filter(Boolean).join(' · '))}
     ${t.next_at?ts(t.next_at):''}</p></div></div>`;
 }
 
@@ -90,7 +91,7 @@ export function registerFollowups(app:Router,shopsFor:(env:Env,u:SessionUser)=>P
     <details class="more"><summary>${l('external')}</summary><form class="inline"><input type="hidden" name="shop" value="${shop}">
       <label>${k(L,'handle')}<input name="add" required pattern="@?[a-zA-Z0-9._]{2,40}"></label><button class="ghost">${k(L,'open')}</button></form></details>
     ${rows.map(x=>`<div class="li"><div><a href="${link(shop,x.handle)}"><b>${portrait(x.handle,x.shop_id)}@${esc(x.handle)}</b> · ${l(x.state)}</a>
-      <div class="muted">${esc(x.owner??l('free'))} · ${esc(tags(L,x))} ${esc(x.product??'')}</div>
+      <div class="muted">${esc(x.owner??l('free'))} · ${esc(tags(L,x))} ${x.product?productPicture(x.shop_id,null,null,30,x.product):''}${esc(x.product??'')}</div>
       <div>${esc(x.summary??'')} ${esc(x.next_step??'')}</div></div>
       <div class="${x.due&&x.due<now()?'bad':'muted'}">${ts(x.due)}</div></div>`).join('')||`<p class="muted">${k(L,'none')}</p>`}
     <p>${pg>1?`<a href="${esc(more(pg-1))}">← ${l('prev')}</a>`:''}
@@ -114,10 +115,10 @@ export function registerFollowups(app:Router,shopsFor:(env:Env,u:SessionUser)=>P
     <p>${esc(r.next_step??'')}</p>
     ${convs.map(v=>`<a href="/kol/inbox/${s}/${encodeURIComponent(v.id)}">${k(L,'inbox')} →</a>`).join(' · ')}
     ${deals.map(x=>`<a href="/kol/c/${x.id}">#${x.id} ${esc(stageName(L,x.stage))}</a>`).join(' · ')}
-    ${samples.map(x=>`<p><a href="/kol/samples?tab=all&amp;shop=${s}&amp;sample=${encodeURIComponent(x.id)}">${k(L,'samples')} #${esc(x.id)}</a> · ${esc(x.product_title??x.product_id??'')} · ${esc(x.status)}</p>`).join('')}
+    ${samples.map(x=>`<p><a href="/kol/samples?tab=all&amp;shop=${s}&amp;sample=${encodeURIComponent(x.id)}">${k(L,'samples')} #${esc(x.id)}</a> · ${productPicture(s,x.product_id,x.sku_id,40,x.product_title)}${esc(x.product_title??x.product_id??'')} · ${esc(x.status)}</p>`).join('')}
     <details class="more"><summary>${k(L,'creators')} / ${k(L,'new_collab')}</summary>${extra}</details></div>
     ${form(L,r,await leadVersion(r),deals,projects)}
-    <div class="card"><h2>${l('timeline')}</h2>${events.slice(0,40).map(e=>history(L,e)).join('')||k(L,'none')}
+    <div class="card"><h2>${l('timeline')}</h2>${events.slice(0,40).map(e=>history(L,e,s)).join('')||k(L,'none')}
     ${events.length>40?`<a href="?offset=${offset+40}">${k(L,'more')} →</a>`:''}</div>
     <div class="card"><h2>${l('touches')}</h2>${touches.map(t=>{
       const products=outreachProducts(t.products);

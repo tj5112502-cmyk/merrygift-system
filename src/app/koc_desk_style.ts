@@ -127,6 +127,18 @@ export const batchControls=`<script>(function(){
  update();
 })()</script>`;
 
+// 初始保留全部链接，脚本可用后才折叠手机菜单。宽屏始终展示同一组链接。
+export const stageControls=`<script>(function(){
+  const wrap=document.currentScript.parentElement,button=wrap.querySelector('.ks-toggle');
+  button.addEventListener('click',()=>button.setAttribute('aria-expanded',String(button.getAttribute('aria-expanded')!=='true')));
+  wrap.addEventListener('keydown',e=>{
+    if(e.key==='Escape'&&button.offsetWidth&&button.getAttribute('aria-expanded')==='true'){
+      e.preventDefault();button.setAttribute('aria-expanded','false');button.focus();
+    }
+  });
+  button.hidden=false;
+})();</script>`;
+
 export const batchCSS=`
 .ks-bulk{overflow-wrap:anywhere}
 .ks-bulk [data-batch-shops]{display:flex;gap:4px;align-items:center}
@@ -134,7 +146,8 @@ export const batchCSS=`
 .ks-bulk [data-batch-shops] a:last-child{margin-inline-start:auto}
 .ks-bulk .ks-tabs{display:flex;align-items:center;gap:8px;min-width:0}
 .ks-bulk .ks-tabs>form{flex:none}
-.ks-bulk .ks-states{display:flex;gap:6px;overflow-x:auto;flex:auto;min-width:0;scrollbar-width:thin}
+.ks-bulk .ks-toggle,.ks-bulk .ks-sync-short{display:none}
+.ks-bulk .ks-states{display:flex;gap:4px 6px;flex-wrap:wrap;flex:auto;min-width:0}
 .ks-bulk .ks-states a{display:flex;align-items:center;flex:none;min-height:44px;margin:0}
 .ks-bulk .ks-states a:not(.on){background:transparent}
 .ks-help{font-size:13px;color:var(--text-2)}
@@ -175,10 +188,22 @@ export const batchCSS=`
  .ks-approvals .ks-review:has(details[open]),.ks-approvals .ks-review:has(form[action$="/release"]),.ks-approvals .ks-contact{grid-column:1/-1}
  .ks-approvals .ks-contact:has([hidden].sample-wa),.ks-approvals .ks-contact:empty{display:none}
  .ks-bulk .ks-selection{font-size:13px}
- .ks-bulk .ks-tabs>form button{padding-inline:8px;font-size:13px}
- .ks-bulk .ks-states{border-inline-end:1px solid var(--hairline)}
- .ks-bulk .ks-states a{white-space:nowrap}
+ .ks-bulk .ks-tabs{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 8px;margin-top:6px}
+ .ks-bulk .ks-tabs>form{grid-area:1/2}
+ .ks-bulk .ks-tabs>form button{padding-inline:10px;font-size:13px;min-height:44px}
+ .ks-bulk .ks-sync-short{display:inline}
+ .ks-bulk .ks-sync-full{display:none}
+ .ks-bulk .ks-toggle:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:44px;min-width:0;white-space:normal;text-align:start;font-size:14px;line-height:1.4;padding:8px 12px;color:var(--accent-link);background:var(--sel);box-shadow:none;border-radius:var(--r-chip)}
+ .ks-bulk .ks-toggle::after{content:"";flex:none;width:7px;height:7px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg)}
+ .ks-bulk .ks-toggle[aria-expanded=true]::after{transform:translateY(2px) rotate(225deg)}
+ .ks-bulk .ks-toggle:not([hidden])[aria-expanded=false]+.ks-states{display:none}
+ .ks-bulk .ks-states{grid-column:1/-1;grid-row:2;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px;padding-bottom:6px;border-bottom:1px solid var(--hairline)}
+ .ks-bulk .ks-states a{white-space:normal;line-height:1.4;overflow-wrap:anywhere;padding:7px 9px;min-width:0}
  .ks-approvals .ks-product>div{flex-wrap:wrap}
  .ks-approvals .ks-product span:last-child{min-width:0;flex:1 1 45%}
 }
+@media(max-width:359px){
+ .ks-bulk .ks-tabs>form button{max-width:98px;white-space:normal;line-height:1.4;padding-block:6px}
+}
+@media(min-width:600px) and (max-width:890px){.ks-bulk .ks-states{grid-template-columns:repeat(4,minmax(0,1fr))}}
 `;

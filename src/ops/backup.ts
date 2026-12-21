@@ -53,7 +53,7 @@ export async function backupTables(db: D1Database) {
   if(!ddl.get('kol_sample_whatsapp')?.includes('phone_enc')) throw new Error('寄样联系记录不完整');
   if(!ddl.has('kol_partner_book')) throw new Error('复投达人名单不完整');
   if(!['detail','shop_snapshot','shop_next_at','shop_checked_at','shop_result','shop_code',
-    'list_checked_at','list_next_at','list_result','list_code'].every(k=>ddl.get('video_recovery')?.includes(k))) throw new Error('视频补采记录不完整');
+    'list_checked_at','list_next_at','list_result','list_code','fulfillment_check'].every(k=>ddl.get('video_recovery')?.includes(k))) throw new Error('视频补采记录不完整');
   if(!['kol_natural_book','kol_natural_eligible','kol_natural_sales','kol_natural_history'].every(name=>ddl.has(name)))
     throw new Error('自然出单潜力库不完整');
   names.push('kol_natural_book','video_recovery','kol_partner_book','kol_sample_whatsapp','kol_sample_progress_cache','kol_sample_records');

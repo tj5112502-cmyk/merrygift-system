@@ -577,7 +577,7 @@ test('单笔和批量逐人标记，漏填、错号或重复行在首个外发�
   app.use('*',async(c,next)=>{c.set('lang','zh');c.set('user',boss);await next();});
   app.route('/kol',kol);
   const batch=(data:Record<string,string>,ids=['1:test1','1:test2'])=>{
-    const body=new URLSearchParams({confirm:'1','wa:1:test1':'reached','phone:1:test1':phone,...data});
+    const body=new URLSearchParams({confirm:'1',shop:'1','wa:1:test1':'reached','phone:1:test1':phone,...data});
     for(const id of ids) body.append('ids',id);
     return app.request('/kol/samples/approve',{method:'POST',body},env);
   };
@@ -596,8 +596,8 @@ test('单笔和批量逐人标记，漏填、错号或重复行在首个外发�
   assert.equal(row("SELECT phone_enc FROM kol_sample_whatsapp WHERE sample_id='test2'").phone_enc,null);
   assert.equal(row('SELECT COUNT(*) n FROM kol_sample_whatsapp WHERE shop_id=2').n,0);
   assert.ok(!JSON.stringify(db.prepare('SELECT * FROM audit_log').all()).includes('00003456'));
-  assert.throws(()=>checkApprovalBatch({ids:Array(51).fill('1:test1')}));
-  assert.throws(()=>checkApprovalBatch({ids:'1:test1','wa:1:test1':['reached','unreached']}));
+  assert.throws(()=>checkApprovalBatch({shop:'1',ids:Array(51).fill('1:test1')}));
+  assert.throws(()=>checkApprovalBatch({shop:'1',ids:'1:test1','wa:1:test1':['reached','unreached']}));
   assert.equal(checkWhatsApp({state:'reached',phone:'+62-812 0000 3456'}).phone,digits);
 });
 
@@ -769,4 +769,50 @@ test('多件手工寄样在工作台和详情按每一行显示商品图，保�
     assert.ok(html.includes('/img/'+c)&&html.includes('/img/'+d),path);
     if(path[0]==='/')assert.match(html,/Two × 2/);
   }
+});
+test('批量审核逐店列出，同号跨店不串。混店、重复店铺参数和旧表单在首个联系记录或平台操作前拦截',async t=>{
+  const {db,env,row}=await start();
+  const app=new Hono<any>();
+  let who:any=boss;
+  app.use('*',async(c,next)=>{c.set('lang','zh');c.set('user',who);await next()});
+  app.route('/kol',kol);
+  db.exec(`WITH RECURSIVE p(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM p WHERE n<51)
+    INSERT INTO kol_samples(shop_id,id,status,creator_username,first_seen_at,status_changed_at,updated_at)
+    SELECT 2,'second-'||n,'PENDING','beta',1,n+1,n+1 FROM p`);
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async()=>{calls++;return Response.json({code:0,data:{}})});
+  const get=(q:string)=>app.request('/kol/work/batch?tab=pending'+q,{},env);
+  const first=await (await get('')).text();
+  assert.match(first,/data-batch-shops/);
+  assert.match(first,/name="shop" value="1"/);assert.match(first,/value="1:test1"/);
+  assert.doesNotMatch(first,/value="2:|wa:2:/);
+  const second=await (await get('&shop=2')).text();
+  assert.ok(second.includes('shop=2" aria-current="page"'));
+  assert.match(second,/name="shop" value="2"/);
+  assert.match(second,/wa:2:second-/);
+  assert.doesNotMatch(second,/value="1:|wa:1:/);
+  const paging=second.match(/href="([^"]+pg=2[^"]*)"/)?.[1]??'';
+  assert.match(paging,/shop=2/);
+  assert.match(await (await get('&shop=2&pg=2')).text(),/value="2:test1"/);
+  assert.doesNotMatch(second.match(/action="\/kol\/samples\/manual"[^]*?<\/form>/)?.[0]??'',/<option value="1"/);
+  for(const bad of ['&shop=0','&shop=1&shop=2','&shop=3','&shop=x'])assert.equal((await get(bad)).status,404);
+  const post=(shops:string[],ids:string[])=>{
+    const f=new URLSearchParams({confirm:'1',pg:'2'});
+    for(const shop of shops)f.append('shop',shop);
+    for(const id of ids){f.append('ids',id);f.append('wa:'+id,'unreached')}
+    return app.request('/kol/samples/approve',{method:'POST',body:f},env);
+  };
+  for(const r of [await post(['1'],['1:test1','2:test1']),await post(['2'],['1:test1']),
+    await post(['1','2'],['1:test1']),await post([],['1:test1'])]) assert.match(r.headers.get('location')!,/err=1/);
+  who=bd;
+  assert.equal((await get('&shop=2')).status,404);
+  assert.match((await post(['2'],['2:test1'])).headers.get('location')!,/err=1/);
+  assert.equal(calls,0);
+  assert.equal(row('SELECT COUNT(*) n FROM kol_sample_whatsapp').n,0);
+  assert.equal(row('SELECT COUNT(*) n FROM kol_samples WHERE review_started IS NOT NULL OR reviewed_at IS NOT NULL').n,0);
+  const success=await post(['1'],['1:test1']);
+  assert.match(success.headers.get('location')!,/^\/kol\/work\/batch\?tab=pending&shop=1&pg=2&m=/);
+  assert.doesNotMatch(success.headers.get('location')!,/err=1/);
+  assert.equal(calls,1);
+  assert.equal(row('SELECT COUNT(*) n FROM kol_sample_whatsapp WHERE shop_id=2').n,0);
 });

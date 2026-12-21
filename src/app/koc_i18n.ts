@@ -10,6 +10,8 @@ const words={
   waNumber:['达人 WhatsApp 号码','Creator’s WhatsApp number','Nomor WhatsApp kreator'],
   waGuide:['已联系到请填写达人号码，印尼 08 开头会转为 +62。号码加密保存，查看会留痕。','Enter the creator’s number if reached. Indonesian 08 numbers use +62. Numbers are encrypted and views are logged.','Jika terhubung, isi nomor kreator. Awalan 08 diubah ke +62. Nomor dienkripsi dan akses dicatat.'],
   waBatch:['勾选申请后，逐行标记 WhatsApp。所选行都填好才能通过。','Mark WhatsApp for each selected request before approving the batch.','Catat WhatsApp di setiap baris yang dipilih sebelum menyetujui semuanya.'],
+  oneShop:['一次只审核当前店铺。切换店铺将清空勾选。','Review one shop at a time. Switching shops clears the selection.','Tinjau satu toko. Pilihan dihapus saat berganti toko.'],
+  mixedShops:['请选择同一家店铺的申请，刷新后再提交。','Select requests from one shop. Refresh and try again.','Pilih permintaan satu toko, lalu muat ulang dan coba lagi.'],
   waInvalid:['请逐人选择 WhatsApp 联系结果。已联系到需填写有效号码，未联系到请留空。','Choose an outcome for each creator. Enter a valid number only when reached.','Pilih hasil tiap kreator. Isi nomor yang valid hanya jika terhubung.'],
   waView:['查看号码（记录访问）','Show number (logged)','Lihat nomor (tercatat)'],
   waEdit:['更新联系结果','Update contact outcome','Ubah hasil kontak'],

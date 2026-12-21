@@ -372,6 +372,9 @@ test('KOL 全流程入口、三语操作和退回定位保留店铺范围，读�
     INSERT INTO kol_approvals(collab_id,step,role,status,comment,created_at) VALUES
       (100,'list','supervisor','rejected','补充 <script>说明',2),(102,'list','supervisor','rejected','他人意见',2),
       (103,'list','supervisor','rejected','外店意见',2)`);
+  // 固定展示汇率，避免在线 CI 请求汇率服务后写入公共缓存。
+  db.exec("INSERT INTO settings(key,value,updated_at) VALUES('usd_idr_rate','16500',1)");
+  db.exec('PRAGMA query_only=ON');
   const before=db.prepare('SELECT total_changes() total').get().total;
   assert.match(await html(''),/href="\/kol\?flow=kol"/);
   const page=await html('?flow=kol&stage=proposal&store=1');

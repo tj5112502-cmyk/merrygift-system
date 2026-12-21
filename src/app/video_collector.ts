@@ -1,3 +1,4 @@
+import {productPicture} from './product_photos';
 // 采集器管理（/videos/collector）：总开关（启动 / 暂停）、采集器状态、添加 / 停止 / 恢复 / 删除视频、单条视频曲线。
 // - 总开关不碰服务器：暂停时 /v1/monitor/targets 给空清单，采集器这一轮就不采；Chrome 备用插件也不接手。
 // - 采集器状态看三样：采集器最近一次来取清单（心跳，setting monitor_heartbeat）、库里最近一条新数据、工作台最近一次同步。
@@ -388,7 +389,7 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
         can && r.shop_id != null
           ? `<form method="post" action="/videos/collector/${r.id}/product"><input type="hidden" name="f" value="${esc(qs({}))}">${productPicker({ name: 'product', prods, value: pid, shop: r.shop_id, autosubmit: true, compact: true, noneLabel: ct(L, 'no_product') })}</form>`
           : pid
-            ? `<span title="${esc(pTitle(r.shop_id, pid))}">${esc(short(pTitle(r.shop_id, pid)))}</span>`
+            ? `${productPicture(r.shop_id??0,pid,null,32)}<span title="${esc(pTitle(r.shop_id, pid))}">${esc(short(pTitle(r.shop_id, pid)))}</span>`
             : '<span class="muted">—</span>';
       const project = can
         ? `<form method="post" action="/videos/collector/${r.id}/project"><input type="hidden" name="f" value="${esc(qs({}))}"><select name="project" onchange="this.form.submit()" aria-label="${esc(ct(L, 'project'))}" class="sm">${projects.map((p) => `<option${p === ((r as any).project ?? projects[0]) ? ' selected' : ''}>${esc(p)}</option>`).join('')}${(r as any).project && !projects.includes((r as any).project) ? `<option selected>${esc((r as any).project)}</option>` : ''}</select></form>`

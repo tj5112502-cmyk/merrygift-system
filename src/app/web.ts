@@ -1,3 +1,4 @@
+import {withProductPictures} from './product_photos';
 import {manifest,homeIcon} from './install';
 import {freshness} from './freshness';
 import {todayPage} from './today';
@@ -118,6 +119,14 @@ web.use('*', async (c, next) => {
     c.res = new Response(c.res.body, c.res);
     c.res.headers.set('Server-Timing', serverTiming(timing, Date.now() - t0));
   }
+});
+
+// 图随本页已获授权的商品批量查找。下载、脚本与无商品的页面不会附加查图请求。
+web.use('*',async(c,next)=>{
+  const u=c.get('user');
+  if(!u||c.req.method!=='GET'||c.req.path==='/kol'||c.req.path.startsWith('/kol/'))return next();
+  const response=await withProductPictures(c.env,u,c.get('lang'),async()=>{await next();return c.res});
+  if(response!==c.res)c.res=response;
 });
 
 const requireUser = async (c: any, next: any) => {

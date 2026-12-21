@@ -1,3 +1,4 @@
+import {productPicture} from './product_photos';
 import type {Env,SessionUser} from '../env';
 import {inShopScope} from '../lib/db';
 import {canSeeBiz} from './biz';
@@ -44,7 +45,7 @@ export async function productContext(env:Env,u:SessionUser,L:Lang,id:number,pid:
   const items=rows.map(r=>{
     const gain=r.price!=null&&r.cost!=null?r.price-r.cost:null;
     const sku=`/products/costs?shop=${id}&amp;scope=all&amp;sku=${encodeURIComponent(r.sku_id)}`;
-    return `<tr><td>${esc(r.sku_name||r.seller_sku||r.sku_id)}<div class="meta">${esc(r.sku_id)}</div></td>
+    return `<tr><td>${productPicture(id,pid,r.sku_id,34)}${esc(r.sku_name||r.seller_sku||r.sku_id)}<div class="meta">${esc(r.sku_id)}</div></td>
       <td class="num"><span class="${r.stock===0?'bad':''}">${r.stock??'—'}</span></td>
       <td class="num">${money(r.price,r.currency)}</td><td class="num"><a href="${sku}">${money(r.cost,'IDR')}</a></td>
       <td class="num">${money(gain,r.currency)}</td></tr>`;

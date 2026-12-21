@@ -16,7 +16,7 @@ import type { Lang } from './i18n';
 import { evidenceText, shopCheckText } from './video_evidence';
 import { esc, money, page, pageOf, pager, ts } from './layout';
 import { videoHead } from './video_nav';
-import { coverOf } from './products';
+import { photoCover,selectedPhotos } from './product_photos';
 
 const T = {
   title: ['新发视频', 'New videos', 'Video baru'],
@@ -178,11 +178,15 @@ export function registerCreatorVideos(videos: Hono<{ Bindings: Env; Variables: a
     const prods = sid.length
       ? (await env.DB.prepare(`SELECT shop_id, product_id, title, images_json FROM products WHERE shop_id IN (${sid.map(() => '?').join(',')})`).bind(...sid).all<{ shop_id: number; product_id: string; title: string | null; images_json: string | null }>()).results
       : [];
-    const pImg = (id: string) => {
-      const k = coverOf(prods.find((x) => x.product_id === id)?.images_json ?? null);
-      return k ? `<img src="/img/${esc(k)}_t.jpg" alt="" loading="lazy" width="32" height="32" class="pthumb s32">` : '<span class="pthumb s32"></span>';
+    const byShop=new Map(prods.map(p=>[p.shop_id+':'+p.product_id,p]));
+    const unique=new Map<string,string|null>();
+    for(const p of prods)unique.set(p.product_id,unique.has(p.product_id)?null:p.title);
+    const pImg = (id:string,shop:number) => {
+      const k=photoCover(byShop.get(shop+':'+id)?.images_json);
+      return k ? `<img src="/img/${k}_t.jpg" alt="" loading="lazy" width="32" height="32" class="pthumb s32" onerror="this.remove()">` : '<span class="pthumb s32"></span>';
     };
-    const pName = (id: string) => (prods.find((x) => x.product_id === id)?.title ?? id).replace(/^Merry\s*Gift\s*-\s*/i, '');
+    const pName = (id:string,shop=Number(f.s)) =>
+      ((shop?byShop.get(shop+':'+id)?.title:unique.get(id))??id).replace(/^Merry\s*Gift\s*-\s*/i,'');
     const shopName = (id: number) => shops.find((x) => x.id === id)?.name ?? `#${id}`;
     const N = (v: number | null | undefined) => (v == null ? '—' : Number(v).toLocaleString(numLocale()));
     const isAdmin = u.role === 'admin' || u.role === 'supervisor';
@@ -207,7 +211,7 @@ export function registerCreatorVideos(videos: Hono<{ Bindings: Env; Variables: a
     const filter = `<div class="card"><form method="get" action="/video/new"><div class="fgrid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">
 <label>${esc(t(L, 'shop'))}${sel('s', f.s, [['', t(L, 'all')], ...shops.map((x) => [String(x.id), x.name] as [string, string])])}</label>
 ${kinds.length > 1 ? `<label>${esc(t(L, 'type'))}${sel('k', f.k, [['', t(L, 'all')], ['kol', t(L, 'kol')], ['own', t(L, 'own')]])}</label>` : ''}
-<label class="wide">${esc(t(L, 'product'))}${sel('pr', f.pr, [['', t(L, 'all')], ...usedProducts.map((id) => [id, pName(id).slice(0, 60)] as [string, string])])}</label>
+<label class="wide">${esc(t(L, 'product'))}${sel('pr', f.pr, [['', t(L, 'all')], ...usedProducts.map((id) => [id, pName(id).slice(0, 60)] as [string, string])])}${selectedPhotos(prods)}</label>
 <label>${esc(t(L, 'posted'))}<input type="date" name="from" value="${f.from}"></label><label>&nbsp;<input type="date" name="to" value="${f.to}" aria-label="to"></label>
 <label>${esc(t(L, 'account'))}<input name="a" value="${esc(f.a)}" placeholder="@username" autocomplete="off"></label>
 </div><div class="fbar"><label style="display:inline-flex;gap:6px;align-items:center;font-weight:400"><input type="checkbox" name="c" value="1"${f.c ? ' checked' : ''}>${esc(t(L, 'only_collab'))}</label>
@@ -248,7 +252,7 @@ ${quick(L === 'zh' ? '近 3 天' : '3 days', jakDay(now() - 2 * 86400))}${quick(
             return `<tr><td data-v="${esc(r.username ?? '')}" class="cv-acc"><a href="/video/v/${encodeURIComponent(r.video_id)}?sid=${r.shop_id}&amp;origin=${r.kind==='own'?'own':'kol'}&amp;via=new"><b>${r.kind==='kol'?portrait(r.username,r.shop_id):''}${r.username?'@'+esc(r.username):'—'}</b></a>${notice ? ` <span class="pill${r.original_account?' bad':''}">${esc(notice)}</span>`:''}${fresh ? ` <span class="pill ok">NEW</span>` : ''}<div class="meta"><a href="${esc(link)}" target="_blank" rel="noopener">${esc(r.video_id)} ↗</a>${r.title ? ` · ${esc(String(r.title).slice(0, 40))}` : ''}</div>${check}${shopCheck}${wait}${original}</td>
 <td data-v="${r.kind}" class="nowrap"><span class="pill${r.kind === 'own' ? '' : ' ok'}">${esc(t(L, r.kind === 'own' ? 'own' : 'kol'))}</span></td>
 <td data-v="${esc(shopName(r.shop_id))}" class="nowrap">${esc(shopName(r.shop_id))}</td>
-<td data-v="${esc(ps[0]?.id ?? '')}" class="cv-prod">${ps.length ? ps.map((p) => `<div class="pcell">${pImg(p.id)}<span class="pname" title="${esc(p.name ?? pName(p.id))}">${esc((p.name ?? pName(p.id)).replace(/^Merry\s*Gift\s*-\s*/i, ''))}</span></div>`).join('') : '<span class="muted">—</span>'}</td>
+<td data-v="${esc(ps[0]?.id ?? '')}" class="cv-prod">${ps.length ? ps.map((p) => `<div class="pcell">${pImg(p.id,r.shop_id)}<span class="pname" title="${esc(p.name ?? pName(p.id,r.shop_id))}">${esc((p.name ?? pName(p.id,r.shop_id)).replace(/^Merry\s*Gift\s*-\s*/i, ''))}</span></div>`).join('') : '<span class="muted">—</span>'}</td>
 <td data-v="${r.post_time ?? r.first_seen}" class="nowrap meta">${r.post_time ? ts(r.post_time) : `<span title="${esc(t(L, 'found'))}">${ts(r.first_seen)} *</span>`}</td>
 <td data-v="${r.views ?? ''}">${N(r.views)}</td><td data-v="${r.orders ?? ''}">${N(r.orders)}</td><td data-v="${r.gmv_minor ?? ''}">${r.gmv_minor ? money(r.gmv_minor, 'IDR') : '—'}</td>
 <td>${r.collab_id ? `<a href="/kol/c/${r.collab_id}?claim=${encodeURIComponent(r.video_id)}#deliverables">#${r.collab_id}</a>` :

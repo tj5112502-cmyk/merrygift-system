@@ -1,3 +1,4 @@
+import {photoCover,validPhoto,productPicture} from './product_photos';
 // 商品修改：改价 / 改库存 / 上下架。规则（用户确认）：只有管理员、电商主管能发起；发起人看改前 → 改后对比后自己二次确认才执行；
 // TikTok 写接口不自动重试，每一步记审计；执行前核对系统里的值没被同步改过；修改单 30 分钟内不确认就作废。
 import { imgTag } from './products';
@@ -5,7 +6,7 @@ import { imgTag } from './products';
 const gallery = (json: string | null | undefined) => {
   let list: Array<{ k: string }> = [];
   try {
-    list = JSON.parse(json ?? '[]');
+    list = JSON.parse(json ?? '[]').filter((x:unknown)=>validPhoto((x as {k?:string})?.k));
   } catch {}
   return list.length ? `<div style="display:flex;gap:8px;flex-wrap:wrap">${list.map((x) => `<a href="/img/${x.k}.jpg" target="_blank" rel="noopener">${imgTag(x.k, 88)}</a>`).join('')}</div>` : '';
 };
@@ -177,7 +178,7 @@ export async function editPage(env: Env, u: SessionUser, L: Lang, shopId: number
   const price = `<div class="card"><h3>${esc(pc(L, 'price_h'))}</h3><form method="post" action="${action}"><input type="hidden" name="kind" value="price">
 <table><thead><tr><th>${esc(pc(L, 'sku'))}</th><th>${esc(pc(L, 'cur'))}</th><th>${esc(pc(L, 'cost'))}</th><th>${esc(pc(L, 'new'))}</th></tr></thead><tbody>${p.skus
     .map(
-      (s) => `<tr><td><div style="display:flex;gap:10px;align-items:center">${imgTag(s.image_k, 40)}<div>${esc(skuLabel(s))}<div class="muted" style="font-size:12px">${esc(s.sku_id)}</div></div></div></td><td>${money(s.list_price_minor, s.currency)}${
+      (s) => `<tr><td><div style="display:flex;gap:10px;align-items:center">${imgTag(validPhoto(s.image_k)??photoCover(p.images_json), 40)}<div>${esc(skuLabel(s))}<div class="muted" style="font-size:12px">${esc(s.sku_id)}</div></div></div></td><td>${money(s.list_price_minor, s.currency)}${
         s.sale_price_minor != null && s.list_price_minor != null && s.sale_price_minor < s.list_price_minor ? `<div class="muted" style="font-size:12px">${money(s.sale_price_minor, s.currency)}</div>` : ''
       }</td><td>${money(s.cost, s.currency)}</td><td><input name="p_${esc(s.sku_id)}" inputmode="decimal" placeholder="${esc(s.list_price_minor == null ? '' : String(s.list_price_minor / 100))}" style="width:9em"></td></tr>`,
     )
@@ -187,7 +188,7 @@ export async function editPage(env: Env, u: SessionUser, L: Lang, shopId: number
     .flatMap((s) =>
       warehouses(s).map(
         (w) =>
-          `<tr><td>${esc(skuLabel(s))}</td><td>${esc(w.warehouse_id)}</td><td>${w.quantity}</td><td><input name="q_${esc(s.sku_id)}__${esc(w.warehouse_id)}" inputmode="numeric" placeholder="${w.quantity}" style="width:7em"></td></tr>`,
+          `<tr><td>${productPicture(p.shop_id,p.product_id,s.sku_id,36)}${esc(skuLabel(s))}</td><td>${esc(w.warehouse_id)}</td><td>${w.quantity}</td><td><input name="q_${esc(s.sku_id)}__${esc(w.warehouse_id)}" inputmode="numeric" placeholder="${w.quantity}" style="width:7em"></td></tr>`,
       ),
     )
     .join('')}</tbody></table><p class="muted" style="font-size:12px">${esc(pc(L, 'stock_note'))}</p><button>${esc(pc(L, 'next'))}</button></form></div>`;
@@ -273,7 +274,7 @@ async function loadChange(env: Env, u: SessionUser, id: number) {
 }
 
 /** 改前 → 改后的明细（核对页、记录里都用） */
-function detail(L: Lang, c: Pick<ChangeRow, 'kind' | 'after_json'>, full: boolean) {
+function detail(L: Lang, c: Pick<ChangeRow, 'kind' | 'after_json' | 'shop_id' | 'product_id'>, full: boolean) {
   const a = JSON.parse(c.after_json);
   if (c.kind === 'price') {
     const items = a.items as PriceItem[];
@@ -284,14 +285,14 @@ function detail(L: Lang, c: Pick<ChangeRow, 'kind' | 'after_json'>, full: boolea
       ].filter(Boolean);
     if (!full) return items.map((i) => `${esc(i.label)}: ${money(i.from, i.currency)} → <b>${money(i.to, i.currency)}</b>`).join('<br>');
     return `<table><thead><tr><th>${esc(pc(L, 'sku'))}</th><th>${esc(pc(L, 'from'))}</th><th>${esc(pc(L, 'to'))}</th><th></th></tr></thead><tbody>${items
-      .map((i) => `<tr><td>${esc(i.label)}</td><td>${money(i.from, i.currency)}</td><td><b>${money(i.to, i.currency)}</b></td><td class="bad">${esc(warn(i).join(' · '))}</td></tr>`)
+      .map((i) => `<tr><td>${productPicture(c.shop_id,c.product_id,i.sku_id,36)}${esc(i.label)}</td><td>${money(i.from, i.currency)}</td><td><b>${money(i.to, i.currency)}</b></td><td class="bad">${esc(warn(i).join(' · '))}</td></tr>`)
       .join('')}</tbody></table>`;
   }
   if (c.kind === 'stock') {
     const items = a.items as StockItem[];
     if (!full) return items.map((i) => `${esc(i.label)} @${esc(i.warehouse_id)}: ${i.from} → <b>${i.to}</b>`).join('<br>');
     return `<table><thead><tr><th>${esc(pc(L, 'sku'))}</th><th>${esc(pc(L, 'wh'))}</th><th>${esc(pc(L, 'from'))}</th><th>${esc(pc(L, 'to'))}</th></tr></thead><tbody>${items
-      .map((i) => `<tr><td>${esc(i.label)}</td><td>${esc(i.warehouse_id)}</td><td>${i.from}</td><td><b>${i.to}</b></td></tr>`)
+      .map((i) => `<tr><td>${productPicture(c.shop_id,c.product_id,i.sku_id,36)}${esc(i.label)}</td><td>${esc(i.warehouse_id)}</td><td>${i.from}</td><td><b>${i.to}</b></td></tr>`)
       .join('')}</tbody></table>`;
   }
   const line = `${esc(productStatus(L, a.from))} → <b>${esc(pc(L, c.kind === 'activate' ? 'k_activate' : 'k_deactivate'))}</b>`;
@@ -315,7 +316,7 @@ export async function changePage(env: Env, u: SessionUser, L: Lang, id: number) 
       : '';
   return `<p><a href="/products/edit/${c.shop_id}/${encodeURIComponent(c.product_id)}">← ${esc(c.title ?? c.product_id)}</a> · <a href="/products/changes">${esc(pc(L, 'history'))}</a></p>
 <div class="card"><h2>${esc(status === 'pending' ? pc(L, 'review_h') : pc(L, `k_${c.kind}`))}</h2>
-<p class="muted">${esc(c.shop_name)} · ${esc(c.title ?? c.product_id)} · ${esc(pc(L, `k_${c.kind}`))} · ${esc(c.creator)} · ${ts(c.created_at)} · <span class="pill">${esc(statusLabel(L, status))}</span></p>
+<p class="muted">${productPicture(c.shop_id,c.product_id)}${esc(c.shop_name)} · ${esc(c.title ?? c.product_id)} · ${esc(pc(L, `k_${c.kind}`))} · ${esc(c.creator)} · ${ts(c.created_at)} · <span class="pill">${esc(statusLabel(L, status))}</span></p>
 ${detail(L, c, true)}${c.error ? `<p class="bad">${esc(c.error)}</p>` : ''}${actions}</div>`;
 }
 
@@ -449,7 +450,7 @@ async function changeTable(env: Env, L: Lang, f: { shopIds?: number[]; shopId?: 
         .map((c) => {
           const st = expired(c) ? 'expired' : c.status;
           const cls = st === 'done' ? 'ok' : ['failed', 'unknown'].includes(st) ? 'bad' : '';
-          return `<tr><td><a href="/products/changes/${c.id}">${ts(c.created_at)}</a></td>${f.productId ? '' : `<td>${esc(c.title ?? c.product_id)}<div class="muted" style="font-size:12px">${esc(c.shop_name)}</div></td>`}<td>${esc(
+          return `<tr><td><a href="/products/changes/${c.id}">${ts(c.created_at)}</a></td>${f.productId ? '' : `<td>${productPicture(c.shop_id,c.product_id,null,36)}${esc(c.title ?? c.product_id)}<div class="muted" style="font-size:12px">${esc(c.shop_name)}</div></td>`}<td>${esc(
             pc(L, `k_${c.kind}`),
           )}</td><td style="font-size:13px">${detail(L, c, false)}</td><td>${esc(c.creator)}</td><td><span class="pill ${cls}">${esc(statusLabel(L, st))}</span></td></tr>`;
         })

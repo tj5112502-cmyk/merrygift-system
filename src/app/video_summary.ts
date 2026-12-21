@@ -1,3 +1,4 @@
+import {selectedPhotos} from './product_photos';
 import type { Context } from 'hono';
 import {videoSales,videoKey} from './video_sales';
 // 视频数据汇总（2026-12-09，机主要求「把采集到的视频数据汇总，可以筛选查看」）：/videos/summary
@@ -370,7 +371,7 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
 <label>${esc(st(L, 'state'))}${sel('st', f.st, [['', st(L, 'all')], ['active', st(L, 'active')], ['ended', st(L, 'ended')]])}</label>
 <label>${esc(st(L, 'posted'))}<input type="date" data-optional name="pf" value="${f.pf}"></label><label>&nbsp;<input type="date" data-optional name="pt" value="${f.pt}" aria-label="${esc(st(L, 'posted'))} to"></label>
 <label>${esc(st(L, 'from'))}<input type="date" data-optional name="from" value="${f.from}"></label><label>&nbsp;<input type="date" data-optional name="to" value="${f.to}" aria-label="to"></label>
-<label class="wide">${esc(st(L, 'product'))}${sel('pr', f.pr, [['', st(L, 'all')], ...choices, ['none', st(L, 'no_product')]])}</label>
+<label class="wide">${esc(st(L, 'product'))}${sel('pr', f.pr, [['', st(L, 'all')], ...choices, ['none', st(L, 'no_product')]])}${selectedPhotos(prods,':')}</label>
 <label>${esc(st(L, 'account'))}<input name="a" value="${esc(f.a)}" placeholder="@username" autocomplete="off"></label>
 <label>${esc(st(L, 'min_plays'))}<input name="min" type="number" min="0" step="1000" value="${f.min || ''}" inputmode="numeric"></label>
 </div><div class="fbar">${pquick(st(L, 'p_yday'), ago(1), ago(1))}${pquick(st(L, 'p_d7'), ago(6), today)}${quick(st(L, 'd7'), ago(6), today)}${quick(st(L, 'd30'), ago(29), today)}<a class="pill" href="/video/summary">${esc(st(L, 'clear'))}</a><span class="sp"></span><button>${esc(st(L, 'go'))}</button></div></form></div>`;
@@ -412,7 +413,7 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
         .map((r) => {
           const e = er(r);
           const hit = (r.plays ?? 0) >= HIT;
-          return `<tr><td data-v="${esc(r.account ?? '')}" style="min-width:200px"><b>${r.kind==='kol'?portrait(r.account,r.shop_id??0):''}@${esc(r.account ?? '?')}</b>${hit ? ` <span class="pill ok">${esc(st(L, 'hits_short'))}</span>` : ''}${r.state === 'active' ? ` <span class="pill">${esc(st(L, 'active'))}</span>` : ''}<div class="meta"><a href="${esc((r.url ?? '').replace(/#.*$/, ''))}" target="_blank" rel="noopener">${esc(r.video_id)} ↗</a>${r.product_id ? ` · ${esc(pName(r).slice(0, 40))}` : ''}</div></td>
+          return `<tr><td data-v="${esc(r.account ?? '')}" style="min-width:200px"><b>${r.kind==='kol'?portrait(r.account,r.shop_id??0):''}@${esc(r.account ?? '?')}</b>${hit ? ` <span class="pill ok">${esc(st(L, 'hits_short'))}</span>` : ''}${r.state === 'active' ? ` <span class="pill">${esc(st(L, 'active'))}</span>` : ''}<div class="meta"><a href="${esc((r.url ?? '').replace(/#.*$/, ''))}" target="_blank" rel="noopener">${esc(r.video_id)} ↗</a>${r.product_id ? ` ${pThumb(r,28)} · ${esc(pName(r).slice(0, 40))}` : ''}</div></td>
 <td data-v="${esc(r.project)}" class="nowrap">${esc(r.project)}</td><td data-v="${esc(shopName(r.shop_id))}" class="nowrap">${esc(shopName(r.shop_id)) || '<span class="muted">—</span>'}</td><td data-v="${r.kind}" class="nowrap">${esc(st(L, r.kind === 'own' ? 'own' : 'kol'))}</td>
 <td data-v="${r.posted ?? ''}" class="nowrap">${r.posted ? jakTime(r.posted).slice(5) : '—'}</td><td data-v="${r.cycle_start ?? ''}" class="nowrap meta">${r.cycle_start ? jakDay(r.cycle_start) : '—'}</td>${td(r.plays, `<b>${N(r.plays)}</b>`)}${td(r.likes)}${td(r.comments)}${td(r.shares)}${td(e, P(e))}${td(dv(r.d1_json))}${td(dv(r.d3_json))}${td(dv(r.d7_json))}
 <td class="nowrap"><a href="/video/v/${encodeURIComponent(r.video_id)}?via=summary&amp;origin=${r.kind==='own'?'own':'kol'}${r.shop_id?'&amp;sid='+r.shop_id:''}">${esc(st(L, 'curve'))} →</a></td></tr>`;

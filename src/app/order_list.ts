@@ -1,3 +1,4 @@
+import {productPicture} from './product_photos';
 import type {Env, SessionUser} from '../env';
 import {inShopScope} from '../lib/db';
 import {FATE_SQL as f} from './fulfillment';
@@ -97,7 +98,7 @@ export async function orderList(env:Env,u:SessionUser,L:Lang,q:Query,business:bo
     const lines=(await env.DB.prepare(`SELECT product_id,sku_id,sku_name,seller_sku,product_name,sale_price_minor,currency
       FROM order_items WHERE shop_id=? AND order_id=? ORDER BY line_id`).bind(shop,id)
       .all<{product_id:string;sku_id:string;sku_name:string;seller_sku:string;product_name:string;sale_price_minor:number;currency:string}>()).results;
-    const items=lines.map(l=>cols([esc(l.product_name||l.product_id||'—'),esc(l.seller_sku||l.sku_id||'—'),esc(l.sku_name||'—'),money(l.sale_price_minor,l.currency)])).join('');
+    const items=lines.map(l=>cols([productPicture(shop,l.product_id,l.sku_id,42)+esc(l.product_name||l.product_id||'—'),esc(l.seller_sku||l.sku_id||'—'),esc(l.sku_name||'—'),money(l.sale_price_minor,l.currency)])).join('');
     const back=path({...filters,shop:q.origin==='0'?'0':filters.shop,id:q.exact==='1'?id:'',pg:q.pg});
     return `<section class="card">${panelHead(w('detail'),ts(o.synced_at),`<a href="${esc(back)}">← ${w('back')}</a>`)}${table(header,row(o,false))}
       ${items?table([w('product'),'SKU',w('type'),t(L,'amount')],items):''}</section>`;

@@ -144,6 +144,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 达人分店身份与联系规则 /kol/identities/:id。达人广场严格匹配本店，跨店或改名由主管核实，旧名只拦截与查询。拒绝、暂缓和 KOC 停止复投在发邀约及私信前复查，不用无店铺来源的旧 ID 发送。 | src/kol/identity.ts、src/app/kol_identity.ts、migrations/0079_kol_creator_accounts.sql |
 | 达人联系方式（2026-12-16）：creators.whatsapp（国家码开头纯数字，`normWa()` 08xx→62…）/ email / contact_other，迁移 0063；合作页右栏「达人联系方式」卡片（`contactBox()`，POST /kol/c/:id/contact，`loadForOp` 权限，记合作事件）、达人库列表显示 WA 链接；Lark 报价 / KOC 表导入自动认 WhatsApp / 邮箱列（`guessMapping` waCol / emailCol），只补空着的不覆盖（`fillContact()`）。属于达人资料：不进 Lark 机器人回复、不发给非 sensitive_providers 模型 | src/kol/contact.ts；页面 src/app/kol.ts；导入 src/kol/quotes.ts |
 | 合同审批版本（0067）：仅谈判阶段可改；送审后按 kol_reviews 快照、附件及计划审批。撤回重提重新分级，双审须两人，旧在审单先撤回。新合同登记实际签署日才触发签约款，应付日可选实际首发或全部验收后 N 天，旧合同保持原推算日期。合同审核异常只显示固定提示，服务商异常正文不进审核记录、日志或网址 | src/kol/review.ts、src/kol/contract_rounds.ts、src/app/kol.ts、src/kol/payplan.ts |
+| 正式 KOL 名单送审、退回、审批和谈判前取消。以本轮审批编号和实际阶段为准，阶段、事件与审计在同一笔 D1 事务内写入，旧意见保留。主管或管理员按店审批，KOC 维持免合同流程。 | src/kol/list_review.ts、src/kol/service.ts、tests/unit/kol_list_review.test.ts |
 | 达人业务规则（审批层级、权限） | src/kol/rules.ts、service.ts |
 | 达人收件箱：每店完整拉完未读游标后原子更新，失败保留旧数；`kol_unread:{shop}` 记最近成功时间和同步状态。未读数、整理页及会话仅 BD、主管和管理员按店铺与负责人查看，含曾用名；打开不自动修改平台，仅本人确认后标已读，跟进待办独立 | src/kol/inbox_sync.ts、src/kol/messages.ts、src/app/kol.ts |
 | 达人 TikTok 接口 / 寄样 / 私信 / 合同审核 / 打分 / 每日提醒 | src/kol/tiktok.ts、samples.ts、messages.ts、review.ts、scoring.ts、reminders.ts |

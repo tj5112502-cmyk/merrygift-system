@@ -1,0 +1,145 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { schemaDb } from './schema';
+import { d1 } from './d1shim';
+import {decide,submitList,getCollab,cancelCollab} from '../../src/kol/service';
+import {sendProposal} from '../../src/kol/list_review';
+
+const boss = {id:1,role:'admin',shop_scope:'*',username:'boss',display_name:'Boss',lang:'zh'} as const;
+const bd = {...boss,id:2,role:'bd',username:'bd1',shop_scope:'1'} as const;
+const sup = {...boss,id:3,role:'supervisor',username:'sup'} as const;
+const bm = {...boss,id:4,role:'brand_manager',username:'bm'} as const;
+function fixture() {
+  const db = schemaDb();
+  db.exec(`PRAGMA foreign_keys=ON;
+    INSERT INTO apps VALUES(1,'a','a','unused','a',1,1),(2,'b','b','unused','b',1,1);
+    INSERT INTO shops(id,app_id,name,status,created_at,updated_at) VALUES(1,1,'A','active',1,1),(2,2,'B','active',1,1);
+    INSERT INTO users(id,username,display_name,role,shop_scope,pw_hash,active,created_at,updated_at) VALUES
+      (1,'boss','Boss','admin','*','x',1,0,0),(2,'bd1','A','bd','1','x',1,0,0),(3,'sup','Sup','supervisor','*','x',1,0,0),
+      (4,'bm','Brand','brand_manager','*','x',1,0,0),(5,'bd2','B','bd','*','x',1,0,0);
+    INSERT INTO creators(id,handle,open_id,owner_user_id,created_at,updated_at) VALUES(1,'alpha','id-a',2,0,0),(2,'beta','id-b',5,0,0);
+    INSERT INTO kol_projects(id,name,shop_id,created_at,updated_at) VALUES (1,'P1',1,0,0),(2,'P2',2,0,0);`);
+  const env = { DB:d1(db) } as any;
+  const row = (sql:string,...args:unknown[]) => db.prepare(sql).get(...args);
+  return { db,env,row };
+}
+
+function proposal(){
+  const f=fixture();
+  f.db.exec(`INSERT INTO kol_collabs(id,creator_id,shop_id,kind,stage,bd_user_id,created_at,updated_at)
+   VALUES(1,1,1,'video','draft',2,1,1),(2,2,2,'live','draft',5,1,1)`);
+  const list=()=>f.db.prepare("SELECT * FROM kol_approvals WHERE collab_id=1 AND step='list' ORDER BY id").all();
+  const pending=()=>list().filter((a:any)=>a.status==='pending');
+  return {...f,list,pending,stage:async()=> (await getCollab(f.env,1)).stage};
+}
+
+test('名单退回后同秒重新提报，只审当前一轮，保留原意见',async t=>{
+  const {db,env,list,pending,stage}=proposal();
+  const at=Date.now();
+  t.mock.method(Date,'now',()=>at);
+  assert.equal(await submitList(env,bd,[1]),1);
+  await decide(env,sup,pending()[0].id,false,'补充报价');
+  assert.equal(await stage(),'draft');
+  assert.equal(await submitList(env,bd,[1]),1);
+  assert.equal(await stage(),'list_review');
+  await decide(env,sup,pending()[0].id,true,'已核实');
+  assert.equal(await stage(),'negotiating');
+  assert.deepEqual(list().map((a:any)=>[a.status,a.comment]),[['rejected','补充报价'],['approved','已核实']]);
+  assert.deepEqual(db.prepare("SELECT text FROM kol_events WHERE kind='approval' ORDER BY id").all().map((r:any)=>r.text),
+    ['名单审核退回：补充报价','名单审核通过：已核实']);
+  assert.deepEqual(db.prepare("SELECT after_json FROM audit_log WHERE action='kol.approve.list' AND actor_id='3' AND target='1' ORDER BY id")
+    .all().map((r:any)=>JSON.parse(r.after_json)),[{approve:false,comment:'补充报价'},{approve:true,comment:'已核实'}]);
+  db.close();
+});
+
+test('同一达人并发提交同一份名单，只保留一次待审和一次流转',async()=>{
+  const {db,env,list,pending,row}=proposal();
+  const n=await Promise.all([submitList(env,bd,[1,1]),submitList(env,bd,[1])]);
+  assert.equal(n[0]+n[1],1);
+  assert.equal(list().length,1);
+  assert.equal(pending().length,1);
+  assert.equal(row("SELECT COUNT(*) n FROM kol_events WHERE collab_id=1 AND kind='stage'").n,1);
+  db.close();
+});
+
+test('仅限经办店铺和原审批人角色，审批重入、取消旧页不影响已通过的谈判',async()=>{
+  const {db,env,stage,pending,list,row}=proposal();
+  await assert.rejects(()=>submitList(env,bd,[2]),/权限/);
+  await assert.rejects(()=>submitList(env,{...bd,id:5},[1]),/权限/);
+  await assert.rejects(()=>submitList(env,bm,[1]),/权限/);
+  const draft=await getCollab(env,1);
+  await submitList(env,bd,[1]);
+  const open=await getCollab(env,1);
+  await assert.rejects(()=>cancelCollab(env,bd,draft,'迟到的取消'));
+  const approval=pending()[0].id;
+  for (const actor of [bm,bd,{...sup,shop_scope:'2'}])
+    await assert.rejects(()=>decide(env,actor,approval,true,''),/权限/);
+  await assert.rejects(()=>decide(env,sup,approval,false,'  '),/意见/);
+  const voted=await Promise.allSettled([decide(env,sup,approval,true,'已核实'),decide(env,boss,approval,true,'代审')]);
+  assert.equal(voted.filter(v=>v.status==='fulfilled').length,1);
+  assert.equal(list().length,1);
+  await assert.rejects(()=>cancelCollab(env,bd,open,'错误取消'));
+  assert.equal(await stage(),'negotiating');
+  assert.equal(row("SELECT COUNT(*) n FROM audit_log WHERE action='kol.stage' AND target='1'").n,2);
+  assert.equal(row("SELECT COUNT(*) n FROM kol_events WHERE collab_id=1 AND kind='stage'").n,2);
+  db.close();
+});
+
+test('取消只作废当前的待审。旧审批不能复活合作，也不能修改另一店的直播提报',async()=>{
+  const {db,env,pending,stage,list}=proposal();
+  assert.equal(await submitList(env,sup,[1,2]),2);
+  const approval=pending()[0].id;
+  await cancelCollab(env,bd,await getCollab(env,1),'档期变更');
+  assert.equal(list()[0].status,'void');
+  await assert.rejects(()=>decide(env,sup,approval,true,'通过'));
+  assert.equal(await stage(),'cancelled');
+  assert.equal((await getCollab(env,2)).stage,'list_review');
+  db.close();
+});
+
+test('事件或审计插入中断时，提报、审核及取消均整笔回滚',async()=>{
+  const {db,env,pending,stage,list,row}=proposal();
+  db.exec("CREATE TRIGGER fail_stage BEFORE INSERT ON kol_events BEGIN SELECT RAISE(ABORT,'fixture'); END");
+  await assert.rejects(()=>submitList(env,bd,[1]),/fixture/);
+  assert.equal(list().length,0);
+  assert.equal(await stage(),'draft');
+  db.exec('DROP TRIGGER fail_stage');
+  assert.equal(await submitList(env,bd,[1]),1);
+  db.exec("CREATE TRIGGER fail_audit BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ABORT,'fixture'); END");
+  const approval=pending()[0].id;
+  await assert.rejects(()=>decide(env,sup,approval,true,'一审'),/fixture/);
+  await assert.rejects(()=>decide(env,sup,approval,false,'退回'),/fixture/);
+  const open=await getCollab(env,1);
+  await assert.rejects(()=>cancelCollab(env,bd,open,'取消'),/fixture/);
+  assert.equal(await stage(),'list_review');
+  assert.equal(pending()[0].id,approval);
+  assert.equal(pending()[0].comment,null);
+  assert.equal(row('SELECT COUNT(*) n FROM kol_events').n,1);
+  db.close();
+});
+
+test('KOC 仍沿用原免合同流程，正式合作不会被录成 KOC',async()=>{
+  const {db,env,pending,stage,row}=proposal();
+  db.exec("UPDATE kol_collabs SET is_koc=1,koc_mode='choose' WHERE id=1");
+  await submitList(env,bd,[1]);
+  await decide(env,sup,pending()[0].id,true,'通过');
+  assert.equal(await stage(),'content');
+  assert.equal(row('SELECT COUNT(*) n FROM kol_deliverables WHERE collab_id=1').n,1);
+  assert.equal(row('SELECT COUNT(*) n FROM kol_payments WHERE collab_id=1').n,0);
+  db.close();
+});
+
+test('经办人变更后旧页面不能送审，也不作废当前的审批',async()=>{
+  const {env,db,pending,stage}=proposal();
+  const before=await getCollab(env,1);
+  db.exec("UPDATE kol_collabs SET bd_user_id=5 WHERE id=1");
+  assert.equal(await sendProposal(env,bd,before),false);
+  assert.equal(await stage(),'draft');
+  assert.equal(await submitList(env,{...bd,id:5},[1]),1);
+  const id=pending()[0].id;
+  assert.equal(await sendProposal(env,bd,before),false);
+  assert.equal(pending()[0].id,id);
+  await decide(env,sup,id,true,'');
+  assert.equal(await stage(),'negotiating');
+  db.close();
+});

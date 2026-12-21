@@ -98,7 +98,8 @@ function web(){
 test('正式 KOL 实际页面走完提报、退回、合同双审、复核付款、交付、广告码、分工评价与结案',async t=>{
   t.mock.method(globalThis,'fetch',async()=>{throw new Error('network disabled')});
   const {db,c,view,send,post,vote,pay,stamp,stored,row}=web();
-  await post(bd,'/propose',{shop_id:'1',handles:'@alpha',kind:'video'});
+  const location=await post(bd,'/propose',{shop_id:'1',handles:'@alpha',kind:'video',flow:'kol'});
+  assert.equal(location.pathname+location.hash,'/kol/c/1#journey');
   assert.equal((await c()).stage,'list_review');
   assert.match((await view(bd)).guide,/等待处理 · 电商主管/);
   await vote(sup,'list',false,'补充说明 <script>');
@@ -329,4 +330,16 @@ test('查看历史导入不补造逐条交付、不新建欠款和评价任务�
   assert.equal(row('SELECT total_changes() n').n,was);
   assert.equal(row('SELECT COUNT(*) n FROM kol_deliverables').n,0);
   db.close();
+});
+
+test('全流程批量提报回到本店审核，重复账号只建一次，普通合作入口仍回原页',async()=>{
+  const {post,db,row}=web();
+  const review=await post(bd,'/propose',{shop_id:'1',handles:'@alpha @alpha @beta',kind:'video',flow:'kol'});
+  assert.equal(review.pathname,'/kol');
+  assert.deepEqual(['flow','store','stage'].map(k=>review.searchParams.get(k)),['kol','1','review']);
+  assert.equal(row("SELECT count(*) n FROM kol_collabs WHERE shop_id=1 AND stage='list_review' AND is_koc=0").n,2);
+  assert.equal(row("SELECT count(*) n FROM kol_approvals WHERE step='list' AND status='pending'").n,2);
+  const home=await post(bd,'/propose',{shop_id:'1',handles:'@alpha',kind:'live'});
+  assert.equal(home.pathname,'/kol');
+  assert.equal(home.searchParams.has('flow'),false);
 });

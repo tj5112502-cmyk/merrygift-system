@@ -2,6 +2,8 @@
 import type {Env,SessionUser} from '../env';
 import {canSeeKol,seesAllCollabs,STAGES} from '../kol/rules';
 import type {Lang} from './i18n';
+import {phases,phaseKeys} from './kol_journey';
+import {importedSql} from '../kol/imported_deals';
 import {k} from './kol_i18n';
 import {esc,pageOf,pager} from './layout';
 
@@ -48,16 +50,22 @@ export async function batchPage<R,T extends {total:number}>(db:D1Database,q:Quer
 }
 
 export async function dealPage(env:Env,u:SessionUser,L:Lang,q:Query) {
-  const stage=['active','all',...STAGES].find(v=>v===q.stage)??'active';
+  const flow=q.flow==='kol';
+  const stage=flow?['open','all','past',...phaseKeys].find(v=>v===q.stage)??'open':
+    ['active','all',...STAGES].find(v=>v===q.stage)??'active';
+  const store=flow&&/^[1-9]\d{0,14}$/.test(q.store??'')?q.store!:'';
+  const group=phaseKeys.find(p=>p===stage);
   const text=q.q?.trim().slice(0,100)??'';
   const search=text.replace(/^@/,'').toLowerCase();
   const start=day(q.start),end=day(q.end);
   // 项目钻取与项目卡片一致，仅正式 KOL。仍叠加原合作可见范围。
   const project=/^[1-9]\d{0,14}$/.test(q.project??'')?q.project!:'';
-  const query={stage,start,end,q:text,project};
-  const link=(page:number,s=stage)=>listLink('/kol',{...query,stage:s},page,['stage','q','start','end','project']);
+  const query={flow:flow?'kol':'',stage,start,end,q:text,project,store};
+  const link=(page:number,s=stage,which=store)=>listLink('/kol',{...query,stage:s,store:which},page,['flow','stage','store','q','start','end','project']);
   const form=`<form method="get" class="inline" action="/kol">
-    ${project?`<input type="hidden" name="project" value="${project}"><a class="pill on" href="/kol?stage=${esc(stage)}">${k(L,'project')} #${project} ×</a>`:''}
+    ${flow?'<input type="hidden" name="flow" value="kol">':''}
+    ${store?`<input type="hidden" name="store" value="${store}">`:''}
+    ${project?`<input type="hidden" name="project" value="${project}"><a class="pill on" href="${esc(listLink('/kol',{...query,project:''},1,['flow','stage','store','q','start','end']))}">${k(L,'project')} #${project} ×</a>`:''}
     <input type="hidden" name="stage" value="${esc(stage)}">
     <label>${k(L,'klSearch')}<input type="search" maxlength="100" name="q" value="${esc(text)}"></label>
     <label>${k(L,'klFrom')}<input name="start" type="date" value="${esc(start)}"></label>
@@ -65,6 +73,8 @@ export async function dealPage(env:Env,u:SessionUser,L:Lang,q:Query) {
     <button class="ghost">${k(L,'search')}</button></form>`;
   const {clause,args}=dealScope(u);
   const where=[clause];
+  if(flow&&!project)where.push('k.is_koc=0');
+  if(store){where.push('k.shop_id=?');args.push(Number(store));}
   if(project){where.push('k.project_id=? AND k.is_koc=0');args.push(Number(project));}
   if(start){where.push("k.created_at>=unixepoch(?||'T00:00:00+07:00')");args.push(start);}
   if(end){where.push("k.created_at<unixepoch(?||'T00:00:00+07:00')+86400");args.push(end);}
@@ -80,20 +90,34 @@ export async function dealPage(env:Env,u:SessionUser,L:Lang,q:Query) {
   const from=`FROM kol_collabs k JOIN creators cr ON cr.id=k.creator_id JOIN shops s ON s.id=k.shop_id
     LEFT JOIN kol_projects p ON p.id=k.project_id AND (p.shop_id IS NULL OR p.shop_id=k.shop_id)
     LEFT JOIN users b ON b.id=k.bd_user_id WHERE ${where.join(' AND ')}`;
-  const condition=stage==='active'?"AND k.stage NOT IN ('accepted','closed','rejected','cancelled')":stage==='all'?'':'AND k.stage=?';
+  const section=flow?`CASE WHEN ${importedSql} THEN 'past' ELSE k.stage END`:'k.stage';
+  const condition=stage==='active'?"AND k.stage NOT IN ('accepted','closed','rejected','cancelled')":
+    stage==='all'?'':flow?`AND ${section} ${stage==='open'?'NOT IN':'IN'} (SELECT value FROM json_each(?))`:'AND k.stage=?';
+  const stageArgs=stage==='active'||stage==='all'?[]:[flow?JSON.stringify(group?phases[group]:stage==='past'?['past']:[...phases.end,'past']):stage];
+  const extra=flow?`,${importedSql} imported,k.creator_id,k.is_koc,k.contract_nonce,k.contract_signed_at,k.delivery_date,k.invite_state,
+    k.invite_started,k.script_rounds,k.draft_rounds,k.accepted_at,k.need_ad_code,k.project_id,k.gross_minor,
+    CASE WHEN length(k.publish_url)>0 THEN 'present' END publish_url,
+    CASE WHEN length(trim(k.ad_code))>0 THEN 'present' END ad_code,
+    k.contract_key,k.products,k.archive_key IS NOT NULL has_archive,b.display_name owner,
+    p.status='active' active_project,CASE WHEN k.stage='negotiating' THEN EXISTS(SELECT 1 FROM kol_projects pp
+      WHERE pp.status='active' AND (pp.shop_id IS NULL OR pp.shop_id=k.shop_id)) END has_projects`:'';
   const {cnt,total,paging,rows}=await batchPage(env.DB,q,
-    env.DB.prepare(`SELECT k.stage,COUNT(*) n ${from} GROUP BY k.stage`).bind(...args),
+    env.DB.prepare(`SELECT ${section} AS stage,COUNT(*) n ${from} GROUP BY ${flow?'1':'k.stage'}`).bind(...args),
     (limit,offset)=>env.DB.prepare(`SELECT k.id,k.shop_id,k.kind,k.stage,k.bd_user_id,k.quote_minor,k.currency,
-      cr.handle,cr.nickname,s.name shop_name,p.name project_name ${from} ${condition}
+      cr.handle,cr.nickname,s.name shop_name,p.name project_name${extra} ${from} ${condition}
       ORDER BY k.updated_at DESC,k.id DESC LIMIT ? OFFSET ?`)
-      .bind(...args,...(stage==='active'||stage==='all'?[]:[stage]),limit,offset),
+      .bind(...args,...stageArgs,limit,offset),
     (counts:{stage:string;n:number}[])=>{
       const cnt=new Map(counts.map(x=>[x.stage,x.n]));
       cnt.set('all',counts.reduce((a,x)=>a+x.n,0));
       cnt.set('active',counts.reduce((a,x)=>a+(closed.includes(x.stage)?0:x.n),0));
+      if(flow){
+        for(const phase of phaseKeys)cnt.set(phase,phases[phase].reduce((n,s)=>n+(cnt.get(s)??0),0));
+        cnt.set('open',cnt.get('all')!-cnt.get('end')!-(cnt.get('past')??0));
+      }
       return {cnt,total:cnt.get(stage)??0};
     });
-  return {stage,form,cnt,rows,link,nav:pager(L,total,paging,n=>link(n))};
+  return {stage,form,cnt,rows,link,store,filtered:!!(text||start||end||project),nav:pager(L,total,paging,n=>link(n))};
 }
 
 export async function assetPage(env:Env,u:SessionUser,L:Lang,q:Query) {

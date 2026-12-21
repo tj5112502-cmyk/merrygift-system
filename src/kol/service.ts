@@ -2,6 +2,7 @@
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { register, voteDelivery, type PublicationForm } from './publication';
+import { sendProposal,reviewProposal,cancelProposal } from './list_review';
 import { audit } from '../lib/db';
 import { approverRoles, paymentAmount, type Stage, type Step, type Trigger } from './rules';
 
@@ -157,6 +158,10 @@ export async function submitList(env: Env, user: SessionUser, ids: number[]) {
   for (const id of ids) {
     const c = await getCollab(env, id);
     if (c.stage !== 'draft') continue;
+    if (!c.is_koc) {
+      if (await sendProposal(env,user,c)) n++;
+      continue;
+    }
     await openApprovals(env, c, 'list', null, approverRoles('list', null));
     await setStage(env, c, 'list_review', user);
     n++;
@@ -209,6 +214,7 @@ export async function decide(env: Env, user: SessionUser, approvalId: number, ap
   if (!approve && !comment.trim()) throw new KolError('退回必须填写意见');
   const c = await getCollab(env, a.collab_id);
   if (!inShopScope(user.shop_scope, c.shop_id)) throw new KolError('没有权限');
+  if (a.step==='list' && !c.is_koc) return reviewProposal(env,user,c,approvalId,approve,comment);
   if (a.step === 'contract') return decideContract(env,user,c,a,approve,comment);
   const saved = await env.DB.prepare(`UPDATE kol_approvals SET status = ?, decided_by = ?, comment = ?, decided_at = ? WHERE id = ? AND status='pending'`)
     .bind(approve ? 'approved' : 'rejected', user.id, comment.trim() || null, now(), a.id)
@@ -270,6 +276,7 @@ export async function cancelCollab(env: Env, user: SessionUser, c: Collab, reaso
   if (['accepted', 'closed', 'cancelled'].includes(c.stage)) throw new KolError('这个合作已经结束');
   if (!DIRECT_CANCEL_STAGES.includes(c.stage)) throw new KolError('进入谈判后取消需要走变更审批');
   if (!reason.trim()) throw new KolError('请填写取消原因');
+  if (!c.is_koc) return cancelProposal(env,user,c,reason.trim());
   await env.DB.prepare(`UPDATE kol_approvals SET status = 'void' WHERE collab_id = ? AND status = 'pending'`).bind(c.id).run();
   await setStage(env, c, 'cancelled', user, reason.trim());
 }

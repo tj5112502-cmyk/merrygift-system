@@ -1,3 +1,4 @@
+import {pictureSql,photoCover,validPhoto} from './product_photos';
 import {trendData} from './product_trends';
 import {orderLink} from './order_list';
 import {unitCost} from './unit_cost';
@@ -64,27 +65,29 @@ const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) 
 /** 商品图（R2 img/，见 hub/product_images.ts）：k 为文件名；thumb 用 300×300 缩略图 */
 export const imgTag = (k: string | null | undefined, size = 44, full = false) =>
   // 圆角、裁切、底色在 layout.ts 的 .thumb（长表格每行一张，不再每张内联一遍）
-  k
-    ? `<img src="/img/${k}${full ? '' : '_t'}.jpg" alt="" loading="lazy" width="${size}" height="${size}" class="thumb" style="width:${size}px;height:${size}px">`
+  validPhoto(k)
+    ? `<img src="/img/${k}${full ? '' : '_t'}.jpg" alt="" loading="lazy" width="${size}" height="${size}" class="thumb" style="width:${size}px;height:${size}px" onerror="this.removeAttribute('src')">`
     : `<span class="thumb" style="width:${size}px;height:${size}px"></span>`;
 /**
  * 一批 SKU / 商品的缩略图 key（2026-12-09「订单与经营」各表加图）：SKU 有自己的图用 SKU 图，否则用商品主图；
  * 订单里的 SKU 已不在商品表的，按商品 ID 找主图。键用一个 JSON 数组参数传（json_each），不受 100 个参数限制。
  */
-export async function thumbsOf(env: Env, items: Array<{ shop_id: number; sku_id?: string | null; product_id?: string | null }>) {
-  const skuKeys = [...new Set(items.filter((x) => x.sku_id).map((x) => `${x.shop_id}|${x.sku_id}`))];
-  const prodKeys = [...new Set(items.filter((x) => x.product_id).map((x) => `${x.shop_id}|${x.product_id}`))];
-  const [sk, pr] = await env.DB.batch([
-    env.DB.prepare(
-      `SELECT k.shop_id || '|' || k.sku_id AS key, k.image_k, p.images_json FROM product_skus k LEFT JOIN products p ON p.shop_id = k.shop_id AND p.product_id = k.product_id
-        WHERE (k.shop_id || '|' || k.sku_id) IN (SELECT value FROM json_each(?))`,
-    ).bind(JSON.stringify(skuKeys)),
-    env.DB.prepare(`SELECT shop_id || '|' || product_id AS key, images_json FROM products WHERE (shop_id || '|' || product_id) IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(prodKeys)),
-  ]);
-  const bySku = new Map((sk.results as any[]).map((r) => [r.key as string, (r.image_k as string | null) ?? coverOf(r.images_json)]));
-  const byProd = new Map((pr.results as any[]).map((r) => [r.key as string, coverOf(r.images_json)]));
-  return (x: { shop_id: number; sku_id?: string | null; product_id?: string | null }) =>
-    (x.sku_id ? bySku.get(`${x.shop_id}|${x.sku_id}`) : null) ?? (x.product_id ? byProd.get(`${x.shop_id}|${x.product_id}`) : null) ?? null;
+type Thumbnail={shop_id:number;sku_id?:string|null;product_id?:string|null};
+export async function thumbsOf(env:Env,items:Thumbnail[]) {
+  const item=(x:Thumbnail)=>({shop:x.shop_id,pid:x.product_id||null,sku:x.sku_id||null});
+  const key=(x:Thumbnail)=>JSON.stringify(item(x));
+  const keys=[...new Map(items.map(x=>[key(x),item(x)])).entries()];
+  const images=new Map<string,string>();
+  if(keys.length){
+    // 从本页有序键出发查复合索引。SKU 与商品编号不相符时，只认该商品的主图。
+    const data=await env.DB.prepare(pictureSql).bind(JSON.stringify(keys.map(x=>x[1])))
+      .all<{n:number;k:string|null;images_json:string|null}>();
+    for(const row of data.results){
+      const id=validPhoto(row.k)??photoCover(row.images_json);
+      if(id)images.set(keys[row.n][0],id);
+    }
+  }
+  return (x:Thumbnail)=>images.get(key(x))??null;
 }
 
 export const coverOf = (json: string | null | undefined) => {

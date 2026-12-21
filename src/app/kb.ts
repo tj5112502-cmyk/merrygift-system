@@ -1,3 +1,4 @@
+import {productPicture,selectedPhotos} from './product_photos';
 // 品牌知识库：商品资料卡（按店铺商品自动列出）、话术与脚本、爆款视频库（系统挑候选，人工收录写原因）；每次保存留版本；附件存 R2
 // 规则（用户确认）：所有人能看；管理员、电商主管、品牌经理能编辑
 import { Hono } from 'hono';
@@ -251,7 +252,7 @@ kb.get('/products', async (c) => {
     ? `<div class="card"><table><thead><tr><th>${esc(kt(L, 'products'))}</th><th></th><th>${esc(kt(L, 'updated'))}</th></tr></thead><tbody>${rows
         .map(
           (r) =>
-            `<tr><td><a href="/kb/product/${r.shop_id}/${encodeURIComponent(r.product_id)}">${esc(r.title ?? r.product_id)}</a>${zh(r.title, esc)}${ids.length > 1 ? `<div class="muted" style="font-size:12px">${esc(r.shop_name)}</div>` : ''}</td><td>${
+            `<tr><td>${productPicture(r.shop_id,r.product_id)}<a href="/kb/product/${r.shop_id}/${encodeURIComponent(r.product_id)}">${esc(r.title ?? r.product_id)}</a>${zh(r.title, esc)}${ids.length > 1 ? `<div class="muted" style="font-size:12px">${esc(r.shop_name)}</div>` : ''}</td><td>${
               r.item_id ? `<span class="pill ok">${esc(kt(L, 'filled'))}</span>` : `<span class="pill">${esc(kt(L, 'empty'))}</span>`
             }</td><td class="muted">${r.item_id ? `${ts(r.updated_at)} · ${esc(r.editor ?? '')}` : ''}</td></tr>`,
         )
@@ -278,10 +279,10 @@ kb.get('/product/:shop/:pid', async (c) => {
   }
   const draft = canEditKb(u) ? await takeDraft(c.env, u.id, `product:${shopId}:${pid}`) : null;
   const formData: Record<string, string> = draft ? { ...data, ...draft.fields } : data;
-  const skus = (await c.env.DB.prepare('SELECT sku_name, seller_sku, list_price_minor, currency FROM product_skus WHERE shop_id = ? AND product_id = ? ORDER BY seller_sku').bind(shopId, pid).all<any>()).results;
+  const skus = (await c.env.DB.prepare('SELECT sku_id, sku_name, seller_sku, list_price_minor, currency FROM product_skus WHERE shop_id = ? AND product_id = ? ORDER BY seller_sku').bind(shopId, pid).all<any>()).results;
   const zhp = await zhLines(c.env, L, [p.title]);
-  const head = `<div class="card"><h2>${esc(p.title ?? pid)}</h2>${zhp(p.title, esc)}<p class="muted">${esc(p.shop_name)} · ${esc(pid)}</p><p>${skus
-    .map((s) => `<span class="pill">${esc([s.sku_name, s.seller_sku].filter(Boolean).join(' · ') || '—')} ${money(s.list_price_minor, s.currency)}</span>`)
+  const head = `<div class="card"><h2>${productPicture(shopId,pid,null,48)}${esc(p.title ?? pid)}</h2>${zhp(p.title, esc)}<p class="muted">${esc(p.shop_name)} · ${esc(pid)}</p><p>${skus
+    .map((s) => `<span class="pill">${productPicture(shopId,pid,s.sku_id,28)}${esc([s.sku_name, s.seller_sku].filter(Boolean).join(' · ') || '—')} ${money(s.list_price_minor, s.currency)}</span>`)
     .join(' ')}</p>${it ? `${tagPills(it.tags)}${meta(L, it)}` : ''}</div>`;
   const view = FIELDS.filter((k) => data[k])
     .map((k) => `<div class="card"><h3>${esc(kt(L, `f_${k}` as keyof typeof K))}</h3><div>${text(data[k])}</div></div>`)
@@ -336,12 +337,12 @@ kb.post('/product/:shop/:pid/draft', async (c) => {
 });
 
 // ---------- 话术与脚本 ----------
-async function productOptions(env: Env, u: SessionUser, cur: string) {
+async function productOptions(env: Env, u: SessionUser, L:Lang, cur: string) {
   const shops = await scopeShops(env, u);
   const ids = shops.map((s) => s.id);
-  if (!ids.length) return '';
-  const ps = (await env.DB.prepare(`SELECT p.shop_id, p.product_id, p.title, s.name AS shop_name FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.shop_id IN (${ph(ids)}) AND IFNULL(p.status, '') != 'DELETED' ORDER BY s.id, p.title`).bind(...ids).all<any>()).results;
-  return ps.map((p) => opt(`${p.shop_id}|${p.product_id}`, cur, `${p.shop_name} · ${(p.title ?? p.product_id).slice(0, 60)}`)).join('');
+  const ps = !ids.length?[]:(await env.DB.prepare(`SELECT p.shop_id, p.product_id, p.title, p.images_json, s.name AS shop_name FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.shop_id IN (${ph(ids)}) AND IFNULL(p.status, '') != 'DELETED' ORDER BY s.id, p.title`).bind(...ids).all<any>()).results;
+  const options=ps.map((p) => opt(`${p.shop_id}|${p.product_id}`, cur, `${p.shop_name} · ${(p.title ?? p.product_id).slice(0, 60)}`)).join('');
+  return `<select name="product"><option value="">${esc(kt(L,'none_p'))}</option>${options}</select>${selectedPhotos(ps,'|')}`;
 }
 const stLabel = (L: Lang, s: string | null) => (`st_${s ?? 'other'}` in K ? kt(L, `st_${s ?? 'other'}` as keyof typeof K) : s ?? '');
 
@@ -353,7 +354,7 @@ async function scriptForm(env: Env, u: SessionUser, L: Lang, it: Item | null) {
   return `<div class="card" id="edit"><h3>${esc(it ? kt(L, 'edit') : kt(L, 'new_script'))}</h3>${d && d.model !== '—' ? `<p class="bad">${esc(kt(L, 'draft_ready').replace('{m}', d.model))}</p>` : ''}<form method="post" action="${it ? `/kb/item/${it.id}` : '/kb/scripts'}">
 <label style="display:block;margin:8px 0">${esc(kt(L, 'title'))}<input name="title" value="${esc(v.title)}" style="width:100%"></label>
 <label>${esc(kt(L, 'subtype'))} <select name="subtype">${SCRIPT_TYPES.map((s) => opt(s, v.subtype, stLabel(L, s))).join('')}</select></label>
-<label> ${esc(kt(L, 'product'))} <select name="product"><option value="">${esc(kt(L, 'none_p'))}</option>${await productOptions(env, u, v.product)}</select></label>
+<label> ${esc(kt(L, 'product'))} ${await productOptions(env, u, L, v.product)}</label>
 <label> ${esc(kt(L, 'lang_out'))} <select name="lang">${(['id', 'zh', 'both'] as const).map((x) => opt(x, v.lang, kt(L, `lang_${x}`))).join('')}</select></label>
 <label style="display:block;margin:8px 0">${esc(kt(L, 'body'))}<textarea name="body" rows="${d ? 20 : 14}" style="width:100%">${esc(v.body)}</textarea></label>
 <label style="display:block;margin:8px 0">${esc(kt(L, 'tags'))}<input name="tags" value="${esc(v.tags ?? '')}" style="width:100%"></label>
@@ -415,7 +416,7 @@ kb.get('/scripts', async (c) => {
     ? `<div class="card"><table><thead><tr><th>${esc(kt(L, 'title'))}</th><th>${esc(kt(L, 'subtype'))}</th><th>${esc(kt(L, 'product'))}</th><th>${esc(kt(L, 'updated'))}</th></tr></thead><tbody>${rows
         .map(
           (r) =>
-            `<tr><td><a href="/kb/item/${r.id}">${esc(r.title)}</a> ${tagPills(r.tags)}<div class="muted" style="font-size:12px">${esc(r.body.slice(0, 90))}</div></td><td>${esc(stLabel(L, r.subtype))}</td><td>${esc(
+            `<tr><td><a href="/kb/item/${r.id}">${esc(r.title)}</a> ${tagPills(r.tags)}<div class="muted" style="font-size:12px">${esc(r.body.slice(0, 90))}</div></td><td>${esc(stLabel(L, r.subtype))}</td><td>${r.shop_id&&r.product_id?productPicture(r.shop_id,r.product_id,undefined,34):''}${esc(
               (r.product_title ?? '').slice(0, 40),
             )}</td><td class="muted">${ts(r.updated_at)} · ${esc(r.editor ?? '')}</td></tr>`,
         )
@@ -463,7 +464,7 @@ kb.get('/item/:id', async (c) => {
   if (it.kind === 'script') {
     const prod = it.product_id ? await c.env.DB.prepare('SELECT title FROM products WHERE shop_id = ? AND product_id = ?').bind(it.shop_id, it.product_id).first<{ title: string }>() : null;
     head = `<div class="card"><h2>${esc(it.title)}</h2><p><span class="pill">${esc(stLabel(L, it.subtype))}</span> ${
-      prod ? `<a href="/kb/product/${it.shop_id}/${encodeURIComponent(it.product_id!)}">${esc(prod.title)}</a>` : ''
+      prod ? `${productPicture(it.shop_id!,it.product_id,null,34)}<a href="/kb/product/${it.shop_id}/${encodeURIComponent(it.product_id!)}">${esc(prod.title)}</a>` : ''
     } ${tagPills(it.tags)}</p>${meta(L, it)}<div>${text(it.body)}</div><p>${archiveBtn}</p></div>`;
     if (edit) form = await scriptForm(c.env, u, L, it);
   } else {
@@ -709,7 +710,7 @@ kb.get('/search', async (c) => {
     ? `<div class="card"><h3>${esc(kt(L, 'results'))}（${rows.length}）</h3>${rows
         .map(
           (r) =>
-            `<div style="margin:10px 0"><a href="/kb/item/${r.id}">${esc(r.title)}</a> <span class="pill">${esc(kindLabel(r.kind))}</span> ${tagPills(r.tags)}<div class="muted" style="font-size:13px">${esc(snippet(r))}</div></div>`,
+            `<div style="margin:10px 0">${r.shop_id&&r.product_id?productPicture(r.shop_id,r.product_id,null,34):''}<a href="/kb/item/${r.id}">${esc(r.title)}</a> <span class="pill">${esc(kindLabel(r.kind))}</span> ${tagPills(r.tags)}<div class="muted" style="font-size:13px">${esc(snippet(r))}</div></div>`,
         )
         .join('')}</div>`
     : `<div class="card muted">${esc(kt(L, 'no_results'))}</div>`;

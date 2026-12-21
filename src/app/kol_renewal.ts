@@ -1,4 +1,5 @@
 import { portrait } from './portraits';
+import { productPicture } from './product_photos';
 import type { Env,SessionUser } from '../env';
 import { now } from '../env';
 import { fields,formState,renewalList,type Appraisal } from '../kol/reinvestment';
@@ -73,15 +74,15 @@ export async function portfolio(env:Env,u:SessionUser,L:Lang,shops:{id:number;na
         <p>${l('net')} ${cash(r.metric?.content?r.metric.netGmv:null)} · ${l('cost')} ${cash(r.metric?.complete && !r.metric.estimatedCommission?r.metric.cost:null)}
         · ${l('punctual')} ${r.ontime??'—'} / ${r.slots} · ${l('rights')} ${r.edits??'—'} / ${r.posts??'—'} / ${r.ads??'—'}</p>
         <div>${l('profit')} ${cash(actual && actual.review===r.review?actual.profit:null)} · ${l('ceiling')} ${cash(f && f.owner===r.bd_user_id && f.review===r.review && r.reason!=='stale'?f.ceiling:null)}
-        ${f?` · ${l('product')} ${esc(f.product)} · ${esc(f.scent)}`:''}</div></div>`;
+        ${f?` · ${l('product')} ${productPicture(r.shop_id,f.product)}${esc(f.product)} · ${esc(f.scent)}`:''}</div></div>`;
     }).join('')||`<p>${k(L,'none')}</p>`}
     <div class="inline">${pg>1?`<a href="${href(pg-1)}">← ${l('prev')}</a>`:''}
       ${pg*30<visible.length?`<a href="${href(pg+1)}">${l('next')} →</a>`:''}</div></div>`;
 }
 
-function detail(L:Lang,p:Appraisal){
+function detail(L:Lang,shop:number,p:Appraisal){
   const l=tr(L);
-  return `<p>${l('product')} ${esc(p.product||'—')} · ${l('scent')} ${esc(p.scent||'—')}</p>
+  return `<p>${l('product')} ${p.product?productPicture(shop,p.product):''}${esc(p.product||'—')} · ${l('scent')} ${esc(p.scent||'—')}</p>
     ${fields.filter(f=>p.mode==='forecast'||f!=='target').map(f=>`<div class="kv"><span>${l(f)}</span><span>${cash(p.inputs[f])}</span></div>`).join('')}
     <p><b>${l('profit')} · ${cash(p.profit)}</b></p>
     ${p.mode==='forecast'?`<p>${l('ceiling')} · <b>${cash(p.ceiling)}</b> · ${l('gap')} · ${cash(p.gap)}</p>`:''}
@@ -104,7 +105,7 @@ export async function assessmentPage(env:Env,u:SessionUser,L:Lang,id:number,f:Re
       <label><input type="checkbox" name="checked" value="yes" required> ${l('checked')}</label>
       <p><button>${l('trial')}</button></p></form></details>`;
   const hidden=['mode','basis','product','scent','token','checked',...fields];
-  const check=preview?`<div class="li"><h3>${l(preview.value.mode)} · ${l('trial')}</h3>${detail(L,preview.value)}
+  const check=preview?`<div class="li"><h3>${l(preview.value.mode)} · ${l('trial')}</h3>${detail(L,c.shop_id,preview.value)}
     <form action="${path}" method="post">${hidden.map(key=>`<input type="hidden" name="${key}" value="${esc(f[key]??'')}">`).join('')}
       <button name="commit" value="${preview.stamp}">${l('save')}</button></form>
       <a href="#revise">${l('change')} ↓</a></div>`:'';
@@ -115,6 +116,6 @@ export async function assessmentPage(env:Env,u:SessionUser,L:Lang,id:number,f:Re
     <p class="muted">${l('help')} ${l('noSend')}</p>${check}
     <div id="revise">${inputs('forecast')}${inputs('actual')}</div><h3>${l('history')}</h3>
     ${rows.map(r=>{const p:Appraisal=JSON.parse(r.appraisal);
-      return `<details class="li"><summary>${l(p.mode)} · ${ts(r.at)} · ${esc(r.author??'—')} · ${cash(p.mode==='actual'?p.profit:p.ceiling)}</summary>${detail(L,p)}</details>`;
+      return `<details class="li"><summary>${l(p.mode)} · ${ts(r.at)} · ${esc(r.author??'—')} · ${cash(p.mode==='actual'?p.profit:p.ceiling)}</summary>${detail(L,c.shop_id,p)}</details>`;
     }).join('')||k(L,'none')}</div>`;
 }

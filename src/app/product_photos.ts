@@ -10,9 +10,9 @@ type Sheet={user:SessionUser;seed:string;rows:Item[];slots:Map<string,number>;la
 const requests=new AsyncLocalStorage<Sheet>();
 const absent={zh:'暂无商品图',en:'Product image unavailable',id:'Gambar produk belum tersedia'};
 const text=(x:unknown,n=128)=>typeof x==='string'&&x.trim()&&x.length<=n?x.trim():null;
-const valid=(x:unknown)=>typeof x==='string'&&/^[a-f0-9]{24}$/.test(x)?x:null;
-function cover(json:string|null){
-  try{return valid(JSON.parse(json??'[]')?.[0]?.k)}catch{return null}
+export const validPhoto=(x:unknown)=>typeof x==='string'&&/^[a-f0-9]{24}$/.test(x)?x:null;
+export function photoCover(json:string|null|undefined){
+  try{return validPhoto(JSON.parse(json??'[]')?.[0]?.k)}catch{return null}
 }
 const fallback=(L:Lang)=>`<svg width="21" height="21" viewBox="0 0 24 24" role="img" aria-label="${absent[L]}" fill="none" stroke="currentColor" stroke-width="1.5"><title>${absent[L]}</title><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 17 5-4 3 2 4-4 5 5"/></svg>`;
 
@@ -34,6 +34,9 @@ export const productPhotoCSS=`
 .mg-product-photo img{width:100%;height:100%;object-fit:cover;display:block}
 .mg-product-photo img+svg{display:none}
 .mg-product-photo svg{width:55%;height:55%}
+[data-mg-picks]:not([hidden]){display:flex;gap:4px;flex-wrap:wrap;margin-block-start:5px}
+[data-mg-picks] .pick-store{display:inline-flex;gap:5px;align-items:center;font-size:12px;color:var(--text-2);max-width:100%;overflow-wrap:anywhere}
+[data-mg-picks] [hidden],[data-mg-picks][hidden]{display:none!important}
 `;
 
 // 以请求的有序 ID 为驱动，分别按商品和 SKU 复合主键查找。商家 SKU 和名称只在缺编号时批查。
@@ -64,7 +67,7 @@ async function resolve(env:Env,items:Item[]){
   const images=new Map<number,string>();
   for(const batch of await env.DB.batch<Row>(sql)){
     for(const r of batch.results){
-      const main=cover(r.images_json),id=valid(r.k)??main;
+      const main=photoCover(r.images_json),id=validPhoto(r.k)??main;
       if(!id)continue;
       const alt=main&&id!==main?` data-cover="/img/${main}_t.jpg"`:'';
       images.set(r.n,`<img src="/img/${id}_t.jpg"${alt} alt="" loading="lazy" decoding="async" onerror="if(this.dataset.cover){this.src=this.dataset.cover;delete this.dataset.cover}else this.remove()">`);
@@ -84,3 +87,48 @@ export async function withProductPictures(env:Env,user:SessionUser,L:Lang,render
   out.headers.set('Cache-Control','private, no-store');
   return out;
 }
+
+// 原生选择器保留原选项及提交值，只为实际选中的商品加载缩略图，和表单里的店铺一起核对。
+type Choice={shop_id:number;product_id:string;images_json?:string|null};
+export function selectedPhotos(items:Choice[], delimiter: '' | '|' | ':' = ''){
+  const photos=items.flatMap(p=>{
+    const k=photoCover(p.images_json);
+    const id=delimiter?p.shop_id+delimiter+p.product_id:p.product_id;
+    return k?[[id,p.shop_id,k]]:[];
+  });
+  if(!photos.length)return '';
+  const data=JSON.stringify(photos).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  return `<span hidden data-mg-picks="${data}"></span>`;
+}
+export const pickedScript=`<script>(function(){
+  for(const box of document.querySelectorAll('[data-mg-picks]')){
+    const field=box.previousElementSibling;
+    if(!field||field.tagName!=='SELECT')continue;
+    const shop=field.form?.querySelector('select[name="shop"],select[name="s"]');
+    const list=box.dataset.mgPicks?JSON.parse(box.dataset.mgPicks):null;
+    function sync(){
+      const active=new Map(Array.from(field.selectedOptions,x=>[x.value,x.text]));
+      if(list){
+        box.replaceChildren();
+        const allStores=shop&&(!shop.value||shop.value==='0');
+        const stores=allStores?new Map(Array.from(shop.options,o=>[o.value,o.text])):null;
+        for(const [id,s,k] of list){
+          if(!active.has(id)||!id||shop&&!allStores&&String(s)!==shop.value||!/^[a-f0-9]{24}$/.test(k))continue;
+          const img=document.createElement('img');
+          img.className='thumb';img.width=36;img.height=36;img.alt='';img.title=active.get(id);
+          let entry=img;
+          const store=stores?.get(String(s));
+          if(store){
+            entry=document.createElement('span');entry.className='pick-store';entry.append(img,store);
+          }
+          img.onerror=()=>{entry.remove();if(!box.children.length)box.hidden=true};
+          img.src='/img/'+k+'_t.jpg';box.append(entry);
+        }
+      }else for(const item of box.children)item.hidden=!active.has(item.dataset.pick);
+      box.hidden=!box.querySelector(':scope > :not([hidden])');
+    }
+    field.addEventListener('change',sync);shop?.addEventListener('change',sync);
+    field.form?.addEventListener('reset',()=>setTimeout(sync,0));window.addEventListener('pageshow',sync);
+    sync();
+  }
+})();</script>`;

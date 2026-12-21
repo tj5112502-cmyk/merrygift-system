@@ -23,6 +23,7 @@ function fixture() {
 }
 import { appraisal,evaluate,formState,proposal,renewalList } from '../../src/kol/reinvestment';
 import { assessmentPage,portfolio } from '../../src/app/kol_renewal';
+import { withProductPictures } from '../../src/app/product_photos';
 const form={mode:'forecast',receipts:'1800000.01',goods:'300000',fulfil:'100000',samples:'50000',freight:'50000',
   ads:'200000',unwithheld:'0',other:'0',target:'200000',gross:'800000',checked:'yes',product:'123',scent:'A',
   basis:'<example> commission already deducted'};
@@ -89,4 +90,28 @@ test('只看有权限的合作，同一香型多标签不重复；不完整、�
     const table=await portfolio(env,bd,lang,[{id:1,name:'A'}],{scent:'Cedar'});
     assert.match(table,/alpha/);assert.doesNotMatch(table,/beta|NaN|undefined/);
   }
+});
+
+test('复投测算列表、试算和历史仅配合作所在店铺的图。同号商品不串图，查图不修改核算',async()=>{
+  const {env,db,row}=prepared();
+  const first='1'.repeat(24),second='2'.repeat(24);
+  db.exec(`INSERT INTO products(shop_id,product_id,title,status,synced_at,images_json) VALUES
+    (1,'123','A','ACTIVATE',1,'[{"k":"${first}"}]'),
+    (2,'123','B','ACTIVATE',1,'[{"k":"${second}"}]')`);
+  const show=async(render:()=>Promise<string>)=>{
+    const res=await withProductPictures(env,sup,'zh',async()=>new Response(await render(),{
+      headers:{'Content-Type':'text/html; charset=utf-8'}
+    }));
+    const html=await res.text();
+    assert.ok(html.includes('/img/'+first+'_t.jpg'));
+    assert.ok(!html.includes('/img/'+second));
+  };
+  const {token}=await formState(env,sup,1);
+  const f={...form,token},preview=await evaluate(env,sup,1,f);
+  await show(()=>assessmentPage(env,sup,'zh',1,f,preview));
+  assert.equal(row('SELECT COUNT(*) n FROM kol_events').n,0);
+  await evaluate(env,sup,1,{...f,commit:preview.stamp});
+  await show(()=>assessmentPage(env,sup,'zh',1));
+  await show(()=>portfolio(env,sup,'zh',[{id:1,name:'A'},{id:2,name:'B'}],{}));
+  assert.equal(row('SELECT COUNT(*) n FROM kol_events WHERE appraisal IS NOT NULL').n,1);
 });

@@ -1,3 +1,4 @@
+import {productPicture} from './product_photos';
 import type {Env, SessionUser} from '../env';
 import {inShopScope} from '../lib/db';
 import {numLocale} from '../lib/fmt';
@@ -94,7 +95,7 @@ function stockTable(L:Lang,list:Awaited<ReturnType<typeof lowStock>>){
   const w=(key:keyof typeof labels)=>esc(tr(L,key));
   const rows=list.slice(0,8).map(({r,d})=>{
     const url='/products?'+new URLSearchParams({shop:String(r.shop_id),product:r.product_id,stock:'low'});
-    return `<tr><td>${esc(r.shop_name)}</td><td><a href="${esc(url)}">${esc(r.title||r.product_id)}</a>
+    return `<tr><td>${esc(r.shop_name)}</td><td>${productPicture(r.shop_id,r.product_id,r.sku_id,38)}<a href="${esc(url)}">${esc(r.title||r.product_id)}</a>
       <div class="meta">${esc(r.sku_name||r.seller_sku||r.sku_id)}</div></td>
       <td class="num${r.stock===0?' bad':''}">${r.stock==null?'—':fmt(r.stock)}</td><td class="num">${d==null?'—':d.toFixed(1)}</td></tr>`;
   }).join('');

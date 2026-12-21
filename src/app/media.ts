@@ -1,3 +1,4 @@
+import {productPicture,selectedPhotos} from './product_photos';
 import {libraryPage,assetTools} from './asset_library';
 import {canSeeKol} from '../kol/rules';
 import {portrait,withPortraits} from './portraits';
@@ -117,9 +118,9 @@ async function scopeShops(env: Env, u: SessionUser) {
 async function productList(env: Env, shopIds: number[]) {
   if (!shopIds.length) return [];
   return (
-    await env.DB.prepare(`SELECT shop_id, product_id, title FROM products WHERE shop_id IN (${shopIds.map(() => '?').join(',')}) AND status = 'ACTIVATE' ORDER BY title LIMIT 300`)
+    await env.DB.prepare(`SELECT shop_id, product_id, title, images_json FROM products WHERE shop_id IN (${shopIds.map(() => '?').join(',')}) AND status = 'ACTIVATE' ORDER BY title LIMIT 300`)
       .bind(...shopIds)
-      .all<{ shop_id: number; product_id: string; title: string | null }>()
+      .all<{ shop_id: number; product_id: string; title: string | null; images_json:string|null }>()
   ).results;
 }
 const reuseWarn = async (env: Env) => Number(await getSetting(env, 'media_reuse_warn')) || 3;
@@ -177,7 +178,7 @@ media.get('/assets', async (c,next)=>{
 ${todoTag?'<input type="hidden" name="todo" value="tag">':''}
 <label>${esc(mt(L, 'shop'))}<select name="shop">${opt('0', String(shopId), mt(L, 'all'))}${shops.map((s) => opt(String(s.id), String(shopId), s.name)).join('')}</select></label>
 <label>${esc(mt(L, 'source'))}<select name="source">${opt('', q.source ?? '', mt(L, 'all'))}${opt('own', q.source ?? '', mt(L, 'own'))}${opt('kol', q.source ?? '', mt(L, 'kol'))}</select></label>
-<label>${esc(mt(L, 'product'))}<select name="product"><option value="">${esc(mt(L, 'all'))}</option>${prods.map((p) => opt(p.product_id, q.product ?? '', (p.title ?? p.product_id).slice(0, 60))).join('')}</select></label>
+<label>${esc(mt(L, 'product'))}<select name="product"><option value="">${esc(mt(L, 'all'))}</option>${prods.map((p) => opt(p.product_id, q.product ?? '', (p.title ?? p.product_id).slice(0, 60))).join('')}</select>${selectedPhotos(prods)}</label>
 <label>${esc(mt(L, 'creator'))}<input name="creator" value="${esc(q.creator ?? '')}" placeholder="@" style="width:120px"></label>
 <label>${esc(mt(L, 'search'))}<input name="q" value="${esc(q.q ?? '')}" style="width:140px"></label><button class="ghost">OK</button></form></div>`;
   const rows = list
@@ -193,7 +194,7 @@ ${todoTag?'<input type="hidden" name="todo" value="tag">':''}
       const creator=handle&&a.collab_id&&canSeeKol(u)?`<a href="/kol/c/${a.collab_id}">${handle}</a>`:handle;
       const canDel = a.source === 'own' && (a.uploaded_by === u.id || canReviewCut(u));
       return `<tr><td>${link}${a.note ? `<div class="muted" style="font-size:12px">${esc(a.note)}</div>` : ''}</td><td>${esc(mt(L, a.source))}${a.creator ? `<div class="muted" style="font-size:12px">${creator}</div>` : ''}</td>
-<td style="font-size:12px">${a.products.map((p) => esc((pname.get(a.shop_id+':'+p) ?? p).slice(0, 40))).join('<br>') || '—'}</td><td>${sec(a.duration)}</td>
+<td style="font-size:12px">${a.products.map((p) => productPicture(a.shop_id??0,p,null,32)+esc((pname.get(a.shop_id+':'+p) ?? p).slice(0, 40))).join('<br>') || '—'}</td><td>${sec(a.duration)}</td>
 <td>${n ? `${esc(mt(L, 'times', { n }))}${n >= warn ? ` <span class="pill bad">${esc(mt(L, 'homog'))}</span>` : ''}` : '0'}</td>
 <td class="muted" style="font-size:12px">${esc(a.uploader ?? '')}<br>${ts(a.created_at)}${a.shop_name ? ` · ${esc(a.shop_name)}` : ''}</td>
 <td>${assetTools(L,u,a)}${canDel ? `<form method="post" action="/own/assets/own/${a.id}/delete" onsubmit="return (window.mgAsk?window.mgAsk(event,this.dataset.q):confirm(this.dataset.q))" data-q="${esc(`${mt(L, 'del')}「${a.name}」？`)}"><button class="ghost" style="font-size:12px">${esc(mt(L, 'del'))}</button></form>` : ''}</td></tr>`;
@@ -219,7 +220,7 @@ ${todoTag?'<input type="hidden" name="todo" value="tag">':''}
 <p style="margin:12px 0 4px">${esc(ft(L, 'scents'))}　<label style="display:inline"><input type="checkbox" name="generic" value="1"> ${esc(ft(L, 'generic'))}</label></p>
 <div style="display:flex;flex-wrap:wrap;gap:2px 14px;font-size:13px">${scents.map((x) => `<label style="display:inline;white-space:nowrap"><input type="checkbox" name="scent" value="${esc(x)}"> ${esc(x)}</label>`).join('')}</div>
 <p style="margin:12px 0 4px">${esc(ft(L, 'tags'))}${canReviewCut(u) ? ` <a href="/own/tags" style="font-size:12px;font-weight:400">${esc(ft(L, 'tags_page'))}</a>` : ''}</p>${tagChecks(groups, null, 'tag', L, td.i18n)}
-<div class="inline" style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px"><label>${esc(mt(L, 'products_hint'))}<select name="products" multiple size="3" style="min-width:240px">${prods.map((p) => `<option value="${esc(p.product_id)}">${esc((p.title ?? p.product_id).slice(0, 60))}</option>`).join('')}</select></label>
+<div class="inline" style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px"><label>${esc(mt(L, 'products_hint'))}<select name="products" multiple size="3" style="min-width:240px">${prods.map((p) => `<option value="${esc(p.product_id)}">${esc((p.title ?? p.product_id).slice(0, 60))}</option>`).join('')}</select>${selectedPhotos(prods)}</label>
 <label>${esc(mt(L, 'note'))}<input name="note" style="width:200px"></label></div>
 <p class="muted" style="font-size:12px">${esc(ft(L, 'up_hint'))}</p><button>${esc(mt(L, 'upload'))}</button></form><p id="upAMsg" class="muted" role="status" aria-live="polite"></p>${BIG_UPLOAD_JS}
 <script>(function(){var f=document.getElementById('upA'),m=document.getElementById('upAMsg'),rr=document.getElementById('upRights');
@@ -366,7 +367,7 @@ async function perfOf(env: Env, shopId: number, videoId: string | null) {
     .first<{ views: number | null; gmv: number | null; orders: number | null }>();
 }
 
-function cutUploader(L: Lang, o: { shops: Array<{ id: number; name: string }>; shopId: number; prods: Array<{ product_id: string; title: string | null }>; assets: Asset[]; use: Map<string, number>; warn: number; cutId?: number; picker?: string }) {
+function cutUploader(L: Lang, o: { shops: Array<{ id: number; name: string }>; shopId: number; prods: Awaited<ReturnType<typeof productList>>; assets: Asset[]; use: Map<string, number>; warn: number; cutId?: number; picker?: string }) {
   const assetBoxes = o.assets
     .map((a) => {
       const n = o.use.get(`${a.source}:${a.id}`) ?? 0;
@@ -377,7 +378,7 @@ function cutUploader(L: Lang, o: { shops: Array<{ id: number; name: string }>; s
 ${o.cutId ? '' : `<label>${esc(mt(L, 'shop'))}<select name="shop">${o.shops.map((s) => opt(String(s.id), String(o.shopId), s.name)).join('')}</select></label>
 <label>${esc(mt(L, 'title'))}<input name="title" required style="width:220px"></label>
 <label>${esc(mt(L, 'kind'))}<select name="kind">${opt('seeding', 'seeding', mt(L, 'seeding'))}${opt('promo', '', mt(L, 'promo'))}</select></label>
-<label>${esc(mt(L, 'products_hint'))}<select name="products" multiple size="4" style="min-width:240px">${o.prods.map((p) => `<option value="${esc(p.product_id)}">${esc((p.title ?? p.product_id).slice(0, 60))}</option>`).join('')}</select></label>`}
+<label>${esc(mt(L, 'products_hint'))}<select name="products" multiple size="4" style="min-width:240px">${o.prods.map((p) => `<option value="${esc(p.product_id)}">${esc((p.title ?? p.product_id).slice(0, 60))}</option>`).join('')}</select>${selectedPhotos(o.prods)}</label>`}
 <label>${esc(mt(L, 'file'))}<input type="file" name="file" accept="video/*" required></label>
 <label>${esc(mt(L, 'audio'))}<input name="audio" type="number" min="0" max="${MAX_AUDIO_SEC}" step="0.5" value="0" style="width:80px"></label></div>
 ${o.cutId ? '' : `<div class="muted" style="font-size:12px;margin-top:8px">${esc(ft(L, 'reg_clips'))}</div>${o.picker ?? ''}`}
@@ -551,7 +552,7 @@ media.get('/cuts/:id{[0-9]+}', async (c) => {
   const head = `<p><a href="/own/cuts">← ${esc(mt(L, 'cuts'))}</a></p><div class="card"><h2>${esc(cut.title)} <span class="muted">v${cut.version}</span> ${stPill(L, cut.status)}</h2>
 <p class="muted">${esc(cut.shop_name)} · ${esc(mt(L, 'editor'))} ${esc(cut.editor)} · ${esc(mt(L, cut.kind === 'promo' ? 'promo' : 'seeding'))} · ${esc(mt(L, 'dur'))} ${sec(cut.duration)} · ${esc(mt(L, 'audio'))} ${sec(cut.creator_audio)} · ${ts(cut.created_at)}</p>
 <video src="/own/cuts/${cut.id}/file" controls preload="metadata" style="max-width:320px;max-height:560px;background:#000;border-radius:8px"></video>
-${prods.length ? `<p>${prods.map((p) => `<span class="pill">${esc((p.title ?? p.product_id).slice(0, 50))}</span>`).join(' ')}</p>` : ''}
+${prods.length ? `<p>${prods.map((p) => `<span class="pill">${productPicture(cut.shop_id,p.product_id,null,28)}${esc((p.title ?? p.product_id).slice(0, 50))}</span>`).join(' ')}</p>` : ''}
 ${clipsHtml ? `<h3>${esc(mt(L, 'materials'))}</h3>${clipsHtml}` : `<p><span class="pill bad">${esc(ft(L, 'no_clips'))}</span></p>`}
 ${cut.review_note ? `<p><b>${esc(mt(L, 'review_note'))}：</b>${esc(cut.review_note)}</p>` : ''}
 ${cut.video_id ? `<p><a href="https://www.tiktok.com/video/${encodeURIComponent(cut.video_id)}" target="_blank" rel="noopener">${esc(mt(L, 'open_tiktok'))}</a>${perf?.views != null ? ` · ${esc(mt(L, 'perf'))}：${esc(mt(L, 'views'))} ${Number(perf.views).toLocaleString(numLocale())} · GMV ${money(perf.gmv ?? 0, 'IDR')} · ${perf.orders ?? 0}` : ''}</p>` : ''}</div>`;

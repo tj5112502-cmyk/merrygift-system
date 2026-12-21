@@ -16,6 +16,9 @@ function fixture() {
       (1,'boss','Boss','admin','*','x',1,0,0),(2,'bd1','A','bd','1','x',1,0,0),(3,'sup','Sup','supervisor','*','x',1,0,0),
       (4,'bm','Brand','brand_manager','*','x',1,0,0),(5,'bd2','B','bd','*','x',1,0,0);
     INSERT INTO creators(id,handle,open_id,owner_user_id,created_at,updated_at) VALUES(1,'alpha','id-a',2,0,0),(2,'beta','id-b',5,0,0);
+    -- 固定测试汇率和达人资料时间。真实汇率首次取到时会写 api_cache，不能让页面测试依赖外网。
+    INSERT INTO settings(key,value,updated_at) VALUES('usd_idr_rate','16500',1);
+    UPDATE creators SET profile_synced_at=unixepoch();
     INSERT INTO kol_projects(id,name,shop_id,created_at,updated_at) VALUES (1,'P1',1,0,0),(2,'P2',2,0,0);`);
   const env = { DB:d1(db) } as any;
   const row = (sql:string,...args:unknown[]) => db.prepare(sql).get(...args);
@@ -306,6 +309,7 @@ test('查看历史导入不补造逐条交付、不新建欠款和评价任务�
       (2,2,2,5,'video','accepted','导入', 'source-key','javascript:alert(1)',4,3,1,1),
       (3,2,2,5,'video','accepted',NULL,NULL,NULL,4,NULL,1,1);
     INSERT INTO kol_approvals(id,collab_id,step,role,status,created_at) VALUES(1,1,'list','supervisor','pending',1)`);
+  db.exec('PRAGMA query_only=ON');
   const was=row('SELECT total_changes() n').n;
   for(const u of [bd,sup,bm,boss]){
     const {guide,html}=await view(u);

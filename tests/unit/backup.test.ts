@@ -108,6 +108,7 @@ function seed({ db, files }: ReturnType<typeof setup>, orders = true) {
 }
 
 const otherFiles = [
+  'kol/team/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg',
   'media/big/1/demo', 'thumbs/own-1.jpg', 'cuts/1/first', 'cuts/big/1/current', 'kb/1/demo',
   'img/aaaaaaaaaaaaaaaaaaaaaaaa.jpg', 'img/bbbbbbbbbbbbbbbbbbbbbbbb.jpg',
 ];
@@ -196,6 +197,14 @@ function seedOtherModules({ db, files }: ReturnType<typeof setup>) {
       VALUES(1,'organic',8,5,4,10,12,1);
     INSERT INTO kol_sample_whatsapp(shop_id,sample_id,state,phone_enc,updated_by,updated_at,revision)
     VALUES(1,'a','reached','opaque-test-record',1,1,'rev');
+    INSERT INTO users(id,username,display_name,pw_hash,role,created_at,updated_at) VALUES (2,'boss','主管','hash','supervisor',0,0);
+    INSERT INTO kol_team_threads(id,shop_id,kind,ref,created_by,created_at) VALUES(1,1,'deal','1',1,1);
+    INSERT INTO kol_team_messages(id,thread_id,actor_id,at,nonce,body,image_key,size,image_hash)
+      VALUES(1,1,1,1,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','picture','kol/team/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg',
+      4,'2a97516c354b68848cdbd8f54a226a0a55b21ed138e207ad6c5cbb9c00aa5aea');
+    INSERT INTO kol_team_messages(id,thread_id,actor_id,at,nonce,body,reply_id)
+      VALUES(2,1,2,2,'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','team reply',1);
+    INSERT INTO kol_team_reads(message_id,user_id,at) VALUES(1,2,2);
     INSERT INTO kol_sample_care_events(id,shop_id,sample_id,received_at,prev_id,kind,at,actor_id,owner_id)
       VALUES(1,1,'a',1,0,'assign',2,1,1);
     INSERT INTO kol_sample_care_events(id,shop_id,sample_id,received_at,prev_id,kind,at,actor_id,owner_id,channel,outcome,summary)
@@ -213,6 +222,7 @@ test('每张迁移表都有明确备份或排除策略，恢复顺序满足外�
   const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").all();
   const excluded = [
     'sessions', 'oauth_states', 'lark_bot_ctx', 'lark_bot_events', // 临时会话、授权和去重
+    'kol_team_counts', // 按会话恢复消息和回执时由触发器重建，本身不存权限或消息
     'translations', 'api_cache', 'kol_avatar_cache', 'tts_usage', // 可重建缓存、临时图片地址与短期用量
     'sync_cursors', 'sync_runs', 'webhook_events', 'video_monitor_runs', 'video_monitor_conflicts', // 运行状态及日志
     'summary_queue', 'summary_checks', 'report_versions', // 恢复后从原始明细重建，重做连续七晚核对
@@ -224,7 +234,7 @@ test('每张迁移表都有明确备份或排除策略，恢复顺序满足外�
   for (const [i, table] of names.entries()) {
     for (const fk of db.prepare(`PRAGMA foreign_key_list(${table})`).all()) {
       // 同表引用也必须按备份的 rowid 升序可恢复。只允许有向前约束的指定父记录。
-      if (fk.table===table && ['kol_versions.parent_script','kol_deliverables.makeup_for','kol_sample_records.target_id'].includes(table+'.'+fk.from)) {
+      if (fk.table===table && ['kol_versions.parent_script','kol_deliverables.makeup_for','kol_sample_records.target_id','kol_team_messages.reply_id'].includes(table+'.'+fk.from)) {
         assert.equal(fk.to,'id');
         const ddl=db.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?").get(table).sql.toLowerCase().replace(/\s/g,'');
         assert.ok(ddl.includes('idintegerprimarykey'));
@@ -281,6 +291,11 @@ test('原 11 张表及所有业务板块可按清单恢复到全新隔离库，�
   }
   assert.deepEqual(restored.prepare('PRAGMA foreign_key_check').all(), []);
   assert.equal(restored.prepare("SELECT summary FROM kol_sample_care_events WHERE prev_id=1").get().summary,'sample follow-up');
+  const counters='SELECT * FROM kol_team_counts ORDER BY thread_id,viewer_id';
+  assert.deepEqual(restored.prepare(counters).all(),db.prepare(counters).all());
+  assert.equal(restored.prepare('SELECT user_id FROM kol_team_reads WHERE message_id=1').get().user_id,2);
+  assert.equal(restored.prepare('SELECT body FROM kol_team_messages WHERE reply_id=1').get().body,'team reply');
+  assert.equal(files.get(restored.prepare("SELECT image_key FROM kol_team_messages WHERE id=1").get().image_key)?.toString(),'demo');
   const enc=restored.prepare("SELECT phone_enc FROM kol_sample_whatsapp WHERE sample_id='a'").get().phone_enc;
   assert.equal(await decryptString(key,enc),number);
   assert.ok(![...files.values()].some(buf=>buf.includes(number)));
@@ -677,6 +692,8 @@ test('缺寄样档案、进度表、视频补采记录、联系密文表、视�
   t.mock.method(console,'error',()=>{});
   const send=t.mock.method(globalThis,'fetch',async()=>Response.json({code:0}));
   const failures=['DROP TRIGGER kol_sample_record_state','DROP VIEW kol_sample_progress','DROP VIEW kol_sample_assignment',
+      'DROP TRIGGER kol_team_on_read','DROP TRIGGER kol_team_on_message','DROP TABLE kol_team_counts',
+      'DROP TABLE kol_team_reads','DROP TRIGGER kol_team_message_check','DROP TABLE kol_team_messages','DROP TABLE kol_team_threads',
       'DROP TABLE kol_sample_care_events','DROP VIEW kol_care_receipts','DROP TRIGGER kol_care_no_replace',
       'DROP TRIGGER kol_sample_progress_refresh','DROP TABLE kol_sample_progress_cache','DROP TABLE kol_sample_whatsapp',
       'ALTER TABLE kol_sample_records RENAME TO hidden','DROP TABLE kol_partner_book','DROP TABLE video_recovery','ALTER TABLE video_recovery DROP COLUMN detail',

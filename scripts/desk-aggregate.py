@@ -4,7 +4,7 @@ from pathlib import Path
 
 def run():
     source=Path('scripts/desk-aggregate.json').read_bytes()
-    assert hashlib.sha256(source).hexdigest()=='10089dec1ee18eee2ecd1bdb2ac42f84231f5c9ef8e447d279e3a5d0284fdc31'
+    assert hashlib.sha256(source).hexdigest()=='1faf3e0154145664d915e6ebe3f88cd2b0dd2639ce318b93196d782ec00b3d60'
     cfg=tomllib.loads(Path('wrangler.toml').read_text())
     acc=cfg['account_id']
     db=cfg['d1_databases'][0]
@@ -13,7 +13,7 @@ def run():
     route='/client/v4/accounts/'+acc+'/d1/database/'+db['database_id']+'/query'
     token=os.environ.pop('CLOUDFLARE_API_TOKEN','').strip()
     assert token and token.isascii() and token.isprintable()
-    labels={'rotation': ['ts', 'at_time', 'supplied', 'due', 'capacity', 'paused', 'wrapped', 'active'], 'monitor': ['ts', 'pulls_day', 'ok_day', 'error_day', 'skipped_day', 'running', 'pulls', 'ok', 'errors', 'skipped', 'added', 'invalid', 'conflicts', 'invalid_day', 'conflicts_day', 'last_pull', 'last_added', 'last_repeat_read', 'last_rows', 'compared', 'same', 'disagree', 'remote_only', 'local_only', 'no_data'], 'live_flow_quality': ['ts', 'rounds', 'first_slot', 'last_slot', 'reports', 'complete', 'duplicate_batches', 'above_cap', 'at_capacity', 'busiest', 'smallest', 'empty_rounds'], 'catalog_status': ['store', 'slice', 'pos', 'ts', 'result', 'checked', 'planned', 'error_code', 'named', 'tracked', 'target_ok', 'current_window', 'late_window', 'after_day', 'after_two'], 'usage_list': ['store', 'ts', 'batches', 'calls', 'limited', 'started', 'last_min'], 'direct_metrics': ['store', 'slice', 'pos', 'ts', 'historical_view', 'positive', 'interactions', 'stored', 'tries', 'good', 'other', 'latest', 'indicative', 'stats']}
+    labels={'rotation': ['ts', 'at_time', 'supplied', 'due', 'capacity', 'paused', 'wrapped', 'active'], 'monitor': ['ts', 'pulls_day', 'ok_day', 'error_day', 'skipped_day', 'running', 'pulls', 'ok', 'errors', 'skipped', 'added', 'invalid', 'conflicts', 'invalid_day', 'conflicts_day', 'last_pull', 'last_added', 'last_repeat_read', 'last_rows', 'compared', 'same', 'disagree', 'remote_only', 'local_only', 'no_data'], 'live_flow_quality': ['ts', 'rounds', 'first_slot', 'last_slot', 'reports', 'complete', 'duplicate_batches', 'above_cap', 'at_capacity', 'busiest', 'smallest', 'empty_rounds'], 'limits_live': ['store', 'ts', 'slice', 'limits', 'earliest', 'latest'], 'catalog_status': ['store', 'slice', 'pos', 'ts', 'result', 'checked', 'planned', 'error_code', 'named', 'tracked', 'target_ok', 'current_window', 'late_window', 'after_day', 'after_two'], 'usage_list': ['store', 'ts', 'batches', 'calls', 'limited', 'started', 'last_min'], 'direct_metrics': ['store', 'slice', 'pos', 'ts', 'historical_view', 'positive', 'interactions', 'stored', 'tries', 'good', 'other', 'latest', 'indicative', 'stats'], 'proof_status': ['store', 'slice', 'pos', 'ts', 'result', 'checked', 'planned', 'latest', 'error_code', 'candidates', 'remaining', 'named', 'tracked', 'target_ok', 'current_window', 'confirmed'], 'proof_use': ['store', 'ts', 'batches', 'calls', 'limited', 'started', 'last_min']}
     failed=False
     for name,sql in json.loads(source).items():
         assert name in labels

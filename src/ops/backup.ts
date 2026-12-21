@@ -28,6 +28,10 @@ export async function backupTables(db: D1Database) {
   const schema = (await db.prepare(`SELECT name, sql FROM sqlite_schema WHERE type IN ('table','view','trigger') AND name IN
     ('creators','kol_conversations','kol_creator_accounts','kol_followups','kol_touchpoints','kol_intake','kol_intake_totals',
      'kol_sample_records','kol_sample_record_state','kol_sample_progress','kol_sample_assignment',
+     'kol_team_threads','kol_team_messages','kol_team_reads','kol_team_thread_update','kol_team_thread_delete',
+     'kol_team_thread_replace','kol_team_message_update','kol_team_message_delete','kol_team_message_check',
+     'kol_team_read_update','kol_team_read_delete','kol_team_read_check',
+     'kol_team_counts','kol_team_on_message','kol_team_on_read',
      'kol_care_receipts','kol_sample_care_events','kol_care_no_replace','kol_care_no_delete','kol_care_no_update',
      'kol_sample_progress_cache','kol_sample_progress_refresh','kol_sample_whatsapp','kol_partner_book','video_recovery',
      'kol_natural_book','kol_natural_eligible','kol_natural_sales','kol_natural_history')`)
@@ -61,6 +65,13 @@ export async function backupTables(db: D1Database) {
     !['kol_care_receipts','kol_care_no_replace','kol_care_no_delete','kol_care_no_update'].every(name=>ddl.has(name)))
     throw new Error('寄样出片跟进记录不完整');
   names.push('kol_sample_care_events');
+  if(!ddl.get('kol_team_messages')?.includes('image_key')||!ddl.get('kol_team_threads')?.includes('lead_anchor')
+    ||!['kol_team_reads','kol_team_thread_update','kol_team_thread_delete','kol_team_thread_replace',
+      'kol_team_message_update','kol_team_message_delete','kol_team_message_check',
+      'kol_team_read_update','kol_team_read_delete','kol_team_read_check',
+      'kol_team_counts','kol_team_on_message','kol_team_on_read'].every(name=>ddl.has(name)))
+    throw new Error('内部沟通档案不完整');
+  names.push('kol_team_threads','kol_team_messages','kol_team_reads');
   names.push('kol_natural_book','video_recovery','kol_partner_book','kol_sample_whatsapp','kol_sample_progress_cache','kol_sample_records');
   return names;
 }
@@ -70,7 +81,7 @@ const pageSizes: Record<string, number> = {
   kb_items: 50, kb_versions: 50, kb_drafts: 50, product_changes: 250, fin_transactions: 2000,
   kol_collabs: 250, kol_versions: 250, kol_reviews: 250, kol_ai_checks: 250, kol_messages: 250, audit_log: 250,
   kol_creator_accounts: 250, kol_followups: 500, kol_touchpoints: 250, kol_intake: 250,
-  kol_sample_progress_cache: 1000, kol_sample_records: 500, video_samples: 10000,
+  kol_team_messages: 200, kol_sample_progress_cache: 1000, kol_sample_records: 500, video_samples: 10000,
 };
 
 const fileFields: Record<string, string[]> = {
@@ -80,6 +91,7 @@ const fileFields: Record<string, string[]> = {
   kol_events: ['proof_key', 'settlement_key'], // 换凭证后旧版仍应能追溯，未加此列的版本也可备份。
   kol_versions: ['file_key'],
   kol_assets: ['r2_key'],
+  kol_team_messages: ['image_key'],
   footage_meta: ['thumb_key'],
   media_assets: ['r2_key'],
   cuts: ['r2_key'],

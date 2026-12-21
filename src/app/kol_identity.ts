@@ -1,3 +1,4 @@
+import {availableTopic} from './kol_team_view';
 import {careMarks} from '../kol/koc_care';
 import {careBadge} from './koc_care';
 import {canFollow} from '../kol/followups';
@@ -33,6 +34,7 @@ export function registerIdentity(app:Router, shopsFor:(env:Env,u:SessionUser)=>P
     const reason=`<label>${k(L,'idReason')}<input name="reason" maxlength="250" required></label>`;
     const body=`<p><a href="/kol/creators">← ${k(L,'creators')}</a></p>
     <div class="card"><h2>${portrait(r.handle,shop,{creator:r.id,open:r.scoped,large:true})}@${esc(r.handle)} · ${k(L,'idTitle')}</h2>${careBadge(L,mark,true)}
+    ${await availableTopic(c.env,u,L,{kind:'creator',shop_id:shop,ref:String(id)})}
     <form class="inline"><label>${k(L,'shop')}<select name="shop">${shops.map(s=>`<option value="${s.id}" ${s.id===shop?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label>
     <button class="ghost">${k(L,'open')}</button></form>
     <p>${k(L,'idAlias')} · ${esc(JSON.parse(r.prior_handles??'[]').join(' · ')||'—')}</p>

@@ -1,3 +1,4 @@
+import {availableTopic} from './kol_team_view';
 import { productPicture } from './product_photos';
 import { portrait } from './portraits';
 import type {Hono} from 'hono';
@@ -111,7 +112,7 @@ export function registerFollowups(app:Router,shopsFor:(env:Env,u:SessionUser)=>P
       <button class="ghost">${k(L,'new_collab')}</button></form>`:`<form action="/kol/creators" method="post"><input type="hidden" name="handles" value="${esc(r.handle)}">
       <input type="hidden" name="source" value="inbound"><button class="ghost">${k(L,'add_creator')}</button></form>`;
     const body=`${await nav(c)}<div class="card"><a href="/kol/follow?shop=${s}">← ${l('title')}</a>
-    <h2>${portrait(r.handle,s,{creator:r.creator_id,large:true})}@${esc(r.handle)} · ${esc(shop?.name)}</h2><p>${esc(owner??l('free'))} · ${l(r.state)} · ${ts(r.due)} · ${esc(tags(L,r))}</p>
+    <h2>${portrait(r.handle,s,{creator:r.creator_id,large:true})}@${esc(r.handle)} · ${esc(shop?.name)}</h2>${await availableTopic(c.env,u,L,{kind:'lead',shop_id:s,ref:r.handle})}<p>${esc(owner??l('free'))} · ${l(r.state)} · ${ts(r.due)} · ${esc(tags(L,r))}</p>
     <p>${esc(r.next_step??'')}</p>
     ${convs.map(v=>`<a href="/kol/inbox/${s}/${encodeURIComponent(v.id)}">${k(L,'inbox')} →</a>`).join(' · ')}
     ${deals.map(x=>`<a href="/kol/c/${x.id}">#${x.id} ${esc(stageName(L,x.stage))}</a>`).join(' · ')}

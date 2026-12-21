@@ -1,3 +1,4 @@
+import {availableTopic} from './kol_team_view';
 import {careMarks} from '../kol/koc_care';
 import {careBadge,carePanel,registerCare} from './koc_care';
 import {careWord} from './koc_care_i18n';
@@ -277,7 +278,8 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
       const mark=(await careMarks(c.env,u,s.shop_id,[s])).marks.get(0);
       const decision=actions(L,s,stamp,query);
       const html=`<style>${scoreStyles}${deskCSS}</style><section class="card koc-panel ks-detail">
-        <div class="${decision?'ks-main':''}"><div>${summary(L,s,c.get('fx'),query)}${scoreCard(L,score)}${careBadge(L,mark,reviewable(s))}</div>
+        <div class="${decision?'ks-main':''}"><div>${summary(L,s,c.get('fx'),query)}${scoreCard(L,score)}${careBadge(L,mark,reviewable(s))}
+          ${await availableTopic(c.env,u,L,{kind:'sample',shop_id:s.shop_id,ref:s.id})}</div>
           ${decision?`<div class="ks-decision">${decision}</div>`:''}
         </div></section>`+
         await carePanel(c.env,u,L,s)+

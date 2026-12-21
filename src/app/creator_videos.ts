@@ -161,7 +161,7 @@ export function registerCreatorVideos(videos: Hono<{ Bindings: Env; Variables: a
     const rows = (
       await env.DB.prepare(
         `SELECT v.*, a.status account_status,a.detail account_detail,a.checked_at checked_at,a.next_at account_next,
-           a.shop_result account_shop,a.shop_checked_at account_shop_at,
+           a.shop_result account_shop,a.shop_checked_at account_shop_at,a.list_result,a.list_checked_at,
            ${canCompare?`CASE WHEN ${differentAccount} THEN tr.account END`:'NULL'} original_account,h.status sample_status, k.stage AS collab_stage, tr.project, tr.product_id AS track_product,
            CASE WHEN v.collab_id IS NULL AND v.kind='kol' THEN (SELECT json_group_array(k.id) FROM kol_collabs k
              WHERE ${possibleDeal} AND (?=1 OR k.bd_user_id=?)) END candidates
@@ -231,9 +231,12 @@ ${quick(L === 'zh' ? '近 3 天' : '3 days', jakDay(now() - 2 * 86400))}${quick(
               : r.sample_status==='verified'?t(L,'public_sample'):r.account_status==='verified'?t(L,'proof'):'';
             const why = r.kind==='kol'&&!r.username?evidenceText(L,r.account_status,r.account_detail):'';
             const check = why?`<div class="meta">${esc(why)} · ${esc(t(L,'checked'))} ${esc(ts(r.checked_at))}</div>`:'';
-            const shopHint = r.kind==='kol'&&!r.original_account&&(!!r.username===(r.account_shop==='filled'))
-              ?shopCheckText(L,r.account_shop):'';
-            const shopCheck = shopHint&&r.account_shop_at?`<div class="meta">${esc(shopHint)} · ${esc(ts(r.account_shop_at))}</div>`:'';
+            const listed = r.list_result==='filled'||(!r.username&&r.list_checked_at>=r.account_shop_at&&r.list_result);
+            const state = listed?r.list_result:r.account_shop;
+            const checked = listed?r.list_checked_at:r.account_shop_at;
+            const shopHint = r.kind==='kol'&&!r.original_account&&(!!r.username===(state==='filled'))
+              ?shopCheckText(L,listed&&state==='partial'?'page':state):'';
+            const shopCheck = shopHint&&checked?`<div class="meta">${esc(shopHint)} · ${esc(ts(checked))}</div>`:'';
             const wait = why && !r.track_id && r.account_status!=='checking' && closes>=current && r.account_next>current
               ? `<div class="meta">${r.account_next>closes ? esc(t(L,'expiring')):esc(t(L,'earliest'))+' '+esc(ts(r.account_next))}</div>` : '';
             const original = r.original_account

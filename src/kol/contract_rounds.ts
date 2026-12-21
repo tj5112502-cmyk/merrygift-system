@@ -115,17 +115,35 @@ export async function attachContract(env:Env,user:SessionUser,c:Collab,files:{co
   Object.assign(c,{contract_key:contract,invoice_key:invoice,contract_nonce:nonce});
 }
 
+// 送审和合作页共用缺项判断。仅依据已保存的合同及节点，不能把 AI 预填或未保存的表单当成已提交。
+const contractMessages={
+  quote:'请先填写税前报价并保存',
+  file:'请先上传达人返回的合同',
+  project:'请先选择项目并保存',
+  gross:'请先填写合同含税总额并保存',
+  plan:'请重新保存付款计划并核对合计',
+  dates:'请填写每笔付款的固定日期或签约、首发、全部验收后的天数',
+};
+export type ContractGap=keyof typeof contractMessages;
+export type PlanRow={amount_minor:number;percent_bp:number;due_mode:string|null;due_date:string|null;due_days:number|null};
+export function contractGaps(c:Collab,ps:PlanRow[]) {
+  const problems:ContractGap[]=[];
+  if (!c.quote_minor) problems.push('quote');
+  if (!c.contract_key) problems.push('file');
+  if (!c.project_id) problems.push('project');
+  if (!c.gross_minor || c.gross_minor<(c.quote_minor??0)) problems.push('gross');
+  if (!ps.length || ps.some(p=>p.amount_minor<=0) || ps.reduce((a,p)=>a+p.amount_minor,0)!==c.gross_minor
+    || ps.reduce((a,p)=>a+p.percent_bp,0)!==10000) problems.push('plan');
+  if (ps.some(p=>!(p.due_mode==='date' ? validDay(p.due_date??'') : ['signing','published','accepted'].includes(p.due_mode??'')
+    && Number.isSafeInteger(p.due_days) && p.due_days!=null && p.due_days>=0 && p.due_days<=365))) problems.push('dates');
+  return problems;
+}
+
 export async function submitContract(env:Env,user:SessionUser,c:Collab) {
   editable(user,c);
-  if (!c.quote_minor) throw new KolError('请先填写税前报价并保存');
-  if (!c.contract_key) throw new KolError('请先上传达人返回的合同');
-  if (!c.project_id) throw new KolError('请先选择项目并保存');
-  if (!c.gross_minor || c.gross_minor<c.quote_minor) throw new KolError('请先填写合同含税总额并保存');
   const ps=(await env.DB.prepare('SELECT * FROM kol_payments WHERE collab_id=?').bind(c.id).all<any>()).results;
-  if (!ps.length || ps.some(p=>p.amount_minor<=0) || ps.reduce((a,p)=>a+p.amount_minor,0)!==c.gross_minor
-    || ps.reduce((a,p)=>a+p.percent_bp,0)!==10000) throw new KolError('请重新保存付款计划并核对合计');
-  if (ps.some(p=>!(p.due_mode==='date' ? validDay(p.due_date) : ['signing','published','accepted'].includes(p.due_mode)
-    && Number.isSafeInteger(p.due_days) && p.due_days>=0 && p.due_days<=365))) throw new KolError('请填写每笔付款的固定日期或签约、首发、全部验收后的天数');
+  const [problem]=contractGaps(c,ps);
+  if (problem) throw new KolError(contractMessages[problem]);
   const nonce=crypto.randomUUID(), t=now();
   const roles=approverRoles('contract',c.quote_minor);
   await commit(env,[

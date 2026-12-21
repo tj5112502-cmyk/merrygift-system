@@ -4,7 +4,7 @@ import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { inShopScope } from '../lib/db';
 import { sha256Hex } from '../lib/crypto';
-import { archiveBlockers, archiveState, commitClosure, type Agreement } from './closure_checks';
+import { archiveNeeds, archiveState, commitClosure, type Agreement } from './closure_checks';
 import { ordinary, correctionCount, correctionFor, closureGuard } from './closure_balance';
 import { approverRoles,canOperate } from './rules';
 import { type Collab, event, KolError } from './service';
@@ -66,9 +66,14 @@ export async function closeBlockers(env: Env, c: Collab & { is_koc?: number },la
   return (await checkClose(env,c,lang)).out;
 }
 
-async function checkClose(env:Env,c:Collab,lang:'zh'|'en'|'id') {
+// 页面复用已读取的评价。真正结案仍在写入前读取最新记录并执行事务校验。
+export async function closeNeeds(env:Env,c:Collab,lang:'zh'|'en'|'id',ratings:{role:string}[]) {
+  return (await checkClose(env,c,lang,ratings)).needs;
+}
+
+async function checkClose(env:Env,c:Collab,lang:'zh'|'en'|'id',ratings?:{role:string}[]) {
   const [rs,remaining]=await Promise.all([
-    ratingsOf(env,c.id),
+    ratings??ratingsOf(env,c.id),
     env.DB.prepare(`SELECT
       (SELECT COUNT(*) FROM kol_payments WHERE collab_id=c.id AND status!='paid') unpaid,
       (SELECT COUNT(*) FROM kol_deliverables WHERE collab_id=c.id AND status<>'accepted') due,
@@ -80,22 +85,22 @@ async function checkClose(env:Env,c:Collab,lang:'zh'|'en'|'id') {
   ]);
   // 根据数据库结构启用归档要求。已有归档列但视图不完整时必须报错，不能回退放行。
   const v=remaining?.archived ? await archiveState(env,c.id) : undefined;
-  const out=v===undefined?[]:archiveBlockers(v,lang), i=lang==='zh'?0:lang==='en'?1:2;
+  const needs=v===undefined?[]:archiveNeeds(v,lang), i=lang==='zh'?0:lang==='en'?1:2;
   if (v===undefined) {
-    if (remaining?.changing) out.push(['变更待审批','Pending amendment','Perubahan menunggu persetujuan'][i]);
-    if (remaining?.unsettled) out.push(['结算调整待复核','Adjustment awaiting review','Penyesuaian menunggu verifikasi'][i]);
+    if (remaining?.changing) needs.push({reason:'change',text:['变更待审批','Pending amendment','Perubahan menunggu persetujuan'][i]});
+    if (remaining?.unsettled) needs.push({reason:'settlement',text:['结算调整待复核','Adjustment awaiting review','Penyesuaian menunggu verifikasi'][i]});
   }
   const correction=remaining?.corrections===1 ? await correctionFor(env,c.id) : null;
   if (!remaining?.balanced && !correction)
-    out.push(['付款计划缺失或与合同含税额不符，请先核账','Missing plan or mismatch with the tax-inclusive contract. Reconcile first.','Rencana pembayaran tidak ada atau berbeda dari kontrak termasuk pajak. Rekonsiliasi dahulu.'][i]);
-  if (c.stage!=='accepted'||(v && remaining?.due)) out.push(['发布核对还没全部通过','Deliveries not all accepted','Verifikasi publikasi belum lengkap'][i]);
-  if (remaining?.unpaid) out.push([`还有 ${remaining.unpaid} 个付款节点没确认`,`Unconfirmed payments · ${remaining.unpaid}`,`Pembayaran belum dikonfirmasi · ${remaining.unpaid}`][i]);
-  if (remaining?.missing && c.need_ad_code) out.push([`${remaining.missing} 条视频还没有广告码`,`Missing ad codes · ${remaining.missing}`,`Kode iklan belum ada · ${remaining.missing}`][i]);
+    needs.push({reason:'balance',text:['付款计划缺失或与合同含税额不符，请先核账','Missing plan or mismatch with the tax-inclusive contract. Reconcile first.','Rencana pembayaran tidak ada atau berbeda dari kontrak termasuk pajak. Rekonsiliasi dahulu.'][i]});
+  if (c.stage!=='accepted'||(v && remaining?.due)) needs.push({reason:'publish',text:['发布核对还没全部通过','Deliveries not all accepted','Verifikasi publikasi belum lengkap'][i]});
+  if (remaining?.unpaid) needs.push({reason:'payment',text:[`还有 ${remaining.unpaid} 个付款节点没确认`,`Unconfirmed payments · ${remaining.unpaid}`,`Pembayaran belum dikonfirmasi · ${remaining.unpaid}`][i]});
+  if (remaining?.missing && c.need_ad_code) needs.push({reason:'code',text:[`${remaining.missing} 条视频还没有广告码`,`Missing ad codes · ${remaining.missing}`,`Kode iklan belum ada · ${remaining.missing}`][i]});
   const done=new Set(rs.map(r=>r.role));
   const missing=raterRoles(c).filter(r=>!done.has(r));
   const nm:Record<string,string[]>={bd:['负责 BD','BD','BD'],supervisor:['电商主管','Supervisor','Supervisor'],brand_manager:['品牌经理','Brand manager','Manajer merek']};
-  if (missing.length) out.push(['还差评价','Pending ratings','Penilaian tertunda'][i]+' · '+missing.map(r=>nm[r]?.[i]||r).join(' / '));
-  return {out,correction,v};
+  if (missing.length) needs.push({reason:'rating',text:['还差评价','Pending ratings','Penilaian tertunda'][i]+' · '+missing.map(r=>nm[r]?.[i]||r).join(' / ')});
+  return {out:needs.map(item=>item.text),needs,correction,v};
 }
 
 export async function closeCollab(env:Env,u:SessionUser,c:Collab) {

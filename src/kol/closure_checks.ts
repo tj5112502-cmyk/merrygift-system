@@ -16,14 +16,20 @@ export async function commitClosure(env:Env,sql:D1PreparedStatement[]) {
   }
 }
 
-export function archiveBlockers(v:ArchiveRow|null,lang:'zh'|'en'|'id'='zh') {
-  if (!v) return [stale];
-  const out:string[]=[],at=lang==='zh'?0:lang==='en'?1:2;
+export type CloseNeed={reason:'refresh'|'issue'|'settlement'|'change'|'file'|'rights'|'balance'|'publish'|'payment'|'code'|'rating';text:string};
+
+export function archiveNeeds(v:ArchiveRow|null,lang:'zh'|'en'|'id'):CloseNeed[] {
+  if (!v) return [{reason:'refresh',text:stale}];
+  const out:CloseNeed[]=[],at=lang==='zh'?0:lang==='en'?1:2;
   const a:Agreement|null=v.agreement && JSON.parse(v.agreement);
-  if (v.disputed) out.push(['重大问题待处理','Major issue unresolved','Masalah penting belum selesai'][at]);
-  if (v.unsettled) out.push(['结算调整待复核','Adjustment awaiting review','Penyesuaian menunggu verifikasi'][at]);
-  if (v.changing) out.push(['变更待审批','Pending amendment','Perubahan menunggu persetujuan'][at]);
-  if (a && a.raw>v.originals && !v.raw_waived) out.push(['约定原片未齐','Missing agreed originals','Berkas asli belum lengkap'][at]);
-  if (a?.rights.length && v.covered<Math.max(a.raw,1) && !v.proof && !v.rights_waived) out.push(['授权证明待核实','Verify evidence of rights','Verifikasi bukti izin'][at]);
+  if (v.disputed) out.push({reason:'issue',text:['重大问题待处理','Major issue unresolved','Masalah penting belum selesai'][at]});
+  if (v.unsettled) out.push({reason:'settlement',text:['结算调整待复核','Adjustment awaiting review','Penyesuaian menunggu verifikasi'][at]});
+  if (v.changing) out.push({reason:'change',text:['变更待审批','Pending amendment','Perubahan menunggu persetujuan'][at]});
+  if (a && a.raw>v.originals && !v.raw_waived) out.push({reason:'file',text:['约定原片未齐','Missing agreed originals','Berkas asli belum lengkap'][at]});
+  if (a?.rights.length && v.covered<Math.max(a.raw,1) && !v.proof && !v.rights_waived) out.push({reason:'rights',text:['授权证明待核实','Verify evidence of rights','Verifikasi bukti izin'][at]});
   return out;
+}
+
+export function archiveBlockers(v:ArchiveRow|null,lang:'zh'|'en'|'id'='zh') {
+  return archiveNeeds(v,lang).map(item=>item.text);
 }

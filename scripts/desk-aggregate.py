@@ -4,7 +4,7 @@ from pathlib import Path
 
 def run():
     source=Path('scripts/desk-aggregate.json').read_bytes()
-    assert hashlib.sha256(source).hexdigest()=='0a69fe36c952ba7de56501cb186803466132d286ab4d7c4632dd8c3c651d0045'
+    assert hashlib.sha256(source).hexdigest()=='3ffb5e7d5f287bcb2db009ddaaf247c1caed6b32f9a4e5af4a2a7c4a8275fc66'
     cfg=tomllib.loads(Path('wrangler.toml').read_text())
     acc=cfg['account_id']
     db=cfg['d1_databases'][0]
@@ -13,7 +13,7 @@ def run():
     route='/client/v4/accounts/'+acc+'/d1/database/'+db['database_id']+'/query'
     token=os.environ.pop('CLOUDFLARE_API_TOKEN','').strip()
     assert token and token.isascii() and token.isprintable()
-    labels={'cases': ['store', 'slice', 'pos', 'ts', 'analytics', 'aged_out', 'named', 'tracked', 'precision_risk', 'exact_target', 'active', 'has_views', 'has_title', 'refreshed', 'tasks', 'attempts', 'checked', 'scheduled', 'window_end', 'cycle_end', 'last_seen', 'state', 'evidence', 'returns_total', 'returns_later', 'full_main', 'full_public', 'generic', 'upstream', 'gone', 'congestion', 'at_least_one', 'unreadable', 'overlaps'], 'rotation': ['ts', 'at_time', 'supplied', 'due', 'capacity', 'paused', 'wrapped', 'active'], 'monitor': ['ts', 'pulls_day', 'ok_day', 'error_day', 'skipped_day', 'running', 'pulls', 'ok', 'errors', 'skipped', 'added', 'invalid', 'conflicts', 'invalid_day', 'conflicts_day', 'last_pull', 'last_added', 'last_repeat_read', 'last_rows', 'compared', 'same', 'disagree', 'remote_only', 'local_only', 'no_data'], 'slots_recent': ['slot', 'n', 'videos', 'ok', 'kol', 'valid_kol', 'created', 'new_valid', 'new_automatic', 'first_seen', 'last_seen'], 'shop_status': ['store', 'slice', 'pos', 'ts', 'result', 'checked', 'planned', 'error_code', 'snapshot', 'linked', 'complete', 'positive', 'range_start', 'range_end', 'ready', 'named', 'tracked', 'target_ok', 'empty_text', 'public_ok', 'bad_id', 'protected', 'no_item', 'no_author', 'ended', 'paused', 'created', 'automatic', 'ended_by', 'has_main_stats', 'historic', 'original_fields'], 'shop_overview': ['store', 'ts', 'slice', 'total', 'queried', 'errors', 'rejected', 'absent', 'denied', 'limited', 'incomplete', 'unnamed', 'filled', 'stored', 'raced', 'recent'], 'usage_shop': ['store', 'ts', 'batches', 'calls', 'limited', 'started', 'last_min'], 'live_flow_quality': ['ts', 'rounds', 'first_slot', 'last_slot', 'reports', 'complete', 'duplicate_batches', 'above_cap', 'at_capacity', 'busiest', 'smallest', 'empty_rounds'], 'live_store': ['store', 'ts', 'videos', 'unique_videos', 'reports', 'complete', 'extra', 'dup_slots', 'main_ok', 'any_ok', 'shipped', 'shipped_received', 'shipped_ok', 'shipped_any']}
+    labels={'shop_status': ['store', 'slice', 'pos', 'ts', 'result', 'checked', 'planned', 'error_code', 'snapshot', 'linked', 'complete', 'positive', 'range_start', 'range_end', 'ready', 'named', 'tracked', 'target_ok', 'empty_text', 'public_ok', 'bad_id', 'protected', 'no_item', 'no_author', 'ended', 'paused', 'created', 'automatic', 'ended_by', 'has_main_stats', 'historic', 'original_fields'], 'shop_overview': ['store', 'ts', 'slice', 'total', 'queried', 'errors', 'rejected', 'absent', 'denied', 'limited', 'incomplete', 'unnamed', 'filled', 'stored', 'raced', 'recent'], 'usage_shop': ['store', 'ts', 'batches', 'calls', 'limited', 'started', 'last_min'], 'last_cycle': ['store', 'ts', 'recent_public', 'pending', 'completed', 'calls', 'limited', 'samples', 'sample_last', 'videos']}
     failed=False
     for name,sql in json.loads(source).items():
         assert name in labels

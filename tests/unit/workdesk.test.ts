@@ -27,7 +27,9 @@ function fixture() {
   const row = (sql:string,...args:unknown[]) => db.prepare(sql).get(...args);
   return { db,env,row };
 }
-import { desk,taskUrl } from '../../src/kol/workdesk';
+import { desk,taskUrl,deskActionUrl } from '../../src/kol/workdesk';
+import {rateAs} from '../../src/kol/wrapup';
+import {JT} from '../../src/kol/rules';
 import { taskPanel } from '../../src/app/kol_workdesk';
 
 function queue() {
@@ -350,4 +352,158 @@ test('工作台子页按需加载未读数，单独请求未读不重算待办�
   assert.equal((await navCounts(env,{...bd,role:'warehouse'},'inbox',true)).inbox,null);
   assert.equal((await navCounts(env,boss,'all')).inbox,undefined);
   assert.ok((await navCounts(env,{...boss,shop_scope:'1'},'inbox',true)).inbox!<q.inbox!);
+});
+
+test('正式合作工作台的待评角色与详情分档一致。主管接手无人负责的单，每轮只出现一个角色',async()=>{
+  const {db,env,row}=fixture();
+  const add=db.prepare(`INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,kind,stage,quote_minor,created_at,updated_at)
+    VALUES(?,1,?,?,?,'accepted',?,1,1)`);
+  const slot=db.prepare(`INSERT INTO kol_deliverables(collab_id,seq,kind,status,created_at,updated_at) VALUES(?,1,?,'accepted',1,1)`);
+  for(const [index,q] of [null,JT,JT+1,5*JT-1,5*JT,7*JT,2*JT,JT].entries()){
+    const id=index+1,kind=id===2?'live':'video';
+    add.run(id,id===8?2:1,id===6?null:id===7?5:2,kind,q);
+    slot.run(id,kind);
+  }
+  const scope={shop:1,filter:'rating'};
+  for(const u of [bd,sup,bm]){
+    const q=await desk(env,u,scope);
+    const want=new Map<number,string>();
+    for(let i=1;i<=7;i++){
+      const r=rateAs(u,row('SELECT * FROM kol_collabs WHERE id=?',i),new Set());
+      if(r)want.set(i,r);
+    }
+    assert.deepEqual(new Map(q.items.map(t=>[t.deal,t.detail])),want);
+    assert.equal(q.types.rating,q.total);
+    assert.equal((await desk(env,u,{...scope,count:true})).total,q.total);
+    for(const t of q.items)assert.equal(deskActionUrl(t),'/kol/c/'+t.deal+'#ratings');
+    const all=(await desk(env,u,{shop:1,filter:'kolWork'})).items;
+    assert.ok(!all.some(t=>t.task==='close'&&want.has(t.deal!)));
+  }
+  assert.equal((await desk(env,boss,scope)).total,0);
+  const save=db.prepare(`INSERT INTO kol_ratings(collab_id,user_id,role,cooperation,quality,punctuality,rehire,created_at)
+    VALUES(?,?,?,5,5,5,'yes',1)`);
+  save.run(6,sup.id,'supervisor');
+  assert.equal((await desk(env,sup,scope)).items.find(t=>t.deal===6)?.detail,'bd');
+  save.run(6,sup.id,'bd');
+  assert.equal((await desk(env,sup,scope)).items.find(t=>t.deal===6),undefined);
+  save.run(1,bd.id,'bd');
+  assert.deepEqual((await desk(env,bd)).items.filter(t=>t.deal===1).map(t=>t.task),['close']);
+  save.run(7,bm.id,'brand_manager');
+  assert.equal((await desk(env,bm,scope)).items.find(t=>t.deal===7),undefined);
+  const {html}=await taskPanel(env,bm,'zh',[{id:1,name:'A'}],{task:'rating',store:'1'});
+  assert.match(html,/评价合作<\/b> · 品牌经理/);
+  assert.match(html,/href="\/kol\/c\/5#ratings"/);
+  assert.doesNotMatch(html,/\/kol\/c\/(7|8)#ratings/);
+  db.close();
+});
+
+test('93 份已验收历史单不催评或结案，独立凭证复核保留，新合作与 KOC 不串单',async()=>{
+  const {env,db,row}=fixture();
+  db.exec(`WITH RECURSIVE ns(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ns WHERE n<93)
+    INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,stage,quote_note,history_key,published_at,accepted_at,created_at,updated_at)
+    SELECT n,1,1,2,'accepted',CASE WHEN n<93 THEN '[导入:表] 旧记录' END,CASE WHEN n=93 THEN 'old' END,2,3,1,1 FROM ns;
+    INSERT INTO kol_deliverables(collab_id,seq,kind,status,created_at,updated_at)
+      SELECT id,1,'video','accepted',1,1 FROM kol_collabs WHERE id>=92;
+    INSERT INTO kol_payments(id,collab_id,seq,label,amount_minor,trigger,status,paid_by,created_at,updated_at)
+      VALUES(9,93,1,'旧凭证',20000,'signing','proof_submitted',2,1,1);
+    INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,stage,is_koc,created_at,updated_at)
+      VALUES(94,1,1,2,'draft',0,1,1),(95,1,1,2,'accepted',1,1,1);`);
+  const was=row('SELECT total_changes() n').n;
+  for(const actor of [bd,boss,sup,bm]){
+    const q=await desk(env,actor,{filter:'kolWork'});
+    assert.equal(q.types.kolWork,q.total);
+    assert.ok(q.items.every(t=>t.deal===94||t.task==='verify'&&t.deal===93));
+    assert.equal(q.types.rating,0);
+    assert.equal(q.summary.priority,(await desk(env,actor,{count:true})).total);
+    assert.deepEqual((await desk(env,actor,{filter:'kocTasks'})).items.map(x=>x.deal),actor===bm?[]:[95]);
+  }
+  assert.deepEqual((await desk(env,sup,{filter:'kolWork'})).items.map(deskActionUrl).sort(),['/kol/c/93#pay-9','/kol/c/94#proposal']);
+  assert.equal(row('SELECT total_changes() n').n,was);
+  db.close();
+});
+
+test('正式合作只显示本轮本人可审批入口，凭证异人复核，尾款待验收，工作台链接按事项定位',async()=>{
+  const {db,env}=queue();
+  db.exec(`INSERT INTO kol_approvals(id,collab_id,step,role,ref_id,status,decided_by,created_at,delivery_key)
+    VALUES(50,1,'list','supervisor',NULL,'pending',NULL,8,NULL),
+      (51,1,'script','brand_manager',5,'approved',4,2,NULL),
+      (52,1,'script','supervisor',5,'pending',NULL,3,NULL),
+      (53,1,'script','supervisor',8,'pending',NULL,4,NULL),
+      (54,1,'publish','brand_manager',11,'approved',1,3,'first'),
+      (55,1,'publish','supervisor',11,'pending',NULL,4,'first'),
+      (56,1,'publish','supervisor',11,'pending',NULL,4,'second'),
+      (57,1,'payment','supervisor',10,'pending',NULL,4,NULL);
+    INSERT INTO kol_payments(id,collab_id,seq,label,amount_minor,trigger,status,created_at,updated_at)
+      VALUES(10,1,4,'尾款',123,'published','pending_approval',1,1),(11,1,5,'尾款二',234,'published','approved',1,1);
+    INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,stage,created_at,updated_at)
+      VALUES(7,1,1,2,'contract_review',1,1)`);
+  db.exec(`INSERT INTO kol_deliverables(id,collab_id,seq,kind,status,delivery_key,created_at,updated_at)
+    VALUES(16,1,4,'video','published','check-request',1,1)`);
+  const check=(await desk(env,bd,{filter:'delivery'})).items.find(t=>t.ref===16);
+  assert.equal(check?.task,'verifyPost');
+  assert.equal(deskActionUrl(check!),'/kol/c/1#deliverables');
+  const vote=async()=> (await desk(env,boss,{filter:'approval'})).items.filter(t=>Number(t.ref)>=50).map(deskActionUrl).sort();
+  assert.deepEqual(await vote(),['/kol/c/1#vote-52','/kol/c/1#vote-53','/kol/c/1#vote-56']);
+  const bdTasks=async()=> (await desk(env,bd,{filter:'kolWork'})).items.map(deskActionUrl);
+  assert.ok((await bdTasks()).includes('/kol/c/7#signature'));
+  assert.ok(!(await bdTasks()).includes('/kol/c/1#pay-11'));
+  assert.ok(!(await desk(env,sup,{filter:'kolWork'})).items.map(deskActionUrl).includes('/kol/c/1#pay-3'));
+  db.exec("UPDATE kol_collabs SET accepted_at=5 WHERE id=1");
+  assert.ok((await vote()).includes('/kol/c/1#vote-57'));
+  assert.ok((await bdTasks()).includes('/kol/c/1#pay-11'));
+  const {html}=await taskPanel(env,bd,'zh',[{id:1,name:'A'}],{task:'kolWork',store:'1'});
+  assert.match(html,/KOL 合作待办/);
+  assert.match(html,/href="\/kol\/c\/1#pay-2"/);
+  assert.doesNotMatch(html,/href="\/kol\/c\/1#vote-|<script>EXAMPLE/);
+  db.close();
+});
+
+test('管理角色深页、越界页和空筛选同次返回真实总数。KOL 清单无重叠或漏项',async()=>{
+  const {env,db}=fixture();
+  db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<102)
+    INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,stage,created_at,updated_at) SELECT i,1,1,2,'draft',1,1 FROM n`);
+  for(const u of [sup,boss]){
+    let requests=0;
+    const env2={...env,DB:{...env.DB,prepare(sql:string){requests++;return env.DB.prepare(sql)}}};
+    const pages=[];
+    for(const page of [1,2,999]){
+      requests=0;
+      const q=await desk(env2,u,{filter:'kolWork',page});
+      assert.equal(requests,2);
+      assert.equal(q.total,102);assert.equal(q.types.kolWork,q.total);
+      pages.push(...q.items.map(x=>x.deal));
+    }
+    assert.deepEqual(pages,Array.from({length:102},(_,i)=>i+1));
+    const empty=await desk(env,u,{filter:'rating',page:999});
+    assert.deepEqual([empty.items.length,empty.total,empty.types.kolWork],[0,0,102]);
+  }
+  db.close();
+});
+
+test('合作与大量申样并存时，四种角色只读翻页。统计复用可见队列，空结果不带出其他店铺',async()=>{
+  const {env,db}=fixture();
+  db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<320)
+    INSERT INTO kol_samples(shop_id,id,status,creator_id,creator_username,approve_deadline,first_seen_at,status_changed_at,updated_at)
+      SELECT 1+i%2,'sample-'||i,'PENDING',1+i%2,CASE WHEN i%2 THEN 'beta' ELSE 'alpha' END,unixepoch()+i,1,1,1 FROM n;
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<103)
+    INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,stage,created_at,updated_at)
+      SELECT i,1+i%2,1+i%2,CASE WHEN i%2 THEN 5 ELSE 2 END,'draft',1,1 FROM n;
+    PRAGMA query_only=ON;`);
+  for(const actor of [boss,sup,bd,bm]){
+    const expected=actor===bd?51:actor===bm?0:103;
+    const pages=await Promise.all([1,2,999].map(page=>desk(env,actor,{filter:'kolWork',page})));
+    for(const p of pages){
+      assert.equal(p.total,expected);
+      assert.equal(p.types.kolWork,expected);
+      assert.ok(p.items.every(t=>t.task==='list'&&t.koc===0&&(actor!==bd||t.shop_id===1)));
+    }
+    assert.equal(new Set(pages.flatMap(p=>p.items.map(i=>i.deal))).size,expected);
+    const restricted=await desk(env,actor,{filter:'kolWork',page:999,shop:2});
+    assert.equal(restricted.total,actor===boss||actor===sup?52:0);
+    assert.equal(restricted.items.length,restricted.total?2:0);
+    const priority=await desk(env,actor,{page:2});
+    assert.equal(priority.total,(await desk(env,actor,{count:true})).total);
+    assert.equal(priority.summary.priority,priority.total);
+  }
+  db.close();
 });

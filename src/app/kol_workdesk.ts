@@ -1,7 +1,7 @@
 import { portrait } from './portraits';
 import { now,type Env,type SessionUser } from '../env';
 import { canActAs } from '../kol/rules';
-import { desk,deskTypes,deskFilters,deskSize,taskUrl,type Work } from '../kol/workdesk';
+import { desk,deskTypes,deskFilters,deskSize,deskActionUrl,type Work } from '../kol/workdesk';
 import { numLocale } from '../lib/fmt';
 import { roleNames,type Lang } from './i18n';
 import { esc,pageOf,pager,panelHead,subnav,ts } from './layout';
@@ -22,19 +22,24 @@ export async function taskPanel(env:Env,u:SessionUser,L:Lang,shops:{id:number;na
   const signals=filter==='signals'||filter.startsWith('lead');
   const line=(t:Work)=>{
     const vote=t.task==='vote';
-    const detail=vote?stepLabel(L,t.detail??''):t.area==='review'?t.ref+' '+label('days'):t.detail;
-    const role=vote?roleNames[t.note??'']?.[L]:['verify','adjustment'].includes(t.task)?label('verifyBy'):'';
+    const detail=vote?stepLabel(L,t.detail??''):t.area==='rating'?roleNames[t.detail??'']?.[L]:
+      t.area==='review'?t.ref+' '+label('days'):t.detail;
+    const formal=t.deal!=null&&t.koc===0;
+    const role=vote?roleNames[t.note??'']?.[L]:
+      formal&&['verify','adjustment','checkInvite'].includes(t.task)?roleNames.supervisor[L]:
+      ['verify','adjustment'].includes(t.task)?label('verifyBy'):'';
+    const owner=t.owner??(formal?jt(L,'assign'):label('free'));
     const urgent=t.due!=null && t.due<time;
     const soon=t.due!=null && t.due<=time+172800;
     const task=urgent&&t.task==='application'?'expired':t.task;
-    return `<div class="li"><a href="${esc(taskUrl(t))}">
-      <span><b>${esc(label(task))}</b>${detail?' · '+esc(detail):''}
+    return `<div class="li"><a href="${esc(deskActionUrl(t))}">
+      <span><b>${esc(task==='verifyPost'?jt(L,'verifyPost'):label(task))}</b>${detail?' · '+esc(detail):''}
       <span class="target">${t.handle?' · '+portrait(t.handle,t.shop_id)+'@'+esc(t.handle):''}${t.deal?' · #'+t.deal:''} →</span></span>
-      <span class="meta">${esc(t.shop)} · ${esc(t.owner??label('free'))}${role?' · '+esc(role):''} · ${signals?esc(label('checkSource')):t.due!=null?ts(t.due):esc(label('unscheduled'))}
+      <span class="meta">${esc(t.shop)} · ${formal?esc(jt(L,'owner'))+' · ':''}${esc(owner)}${role?' · '+esc(role):''} · ${signals?esc(label('checkSource')):t.due!=null?ts(t.due):esc(label('unscheduled'))}
       ${soon?`<span class="pill${urgent?' bad':''}">${esc(label(urgent?'overdue':'soon'))}</span>`:''}</span></a>
       ${t.note && !vote?`<div class="bad">${esc(t.note)}</div>`:''}</div>`;
   };
-  const links=u.role==='brand_manager'?'':deskTypes.map(f=>
+  const links=deskTypes.filter(f=>u.role!=='brand_manager'||['approval','kolWork','rating'].includes(f)).map(f=>
     `<a class="pill${filter===f?' on':''}"${filter===f?' aria-current="page"':''} href="${esc(url(f))}">${esc(label(f))} · ${num(result.types[f])}</a>`).join(' ');
   const actions=[
     `<a href="/kol?flow=kol${shop?'&amp;store='+shop:''}">${esc(jt(L,'flow'))} →</a>`,
@@ -43,11 +48,11 @@ export async function taskPanel(env:Env,u:SessionUser,L:Lang,shops:{id:number;na
     u.role!=='brand_manager'?`<a href="/kol/work/batch?tab=pending${shop?'&amp;shop='+shop:''}">${esc(label('bulkSamples'))} →</a>`:'',
     result.links.handover && canActAs(u,'supervisor')?`<a href="/kol/handover">${esc(label('handover'))} →</a>`:'',
   ].join('');
-  const hint=u.role==='brand_manager'?'hint':signals?'signalHint':filter==='later'?'laterHint':filter==='priority'?'priorityHint':filter==='kocTasks'?'kocHint':'hint';
+  const hint=filter==='kolWork'?'kolHint':u.role==='brand_manager'?'hint':signals?'signalHint':filter==='later'?'laterHint':filter==='priority'?'priorityHint':filter==='kocTasks'?'kocHint':'hint';
   const tabs=u.role==='brand_manager'?'':subnav((['priority','later','signals'] as const).map(f=>({
     href:url(f),label:label(f)+'\n'+num(counts[f]),on:f===filter||(f==='signals'&&signals),
   })),2);
-  const options=u.role==='brand_manager'?['priority','approval','overdue','soon','kocTasks']:deskFilters;
+  const options=u.role==='brand_manager'?['priority','kolWork','approval','rating','overdue','soon','kocTasks']:deskFilters;
   const html=`<section class="card kol-desk">
     ${panelHead(label(filter)+' · '+num(result.total),label(hint),actions)}
     ${tabs}

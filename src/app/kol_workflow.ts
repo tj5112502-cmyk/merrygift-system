@@ -44,7 +44,8 @@ export async function pageSteps(env:Env,u:SessionUser,L:Lang,rows:Row[]){
     query(`SELECT collab_id,id,kind,status,version,delivery_seq,parent_script,revision_due FROM kol_versions WHERE collab_id`,
       'ORDER BY kind,version DESC'),
     query(`SELECT collab_id,id,kind,seq,status,substr(return_note,1,240) return_note,revision_due,actual_minutes,
-      delivery_key,draft_ref,CASE WHEN length(trim(ad_code))>0 THEN 'present' END ad_code
+      live_start,sample_ok_at,cart_ok_at,CASE WHEN length(live_revision)>0 THEN 'present' END live_revision,live_recorded_by,live_checked_by,
+      live_required,live_remedy,makeup_for,delivery_key,draft_ref,CASE WHEN length(trim(ad_code))>0 THEN 'present' END ad_code
       FROM kol_deliverables WHERE collab_id`,'ORDER BY seq'),
     query(`SELECT collab_id,id,status,ship_by FROM kol_sample_plans WHERE collab_id`,'ORDER BY id DESC'),
     query(`SELECT collab_id,status,kind FROM kol_changes WHERE status='pending' AND collab_id`),

@@ -5,6 +5,7 @@ import { reportNewKolVideos, runCreatorVideos } from './hub/creator_videos';
 import { handleLarkEvent } from './lark/bot';
 import { ttsCooling } from './lib/tts';
 import { recoverVideos } from './hub/video_recovery';
+import { refreshFulfillmentAuthors } from './hub/shop_video_fulfillment';
 import { refreshShopAuthors } from './hub/shop_author_list';
 import { refreshShopVideos } from './hub/shop_video_evidence';
 import { pullSource } from './hub/video_monitor';
@@ -123,6 +124,7 @@ export default {
               await recoverVideos(env).catch(() => console.warn('[video_recovery] failed'));
               await refreshShopVideos(env).catch(() => console.warn('[shop_video_evidence] failed'));
               await refreshShopAuthors(env).catch(() => console.warn('[shop_author_list] failed'));
+              await refreshFulfillmentAuthors(env).catch(() => console.warn('[shop_video_fulfillment] failed'));
             }
           })(),
         );

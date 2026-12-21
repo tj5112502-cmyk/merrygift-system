@@ -35,7 +35,7 @@ async function features(env:Env) {
 }
 
 // 所有分组先限定店铺、负责人或审批角色，再统计及分页。
-function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priorityOnly:boolean) {
+function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priorityOnly:boolean,escalation:boolean) {
   const manager=canActAs(u,'supervisor'),brand=u.role==='brand_manager';
   const arms:string[]=[];
   const add=(area:string,key:string,from:string,ref='NULL',due='NULL',detail='NULL',note='NULL',
@@ -124,11 +124,31 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
   const kocDue=gate?end(`COALESCE(k.koc_next,date(COALESCE(${received},k.koc_receipt)+86400*k.koc_days,'unixepoch','+7 hours'))`):'NULL';
   const kocFilter=gate?`AND NOT EXISTS(SELECT 1 FROM kol_koc_gate g WHERE g.id=k.id AND
     (g.blocker IS NOT NULL OR g.koc_disposition='stop' OR g.koc_next>date('now','+7 hours')))`:'';
+  // 直播场次按原有排期、实播与少播核对条件分工。自动升级提醒继续使用原来源。
+  const live=!escalation&&has('kol_deliverables','live_remedy');
+  const formalLive="k.is_koc=0 AND k.kind='live' AND d.kind='live'";
+  if(live){
+    // Brief 属于整笔合作，不能随场次数重复，也不能因排期已就绪而消失。
+    add('delivery','liveBrief',`work k WHERE k.kind='live' AND k.is_koc=0 AND k.stage='invited'
+      AND EXISTS(SELECT 1 FROM kol_deliverables d WHERE d.collab_id=k.id AND d.kind='live')`,'k.id');
+    const short="length(d.live_revision)>0 AND d.actual_minutes<d.live_required AND d.live_remedy IS NULL";
+    add('delivery',`CASE WHEN ${short} THEN 'shortLive'
+        WHEN d.actual_minutes IS NOT NULL THEN CASE WHEN ${fix} IS NOT NULL THEN 'fixDelivery' ELSE 'postLive' END
+        WHEN d.live_start IS NULL THEN CASE WHEN d.makeup_for IS NULL THEN 'planLive' ELSE 'makeupLive' END
+        WHEN d.live_start<unixepoch() THEN 'actualLive' ELSE 'prepareLive' END`,
+      `work k JOIN kol_deliverables d ON d.collab_id=k.id CROSS JOIN who w
+        WHERE ${formalLive} AND d.status='pending' AND k.stage IN ('contracted','invited','content')
+        AND CASE WHEN ${short} THEN w.manager AND d.live_recorded_by<>w.uid AND d.live_checked_by IS NULL
+          AND NOT EXISTS(SELECT 1 FROM kol_changes z WHERE z.collab_id=k.id AND z.status='pending')
+        WHEN d.actual_minutes IS NOT NULL THEN k.stage='content'
+        ELSE d.live_start IS NULL OR d.live_start<unixepoch() OR d.sample_ok_at IS NULL OR d.cart_ok_at IS NULL END`,
+      'd.id','CASE WHEN d.actual_minutes IS NULL THEN d.live_start END','CAST(d.seq AS TEXT)',fix);
+  }
   add('delivery',`CASE WHEN ${fix} IS NOT NULL THEN 'fixDelivery' WHEN v.status='rejected' THEN 'fixContent'
     WHEN d.kind='live' THEN 'live' WHEN k.is_koc=1 THEN 'koc'
     WHEN (v.id IS NULL OR v.kind<>'draft') AND ${receipt} THEN 'received' ELSE 'content' END`,
     `work k JOIN kol_deliverables d ON d.collab_id=k.id LEFT JOIN kol_versions v ON ${version}
-      WHERE d.status='pending' AND k.stage IN ('invited','content') AND (v.id IS NULL OR v.status<>'submitted' OR ${fix} IS NOT NULL)
+      WHERE d.status='pending' AND k.stage IN ('invited','content') ${live?'AND NOT ('+formalLive+')':''} AND (v.id IS NULL OR v.status<>'submitted' OR ${fix} IS NOT NULL)
       ${kocFilter}`,'d.id',
     `COALESCE(${kocDue},d.live_start,${end(dueDay)})`,'CAST(d.seq AS TEXT)',
     `COALESCE(${fix},CASE WHEN v.status='rejected' THEN (SELECT a.comment FROM kol_approvals a WHERE a.collab_id=k.id AND a.step=v.kind
@@ -235,7 +255,7 @@ export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;today?:boo
   const breakdown=deskTypes.map(f=>`COUNT(*) FILTER(WHERE ${where(f)}) AS ${f}`).join(',');
   const has=await features(env);
   // 只有导航的独立计数可以预先排除线索，页面仍需对全部分类计数。
-  const arms=sources(has,u,!!opts.count && filter==='priority');
+  const arms=sources(has,u,!!opts.count && filter==='priority',filter==='escalate');
   const links={follow:has('kol_follow_queue'),handover:has('kol_collabs','assignment_revision')};
   // D1 一条复合查询最多五个 SELECT。每层分组，新增来源超过 25 项也不会溢出。
   const groups:string[]=[];
@@ -298,6 +318,9 @@ export function deskActionUrl(t:Work) {
   const deal='/kol/c/'+t.deal+'#',ref=Number(t.ref);
   if(t.task==='vote')return deal+'vote-'+ref;
   if(t.task==='rate')return deal+'ratings';
+  if(t.task==='liveBrief')return deal+'brief-form';
+  if(t.task==='postLive')return deal+'delivery-'+ref;
+  if(['planLive','makeupLive','prepareLive','actualLive','shortLive'].includes(t.task))return deal+'live-'+ref;
   if(t.area==='payment'&&t.task!=='adjustment')return deal+'pay-'+ref;
   if(t.task==='ship'||t.task==='receipt')return deal+'sample-'+ref;
   const section:Record<string,string>={

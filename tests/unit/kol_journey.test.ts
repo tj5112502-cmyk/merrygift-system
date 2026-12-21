@@ -522,3 +522,78 @@ test('原片上传移交主管。缺件与待核对分开，链接、图片、�
   assert.ok(!(await closeBlockers(env,await c())).includes('约定原片未齐'));
   db.close();
 });
+
+function liveFixture(){
+  const f=web();
+  f.db.exec(`INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,kind,stage,quote_minor,live_sessions,live_minutes,created_at,updated_at)
+    VALUES(1,1,1,2,'live','content',80000000,1,90,1,1);
+    INSERT INTO kol_deliverables(id,collab_id,seq,kind,created_at,updated_at) VALUES(91,1,1,'live',1,1);
+    INSERT INTO kol_versions(collab_id,kind,version,status,created_at) VALUES(1,'brief',1,'approved',1)`);
+  return f;
+}
+
+test('直播少播待核时不再提示发布。实播登记人不能自核，其他主管按场次核实补场后原场才能提报',async()=>{
+  const {env,view,db,post,row}=liveFixture();
+  const {pageSteps}=await import('../../src/app/kol_workflow');
+  const {dealPage}=await import('../../src/app/kol_lists');
+  const {desk,deskActionUrl}=await import('../../src/kol/workdesk');
+  await post(bd,'/c/1/live/91/schedule',{date:'2025-03-02',from:'22:00',to:'00:30'});
+  await post(sup,'/c/1/live/91/actual',{from:'2025-03-02T22:30',to:'2025-03-02T23:00',room:'739000000000000001',proof:'LAB-2025'});
+  const revision=row('SELECT live_revision FROM kol_deliverables WHERE id=91').live_revision;
+  assert.ok(revision);
+  const before=row('SELECT total_changes() n').n;
+  for(const actor of [bd,sup,boss,bm]){
+    const review=actor===boss;
+    const {guide,html}=await view(actor);
+    assert.doesNotMatch(guide,/href="#delivery-91"/);
+    assert.match(guide,/少播待复核 · #1/);
+    assert.match(guide,/30 \/ 90/);
+    assert.equal(guide.includes('href="#live-91" data-mine'),review);
+    assert.equal(html.includes('action="/kol/c/1/live/91/resolve"'),review);
+    const page=await dealPage(env,actor,'zh',{flow:'kol',stage:'work',store:'1'});
+    const actions=(await pageSteps(env,actor,'zh',page.rows)).get(1)!;
+    assert.ok(!actions.some(x=>x.to==='delivery-91'));
+    assert.equal(actions.find(x=>x.to==='live-91')?.mine,review);
+    const tasks=(await desk(env,actor,{filter:'kolWork'})).items.filter(t=>t.deal===1&&t.ref===91);
+    assert.equal(tasks.length,Number(review));
+    if(review)assert.equal(deskActionUrl(tasks[0]),'/kol/c/1#live-91');
+  }
+  assert.equal(row('SELECT total_changes() n').n,before);
+  await post(boss,'/c/1/live/91/resolve',{resolution:'makeup',revision,reason:'补足约定的时长'});
+  const after=(await view(bd)).guide;
+  assert.doesNotMatch(after,/少播待复核/);
+  assert.match(after,/href="#delivery-91" data-mine/);
+  assert.match(after,/href="#live-92" data-mine/);
+  assert.match(after,/补场 #2/);
+  assert.match(after,/60 分钟/);
+  const mine=(await desk(env,bd,{filter:'kolWork'})).items.filter(t=>t.deal===1);
+  assert.deepEqual(mine.map(deskActionUrl).sort(),['/kol/c/1#delivery-91','/kol/c/1#live-92']);
+  db.close();
+});
+
+test('直播合作可以先排期。开播前显示样品和加车，播后再提示真实起止与凭据，旧分钟数沿用原规则',async()=>{
+  const {db,env,view}=liveFixture();
+  const {desk,deskActionUrl}=await import('../../src/kol/workdesk');
+  const work=async()=> (await desk(env,bd,{filter:'kolWork'})).items.map(deskActionUrl);
+  db.exec("UPDATE kol_collabs SET stage='contracted' WHERE id=1");
+  const early=(await view(bd)).guide;
+  assert.match(early,/安排直播 #1/);
+  assert.match(early,/href="#lives" data-mine/);
+  assert.ok((await work()).includes('/kol/c/1#live-91'));
+  db.exec(`UPDATE kol_collabs SET stage='invited' WHERE id=1;
+    UPDATE kol_deliverables SET live_start=unixepoch()+3600,live_end=unixepoch()+9000 WHERE id=91`);
+  assert.match((await view(bd)).guide,/核对样品和加车/);
+  assert.ok((await work()).includes('/kol/c/1#brief-form'));
+  db.exec("UPDATE kol_deliverables SET sample_ok_at=1,cart_ok_at=1 WHERE id=91");
+  const waiting=(await view(bd)).guide;
+  assert.match(waiting,/等待开播/);
+  assert.doesNotMatch(waiting,/href="#lives" data-mine/);
+  assert.deepEqual(await work(),['/kol/c/1#brief-form']);
+  db.exec("UPDATE kol_collabs SET stage='content' WHERE id=1");
+  assert.deepEqual(await work(),[]);
+  db.exec('UPDATE kol_deliverables SET live_start=1,live_end=5401 WHERE id=91');
+  assert.match((await view(bd)).guide,/登记实播和凭据/);
+  db.exec('UPDATE kol_deliverables SET actual_minutes=60 WHERE id=91');
+  assert.match((await view(bd)).guide,/href="#delivery-91" data-mine/);
+  db.close();
+});

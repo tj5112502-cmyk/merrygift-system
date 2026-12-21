@@ -130,7 +130,7 @@ export async function liveCard(env: Env, L: Lang, col: Collab, op: boolean, revi
         <label>${vt(L,'resolution')}<select name="resolution" required><option value="">—</option><option value="makeup">${vt(L,'makeup')}</option><option value="deduct">${vt(L,'deduct')}</option></select></label>
         <label>${vt(L,'change')}<input type="number" name="change" min="1"></label>
         <label>${vt(L,'reason')}<input name="reason" maxlength="300" required></label><button>${vt(L,'confirm')}</button></form>`:''}`;
-      return `<tr><td><b>${esc(vt(L, 'session', { n: s.seq }))}</b>${s.makeup_for?` · ${vt(L,'makeup')} #${slots.find(x=>x.id===s.makeup_for)?.seq??'—'}`:''}<div>${time}</div><div class="muted" style="font-size:12px">${esc(vt(L, `st_${s.status}` as keyof typeof V))}</div></td>
+      return `<tr id="live-${s.id}"><td><b>${esc(vt(L, 'session', { n: s.seq }))}</b>${s.makeup_for?` · ${vt(L,'makeup')} #${slots.find(x=>x.id===s.makeup_for)?.seq??'—'}`:''}<div>${time}</div><div class="muted" style="font-size:12px">${esc(vt(L, `st_${s.status}` as keyof typeof V))}</div></td>
 <td style="font-size:13px">${prods.map((p) => esc((titles.get(p) ?? p).slice(0, 40))).join('<br>') || '—'}${s.price_note ? `<div class="muted">${esc(s.price_note)}</div>` : ''}</td>
 <td style="font-size:13px">${chk('sample', s.sample_ok_at)}<br>${chk('cart', s.cart_ok_at)}</td>
 <td style="font-size:13px">${s.actual_minutes != null ? `<b class="${short ? 'bad' : ''}">${s.actual_minutes} min</b>${short ? ` <span class="bad">${esc(vt(L, 'short', { m: reqMin! }))}</span>` : ''}${s.actual_note ? `<div class="muted">${esc(s.actual_note)}</div>` : ''}` : '—'}

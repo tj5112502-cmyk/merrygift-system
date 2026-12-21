@@ -68,7 +68,7 @@ import { pageOf as quotePage, pager as quotePager } from './layout';
 import { applyImport, guessMapping, previewImport, importStamp, IMPORTABLE, IMPORT_STAGES, IMPORT_PAGE, type Mapping, type QuoteScope } from '../kol/quotes';
 import { collabRoi, type Roi } from '../kol/roi';
 import { roiReport,coverageNote } from './kol_roi';
-import {currentVote,jt,journeyCard,mayReview,paymentHold,pendingOriginalSql,type Recovery} from './kol_journey';
+import {currentVote,jt,journeyCard,mayReview,paymentHold,pendingOriginalSql,shortLive,type Recovery} from './kol_journey';
 import {workflowPanel} from './kol_workflow';
 import { addIssue, closeNeeds, closeCollab, ISSUE_CATEGORIES, rate, rateAs, raterRoles, ratingsOf } from '../kol/wrapup';
 import { curveSvg, getTrack, lastHourGain, markPotential, samplesOf, setPaused, trackForCollab, type Track } from '../kol/tracking';
@@ -3238,7 +3238,7 @@ async function deliverablesCard(env:Env,L: Lang, col: Collab, ds: Slot[], approv
       <td>${esc(k(L, ('dv_' + d.status) as any))}${d.status==='published' && !pendingCheck(d)?` <span class="bad">${k(L, 'no_check_yet')}</span>`:''}
         ${d.return_note?`<div class="bad">${esc(d.return_note)} · ${esc(d.revision_due||'')}</div>`:''}</td></tr>`;
   }).join('');
-  const pending = op && col.stage==='content' ? ds.filter(d=>d.status==='pending') : [];
+  const pending = op && col.stage==='content' ? ds.filter(d=>d.status==='pending'&&(col.is_koc||!shortLive(d))) : [];
   const claims = pending.length && col.kind==='video' ? await claimList(env,col,selected) : [];
   const items = (col.products?JSON.parse(col.products):[]) as {product_id:string}[];
   const forms=pending.map((d,i)=>{

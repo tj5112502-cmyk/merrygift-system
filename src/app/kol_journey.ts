@@ -1,5 +1,6 @@
 // 只根据当前用户已经可见的业务记录生成入口。没有流程副本，表单和最终判断仍由原路由负责。
-import type {SessionUser} from '../env';
+import {now,type SessionUser} from '../env';
+import type {LiveSlot} from '../kol/lives';
 import {isImportedDeal} from '../kol/imported_deals';
 import {canActAs,canOperate} from '../kol/rules';
 import {canReconcile,type InviteDeal} from '../kol/contract_invite';
@@ -9,11 +10,17 @@ import type {CloseNeed} from '../kol/closure_checks';
 import {raterRoles,rateAs} from '../kol/wrapup';
 import {roleNames,type Lang} from './i18n';
 import {k,stageName,stepLabel} from './kol_i18n';
-import {esc} from './layout';
+import {esc,ts} from './layout';
 
 const labels={
   past:['历史导入','Imported history','Riwayat impor'],
   source:['沿用原导入记录。未录入的付款信息需核对原凭据。','Imported information. Check the original records for missing payment details.','Data impor. Periksa bukti asli jika informasi pembayaran belum tersedia.'],
+  liveWait:['等待开播','Waiting for LIVE','Menunggu LIVE'],
+  liveSample:['样品未确认','Confirm the sample','Konfirmasi sampel'],
+  liveCart:['加车未确认','Confirm the cart','Konfirmasi keranjang'],
+  liveProof:['起止时间、场次 ID、订单或凭据','Start, end, room ID and orders or evidence','Waktu mulai dan selesai, ID sesi, pesanan atau bukti'],
+  liveResolve:['核对补场或已审批的降价','Verify make-up or approved reduction','Periksa sesi pengganti atau penurunan harga yang disetujui'],
+  liveMins:[' 分钟',' min',' menit'],
   rawSaved:['素材文件已上传','Media file uploaded','Berkas media diunggah'],
   rawReview:['待核对原片','Review uploaded originals','Periksa berkas asli yang diunggah'],
   rawPending:['已上传待核对','Uploaded, awaiting review','Diunggah, menunggu verifikasi'],
@@ -89,9 +96,15 @@ type Plan={id:number;status:string;ship_by?:string|null};
 // 仅用于交接提示。归档仍须主管逐份核实 R2 对象并去重。
 export const pendingOriginalSql = "a.kind='file' AND a.archive_by IS NULL AND substr(a.mime,1,6)='video/' AND a.size>0 AND length(a.r2_key)>0";
 export type Recovery={ratings:{role:string}[];needs:CloseNeed[];pendingFiles?:number};
+type JourneySlot=Slot&Partial<Pick<LiveSlot,'actual_minutes'|'live_start'|'sample_ok_at'|'cart_ok_at'|
+  'live_revision'|'live_recorded_by'|'live_checked_by'|'live_required'|'live_remedy'|'makeup_for'>>;
+// 少播复核要求有实播版本。仅有分钟数的旧资料沿用历史规则。
+export function shortLive(s:JourneySlot){
+  return s.kind==='live' && !!s.live_revision && s.actual_minutes!=null && s.actual_minutes<(s.live_required??0) && !s.live_remedy;
+}
 export type JourneyData={
   summary?:boolean;
-  approvals:Approval[];payments:Payment[];versions:Version[];delivs:(Slot & {actual_minutes?:number|null})[];
+  approvals:Approval[];payments:Payment[];versions:Version[];delivs:JourneySlot[];
   plans:Plan[];changes:{status:string;kind:string}[];recovery?:Recovery;owner?:string;
   activeProject?:boolean;noProjects?:boolean;contactHold?:boolean;hasAccount?:boolean;
   settlement?:boolean;archive?:boolean;repair?:boolean;verifyAdjustment?:boolean;
@@ -209,6 +222,30 @@ export function actionsFor(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData):Acti
     if(plan===plans[0]&&plan.status==='rejected'&&['negotiating','contract_review','contracted','invited','content'].includes(c.stage))
       next(k(L,'wd_fixSample'),'sample-plan',reason('sample',plan.id));
   }
+  if(c.kind==='live'&&['contracted','invited','content'].includes(c.stage)){
+    const at=now();
+    for(const slot of delivs){
+      if(slot.kind!=='live'||slot.status!=='pending')continue;
+      const seq=' #'+slot.seq,anchor='live-'+slot.id;
+      if(shortLive(slot)){
+        const own=slot.live_recorded_by===u.id,changing=d.changes.some(z=>z.status==='pending');
+        const detail=[slot.actual_minutes+' / '+slot.live_required+tr('liveMins'),changing?tr('changing'):tr('liveResolve'),own?tr('another'):''];
+        add(k(L,'wd_shortLive')+' ·'+seq,sup,anchor,manager&&!own&&!changing&&!slot.live_checked_by,detail.filter(Boolean).join(' · '));
+        continue;
+      }
+      if(slot.actual_minutes!=null)continue;
+      const to=delivs.length>1?anchor:'lives';
+      const required=slot.live_required?slot.live_required+tr('liveMins'):'';
+      if(!slot.live_start)next(k(L,slot.makeup_for?'wd_makeupLive':'wd_planLive')+seq,to,required);
+      else if(slot.live_start<at)next(k(L,'wd_actualLive')+seq,to,tr('liveProof'));
+      else{
+        const missing=[!slot.sample_ok_at&&tr('liveSample'),!slot.cart_ok_at&&tr('liveCart')].filter(Boolean);
+        const time=ts(slot.live_start);
+        if(missing.length)next(k(L,'wd_prepareLive')+seq,to,[...missing,time].join(' · '));
+        else add(tr('liveWait')+seq,bd,to,false,time);
+      }
+    }
+  }
   const canSubmit=['invited','content'].includes(c.stage);
   if(canSubmit){
     const head=payments.some(p=>p.trigger==='signing'&&p.status!=='paid');
@@ -219,10 +256,7 @@ export function actionsFor(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData):Acti
       if(slot.status!=='pending')continue;
       const seq=slot.seq,num='#'+seq;
       if(versions.some(v=>v.status==='submitted'&&(v.delivery_seq==null||v.delivery_seq===seq)))continue;
-      if(slot.kind==='live'&&slot.actual_minutes==null){
-        next(k(L,'wd_live')+' '+num,'lives',slot.return_note??'');
-        continue;
-      }
+      if(slot.kind==='live'&&(slot.actual_minutes==null||shortLive(slot)))continue;
       if(c.stage==='invited')continue;
       if(slot.kind==='video'){
         const scripts=eligibleVersions(versions,delivs,slot,'script');
@@ -238,7 +272,7 @@ export function actionsFor(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData):Acti
           continue;
         }
       }
-      next(k(L,slot.return_note?'wd_fixDelivery':'ns_publish')+' '+num,op?'delivery-'+slot.id:'deliverables',
+      next(k(L,slot.return_note?'wd_fixDelivery':slot.kind==='live'?'wd_postLive':'ns_publish')+' '+num,op?'delivery-'+slot.id:'deliverables',
         [slot.return_note,slot.revision_due||c.delivery_date].filter(Boolean).join(' · '));
     }
   }
@@ -336,6 +370,7 @@ export function journeyCard(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData){
     !['draft','list_review'].includes(c.stage)?link('terms',k(L,'contract')):'',
     c.contract_key&&['negotiating','contract_review','contracted'].includes(c.stage)?link('ai',k(L,'ai_review')):'',
     d.archive?link('archive',k(L,'arTitle')):'',
+    c.kind==='live'&&d.delivs.some(s=>s.kind==='live')&&['contracted','invited','content','published','accepted','closed'].includes(c.stage)?link('lives',k(L,'wd_live')):'',
     d.payments.length?link('debt',k(L,'payments')):'',
     d.plans.length||['negotiating','contract_review','contracted','invited','content'].includes(c.stage)?link('sample-plan',k(L,'sample_plan')):'',
     ['invited','content','published','accepted','closed'].includes(c.stage)?link('deliverables',k(L,'deliverables')):'',

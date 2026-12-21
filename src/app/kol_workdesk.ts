@@ -26,7 +26,7 @@ export async function taskPanel(env:Env,u:SessionUser,L:Lang,shops:{id:number;na
       t.area==='review'?t.ref+' '+label('days'):t.detail;
     const formal=t.deal!=null&&t.koc===0;
     const role=vote?roleNames[t.note??'']?.[L]:
-      formal&&['verify','adjustment','checkInvite'].includes(t.task)?roleNames.supervisor[L]:
+      formal&&['verify','adjustment','checkInvite','shortLive'].includes(t.task)?roleNames.supervisor[L]:
       ['verify','adjustment'].includes(t.task)?label('verifyBy'):'';
     const owner=t.owner??(formal?jt(L,'assign'):label('free'));
     const urgent=t.due!=null && t.due<time;

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { schemaDb } from './schema';
 import { d1 } from './d1shim';
-import {decide,submitList,getCollab,cancelCollab} from '../../src/kol/service';
+import {decide,submitList,getCollab,cancelCollab,createCollab} from '../../src/kol/service';
 import {sendProposal} from '../../src/kol/list_review';
 
 const boss = {id:1,role:'admin',shop_scope:'*',username:'boss',display_name:'Boss',lang:'zh'} as const;
@@ -141,5 +141,58 @@ test('经办人变更后旧页面不能送审，也不作废当前的审批',asy
   assert.equal(pending()[0].id,id);
   await decide(env,sup,id,true,'');
   assert.equal(await stage(),'negotiating');
+  db.close();
+});
+
+test('并发提报同店同达人同类型只建立一份合作、一条创建事件和一条审计',async()=>{
+  const {env,row,db}=fixture();
+  const replies=await Promise.allSettled(Array.from({length:6},()=>createCollab(env,bd,1,1,'video')));
+  assert.equal(replies.filter(r=>r.status==='fulfilled').length,1);
+  const id=row('SELECT id FROM kol_collabs').id;
+  for(const r of replies){
+    if(r.status==='fulfilled')assert.equal(r.value,id);
+    else assert.match(r.reason.message,/已有进行中/);
+  }
+  assert.equal(row('SELECT COUNT(*) n FROM kol_collabs').n,1);
+  assert.equal(row("SELECT COUNT(*) n FROM kol_events WHERE collab_id=? AND kind='create'",id).n,1);
+  assert.equal(row("SELECT COUNT(*) n FROM audit_log WHERE action='kol.collab.create' AND target=? AND actor_id='2' AND shop_id=1",String(id)).n,1);
+  const other={...bd,id:5};
+  await assert.rejects(()=>createCollab(env,other,1,1,'video'),(e:Error)=>e.message.includes('已有进行中')&&!e.message.includes('#'));
+  await assert.rejects(()=>createCollab(env,bd,1,1,'video'),(e:Error)=>e.message.includes('#'+id));
+  assert.equal(await submitList(env,bd,[id,id]),1);
+  assert.equal(row("SELECT COUNT(*) n FROM kol_approvals WHERE status='pending'").n,1);
+  db.close();
+});
+
+test('创建合作的事件或审计失败整笔回滚，重新提报不会卡在未记账的草稿',async()=>{
+  const {env,db,row}=fixture();
+  for(const table of ['kol_events','audit_log']){
+    db.exec(`CREATE TRIGGER simulate BEFORE INSERT ON ${table} BEGIN SELECT RAISE(ABORT,'simulate failed');END`);
+    await assert.rejects(()=>createCollab(env,sup,1,1,'video'),/simulate failed/);
+    assert.equal(row('SELECT COUNT(*) n FROM kol_collabs').n,0);
+    assert.equal(row('SELECT COUNT(*) n FROM kol_events').n,0);
+    assert.equal(row("SELECT COUNT(*) n FROM audit_log WHERE action='kol.collab.create'").n,0);
+    db.exec('DROP TRIGGER simulate');
+  }
+  const id=await createCollab(env,sup,1,1,'video');
+  assert.equal((await getCollab(env,id)).bd_user_id,bd.id);
+  db.close();
+});
+
+test('原来允许的重投、跨店和直播不被阻止，KOC 和正式短视频沿用已有互斥条件',async()=>{
+  const {env,db,row}=fixture();
+  const ids=new Set<number>();
+  for(const stage of ['accepted','closed','cancelled','rejected']){
+    db.prepare(`INSERT INTO kol_collabs(shop_id,creator_id,kind,stage,bd_user_id,created_at,updated_at) VALUES(1,1,'video',?,2,1,1)`).run(stage);
+  }
+  ids.add(await createCollab(env,sup,1,1,'video'));
+  ids.add(await createCollab(env,sup,1,1,'live'));
+  ids.add(await createCollab(env,sup,1,2,'video'));
+  ids.add(await createCollab(env,sup,2,2,'video',true));
+  assert.equal(ids.size,4);
+  await assert.rejects(()=>createCollab(env,bd,1,1,'video',true),/已有进行中/);
+  await assert.rejects(()=>createCollab(env,sup,2,2,'video'),/已有进行中/);
+  assert.equal(row("SELECT count(*) n FROM kol_collabs WHERE stage<>'draft' AND updated_at=1").n,4);
+  assert.equal(row("SELECT count(*) n FROM kol_collabs WHERE is_koc=1 AND stage='draft' AND koc_mode='choose' AND bd_user_id=5").n,1);
   db.close();
 });

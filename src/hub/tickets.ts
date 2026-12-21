@@ -6,6 +6,10 @@ import { now } from '../env';
 import { FATE_SQL } from '../app/fulfillment';
 import { alert } from '../ops/alerts';
 import { activeShops } from './sync';
+import { getSetting } from '../lib/db';
+
+/** 派送失败 / 拒收工单：机主 2026-12-21 定先关闭，规则确认前不再新建，已有的未完成单自动关闭；setting ticket_failed_enabled=1 才恢复 */
+export const failedTicketsOn = async (env: Env) => (await getSetting(env, 'ticket_failed_enabled')) === '1';
 
 export type TicketKind = 'after_sale' | 'ship_late' | 'stalled' | 'failed';
 export const TICKET_KINDS: TicketKind[] = ['after_sale', 'ship_late', 'stalled', 'failed'];
@@ -86,8 +90,9 @@ async function candidates(env: Env, shopId: number): Promise<Candidate[]> {
 export async function scanTickets(env: Env) {
   const t = now();
   const created: string[] = [];
+  const failedOn = await failedTicketsOn(env);
   for (const shop of await activeShops(env)) {
-    const list = await candidates(env, shop.id);
+    const list = (await candidates(env, shop.id)).filter((c) => failedOn || c.kind !== 'failed');
     // 已有的（任何状态）不重复建
     const keys = new Set(
       (await env.DB.prepare('SELECT kind, order_id, ref_id FROM tickets WHERE shop_id = ?').bind(shop.id).all<{ kind: string; order_id: string; ref_id: string }>()).results.map(
@@ -119,6 +124,7 @@ export async function scanTickets(env: Env) {
       `kind = 'stalled' AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.shop_id = tickets.shop_id AND o.order_id = tickets.order_id AND o.status = 'IN_TRANSIT' AND o.delivery_failed_at IS NULL AND o.last_track_at < ?)`,
       t - STALL,
     );
+    if (!failedOn) await close(`kind = 'failed'`);
   }
   if (created.length) {
     const by = new Map<string, number>();

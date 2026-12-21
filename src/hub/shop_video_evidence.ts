@@ -48,14 +48,15 @@ const eligibleTrack=`t.id=v.track_id AND t.shop_id=v.shop_id AND t.video_id=v.vi
     AND ${failureStreakSql}>=6
     AND NOT EXISTS(SELECT 1 FROM video_stats s WHERE s.track_id=t.id AND s.plays IS NOT NULL)`;
 
-// 仅检查已有失败记录。按店领取少量，原核验或另一轮先领取就放弃。
+// 从少量到期核验记录开始，避免反查整段新发历史或逐条扫描汇总。按店领取少量，原核验或另一轮先领取就放弃。
 async function candidates(env:Env, at:number) {
   const midnight=Date.parse(day(at)+'T00:00:00+07:00')/1000;
   return (await env.DB.prepare(`WITH ready AS (
     SELECT q.shop_id,q.video_id,q.purpose,q.checked_at,q.shop_next_at,v.track_id,v.username,v.post_time,v.products_json,
       t.last_sample_at,ROW_NUMBER() OVER (PARTITION BY q.shop_id ORDER BY q.shop_next_at,v.post_time,q.video_id) seq
-    FROM video_recovery q JOIN shops sh ON sh.id=q.shop_id AND sh.status='active'
-      JOIN creator_videos v ON v.shop_id=q.shop_id AND v.video_id=q.video_id
+    FROM video_recovery q INDEXED BY video_recovery_shop_due
+      CROSS JOIN shops sh ON sh.id=q.shop_id AND sh.status='active'
+      CROSS JOIN creator_videos v ON v.shop_id=q.shop_id AND v.video_id=q.video_id
       LEFT JOIN video_tracks t ON t.id=v.track_id
     WHERE q.shop_next_at<=?1 AND q.status IN ('unavailable','incomplete','error','conflict')
       AND (q.status<>'conflict' OR q.detail='identity') AND IFNULL(q.detail,'') NOT IN ('private','limit','conflict')

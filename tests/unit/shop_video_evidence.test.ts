@@ -224,3 +224,35 @@ test('记录快照前复查原时段；并发收到主端回传、人工停采�
   for (const v of [id,second,third]) assert.equal(result(v).shop_snapshot,null);
   db.close();
 });
+
+test('店铺异常核验从到期任务开始，选取和提交都按追踪编号读取汇总，保持已成功视频不再补查',async()=>{
+  const {db,env,add,result}=fixture();
+  add(id,1,'alpha');add(second,1,'alpha');
+  db.exec(`WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM r WHERE i<1200)
+    INSERT INTO video_tracks(id,shop_id,kind,video_id,url,started_at,track_until,created_at)
+      SELECT i+1000,1,'kol',CAST(7000000000+i AS TEXT),'other'||i,1,2,1 FROM r;
+    INSERT INTO video_stats(video_id,track_id,plays,updated_at)
+      SELECT video_id,id,CASE WHEN video_id='${id}' THEN NULL ELSE 0 END,1 FROM video_tracks`);
+  const plans:string[]=[];
+  const prepare=db.prepare.bind(db);
+  db.prepare=(sql:string)=>{
+    const statement=prepare(sql);
+    if(sql.includes('FROM video_stats s WHERE s.track_id=t.id')){
+      const plan=prepare('EXPLAIN QUERY PLAN '+sql).all().map((r:any)=>r.detail).join('\n');
+      plans.push(plan);
+    }
+    return statement;
+  };
+  await refreshShopVideos(env,async(_shop,ids,from,until)=>{
+    assert.deepEqual(ids,[id]);
+    return {videos:[response(id,from,until)]};
+  });
+  assert.equal(result().shop_result,'complete');
+  assert.equal(result(second).shop_checked_at,null);
+  assert.equal(plans.length,2);
+  assert.match(plans[0],/SEARCH q USING (?:COVERING )?INDEX video_recovery_shop_due/);
+  for(const plan of plans){
+    assert.match(plan,/SEARCH s USING (?:COVERING )?INDEX idx_video_stats_by_track/);
+    assert.doesNotMatch(plan,/\bSCAN (?:s|video_stats|video_samples)\b/);
+  }
+});

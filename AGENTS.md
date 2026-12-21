@@ -156,6 +156,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | KOL 全流程提报每批最多 100 个。超量整批不建单，重复单笔只为有权查看正式合作的用户打开原单。批量结果留在本店页面，按原输入序号提示重复、未送审或需查主页，提报说明和账号不拼入结果网址。先送审，再同步补充最多 10 个过期资料，优先沿用 7 天内已同步资料。其余使用原 enrich_pending 队列，按店冷却，不重置旧任务。原入口和 KOC 继续沿用既有流程。 | src/app/kol.ts、src/app/kol_i18n.ts、src/kol/service.ts、src/kol/proposal_profiles.ts、tests/unit/kol_journey.test.ts |
 | 达人寄样、申样审批、合作及跟进按可见店铺和商品查图。先取规格图，再用商品主图，手工单限同店唯一匹配。一个请求只批查实际显示的商品。 | src/app/product_photos.ts、src/app/kol.ts、src/app/kol_followups.ts、src/app/kol_identity.ts、src/app/kol_koc_samples.ts、src/app/kol_lives.ts、src/app/kol_roi.ts、src/app/kol_shipments.ts、src/app/kol_workdesk.ts、src/app/layout.ts、src/kol/followups.ts、src/kol/koc_samples.ts、src/kol/workdesk.ts、tests/unit/koc_samples.test.ts |
 | KOC 批量审核每批只对应一家可见店铺，页码、申请、手工登记、同步和提交均按店定位。切店清空勾选与联系输入，缺店铺的旧表单需刷新。只读寄样档案保留跨店汇总。 | src/app/kol.ts、src/app/koc_i18n.ts、src/kol/sample_whatsapp.ts、tests/unit/koc_samples.test.ts |
+| KOC 申样、单笔、批量、主动寄样预览和正式寄样计划初评分。申样履约 50、近 30 天带货额 25、本店近 90 天有效订单 15、平台内容数 10。缺项不计分母，BD 只看同店已核实且本人负责的销量。仅人工参考，不改变 AI 打分、审批或外发。 | src/app/kol.ts、src/app/kol_koc_samples.ts、src/app/koc_score.ts、src/kol/koc_score.ts、tests/unit/koc_score.test.ts |
 | 达人业务规则（审批层级、权限） | src/kol/rules.ts、service.ts |
 | 达人收件箱：每店完整拉完未读游标后原子更新，失败保留旧数；`kol_unread:{shop}` 记最近成功时间和同步状态。未读数、整理页及会话仅 BD、主管和管理员按店铺与负责人查看，含曾用名；打开不自动修改平台，仅本人确认后标已读，跟进待办独立 | src/kol/inbox_sync.ts、src/kol/messages.ts、src/app/kol.ts |
 | 达人 TikTok 接口 / 寄样 / 私信 / 合同审核 / 打分 / 每日提醒 | src/kol/tiktok.ts、samples.ts、messages.ts、review.ts、scoring.ts、reminders.ts |

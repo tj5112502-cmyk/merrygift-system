@@ -1,3 +1,5 @@
+import {sampleScores,scoreKey,planScores,previewScore,type KocScore} from '../kol/koc_score';
+import {scoreBadge,scoreCard,scoreStyles,scorePreview} from './koc_score';
 import { productPicture } from './product_photos';
 import { portrait } from './portraits';
 import type {Hono} from 'hono';
@@ -47,7 +49,7 @@ function manual(L:Lang,shops:Shops,store:number,retry:boolean) {
     <form action="${root}/manual" method="post"><div class="fgrid">
     <label>${k(L,'shop')}<select name="store" required>${option('','—')+shopOptions(shops,store|| (shops.length===1?shops[0].id:0))}</select></label>
     <label>${k(L,'handle')}<input name="handle" required maxlength="41" placeholder="@username"></label>
-    <label>${k(L,'product')}<input name="product" required maxlength="200"></label>
+    ${scorePreview(L)}<label>${k(L,'product')}<input name="product" required maxlength="200"></label>
     <label>${k(L,'courier')}<input name="courier" required maxlength="80" placeholder="J&T / JNE"></label>
     <label>${k(L,'tracking')}<input name="tracking" required maxlength="120"></label>
     ${parcelFields(L,'ship',null,true)}
@@ -55,7 +57,7 @@ function manual(L:Lang,shops:Shops,store:number,retry:boolean) {
     <p class="muted">${l('privacy')}</p>${confirm(l('sent'))}<button>${k(L,'record_ship')}</button></form></details>`;
 }
 
-function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionUser) {
+function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionUser,grades:Map<string,KocScore>) {
   const {store,stage,src,search,counts,total,rows,peer,visit,due,future,wa}=result,l=text(L);
   const p=pageOf(q,total,samplePageSize);
   const url=(key:Stage,n=1,v=visit)=>params({stage:key,store:String(store),src,q:search,pg:String(n),visit:v,peer,wa});
@@ -65,7 +67,7 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionU
   })),2);
   const tools=`${partnerLink(u,L,store)}<a href="${root}?store=${store}&amp;stage=all&amp;wa=missing">WhatsApp · ${l('missing')} →</a>
     <a href="${root}/plans?store=${store}">${l('plan')} →</a><a href="/kol/samples${store?'?shop='+store:''}">${k(L,'samples')} →</a>`;
-  return `<section class="card kol-desk koc-panel">${panelHead(kocText(L,'title'),kocText(L,'intro'),tools)}
+  return `<style>${scoreStyles}</style><section class="card kol-desk koc-panel">${panelHead(kocText(L,'title'),kocText(L,'intro'),tools)}
     ${manual(L,shops,store,q.err==='1')}
     ${tabs}
     ${due||future||visit?`<div class="ph-act"><a href="${esc(root+url('all',1,'due'))}">${l('due')} · ${num(due)}</a>
@@ -91,7 +93,7 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionU
       const due=r.status==='PENDING'?r.approve_deadline:r.status==='AWAITING_SHIPMENT'?r.ship_deadline:null;
       const alert=['verify','expired','incident','overdue','delayed'].includes(r.lane);
       return `<div class="li"><a href="${esc(path(r)+url(stage,p.pg))}">
-        <span><b>${r.creator_username?portrait(r.creator_username,r.shop_id,{sample:r.id})+'@'+esc(r.creator_username):'—'}</b> · ${parcelPictures(r,42)}${esc(r.product_title??'—')} ${esc(r.sku_name??'')}
+        <span><b>${r.creator_username?portrait(r.creator_username,r.shop_id,{sample:r.id})+'@'+esc(r.creator_username):'—'}</b> ${scoreBadge(L,grades.get(scoreKey(r)))}<br>${parcelPictures(r,42)}${esc(r.product_title??'—')} ${esc(r.sku_name??'')}
         <span class="target">${r.is_koc?' · KOC':''} →</span><br>
         <span class="muted">${esc(r.shop_name)} · ${r.source==='manual'?k(L,'manual_tag'):'TikTok'} · #${esc(r.id)}
         ${r.tracking_number?' · '+esc(r.courier??'')+' '+esc(r.tracking_number):''}</span></span>
@@ -149,7 +151,7 @@ function summary(L:Lang,s:Sample,fx:number,query:string) {
     ${s.note?`<p>${esc(s.note)}</p>`:''}`;
 }
 
-async function plans(env:Env,u:SessionUser,L:Lang,shops:Shops,q:Record<string,string>) {
+async function plans(env:Env,u:SessionUser,L:Lang,shops:Shops,q:Record<string,string>,fx:number) {
   const l=text(L),store=Number(q.store||0);
   const allowed=shops.filter(s=>store===0||s.id===store);
   if(!allowed.length) throw new KolError('没有权限');
@@ -158,18 +160,19 @@ async function plans(env:Env,u:SessionUser,L:Lang,shops:Shops,q:Record<string,st
   const args=[JSON.stringify(allowed.map(s=>s.id)),+(u.role!=='bd'),u.id];
   const total=(await env.DB.prepare(`SELECT COUNT(*) n ${where}`).bind(...args).first<number>('n'))??0;
   const p=pageOf(q,total,samplePageSize);
-  type Plan={id:number;shop_id:number;stage:string;handle:string;plan_status:'approved'|'pending'|'received'|'shipped'|'rejected'|null;items:string|null;planned_lines:string|null;ship_by:string|null};
-  const rows=total?(await env.DB.prepare(`WITH visible AS MATERIALIZED (SELECT c.id,c.shop_id,c.stage,c.creator_id ${where}
+  type Plan={id:number;shop_id:number;bd_user_id:number|null;stage:string;handle:string;plan_status:'approved'|'pending'|'received'|'shipped'|'rejected'|null;items:string|null;planned_lines:string|null;ship_by:string|null};
+  const rows=total?(await env.DB.prepare(`WITH visible AS MATERIALIZED (SELECT c.id,c.shop_id,c.stage,c.creator_id,c.bd_user_id ${where}
       ORDER BY c.id DESC LIMIT ? OFFSET ?)
     SELECT v.*,r.handle,g.plan_status,p.items,p.planned_lines,p.ship_by FROM visible v JOIN creators r ON r.id=v.creator_id
       JOIN kol_koc_gate g ON g.id=v.id LEFT JOIN kol_sample_plans p ON p.id=g.plan_id ORDER BY v.id DESC`)
     .bind(...args,p.per,p.offset).all<Plan>()).results:[];
-  return `<section class="card kol-desk koc-panel">${panelHead(kocText(L,'plan')+' · '+num(total),kocText(L,'planHint'),
+  const scores=await planScores(env,u,rows,fx);
+  return `<style>${scoreStyles}</style><section class="card kol-desk koc-panel">${panelHead(kocText(L,'plan')+' · '+num(total),kocText(L,'planHint'),
     `<a href="${root}?store=${store}">← ${l('back')}</a>`)}
     <form data-live-filter class="inline"><label>${k(L,'shop')}<select name="store">${option(0,k(L,'wd_allShops'))+shopOptions(shops,store)}</select></label>
       <button>${k(L,'search')}</button></form>
     ${rows.map(r=>`<div class="li"><a href="/kol/c/${r.id}#sample-plan">
-      <span><b>${portrait(r.handle,r.shop_id)}@${esc(r.handle)}</b> · #${r.id} · ${esc(allowed.find(s=>s.id===r.shop_id)?.name)}
+      <span><b>${portrait(r.handle,r.shop_id)}@${esc(r.handle)}</b> ${scoreBadge(L,scores.get(r.shop_id+':'+r.handle))} · #${r.id} · ${esc(allowed.find(s=>s.id===r.shop_id)?.name)}
       · ${r.items?parcelPictures({shop_id:r.shop_id,shipment_lines:r.planned_lines,product_title:r.items},36):''}${esc(r.items??'')} <span class="target">→</span></span>
       <span class="meta">${esc(stageName(L,r.stage))} ${r.plan_status?' · '+esc(k(L,`sp_${r.plan_status}`)):''}
       ${r.ship_by?' · '+k(L,'parcel_by')+' '+esc(r.ship_by):''}</span></a></div>`).join('')||`<p class="empty">${k(L,'none')}</p>`}
@@ -178,7 +181,7 @@ async function plans(env:Env,u:SessionUser,L:Lang,shops:Shops,q:Record<string,st
     <form method="post" class="inline" action="/kol/propose"><input type="hidden" name="kind" value="koc">
       <label>${k(L,'shop')}<select name="shop_id" required>${option('','—')+shopOptions(allowed,store)}</select></label>
       <label>${k(L,'handle')}<input name="handles" required maxlength="41" placeholder="@username" pattern="@?[a-zA-Z0-9._]{2,40}"></label>
-      <button>${k(L,'propose_submit')}</button></form></details>`;
+      ${scorePreview(L)}<button>${k(L,'propose_submit')}</button></form></details>`;
 }
 
 export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>Promise<Shops>,
@@ -190,14 +193,24 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
     if(!shops.length||Number(q.store??0)!==0&&!shops.some(s=>s.id===Number(q.store))) return c.notFound();
     try {
       const result=await kocList(c.env,u,q);
-      return c.html(page(u,L,'/kol',kocText(L,'title'),await nav(c)+board(L,result,shops,q,u),flash(c)));
+      const scores=await sampleScores(c.env,u,result.rows,c.get('fx'));
+      return c.html(page(u,L,'/kol',kocText(L,'title'),await nav(c)+board(L,result,shops,q,u,scores),flash(c)));
     } catch(e) {if(e instanceof KolError) return c.notFound();throw e;}
+  });
+  app.get('/koc/estimate',async c=>{
+    c.header('Cache-Control','private, no-store');
+    const store=Number(c.req.query('store')),handle=c.req.query('handle')??'';
+    if(!Number.isSafeInteger(store)||store<=0||handle.length>41)return c.notFound();
+    try {
+      const score=await previewScore(c.env,c.get('user')!,store,handle,c.get('fx'));
+      return c.json({card:scoreCard(c.get('lang'),score)});
+    } catch(e) {if(e instanceof KolError)return c.notFound();throw e;}
   });
   app.get('/koc/plans',async c=>{
     const u=c.get('user')!,L=c.get('lang');
     if(!canFollow(u)) return c.notFound();
     try {
-      const html=await plans(c.env,u,L,await shopsFor(c.env,u),c.req.query());
+      const html=await plans(c.env,u,L,await shopsFor(c.env,u),c.req.query(),c.get('fx'));
       return c.html(page(u,L,'/kol',kocText(L,'plan'),await nav(c)+html,flash(c)));
     } catch(e) {if(e instanceof KolError) return c.notFound();throw e;}
   });
@@ -222,7 +235,9 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
       const s=await kocDetail(c.env,u,Number(c.req.param('shop')),c.req.param('id'));
       const stamp=await sampleStamp(s);
       const contact=s.can_track&&!reviewable(s)?await whatsAppStatus(c.env,u,s):null;
-      const html=`<section class="card koc-panel">${summary(L,s,c.get('fx'),query)}
+      const score=(await sampleScores(c.env,u,[s],c.get('fx'))).get(scoreKey(s));
+      const html=`<style>${scoreStyles}</style><section class="card koc-panel">${summary(L,s,c.get('fx'),query)}
+        ${scoreCard(L,score)}
         ${actions(L,s,stamp,query)}</section>`+
         (contact?waCard(L,contact,path(s)+'/whatsapp'+query,stamp):'')+
         (s.can_track?await trackingCard(c.env,u,L,s,stamp,path(s),query,c.req.query('log')):'')+waControls;

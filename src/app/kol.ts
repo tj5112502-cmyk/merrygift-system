@@ -1,3 +1,5 @@
+import {sampleScores,scoreKey,planScores} from '../kol/koc_score';
+import {scoreCard as initialScore,scorePreview,scoreStyles} from './koc_score';
 import { productPicture, withProductPictures } from './product_photos';
 import {reportTheme} from './appearance';
 import {assetTools,canDeleteAsset} from './asset_library';
@@ -1440,7 +1442,8 @@ ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" s
     contactHold:op&&['later','stop'].includes(cr.contact_state),hasAccount:op?!!cr.open_id:undefined,
     verifyAdjustment:canReview,
   });
-  const main = `${isKoc?nextStepBanner(L, col, approvals, payments, versions):''}${approveBox}${fieldsEditable ? contractCard : ''}${reviewCard}${payCard}${settlement}${inviteCard?`<div id="invite">${inviteCard}</div>`:''}${samplePlanCard}${contentCard}${recoverCard}${cancelBox}`;
+  const initial=isKoc&&canFollow(u)?(await planScores(c.env,u,[{shop_id:col.shop_id,handle:cr.handle,bd_user_id:col.bd_user_id}],c.get('fx'))).get(col.shop_id+':'+cr.handle):null;
+  const main = `${initial?`<style>${scoreStyles}</style><section class="card">${initialScore(L,initial)}</section>`:''}${isKoc?nextStepBanner(L, col, approvals, payments, versions):''}${approveBox}${fieldsEditable ? contractCard : ''}${reviewCard}${payCard}${settlement}${inviteCard?`<div id="invite">${inviteCard}</div>`:''}${samplePlanCard}${contentCard}${recoverCard}${cancelBox}`;
   const contactCard = contactBox(L, col.id, cr, names);
   const aside = `${summary}${contactCard}${fieldsEditable ? '' : contractCard}${scoreBox}<div id="decisions">${approvalHistory}</div><div id="timeline">${timeline}</div>`;
   return c.html(page(u, L, '/kol', `@${cr.handle}`, `${subnav(L, '', menuFor(u))}${head}${guide}<div class="split"><div class="split-main">${main}</div><aside class="split-aside">${aside}</aside></div>`, flashOf(c)));
@@ -1742,6 +1745,7 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
   const names = await userNames(c.env);
   const days = (sec: number) => Math.floor((now() - sec) / 86400);
   const canWrite = !archive && u.role !== 'brand_manager';
+  const grades=canWrite?await sampleScores(c.env,u,rows,c.get('fx')):null;
   const head = `<tr>${tab === 'pending' && canWrite ? `<th><input type="checkbox" aria-label="${k(L,'klSelect')}" onclick="document.querySelectorAll('input.sp').forEach(x=>{x.checked=this.checked;x.dispatchEvent(new Event('change'))})"></th>` : ''}<th>${k(L, 'handle')}</th><th>${k(L, 'product')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'fulfil_rate')}</th><th>${k(L, 'status')}</th><th>${tab === 'pending' ? k(L, 'deadline') : k(L, 'days_waiting')}</th><th></th></tr>`;
   const body = rows
     .map((r) => {
@@ -1771,7 +1775,7 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
       const pick = tab === 'pending' && canWrite ? `<td>${selectable ? `<input class="sp" type="checkbox" form="sampleApproval" aria-label="${esc(r.shop_name)} #${esc(r.id)}" name="ids" value="${r.shop_id}:${esc(r.id)}${r.review_token?`:${esc(r.review_token)}`:''}">` : ''}</td>` : '';
       const wa=selectable?waFields(L,r.shop_id+':'+r.id):'';
       const kocLink=canFollow(u)?`<a href="/kol/koc/${r.shop_id}/${encodeURIComponent(r.id)}">${kocText(L,'title')} →</a>`:'';
-      return `<tr>${pick}<td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ` · ${k(L, 'manual_tag')}` : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div>${kocLink}${wa}</td>
+      return `<tr>${pick}<td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ` · ${k(L, 'manual_tag')}` : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div>${grades?initialScore(L,grades.get(scoreKey(r))):''}${kocLink}${wa}</td>
 <td>${parcelPictures(r,42)}${esc(r.product_title ?? '')}${r.sku_name ? `<div class="muted">${esc(r.sku_name)}</div>` : ''}${r.tracking_number ? `<div class="muted">${esc(r.courier ?? '')} ${esc(r.tracking_number)}</div>` : ''}</td>
 <td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>
 <td><span class="pill">${esc(r.status)}</span>${r.fulfillment_status ? `<div class="muted">${esc(r.fulfillment_status)}</div>` : ''}</td>
@@ -1787,13 +1791,13 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
   const manual = canWrite
     ? `<details class="card"><summary><b>${k(L, 'manual_sample')}</b></summary><form method="post" action="/kol/samples/manual" class="inline" style="margin-top:10px">
 <label>${k(L, 'shop')}<select name="shop_id">${shopOpts}</select></label><label>${k(L, 'handle')}<input name="handle" required placeholder="@username"></label>
-<label>${k(L, 'product')}<input name="product" required></label><label>${k(L, 'courier')}<input name="courier" placeholder="J&T / JNE / SiCepat"></label>
+${scorePreview(L)}<label>${k(L, 'product')}<input name="product" required></label><label>${k(L, 'courier')}<input name="courier" placeholder="J&T / JNE / SiCepat"></label>
 <label>${k(L, 'tracking')}<input name="tracking" required></label><label>${k(L, 'collab_no')}<input name="collab_id" type="number" min="1" style="width:90px"></label>
 ${parcelFields(L,'ship')}<label>${k(L, 'notes')}<input name="note"></label><button>${k(L, 'manual_sample')}</button></form></details>`
     : '';
   const syncBtn = !archive && (u.role === 'admin' || u.role === 'supervisor') ? `<form method="post" action="/kol/samples/sync" style="display:inline"><input type="hidden" name="shop" value="${scopedShop}"><button class="ghost">${k(L, 'sync_samples')}</button></form>` : '';
   return c.html(
-    page(u, L, '/kol', k(L, archive?'wd_archive':'samples'), `${subnav(L,archive?'samples':'batch',menuFor(u))}<div class="card">${choose}<div style="line-height:2;margin-bottom:10px">${tabs} ${syncBtn}</div>${table}${nav}</div>${manual}`, flashOf(c)),
+    page(u, L, '/kol', k(L, archive?'wd_archive':'samples'), `${subnav(L,archive?'samples':'batch',menuFor(u))}<style>${scoreStyles}</style><div class="card">${choose}<div style="line-height:2;margin-bottom:10px">${tabs} ${syncBtn}</div>${table}${nav}</div>${manual}`, flashOf(c)),
   );
 });
 

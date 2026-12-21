@@ -39,6 +39,7 @@ import { processEnrichQueue } from './kol/tiktok';
 import { runAutoInvites, runBatches } from './kol/outreach';
 import { liveReminders } from './kol/lives';
 import { scanTickets } from './hub/tickets';
+import { getSetting } from './lib/db';
 import { kolDailyReminders } from './kol/reminders';
 import { refreshAvatars } from './kol/avatars';
 import { syncAllSamples } from './kol/samples';
@@ -103,8 +104,12 @@ export default {
             await liveReminders(env); // 达人直播：开播前确认样品 / 加车、播后登记时长
             // 下面这些共用 TikTok 应用组额度、可以晚一点：刚被限流（冷却中）就跳过这一轮，把额度让给页面上的操作
             if (await ttsCooling(env)) return;
-            await refreshUnread(env);
-            const idle = !(await ttsCooling(env, 'mkt')) && await processEnrichQueue(env, 5) === 0; // 达人广场补全：每 10 分钟补 5 个（原来每小时一次补 30 个，集中调用容易撞限流）
+            // 私信未读：默认每 30 分钟同步一次（机主 2026-12-21 定，原每 10 分钟占用接口额度最多），setting kol_unread_every 可改 10/20/30/60
+            const every = [10, 20, 30, 60].includes(Number(await getSetting(env, 'kol_unread_every'))) ? Number(await getSetting(env, 'kol_unread_every')) : 30;
+            if (Math.floor(jm / 10) % (every / 10) === 0) await refreshUnread(env);
+            // 达人广场后台自动找达人（档案补全、雷达）：机主 2026-12-21 定先关闭，只留头像补图；setting mkt_auto_paused=0 恢复
+            const mktPaused = (await getSetting(env, 'mkt_auto_paused')) !== '0';
+            const idle = !(await ttsCooling(env, 'mkt')) && (mktPaused || await processEnrichQueue(env, 5) === 0); // 达人广场补全：每 10 分钟补 5 个（原来每小时一次补 30 个，集中调用容易撞限流）
             await runBatches(env, 240_000); // 批量邀约 / 私信排队发送（定时任务可以跑几分钟，私信按 1.2 秒间隔发）
             // 排队发送完成后才存图。补全繁忙或广场冷却时，只复用已有响应，不新增平台调用。
             const free=idle && !(await ttsCooling(env,'mkt'));
@@ -163,7 +168,7 @@ export default {
             // 商品起量 / 掉量：每天雅加达 10 点发 Lark（只读库，不调 TikTok）
             if (jh === 10) await notifyProductTrends(env).catch((e) => console.warn('[product_trends]', String(e)));
             // 达人雷达：每天雅加达 02 点拉一次类目达人榜快照（避开 03 点大回看、04 点商品同步）
-            if (jh === 2 && !(await ttsCooling(env))) await runCreatorRadar(env).catch((e) => console.warn('[radar]', String(e)));
+            if (jh === 2 && (await getSetting(env, 'mkt_auto_paused')) === '0' && !(await ttsCooling(env))) await runCreatorRadar(env).catch((e) => console.warn('[radar]', String(e)));
             // 新发视频（达人 + 官号 / 矩阵号）：每 2 小时（雅加达奇数点，机主 2026-12-10 定）发现、归类、自动加入采集；09 点那轮发 Lark 汇总
             if (jh % 2 === 1 && !(await ttsCooling(env))) await runCreatorVideos(env, jh === 9).catch((e) => console.warn('[creator_videos]', String(e)));
             // 机主 12-10 定：每天 11 点、17 点报 MerryGift 新发布的达人视频（带链接，没有也说一声），放在新发视频那一轮之后

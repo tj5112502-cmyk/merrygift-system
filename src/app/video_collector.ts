@@ -12,7 +12,7 @@ import { DEFAULT_PROJECT, POST_FROM_ID, dayOf, deleteTrack, TrackConflict, inter
 import { failureGroup, failureStreakSql, retryGap } from '../hub/monitor_retry';
 import { seesAllCollabs } from '../kol/rules';
 import type { Lang } from './i18n';
-import { evidenceText } from './video_evidence';
+import { evidenceText, shopCheckText, shopLabel, shopPeriod } from './video_evidence';
 import { esc, MENU_JS, page, pageOf, pager, ts } from './layout';
 import { allVideosNav, videoHead } from './video_nav';
 import { productPicker, productPickerData } from './product_picker';
@@ -315,10 +315,13 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
     ) errors ${base} ${scope}`).bind(...args).first<{ n: number; errors: number }>();
     const total = counts?.n ?? 0;
     const pgi = pageOf(q, total);
-    type Row = WatchTrack & { review: string|null; detail: string|null; checked_at: number|null; streak: number; bd_user_id: number | null; plays: number | null; posted?: number | null };
+    type Row = WatchTrack & { shop_result:string|null; shop_checked_at:number|null; shop_snapshot:string|null; review: string|null; detail: string|null; checked_at: number|null; streak: number; bd_user_id: number | null; plays: number | null; posted?: number | null };
     const rows = (
       await c.env.DB.prepare(
         `SELECT t.*, c.bd_user_id, s.plays, h.status review, h.detail, h.checked_at,
+          h.shop_result, h.shop_checked_at, CASE WHEN t.origin='auto' AND (t.collab_id IS NULL OR c.shop_id=t.shop_id) AND h.shop_snapshot IS NOT NULL AND EXISTS(
+            SELECT 1 FROM creator_videos v WHERE v.shop_id=t.shop_id AND v.video_id=t.video_id
+              AND v.kind='kol' AND v.track_id=t.id AND v.username=t.account) THEN h.shop_snapshot END shop_snapshot,
           ${failureStreakSql} AS streak, ${postExpr} AS posted ${base}
           LEFT JOIN video_recovery h ON t.kind='kol' AND h.shop_id=t.shop_id AND h.video_id=t.video_id
             AND h.purpose='metrics' AND h.checked_at>=COALESCE(t.cycle_start,t.started_at)
@@ -393,6 +396,12 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
       const freq = !active ? '<span class="muted">—</span>' : iv ? `<span class="pill">${esc(ct(L, iv === 3600 ? 'freq_1h' : iv === 14400 ? 'freq_4h' : 'freq_8h'))}</span>` : `<span class="meta">${esc(ct(L, 'freq_15m'))}</span>`;
       const why=gap?evidenceText(L,r.review,r.detail):'';
       const check=why&&r.checked_at?`<div class="meta">${esc(ct(L,'last_check'))} ${esc(jt(r.checked_at))} · ${esc(why)}</div>`:'';
+      const start=r.cycle_start??r.started_at;
+      const period=shopPeriod(r.shop_snapshot,r.id,start);
+      const shopHint=gap&&r.shop_checked_at&&r.shop_checked_at>=start?shopCheckText(L,r.shop_result):'';
+      const shopCheck=period&&r.video_id&&r.shop_id
+        ?`<div><a class="pill" href="/video/v/${encodeURIComponent(r.video_id)}?sid=${r.shop_id}&amp;origin=kol#shop-video">${esc(shopLabel(L,'stats'))} · ${esc(period.range)}</a></div>`
+        :shopHint?`<div class="meta">${esc(shopHint)} · ${esc(jt(r.shop_checked_at!))}</div>`:'';
       const last = r.last_sample_at
         ? `<span title="${esc(ts(r.last_sample_at))}"${lagging ? ' class="bad"' : ' class="meta"'}>${esc(ago(L, r.last_sample_at))}</span>`
         : '<span class="muted">—</span>';
@@ -400,7 +409,7 @@ ${canEditProjects ? `<details class="more" style="margin-top:14px"><summary>${es
 <td>${project}</td><td class="nowrap">${shopName(r.shop_id) ? esc(shopName(r.shop_id)) : '<span class="muted">—</span>'}</td><td style="width:230px">${product}</td>
 <td class="nowrap"><span class="pill${r.kind === 'own' ? '' : ' ok'}">${esc(ct(L, r.kind === 'own' ? 'own' : 'kol'))}</span></td>
 <td class="nowrap meta">${r.posted ? esc(jt(r.posted)) : '—'}</td><td class="nowrap"><span class="pill${active ? ' ok' : ''}">${esc(cyc)}</span></td><td class="num">${n(r.plays)}</td><td class="nowrap">${freq}</td>
-<td class="nowrap">${last}${gap ? ` <span class="pill bad">${esc(ct(L, failureGroup(r.last_error)))}</span>` : ''}${lagging ? ` <span class="pill bad">${esc(ct(L, 'lag'))}</span>` : ''}${check}</td>
+<td class="nowrap">${last}${gap ? ` <span class="pill bad">${esc(ct(L, failureGroup(r.last_error)))}</span>` : ''}${lagging ? ` <span class="pill bad">${esc(ct(L, 'lag'))}</span>` : ''}${check}${shopCheck}</td>
 <td class="nowrap"><a class="pill" href="/videos/collector?${esc(qs({ v: String(r.id) }))}#curve">${esc(ct(L, 'curve'))}</a> ${menu}</td></tr>`;
     };
     const listCard = `<div class="card" id="track-list"><h2>${esc(ct(L, 'list'))} <span class="muted" style="font-weight:400">${total}</span></h2>

@@ -4,7 +4,7 @@ from pathlib import Path
 
 def run():
     source=Path('scripts/desk-aggregate.json').read_bytes()
-    assert hashlib.sha256(source).hexdigest()=='2c813448b9a1ef0320b0dcc8fbbed8198eab876974016f5547df56542d88a6f1'
+    assert hashlib.sha256(source).hexdigest()=='d88a086610ee8e78704abb20a76a7afedefdf959d0756115cb021eafcaa44bd6'
     cfg=tomllib.loads(Path('wrangler.toml').read_text())
     acc=cfg['account_id']
     db=cfg['d1_databases'][0]
@@ -13,7 +13,7 @@ def run():
     route='/client/v4/accounts/'+acc+'/d1/database/'+db['database_id']+'/query'
     token=os.environ.pop('CLOUDFLARE_API_TOKEN','').strip()
     assert token and token.isascii() and token.isprintable()
-    labels={'catalog_photos': ['store', 'ts', 'catalog', 'with_main', 'active', 'active_main', 'active_sku', 'own_photo', 'effective'], 'manual_photos': ['store', 'ts', 'manual', 'lines', 'with_pid', 'with_sku', 'text_only', 'matched']}
+    labels={'photo_gaps': ['store', 'ts', 'missing', 'deleted', 'live', 'has_variant', 'text_rows', 'has_collab', 'same_product', 'same_title', 'same_platform', 'same_seller', 'same_spec']}
     failed=False
     for name,sql in json.loads(source).items():
         assert name in labels

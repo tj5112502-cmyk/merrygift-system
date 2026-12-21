@@ -189,6 +189,8 @@ function seedOtherModules({ db, files }: ReturnType<typeof setup>) {
   }
   db.exec(`INSERT INTO video_recovery(shop_id,video_id,purpose,status,source,checked_at,next_at,detail)
     VALUES(1,'779999999999','account','unavailable','public',10,11,'unlisted');
+    INSERT INTO video_recovery(shop_id,video_id,purpose,status,source,checked_at,next_at,shop_checked_at,shop_next_at,shop_result,shop_snapshot)
+    VALUES(1,'779999999998','metrics','unavailable','public',10,11,12,13,'complete','{"views":11,"likes":0,"comments":2,"shares":1}');
     INSERT INTO kol_partner_book(shop_id,handle,orders,last_paid,qualified_at) VALUES(1,'demo',5,10,11);
     INSERT INTO kol_natural_book(shop_id,handle,orders,recent_orders,first_paid,last_paid,qualified_at,active)
       VALUES(1,'organic',8,5,4,10,12,1);
@@ -672,6 +674,7 @@ test('缺寄样档案、进度表、视频补采记录、联系密文表、视�
   const failures=['DROP TRIGGER kol_sample_record_state','DROP VIEW kol_sample_progress','DROP VIEW kol_sample_assignment',
       'DROP TRIGGER kol_sample_progress_refresh','DROP TABLE kol_sample_progress_cache','DROP TABLE kol_sample_whatsapp',
       'ALTER TABLE kol_sample_records RENAME TO hidden','DROP TABLE kol_partner_book','DROP TABLE video_recovery','ALTER TABLE video_recovery DROP COLUMN detail',
+      'ALTER TABLE video_recovery DROP COLUMN shop_snapshot',
       'DROP TABLE kol_natural_book','DROP VIEW kol_natural_sales','DROP VIEW kol_natural_eligible','DROP VIEW kol_natural_history'];
   for(const broken of failures) {
     const {db,env,files}=setup();

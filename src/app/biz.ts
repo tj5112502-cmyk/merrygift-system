@@ -3,6 +3,7 @@ import {fulfillmentTitle} from './fulfillment';
 import { canSeeBiz } from './section_access';
 import {orderLink,refundDone as REFUND_DONE,orderSource} from './order_list';
 import {dailyBatch,saleTotals} from '../hub/daily';
+import { uploadSum } from '../hub/ads_upload';
 // 订单与经营：经营看板（趋势、来源、商品、达人、地区、利润）+ SKU 成本录入
 // 口径：GMV = 买家实付、不含平台补贴、含取消单（与 Seller Center 一致）；样品（0 元单）不算。
 // 取消 / 拒收 / 签收用 fulfillment.ts 的 FATE_SQL，和履约看板同一套。
@@ -178,9 +179,9 @@ const T = {
   dr_live_roas: ['直播 ROAS', 'LIVE ROAS', 'ROAS LIVE'],
   dr_score: ['店铺分数', 'Shop score', 'Skor toko'],
   dr_manual_note: [
-    '店铺访客是 Seller Center 的口径，接口只给商品页访客；广告数据要等投放模块接入。广告 ROAS 按 收入 ÷ 投放 自动算。',
-    'Shop visitors follow Seller Center; the API only has product-page visitors. Ads data comes with the ads module. Ad ROAS = revenue ÷ spend, calculated automatically.',
-    'Pengunjung toko mengikuti Seller Center; API hanya memberi pengunjung halaman produk. Data iklan menunggu modul iklan. ROAS iklan = pendapatan ÷ biaya, otomatis.',
+    '店铺访客是 Seller Center 的口径，接口只给商品页访客。投放页导入过这天的广告表时，广告投放和收入自动填入，仍可手改。广告 ROAS 按 收入 ÷ 投放 自动算。',
+    'Shop visitors follow Seller Center; the API only has product-page visitors. Ad spend and revenue are filled in from the Ads page import for this day when available, and stay editable. Ad ROAS = revenue ÷ spend, calculated automatically.',
+    'Pengunjung toko mengikuti Seller Center; API hanya memberi pengunjung halaman produk. Biaya dan pendapatan iklan diisi otomatis dari impor halaman Iklan untuk hari ini bila ada, tetap bisa diubah. ROAS iklan = pendapatan ÷ biaya, otomatis.',
   ],
   dr_title: ['日报（可直接改，改完复制）', 'Report (editable, then copy)', 'Laporan (bisa diedit, lalu salin)'],
   dr_copy: ['复制', 'Copy', 'Salin'],
@@ -1572,6 +1573,11 @@ export async function dailyReportPage(env: Env, u: SessionUser, L: Lang, q: Reco
   ]);
   // 接口没出数时用系统订单兜底（GMV / 订单数口径一致）
   const own = sumDays(await dailyAgg(env, [shopId], day, day));
+  // 投放页导入过这天（美金）就把广告投放和收入带进日报，仍可手改
+  const ad = await uploadSum(env, [shopId], day, day).catch(() => null);
+  const adUsd = ad && ad.currency === 'USD' && ad.days > 0 ? ad : null;
+  const adSpendVal = adUsd ? (adUsd.cost / 100).toFixed(2) : '';
+  const adRevVal = adUsd && adUsd.revenue != null ? (adUsd.revenue / 100).toFixed(2) : '';
   const platform=q.basis==='platform';
   const gmv = platform ? a.shop?.gmv ?? own.gmv : own.gmv;
   const orders = platform ? a.shop?.orders ?? own.n : own.n;
@@ -1590,7 +1596,7 @@ export async function dailyReportPage(env: Env, u: SessionUser, L: Lang, q: Reco
   const opt = (id: number, name: string) => `<option value="${id}" ${id === shopId ? 'selected' : ''}>${esc(name)}</option>`;
   const lag = a.latest && liveDay > a.latest ? `<p class="bad">${esc(bt(L, 'dr_lag'))}${esc(a.latest)}</p>` : '';
   const errs = a.errors.length ? `<p class="bad" style="font-size:12px">${a.errors.map(esc).join('<br>')}</p>` : '';
-  const inp = (id: string, label: string, ph = '') => `<label>${esc(label)}<input id="${id}" inputmode="decimal" placeholder="${esc(ph)}" oninput="dr()"></label>`;
+  const inp = (id: string, label: string, ph = '', value = '') => `<label>${esc(label)}<input id="${id}" inputmode="decimal" placeholder="${esc(ph)}" value="${esc(value)}" oninput="dr()"></label>`;
   const basis=`<label>${esc(bt(L,'dr_source'))}<select name="basis"><option value="business">${esc(bt(L,'dr_basis'))}</option><option value="platform" ${platform?'selected':''}>${esc(bt(L,'dr_analytics'))}</option></select></label>`;
   return `<div class="card">${panelHead(bt(L,'daily'),bt(L,'dr_compare'),`<a href="/orders?shop=${shopId}&amp;from=${day}&amp;to=${day}">${esc(bt(L,'biz'))} ↗</a>`)}
 <form class="fgrid" action="/orders"><input type="hidden" name="report" value="daily">
@@ -1602,7 +1608,7 @@ export async function dailyReportPage(env: Env, u: SessionUser, L: Lang, q: Reco
 <p class="note">${esc(bt(L,'dr_basis'))} · ${orderLink('GMV '+idr(own.gmv)+' · '+esc(bt(L,'orders'))+' '+own.n,shopId,day,day)}
 ${a.shop?' · TikTok GMV '+idr(a.shop.gmv)+' · '+esc(bt(L,'orders'))+' '+a.shop.orders:platform&&!a.errors.includes(bt(L,'dr_fallback'))?' · '+esc(bt(L,'dr_fallback')):''}</p></div>
 <div class="card"><h2>${esc(bt(L, 'dr_manual'))}</h2><div class="fgrid">
-${inp('visitors', bt(L, 'dr_visitors'))}${inp('adSpend', bt(L, 'dr_ad_spend'), 'USD')}${inp('adRev', bt(L, 'dr_ad_rev'), 'USD')}${inp('liveRoas', bt(L, 'dr_live_roas'))}${inp('score', bt(L, 'dr_score'))}</div>
+${inp('visitors', bt(L, 'dr_visitors'))}${inp('adSpend', bt(L, 'dr_ad_spend'), 'USD', adSpendVal)}${inp('adRev', bt(L, 'dr_ad_rev'), 'USD', adRevVal)}${inp('liveRoas', bt(L, 'dr_live_roas'))}${inp('score', bt(L, 'dr_score'))}</div>
 <p class="muted" style="font-size:12px">${esc(bt(L, 'dr_manual_note'))}</p></div>
 <div class="card"><h2>${esc(bt(L, 'dr_title'))}</h2><textarea id="drText" rows="16" style="width:100%;font-family:inherit;line-height:1.7;font-size:14px;padding:14px 16px"></textarea>
 <button type="button" style="margin-top:12px" onclick="navigator.clipboard.writeText(document.getElementById('drText').value).then(()=>{this.textContent='✓ ${esc(bt(L, 'dr_copied'))}'})">${esc(bt(L, 'dr_copy'))}</button>

@@ -26,3 +26,47 @@ export function evidenceText(L:Lang,status:string|null,detail:string|null) {
     status==='checking'||status==='conflict'||status==='stale'?status:'error';
   return reasons[key][L==='en'?1:L==='id'?2:0];
 }
+
+const shopLabels={
+  filled:['店铺已补录账号','Account added from shop','Akun dilengkapi dari toko'],
+  unnamed:['店铺未提供账号','Shop provided no account','Akun tidak tersedia dari toko'],
+  partial:['店铺指标不完整','Incomplete shop metrics','Metrik toko tidak lengkap'],
+  conflict:['店铺信息不一致','Shop details conflict','Detail toko tidak cocok'],
+  missing:['店铺未返回该视频','Shop returned no video','Video tidak tersedia dari toko'],
+  limited:['店铺接口限流','Shop request limited','Permintaan toko dibatasi'],
+  denied:['店铺接口未授权','Shop access denied','Akses toko ditolak'],
+  error:['店铺核验未完成','Shop check incomplete','Pemeriksaan toko belum selesai'],
+  stale:['状态已变化，已跳过','Skipped after a change','Dilewati karena status berubah'],
+  stats:['店铺区间统计','Shop totals by period','Total toko per periode'],
+  note:['按雅加达日期统计，单独展示，不计入采集曲线。','Totals use Jakarta dates and are excluded from the tracking charts.','Total memakai tanggal Jakarta dan tidak masuk grafik pemantauan.'],
+  synced:['同步于','Synced','Disinkronkan'],
+  views:['播放','Views','Tayangan'],likes:['点赞','Likes','Suka'],comments:['评论','Comments','Komentar'],shares:['分享','Shares','Dibagikan'],
+};
+export const shopLabel=(L:Lang,key:keyof typeof shopLabels)=>shopLabels[key][L==='en'?1:L==='id'?2:0];
+
+export function shopCheckText(L:Lang,state:string|null) {
+  switch(state){
+    case 'filled':case 'unnamed':case 'partial':case 'conflict':case 'missing':case 'limited':case 'denied':case 'error':case 'stale':
+      return shopLabel(L,state);
+    default:return '';
+  }
+}
+
+const validDay=(d:unknown):d is string=>typeof d==='string' && /^20\d\d-\d\d-\d\d$/.test(d) &&
+  Number.isFinite(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d;
+
+// 快照只跟随写入时的同店同一任务和周期。结束日期不含当天，且不能越过平台可用日。
+export function shopPeriod(raw:string|null|undefined,id:number,start:number){
+  if(!raw) return null;
+  try{
+    const v=JSON.parse(raw);
+    if(v?.track!==id||!Number.isSafeInteger(v.at)||v.at<start||v.at<=0||v.at>=4102444800||
+        !validDay(v.from)||!validDay(v.until)||v.until<=v.from||
+        (v.ready!=null&&(!validDay(v.ready)||v.ready<v.from))) return null;
+    const metrics={views:v.views as number,likes:v.likes as number,comments:v.comments as number,shares:v.shares as number};
+    if(!Object.values(metrics).every(n=>Number.isSafeInteger(n)&&n>=0))return null;
+    const last=new Date(Date.parse(v.until)-86400000).toISOString().slice(0,10);
+    const end=v.ready&&v.ready<last?v.ready:last;
+    return {at:v.at as number,range:v.from===end?end:v.from+' – '+end,metrics};
+  }catch{return null;}
+}

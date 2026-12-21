@@ -13,7 +13,7 @@ import { autotrackOn,possibleDeal, notifyOn, runCreatorVideos, trackCreatorVideo
 import { seesAllCollabs } from '../kol/rules';
 import { sortScript } from './fulfillment';
 import type { Lang } from './i18n';
-import { evidenceText } from './video_evidence';
+import { evidenceText, shopCheckText } from './video_evidence';
 import { esc, money, page, pageOf, pager, ts } from './layout';
 import { videoHead } from './video_nav';
 import { coverOf } from './products';
@@ -161,6 +161,7 @@ export function registerCreatorVideos(videos: Hono<{ Bindings: Env; Variables: a
     const rows = (
       await env.DB.prepare(
         `SELECT v.*, a.status account_status,a.detail account_detail,a.checked_at checked_at,a.next_at account_next,
+           a.shop_result account_shop,a.shop_checked_at account_shop_at,
            ${canCompare?`CASE WHEN ${differentAccount} THEN tr.account END`:'NULL'} original_account,h.status sample_status, k.stage AS collab_stage, tr.project, tr.product_id AS track_product,
            CASE WHEN v.collab_id IS NULL AND v.kind='kol' THEN (SELECT json_group_array(k.id) FROM kol_collabs k
              WHERE ${possibleDeal} AND (?=1 OR k.bd_user_id=?)) END candidates
@@ -222,19 +223,23 @@ ${quick(L === 'zh' ? '近 3 天' : '3 days', jakDay(now() - 2 * 86400))}${quick(
       ? `<div style="overflow-x:auto"><table class="sortable list dense"><thead><tr>${th.map((h, i) => `<th data-i="${i}">${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows
           .map((r) => {
             const ps = (JSON.parse(r.products_json ?? '[]') as Array<{ id: string; name?: string | null }>).filter((p) => p.id);
-            const link = `https://www.tiktok.com/@${encodeURIComponent(r.username ?? '')}/video/${encodeURIComponent(r.video_id)}`;
+            const id=encodeURIComponent(r.video_id);
+            const link = r.username?`https://www.tiktok.com/@${encodeURIComponent(r.username)}/video/${id}`:`https://www.tiktok.com/video/${id}`;
             const closes = r.post_time ? r.post_time+7*86400 : 0;
             const notice = r.original_account ? t(L,'different') : r.kind!=='kol' ? '' : !r.username
               ? t(L,closes && closes<current?'closed':'missing')
               : r.sample_status==='verified'?t(L,'public_sample'):r.account_status==='verified'?t(L,'proof'):'';
             const why = r.kind==='kol'&&!r.username?evidenceText(L,r.account_status,r.account_detail):'';
             const check = why?`<div class="meta">${esc(why)} · ${esc(t(L,'checked'))} ${esc(ts(r.checked_at))}</div>`:'';
+            const shopHint = r.kind==='kol'&&!r.original_account&&(!!r.username===(r.account_shop==='filled'))
+              ?shopCheckText(L,r.account_shop):'';
+            const shopCheck = shopHint&&r.account_shop_at?`<div class="meta">${esc(shopHint)} · ${esc(ts(r.account_shop_at))}</div>`:'';
             const wait = why && !r.track_id && r.account_status!=='checking' && closes>=current && r.account_next>current
               ? `<div class="meta">${r.account_next>closes ? esc(t(L,'expiring')):esc(t(L,'earliest'))+' '+esc(ts(r.account_next))}</div>` : '';
             const original = r.original_account
               ? `<div class="meta">${esc(t(L,'original'))} ${portrait(r.original_account,r.shop_id)}@${esc(String(r.original_account).replace(/^@+/,''))}</div>` : '';
             const fresh = (r.post_time ?? r.first_seen) >= current - 3 * 86400; // 发布 3 天内
-            return `<tr><td data-v="${esc(r.username ?? '')}" class="cv-acc"><a href="/video/v/${encodeURIComponent(r.video_id)}?sid=${r.shop_id}&amp;origin=${r.kind==='own'?'own':'kol'}&amp;via=new"><b>${r.kind==='kol'?portrait(r.username,r.shop_id):''}${r.username?'@'+esc(r.username):'—'}</b></a>${notice ? ` <span class="pill${r.original_account?' bad':''}">${esc(notice)}</span>`:''}${fresh ? ` <span class="pill ok">NEW</span>` : ''}<div class="meta"><a href="${esc(link)}" target="_blank" rel="noopener">${esc(r.video_id)} ↗</a>${r.title ? ` · ${esc(String(r.title).slice(0, 40))}` : ''}</div>${check}${wait}${original}</td>
+            return `<tr><td data-v="${esc(r.username ?? '')}" class="cv-acc"><a href="/video/v/${encodeURIComponent(r.video_id)}?sid=${r.shop_id}&amp;origin=${r.kind==='own'?'own':'kol'}&amp;via=new"><b>${r.kind==='kol'?portrait(r.username,r.shop_id):''}${r.username?'@'+esc(r.username):'—'}</b></a>${notice ? ` <span class="pill${r.original_account?' bad':''}">${esc(notice)}</span>`:''}${fresh ? ` <span class="pill ok">NEW</span>` : ''}<div class="meta"><a href="${esc(link)}" target="_blank" rel="noopener">${esc(r.video_id)} ↗</a>${r.title ? ` · ${esc(String(r.title).slice(0, 40))}` : ''}</div>${check}${shopCheck}${wait}${original}</td>
 <td data-v="${r.kind}" class="nowrap"><span class="pill${r.kind === 'own' ? '' : ' ok'}">${esc(t(L, r.kind === 'own' ? 'own' : 'kol'))}</span></td>
 <td data-v="${esc(shopName(r.shop_id))}" class="nowrap">${esc(shopName(r.shop_id))}</td>
 <td data-v="${esc(ps[0]?.id ?? '')}" class="cv-prod">${ps.length ? ps.map((p) => `<div class="pcell">${pImg(p.id)}<span class="pname" title="${esc(p.name ?? pName(p.id))}">${esc((p.name ?? pName(p.id)).replace(/^Merry\s*Gift\s*-\s*/i, ''))}</span></div>`).join('') : '<span class="muted">—</span>'}</td>

@@ -1,3 +1,4 @@
+import {shopLabel,shopPeriod} from './video_evidence';
 import {discovery} from './video_discovery';
 import {creatorTrack,trackShop,visibleTracks} from './video_access';
 import {seesOwn} from './section_access';
@@ -445,6 +446,7 @@ videoHub.get('/v/:vid', async (c) => {
   // 每天：自营用店铺数据分析；达人用采集器新增播放 + 归因订单
   type D = { day: string; views: number | null; cum: number | null; gmv: number; orders: number };
   let days: D[] = [];
+  let shopCard='';
   if (own) {
     days = (
       await DB.prepare(`SELECT day, views, gmv_minor AS gmv, sku_orders AS orders FROM own_video_days WHERE shop_id = ? AND video_id = ? AND day >= ? ORDER BY day`)
@@ -452,10 +454,24 @@ videoHub.get('/v/:vid', async (c) => {
         .all<any>()
     ).results.map((d) => ({ day: d.day, views: d.views, cum: null, gmv: d.gmv ?? 0, orders: d.orders ?? 0 }));
   } else {
-    const [s, o] = await Promise.all([
+    const [s, o, evidence] = await Promise.all([
       DB.prepare(`SELECT day, gain_plays, plays FROM video_stat_days WHERE video_id = ? AND day >= ? ORDER BY day`).bind(vid, from).all<any>(),
       DB.prepare(`SELECT day, SUM(IFNULL(total_minor, 0)) AS gmv, COUNT(*) AS n FROM orders WHERE order_type='sale' AND shop_id=? AND content_id=? AND day>=? GROUP BY day`).bind(shopId,vid,from).all<any>(),
+      isKol&&shopId&&track?.kind==='kol'&&track.origin==='auto'?DB.prepare(`SELECT q.shop_snapshot
+        FROM video_recovery q JOIN creator_videos v ON v.shop_id=q.shop_id AND v.video_id=q.video_id
+        WHERE q.shop_id=? AND q.video_id=? AND q.purpose='metrics' AND q.shop_snapshot IS NOT NULL
+          AND v.kind='kol' AND v.track_id=? AND v.username=?`).bind(shopId,vid,track.id,track.account)
+        .first<{shop_snapshot:string}>():null,
     ]);
+    const period=track&&shopPeriod(evidence?.shop_snapshot,track.id,track.cycle_start??track.started_at);
+    if(period){
+      const cells=(['views','likes','comments','shares'] as const).map(k=>
+        `<div class="card kpi"><div class="l">${esc(shopLabel(L,k))}</div><div class="v" style="overflow-wrap:anywhere">${esc(int(period.metrics[k]))}</div></div>`).join('');
+      shopCard=`<section class="card" id="shop-video" aria-labelledby="shop-video-title">
+        <h2 id="shop-video-title">${esc(shopLabel(L,'stats'))}</h2>
+        <p style="display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px"><span>${esc(period.range)}</span><span class="meta">${esc(shopLabel(L,'synced'))} ${esc(ts(period.at))}</span></p>
+        <div class="grid">${cells}</div><p class="meta">${esc(shopLabel(L,'note'))}</p></section>`;
+    }
     const m = new Map<string, D>();
     for (const d of s.results) m.set(d.day, { day: d.day, views: d.gain_plays, cum: d.plays, gmv: 0, orders: 0 });
     for (const d of o.results) {
@@ -466,7 +482,7 @@ videoHub.get('/v/:vid', async (c) => {
     }
     days = [...m.values()].sort((a, b) => a.day.localeCompare(b.day));
   }
-  const totV = days.reduce((a, d) => a + (d.views ?? 0), 0);
+  const totV = isKol && !days.some(d=>d.views!=null) ? null : days.reduce((a, d) => a + (d.views ?? 0), 0);
   const totG = days.reduce((a, d) => a + d.gmv, 0);
   const totO = days.reduce((a, d) => a + d.orders, 0);
   const maxV = Math.max(1, ...days.map((d) => d.views ?? 0));
@@ -527,6 +543,6 @@ videoHub.get('/v/:vid', async (c) => {
   }<p style="margin-top:10px"><a href="${esc(ttLink(account, vid))}" target="_blank" rel="noopener">${esc(ht(L, 'open_tt'))} ↗</a></p></div>`;
   const watch=track?await watchCard(c.env,L,u,track,{back:`/video/v/${encodeURIComponent(vid)}${shopId?'?sid='+shopId:''}`,bd:track.bd_user_id}):'';
   const title = own?.title ? `<p class="muted" style="margin:-8px 0 16px;max-width:760px">${esc(String(own.title).slice(0, 200))}</p>` : '';
-  const body = `${crumb}<h2 style="font-size:24px;margin:0 0 12px">${!own&&(isKol||track?.kind==='kol')?portrait(account,shopId):''}@${esc(account ?? vid)}</h2>${title}<div class="split"><div class="split-main">${watch}${dailyCard}${cutCard}</div><aside class="split-aside">${summary}</aside></div>`;
+  const body = `${crumb}<h2 style="font-size:24px;margin:0 0 12px">${!own&&(isKol||track?.kind==='kol')?portrait(account,shopId):''}@${esc(account ?? vid)}</h2>${title}<div class="split"><div class="split-main">${shopCard}${watch}${dailyCard}${cutCard}</div><aside class="split-aside">${summary}</aside></div>`;
   return c.html(page(u, L, '/video', `@${account ?? vid}`, body, flashOf(c)));
 });

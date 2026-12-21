@@ -237,3 +237,91 @@ test('视频商品选项按权限过滤，允许从统计或合作补店铺，�
   assert.match(admin,/value="1:other">S1 · AnotherBD</);
   assert.doesNotMatch(admin,/WrongShop/);
 });
+
+test('店铺统计单列实际日期和四项数值，同号异店、其他任务、新周期及缺项都不能借用',async()=>{
+  const {env,db,read}=fixture();
+  const at=Math.floor(Date.now()/1000)-120;
+  const report={track:3,at,from:'2026-05-01',until:'2026-05-09',ready:'2026-05-06',views:43210,likes:120,comments:0,shares:15};
+  db.exec(`UPDATE video_tracks SET origin='auto' WHERE id IN (1,3);
+    INSERT INTO creator_videos(shop_id,video_id,track_id,kind,username,source,updated_at,first_seen)
+      VALUES(1,'${id}',3,'kol','mine','analytics',1,1),(2,'${id}',1,'kol','foreign_creator','analytics',1,1);
+    INSERT INTO video_recovery(shop_id,video_id,purpose,status,source,checked_at,next_at,shop_checked_at,shop_result)
+      VALUES(1,'${id}','metrics','incomplete','public',${at},${at},${at},'complete'),
+            (2,'${id}','metrics','unavailable','public',${at},${at},${at},'complete')`);
+  const save=(o:object,shop=1)=>db.prepare('UPDATE video_recovery SET shop_snapshot=? WHERE shop_id=?').run(JSON.stringify({...report,...o}),shop);
+  save({});save({track:1,views:990099},2);
+  const page=async()=> (await read('/v/'+id+'?sid=1&origin=kol')).text();
+  const html=await page();
+  assert.match(html,/店铺区间统计/);
+  assert.match(html,/2026-05-01.+2026-05-06/);
+  assert.doesNotMatch(html,/990,099|2026-05-09/);
+  assert.match(html,/43,210/);
+  assert.match(html,/评论[^0]*>0</);
+  assert.match(html,/播放[^<]*<\/span><span>—<\/span>/);
+  db.exec(`INSERT INTO video_stat_days(video_id,day,gain_plays,plays,updated_at) VALUES('${id}','${yesterday}',0,0,1)`);
+  assert.match(await page(),/播放[^<]*<\/span><span>0<\/span>/);
+  assert.equal((await read('/v/'+id+'?sid=2&origin=kol')).status,404);
+  for(const obj of [{track:1},{at:1},{views:-2},{likes:null},{comments:'<script>untrusted</script>'},
+    {ready:'2026-05-00'},{from:'2026-02-31'},{until:'2026-05-01'},{ready:'2026-04-01'}]){
+    save(obj);
+    assert.doesNotMatch(await page(),/店铺区间统计|43,210|untrusted/);
+  }
+  save({ready:null});
+  assert.match(await page(),/2026-05-08/);
+  db.exec("UPDATE creator_videos SET username='someone_else' WHERE shop_id=1");
+  assert.doesNotMatch(await page(),/店铺区间统计|43,210/);
+  env.actor={...user,role:'admin',shop_scope:'*'};
+  assert.doesNotMatch(await (await read('/v/'+id+'?sid=2&origin=own')).text(),/店铺区间统计|990,099/);
+});
+
+test('新发和采集器沿用店铺、经办人和周期权限，店铺结果与原告警分列，页面只读',async()=>{
+  const {env,db}=fixture();
+  const {registerCollector}=await import('../../src/app/video_collector');
+  const {registerCreatorVideos}=await import('../../src/app/creator_videos');
+  const app=new Hono<any>();
+  let actor:any=user,lang='zh';
+  app.use('*',async(c,next)=>{c.set('lang',lang);c.set('user',actor);await next();});
+  const see={seesKol:()=>true,seesOwn:()=>false};
+  registerCollector(app,{...see,canOp:()=>false,watchCard:async()=>''});
+  registerCreatorVideos(app,see);
+  const render=async(url:string)=>{
+    const res=await app.request(url,{},env);
+    assert.equal(res.status,200);
+    return res.text();
+  };
+  const recent='/creators?missing=1';
+  const retry='/collector?f=retry';
+  db.exec(`UPDATE video_tracks SET origin='auto',last_error='fetch_failed',last_sample_at=unixepoch()-9,track_until=unixepoch()+600 WHERE id=3;
+    INSERT INTO video_samples(track_id,at,origin,status) SELECT 3,unixepoch()-9-value*900,'monitor','fetch_failed' FROM json_each('[0,1,2,3,4,5]');
+    INSERT INTO creator_videos(shop_id,video_id,track_id,kind,username,creator_id,source,updated_at,first_seen)
+      VALUES(1,'${id}',3,'kol','mine',1,'analytics',1,1),
+            (1,'7123456789012345679',NULL,'kol',NULL,1,'analytics',1,1),
+            (2,'7123456789012345680',NULL,'kol',NULL,2,'analytics',1,1);
+    INSERT INTO video_recovery(shop_id,video_id,purpose,status,source,checked_at,next_at,shop_checked_at,shop_result,shop_code,shop_snapshot)
+      VALUES(1,'${id}','metrics','incomplete','public',unixepoch()-30,1,unixepoch()-20,'complete',NULL,
+        json_object('track',3,'at',unixepoch()-20,'from','2026-10-30','until','2026-11-01','views',4,'likes',0,'comments',1,'shares',0)),
+      (1,'7123456789012345679','account','unavailable','public',unixepoch()-30,1,unixepoch()-20,'unnamed',471832910,NULL),
+      (2,'7123456789012345680','account','unavailable','public',unixepoch()-30,1,unixepoch()-20,'error',null,NULL)`);
+  const dump=()=>['creator_videos','video_samples','video_tracks','video_recovery'].map(t=>db.prepare('SELECT * FROM '+t).all());
+  const before=dump();
+  const c=await render(retry);
+  assert.ok(c.includes('/video/v/'+id+'?sid=1&amp;origin=kol#shop-video'));
+  assert.match(c,/公开指标不完整/);
+  assert.match(c,/店铺区间统计/);
+  const fresh=await render(recent);
+  assert.match(fresh,/店铺未提供账号/);
+  assert.doesNotMatch(fresh,/471832910|7123456789012345680|tiktok\.com\/@\/video/);
+  assert.ok(fresh.includes('www.tiktok.com/video/7123456789012345679'));
+  for(const [locale,label] of [['en','Shop provided no account'],['id','Akun tidak tersedia dari toko']]){
+    lang=locale;
+    assert.ok((await render(recent)).includes(label));
+  }
+  assert.deepEqual(dump(),before);
+  lang='zh';
+  actor={...user,id:3};
+  assert.doesNotMatch(await render(retry),/店铺区间统计/);
+  assert.doesNotMatch(await render(recent),/店铺未提供账号/);
+  actor=user;
+  db.exec("UPDATE video_recovery SET shop_snapshot=json_set(shop_snapshot,'$.track',2) WHERE purpose='metrics'");
+  assert.doesNotMatch(await render(retry),/店铺区间统计/);
+});

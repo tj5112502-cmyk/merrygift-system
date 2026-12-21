@@ -23,6 +23,13 @@ test('日报、周报和经营口径可对账，隔离无平台凭据时仍能�
   assert.match(daily,/平台暂缺/);
   assert.match(daily,/"orders":9,/);
   assert.match(daily,/id="drText"/);
+  assert.match(daily,/id="adSpend" inputmode="decimal" placeholder="USD" value=""/);
+  db.prepare("INSERT INTO ads_upload_days (shop_id, day, cost_minor, orders, revenue_minor, currency, updated_at) VALUES (2, ?, 13606, 228, 75124, 'USD', 1)").run(day);
+  const withAds=await dailyReportPage(env,admin,'zh',{shop:'2',day,live:day,koc:day});
+  assert.match(withAds,/id="adSpend" inputmode="decimal" placeholder="USD" value="136.06"/);
+  assert.match(withAds,/id="adRev" inputmode="decimal" placeholder="USD" value="751.24"/);
+  const otherDay=await dailyReportPage(env,admin,'zh',{shop:'1',day,live:day,koc:day});
+  assert.match(otherDay,/id="adSpend" inputmode="decimal" placeholder="USD" value=""/);
   const weekly=await weeklyPage(env,{...admin,shop_scope:'1'},'zh',{shop:'2',month:'2026-12'});
   assert.match(weekly,/id="weekly-orders">日期\t单数\tGMV\n/);
   assert.match(weekly,/name="t_gmv"/);

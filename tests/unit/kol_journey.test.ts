@@ -343,3 +343,81 @@ test('全流程批量提报回到本店审核，重复账号只建一次，普�
   assert.equal(home.pathname,'/kol');
   assert.equal(home.searchParams.has('flow'),false);
 });
+
+test('正式 KOL 提报说明随本轮名单送审，不读取或修改达人备注。同秒退回后保留旧意见，过期表单不重提',async t=>{
+  const {db,send,post,view,vote,row,pending}=web();
+  const at=Date.now();
+  t.mock.method(Date,'now',()=>at);
+  db.exec("UPDATE creators SET notes='仅属于达人档案' WHERE id=1");
+  const note='香氛短视频，报价待确认\n<b>第一轮</b>';
+  const first=await post(bd,'/propose',{shop_id:'1',handles:'@alpha',kind:'video',flow:'kol',proposal_note:note});
+  assert.equal(first.hash,'#journey');
+  const a=pending('list','supervisor').id;
+  const current=async(id:number)=>{
+    const {html}=await view(sup);
+    const start=html.indexOf('id="vote-'+id+'"');
+    assert.ok(start>=0);
+    return html.slice(start,html.indexOf('</form>',start));
+  };
+  db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<110)
+    INSERT INTO kol_events(collab_id,at,user_id,kind,text)
+      SELECT 1,unixepoch()+1,2,'follow','无关事件' FROM n`);
+  const text=await current(a);
+  assert.match(text,/香氛短视频，报价待确认/);
+  assert.match(text,/&lt;b&gt;第一轮&lt;\/b&gt;/);
+  assert.doesNotMatch(text,/<b>第一轮|仅属于达人档案/);
+  assert.equal(row('SELECT notes FROM creators WHERE id=1').notes,'仅属于达人档案');
+  await vote(sup,'list',false,'请说明寄样款式');
+  const proposal=(await view(bd)).html;
+  assert.match(proposal,new RegExp('name="proposal_round" value="'+a+'"'));
+  assert.match(proposal,/name="proposal_note"[^>]*>香氛短视频/);
+  const renewed={flow:'kol',ids:'1',proposal_round:String(a),proposal_note:'第二轮，按退回意见补齐 <img src=x>'};
+  const count=()=>row("SELECT COUNT(*) n FROM kol_events WHERE kind='proposal_note'").n;
+  for(const u of [bm,{...bd,id:5},{...sup,shop_scope:'2'}]){
+    const res=await send(u,'/submit-list',renewed);
+    assert.notEqual(res.status,500);
+    assert.equal(count(),1);
+    assert.equal(row('SELECT stage FROM kol_collabs WHERE id=1').stage,'draft');
+  }
+  const retry=await post(bd,'/submit-list',renewed);
+  assert.equal(retry.pathname+retry.hash,'/kol/c/1#journey');
+  const b=pending('list','supervisor').id;
+  assert.notEqual(b,a);
+  const changed=await current(b);
+  assert.match(changed,/第二轮，按退回意见补齐 &lt;img src=x&gt;/);
+  assert.doesNotMatch(changed,/<img src=x>|第一轮/);
+  await vote(sup,'list',false,'再次调整');
+  const replay=await send(bd,'/submit-list',renewed);
+  assert.equal(new URL(replay.headers.get('location')!,'http://test').searchParams.get('err'),'1');
+  assert.equal(count(),2);
+  assert.equal(row('SELECT stage FROM kol_collabs WHERE id=1').stage,'draft');
+  for(const bad of ['','-1','1.1','1e10',String(b+1)]){
+    const invalid=await send(bd,'/submit-list',{...renewed,proposal_round:bad});
+    assert.equal(new URL(invalid.headers.get('location')!,'http://test').searchParams.get('err'),'1');
+  }
+  assert.equal(count(),2);
+  const {html}=await view(bd);
+  assert.match(html,/第一轮/);
+  assert.match(html,/第二轮/);
+  assert.match(html,/请说明寄样款式/);
+  assert.match(html,/再次调整/);
+  assert.doesNotMatch(html,/approval_id|<img src=x>|<b>第一轮/);
+  db.close();
+});
+
+test('提报说明服务端限长先于建档。批量按合作隔离，新单可留空，KOC 沿用原备注',async()=>{
+  const {db,post,send,view,row}=web();
+  const invalid=await send(bd,'/propose',{shop_id:'1',kind:'video',handles:'@fresh',flow:'kol',proposal_note:'x'.repeat(501)});
+  assert.equal(new URL(invalid.headers.get('location')!,'http://test').searchParams.get('err'),'1');
+  assert.equal(row("SELECT count(*) n FROM creators WHERE handle='fresh'").n,0);
+  await post(bd,'/propose',{shop_id:'1',kind:'video',handles:'alpha beta',flow:'kol',proposal_note:'同批方案'});
+  assert.equal(row(`SELECT COUNT(*) n FROM kol_events e JOIN kol_approvals a
+    ON json_extract(e.text,'$.approval_id')=a.id AND e.collab_id=a.collab_id
+    WHERE e.kind='proposal_note' AND json_extract(e.text,'$.note')='同批方案'`).n,2);
+  await post(bd,'/propose',{shop_id:'1',kind:'live',handles:'alpha',flow:'kol',proposal_note:'  '});
+  assert.doesNotMatch((await view(sup,'/c/3')).html,/同批方案/);
+  await post(sup,'/propose',{shop_id:'2',kind:'koc',handles:'beta',flow:'kol',proposal_note:'不应记录'});
+  assert.equal(row("SELECT count(*) n FROM kol_events WHERE kind='proposal_note'").n,2);
+  assert.doesNotMatch((await view(sup,'/c/4')).html,/同批方案|不应记录|name="proposal_note"/);
+  db.close();
+});

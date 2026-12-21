@@ -196,3 +196,25 @@ test('原来允许的重投、跨店和直播不被阻止，KOC 和正式短视�
   assert.equal(row("SELECT count(*) n FROM kol_collabs WHERE is_koc=1 AND stage='draft' AND koc_mode='choose' AND bd_user_id=5").n,1);
   db.close();
 });
+
+test('名单说明与本轮送审同一事务，事件或审计失败回滚，重复提交不附加第二份',async()=>{
+  const {env,db,row,list,stage,pending}=proposal();
+  const col=await getCollab(env,1);
+  const info={round:0,note:'产品、报价与寄样说明'};
+  const notes=()=>db.prepare("SELECT text FROM kol_events WHERE kind='proposal_note' ORDER BY id").all();
+  for(const [table,condition] of [['kol_events',"NEW.kind='proposal_note'"],['audit_log',"NEW.action='kol.stage'"]]){
+    db.exec(`CREATE TRIGGER stop BEFORE INSERT ON ${table} WHEN ${condition} BEGIN SELECT RAISE(ABORT,'test rollback');END`);
+    await assert.rejects(()=>sendProposal(env,bd,col,info),/test rollback/);
+    assert.equal(await stage(),'draft');
+    assert.deepEqual(list(),[]);
+    assert.deepEqual(notes(),[]);
+    db.exec('DROP TRIGGER stop');
+  }
+  const tries=[info,{...info,note:'另一窗口'}];
+  const replies=await Promise.all(tries.map(i=>sendProposal(env,bd,col,i)));
+  assert.equal(replies.filter(Boolean).length,1);
+  assert.deepEqual(notes().map((r:any)=>JSON.parse(r.text)),[{approval_id:pending()[0].id,note:tries[replies.indexOf(true)].note}]);
+  assert.equal(row("SELECT COUNT(*) n FROM kol_events WHERE kind='stage'").n,1);
+  assert.equal(row("SELECT COUNT(*) n FROM audit_log WHERE action='kol.stage'").n,1);
+  db.close();
+});

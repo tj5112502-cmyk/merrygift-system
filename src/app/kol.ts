@@ -11,6 +11,7 @@ import { checkRecipient } from '../kol/identity';
 import { registerIdentity } from './kol_identity';
 import { numLocale } from '../lib/fmt';
 import { dealPage,assetPage,listLink } from './kol_lists';
+import { proposalLimit,sendProposal } from '../kol/list_review';
 import { pageOf as listPage,pager as listPager } from './layout';
 import { ensureFootage } from './footage';
 import { registerIntake } from './kol_intake';
@@ -493,6 +494,22 @@ async function enrichMany(env: Env, shopId: number, creatorIds: number[], ctx?: 
   return { done, notFound, later: rest.length };
 }
 
+function proposalEditor(L:Lang,last?:{id:number;proposal_note?:string|null}|null) {
+  const group=last===undefined;
+  return `<label style="width:min(360px,100%)">${k(L,'proposalNote')}
+    <textarea name="proposal_note" rows="3" maxlength="${proposalLimit}" style="width:100%">${esc(last?.proposal_note??'')}</textarea>
+    <span class="muted">${k(L,'proposalHint')}${group?' '+k(L,'proposalGroup'):''}</span>
+  </label>${group?'':`<input type="hidden" name="flow" value="kol"><input type="hidden" name="proposal_round" value="${last?.id??0}">`}`;
+}
+function readProposal(value:unknown){
+  const note=value===undefined?'':typeof value==='string'?value.replace(/\r\n?/g,'\n').trim():null;
+  return note!==null&&note.length<=proposalLimit?note:null;
+}
+function proposalBlock(L:Lang,a?:{proposal_note?:string|null}){
+  return a?.proposal_note?`<div class="proposal-note" style="margin:8px 0;overflow-wrap:anywhere">
+    <b>${k(L,'proposalNote')}</b><div style="white-space:pre-wrap">${esc(a.proposal_note)}</div></div>`:'';
+}
+
 // 一步提报：贴账号 → 建达人（已有就复用）→ 建合作 → 直接提交名单审核
 async function proposeCard(env: Env, L: Lang, u: SessionUser,flow?:{shops:{id:number;name:string}[];store:string}) {
   if (!['admin', 'supervisor', 'bd'].includes(u.role)) return '';
@@ -503,7 +520,7 @@ async function proposeCard(env: Env, L: Lang, u: SessionUser,flow?:{shops:{id:nu
 <form id="propose" method="post" action="/kol/propose" class="inline" style="margin-top:10px">${flow?'<input type="hidden" name="flow" value="kol">':''}<label>${k(L, 'handle')}<textarea name="handles" required placeholder="@username" style="min-height:60px;width:280px"></textarea><span class="muted">${k(L, 'handle_hint')}</span></label>
 <label>${k(L, 'shop')}<select name="shop_id">${shops.map((x) => `<option value="${x.id}"${flow?.store===String(x.id)?' selected':''}>${esc(x.name)}</option>`).join('')}</select></label>
 <label>${k(L, 'kind')}<select name="kind"><option value="video">${k(L, 'kind_video')}</option><option value="live">${k(L, 'kind_live')}</option>${flow?'':`<option value="koc">${k(L, 'kind_koc')}</option>`}</select></label>
-<label>${k(L, 'notes')}<input name="notes"></label><button>${k(L, 'propose_submit')}</button></form></div>`;
+${flow?proposalEditor(L):`<label>${k(L, 'notes')}<input name="notes"></label>`}<button>${k(L, 'propose_submit')}</button></form></div>`;
 }
 
 kol.post('/propose', async (c) => {
@@ -518,6 +535,8 @@ kol.post('/propose', async (c) => {
     const koc = f.kind === 'koc';
     const workflow=f.flow==='kol'&&!koc;
     if(workflow)path='/kol?flow=kol&store='+shopId;
+    const note=workflow?readProposal(f.proposal_note):'';
+    if(note===null)return back(c,path+'#propose',k(c.get('lang'),'proposalLong'),true);
     const handles = String(f.handles ?? '').split(/[\n,，\s]+/).map((h) => h.trim()).filter(Boolean);
     if (!handles.length) throw new KolError('请填达人账号');
     const ids: number[] = [];
@@ -525,7 +544,7 @@ kol.post('/propose', async (c) => {
     const skipped: string[] = [];
     for (const h of handles.slice(0, 100)) {
       try {
-        const cr = await upsertCreator(c.env, u, { handle: h, notes: String(f.notes ?? '').trim() || undefined });
+        const cr = await upsertCreator(c.env, u, { handle: h, notes: workflow?undefined:String(f.notes ?? '').trim() || undefined });
         ids.push(await createCollab(c.env, u, cr.id, shopId, kind, koc));
         creatorIds.push(cr.id);
       } catch (e) {
@@ -534,7 +553,7 @@ kol.post('/propose', async (c) => {
     }
     // 从达人广场（联盟后台）拉资料：粉丝、GMV、等级、平均播放等，一起带进名单审核；7 天内拉过的不重拉
     const en = await enrichMany(c.env, shopId, creatorIds, c.executionCtx);
-    const n = ids.length ? await submitList(c.env, u, ids) : 0;
+    const n = ids.length ? await submitList(c.env, u, ids,workflow?{round:0,note}:undefined) : 0;
     const parts = [`已提报 ${n} 个，等主管审核`];
     if (en.done) parts.push(`已带上联盟后台资料 ${en.done} 个`);
     if (en.notFound.length) parts.push(`达人广场搜不到 ${en.notFound.length} 个（${en.notFound.slice(0, 5).join('、')}），审核时请人工看主页`);
@@ -550,6 +569,20 @@ kol.post('/propose', async (c) => {
 kol.post('/submit-list', async (c) => {
   const u = c.get('user')!;
   const f = await c.req.parseBody({ all: true });
+  if(f.flow==='kol'){
+    // 详情只允许提交当前单。店铺、经办和上一轮编号全部匹配才可重新送审。
+    const L=c.get('lang');
+    const stale=()=>back(c,'/kol?flow=kol',k(L,'proposalStale'),true);
+    if(typeof f.ids!=='string'||!/^\d+$/.test(f.ids)||!Number.isSafeInteger(Number(f.ids))||
+      typeof f.proposal_round!=='string'||!/^\d+$/.test(f.proposal_round)||!Number.isSafeInteger(Number(f.proposal_round)))return stale();
+    const col=await getCollab(c.env,Number(f.ids)).catch(e=>{if(e instanceof KolError)return null;throw e;});
+    if(!col||col.is_koc||!canView(u,col)||!canOperate(u,col.bd_user_id))return stale();
+    const note=readProposal(f.proposal_note);
+    const path='/kol/c/'+col.id;
+    if(note===null)return back(c,path+'#proposal',k(L,'proposalLong'),true);
+    const moved=await sendProposal(c.env,u,col,{round:Number(f.proposal_round),note});
+    return back(c,path+'#journey',k(L,moved?'proposalDone':'proposalStale'),!moved);
+  }
   const ids = ([] as unknown[]).concat(f.ids ?? []).map(Number).filter(Boolean);
   const allowed: number[] = [];
   for (const id of ids) {
@@ -932,7 +965,12 @@ kol.get('/c/:id', async (c) => {
         (SELECT effective FROM kol_contact_rules WHERE id=cr.id) contact_state
         FROM creators cr WHERE cr.id=?`).bind(col.shop_id,col.creator_id),
       DB.prepare('SELECT name FROM shops WHERE id = ?').bind(col.shop_id),
-      DB.prepare('SELECT * FROM kol_approvals WHERE collab_id = ? ORDER BY id DESC').bind(col.id),
+      // 按审批编号匹配说明，退回当天重提或时间线超过 100 条仍显示正确版本。
+      DB.prepare(`SELECT a.*,CASE WHEN a.step='list' THEN (
+        SELECT json_extract(e.text,'$.note') FROM kol_events e WHERE e.collab_id=a.collab_id
+          AND e.kind='proposal_note' AND CASE WHEN json_valid(e.text) THEN json_extract(e.text,'$.approval_id')=a.id END
+        ORDER BY e.at DESC,e.id DESC LIMIT 1) END proposal_note
+        FROM kol_approvals a WHERE a.collab_id=? ORDER BY a.id DESC`).bind(col.id),
       DB.prepare('SELECT * FROM kol_payments WHERE collab_id = ? ORDER BY seq').bind(col.id),
       DB.prepare('SELECT * FROM kol_events WHERE collab_id = ? ORDER BY at DESC LIMIT 100').bind(col.id),
       DB.prepare('SELECT * FROM kol_versions WHERE collab_id = ? ORDER BY kind, version DESC').bind(col.id),
@@ -986,7 +1024,7 @@ kol.get('/c/:id', async (c) => {
                 : a.step === 'contract'
                 ? `${budgetLine}<p>${k(L,'contract_version')} #${a.ref_id} · ${k(L,'contract_proxy')}</p>`
                 : '';
-          return `<div id="vote-${a.id}">${ver ? `<div class="card" style="background:var(--hover)">${ver.delivery_seq?'#'+ver.delivery_seq+' · ':''}${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" ${pay?`data-review="#${pay.id} · ${esc(pay.label)} · ${esc(money(pay.amount_minor,col.currency))}"`:''} class="inline" style="margin-bottom:8px">${ver?`<label>${k(L,'contentDue')}<input type="date" name="content_due" value="${esc(col.delivery_date||'')}"></label>`:''}<b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
+          return `<div id="vote-${a.id}">${proposalBlock(L,a)}${ver ? `<div class="card" style="background:var(--hover)">${ver.delivery_seq?'#'+ver.delivery_seq+' · ':''}${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" ${pay?`data-review="#${pay.id} · ${esc(pay.label)} · ${esc(money(pay.amount_minor,col.currency))}"`:''} class="inline" style="margin-bottom:8px">${ver?`<label>${k(L,'contentDue')}<input type="date" name="content_due" value="${esc(col.delivery_date||'')}"></label>`:''}<b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
 <span class="muted">（${esc(roleNames[a.role]?.[L] ?? a.role)}）</span><input name="comment" placeholder="${esc(k(L, 'comment'))}" style="min-width:260px">
 ${a.delivery_key ? `<label>${k(L,'deliveryDue')}<input type="date" name="revision_due" value="${esc(col.delivery_date||'')}"></label>` : ''}
 <button name="decision" value="approve">${k(L, 'approve')}</button><button name="decision" value="reject" class="ghost">${k(L, 'reject')}</button></form></div>`;
@@ -1268,14 +1306,14 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
   const approvalHistory = reviewLink+(approvals.length
     ? `<div class="card"><h3>${k(L, 'approvers')}</h3>${approvals
         .map(
-          (a) => `<div class="li"><div><b>${esc(stepLabel(L, a.step))}</b> <span class="muted">${esc(roleNames[a.role]?.[L] ?? a.role)}</span> <span class="pill${a.status === 'approved' ? ' ok' : a.status === 'rejected' ? ' bad' : ''}">${esc(k(L, a.status))}</span></div>${a.comment ? `<div>${esc(a.comment)}</div>` : ''}<div class="muted" style="font-size:12px">${esc(names.get(a.decided_by) ?? '')} ${a.decided_at ? ts(a.decided_at) : ts(a.created_at)}</div></div>`,
+          (a) => `<div class="li"><div><b>${esc(stepLabel(L, a.step))}</b> <span class="muted">${esc(roleNames[a.role]?.[L] ?? a.role)}</span> <span class="pill${a.status === 'approved' ? ' ok' : a.status === 'rejected' ? ' bad' : ''}">${esc(k(L, a.status))}</span></div>${proposalBlock(L,a)}${a.comment ? `<div>${esc(a.comment)}</div>` : ''}<div class="muted" style="font-size:12px">${esc(names.get(a.decided_by) ?? '')} ${a.decided_at ? ts(a.decided_at) : ts(a.created_at)}</div></div>`,
         )
         .join('')}</div>`
     : '');
 
   const evHtml = (e: any) => {
     if (e.review_origin) return `<div class="li">${k(L,'rv_title')} · ${ts(e.at)}</div>`;
-    let text = e.text ?? '';
+    let text = e.kind==='proposal_note'?k(L,'proposalNote'):e.text??'';
     if (String(e.kind).startsWith('settle_')) text = k(L,'adj_title')+' #'+e.id;
     if (e.kind === 'stage') text = text.replace(/^(\w+) → (\w+)/, (_m: string, a: string, b: string) => `${stageName(L, a)} → ${stageName(L, b)}`);
     return `<div class="li"><div>${esc(text)}</div><div class="muted" style="font-size:12px">${esc(names.get(e.user_id) ?? k(L, 'system'))} · ${ts(e.at)}</div></div>`;
@@ -1342,8 +1380,9 @@ ${col.stage === 'negotiating' ? '' : `<label>${k(L, 'new_quote')}<input name="qu
   const messageButton=canMessage ? `<form method="post" action="/kol/inbox/open" style="display:inline"><input type="hidden" name="shop_id" value="${col.shop_id}"><input type="hidden" name="open_id" value="${esc(cr.open_id)}"><button class="ghost">${k(L, 'message_creator')}</button></form>` : '';
   const head = `<p><a href="/kol/identities/${col.creator_id}?shop=${col.shop_id}">${k(L,'idTitle')} →</a></p><div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 16px"><h1 style="margin:0"><a href="https://www.tiktok.com/@${encodeURIComponent(cr.handle)}" target="_blank" rel="noopener" style="color:inherit">${portrait(cr.handle,col.shop_id,{creator:col.creator_id,large:true})}@${esc(cr.handle)} ↗</a></h1><span class="pill">${esc(stageName(L, col.stage))}</span>${cr.open_id ? `<a href="/kol/market/creator/${encodeURIComponent(cr.open_id)}?shop=${col.shop_id}" style="font-size:14px">${k(L, 'creator_detail')}</a>${messageButton}` : ''}</div>`;
   const dl = (label: string, v: string) => `<div class="kv"><span class="muted">${label}</span><span>${v}</span></div>`;
-  const summary = `<div class="card" id="proposal"><h3>${k(L, 'summary')}</h3>${canFollow(u) && (!cr.owner_user_id || cr.owner_user_id===u.id || u.role!=='bd')?`<p><a href="/kol/follow/${col.shop_id}/${encodeURIComponent(cr.handle)}">${k(L,'fu_title')} →</a></p>`:''}${dl(k(L, 'shop'), esc(shop?.name ?? ''))}${dl(k(L, 'kind'), k(L, col.kind === 'live' ? 'kind_live' : 'kind_video'))}${dl(k(L, 'owner'), esc(names.get(col.bd_user_id ?? 0) ?? '—'))}${dl(k(L, 'followers'), cr.follower_count?.toLocaleString(numLocale()) ?? '—')}${dl(k(L, 'gmv30'), money(toIdrMinor(cr.gmv_minor, cr.gmv_currency, c.get('fx')), 'IDR'))}${dl(k(L, 'quote'), money(col.quote_minor, col.currency))}${col.delivery_date ? dl(k(L, 'delivery_date'), esc(col.delivery_date)) : ''}
-${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" style="margin-top:10px"><input type="hidden" name="ids" value="${col.id}"><button>${k(L, 'submit_list')}</button></form>` : ''}</div>`;
+  const lastList=col.is_koc?null:approvals.find(a=>a.step==='list')??null;
+  const summary = `<div class="card" id="proposal"><h3>${k(L, 'summary')}</h3>${col.stage!=='draft'?proposalBlock(L,lastList):''}${canFollow(u) && (!cr.owner_user_id || cr.owner_user_id===u.id || u.role!=='bd')?`<p><a href="/kol/follow/${col.shop_id}/${encodeURIComponent(cr.handle)}">${k(L,'fu_title')} →</a></p>`:''}${dl(k(L, 'shop'), esc(shop?.name ?? ''))}${dl(k(L, 'kind'), k(L, col.kind === 'live' ? 'kind_live' : 'kind_video'))}${dl(k(L, 'owner'), esc(names.get(col.bd_user_id ?? 0) ?? '—'))}${dl(k(L, 'followers'), cr.follower_count?.toLocaleString(numLocale()) ?? '—')}${dl(k(L, 'gmv30'), money(toIdrMinor(cr.gmv_minor, cr.gmv_currency, c.get('fx')), 'IDR'))}${dl(k(L, 'quote'), money(col.quote_minor, col.currency))}${col.delivery_date ? dl(k(L, 'delivery_date'), esc(col.delivery_date)) : ''}
+${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" style="margin-top:10px"><input type="hidden" name="ids" value="${col.id}">${col.is_koc?'':proposalEditor(L,lastList)}<button>${k(L, 'submit_list')}</button></form>` : ''}</div>`;
 
   const sc = (await latestScores(c.env, [col.creator_id])).get(col.creator_id);
   const archive=await archiveCard(c.env,L,u,col);

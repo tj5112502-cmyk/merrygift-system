@@ -24,11 +24,19 @@ function record(env:Env,user:SessionUser,c:Collab,to:Stage,at:number,reason='') 
   ];
 }
 
-export async function sendProposal(env:Env,user:SessionUser,c:Collab) {
+export const proposalLimit=500;
+export type Proposal={round:number;note:string};
+
+// 只关联本次名单审批。详情可能停留在上一次退回时，不能替下一轮提交。
+export async function sendProposal(env:Env,user:SessionUser,c:Collab,proposal?:Proposal) {
   operator(user,c);
   const at=now(),db=env.DB;
-  const ready="id=? AND shop_id=? AND bd_user_id IS ? AND stage='draft' AND is_koc=0";
-  const args=[c.id,c.shop_id,c.bd_user_id];
+  const note=proposal?.note.trim()??'';
+  if(note.length>proposalLimit)throw new KolError('提报说明过长');
+  const round=proposal?` AND COALESCE((SELECT MAX(a.id) FROM kol_approvals a
+    WHERE a.collab_id=kol_collabs.id AND a.step='list'),0)=?`:'';
+  const ready="id=? AND shop_id=? AND bd_user_id IS ? AND stage='draft' AND is_koc=0"+round;
+  const args=[c.id,c.shop_id,c.bd_user_id,...(proposal?[proposal.round]:[])];
   const result=await db.batch<{moved:number}>([
     // 仅作废仍在草稿里的遗留待审，不碰任何已决意见或新一轮的待审。
     db.prepare(`UPDATE kol_approvals SET status='void' WHERE step='list' AND status='pending'
@@ -36,6 +44,10 @@ export async function sendProposal(env:Env,user:SessionUser,c:Collab) {
     db.prepare(`UPDATE kol_collabs SET stage='list_review',updated_at=? WHERE ${ready}`).bind(at,...args),
     db.prepare(`INSERT INTO kol_approvals(collab_id,step,role,created_at)
       SELECT ?,'list',?,? WHERE changes()=1`).bind(c.id,role,at),
+    ...(note?[db.prepare(`INSERT INTO kol_events(collab_id,at,user_id,kind,text)
+      SELECT a.collab_id,?,?,'proposal_note',json_object('approval_id',a.id,'note',?)
+      FROM kol_approvals a WHERE changes()=1 AND a.collab_id=? AND a.step='list' AND a.status='pending'`)
+      .bind(at,user.id,note,c.id)]:[]),
     ...record(env,user,c,'list_review',at),
   ]);
   return result.at(-1)?.results[0]?.moved===1;

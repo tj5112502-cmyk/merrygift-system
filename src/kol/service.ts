@@ -2,7 +2,7 @@
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { register, voteDelivery, type PublicationForm } from './publication';
-import { sendProposal,reviewProposal,cancelProposal } from './list_review';
+import { sendProposal,reviewProposal,cancelProposal,type Proposal } from './list_review';
 import { audit } from '../lib/db';
 import { approverRoles, paymentAmount, type Stage, type Step, type Trigger } from './rules';
 
@@ -161,13 +161,13 @@ async function openApprovals(env: Env, c: Collab, step: Step, refId: number | nu
 }
 
 // BD 提交名单审核（可批量）
-export async function submitList(env: Env, user: SessionUser, ids: number[]) {
+export async function submitList(env: Env, user: SessionUser, ids: number[], proposal?:Proposal) {
   let n = 0;
   for (const id of ids) {
     const c = await getCollab(env, id);
     if (c.stage !== 'draft') continue;
     if (!c.is_koc) {
-      if (await sendProposal(env,user,c)) n++;
+      if (await sendProposal(env,user,c,proposal)) n++;
       continue;
     }
     await openApprovals(env, c, 'list', null, approverRoles('list', null));

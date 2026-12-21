@@ -151,6 +151,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 提报建单与达人库建单共用 createCollab，按同店、达人、类型及原进行中阶段做条件插入。建单、创建事件和审计在一个 D1 批次，冲突不重复建单。允许已验收后的重投、跨店或不同类型，既有历史不做去重。 | src/kol/service.ts、tests/unit/kol_list_review.test.ts |
 | KOL 全流程可填提报说明（选填，500 字符，批量共用）。与本次名单审批编号一同写入 kol_events.proposal_note。退回可改后重提，按轮次核对并保留原说明与审批意见。仅合作内可见，不改达人档案、已审批记录或 KOC。 | src/app/kol.ts、src/app/kol_i18n.ts、src/kol/list_review.ts、src/kol/service.ts、tests/unit/kol_journey.test.ts、tests/unit/kol_list_review.test.ts |
 | KOL 上传合同后进入 #ai，文件保存与 AI 审阅结果分开提示。合同要点和本单流程双向定位。重新审阅或上传未成功时不显示新文件已保存，错误仍经 reviewNotice 过滤。 | src/app/kol.ts、src/app/kol_i18n.ts、src/app/kol_journey.ts、tests/unit/kol_journey.test.ts |
+| 正式 KOL 回收在列表、详情区分待上传和待主管核对。仅计本合作有文件信息的未核视频；结案仍以 R2 核验、去重、授权与其他原有条件为准。 | src/app/kol.ts、src/app/kol_journey.ts、src/app/kol_workflow.ts、src/kol/closure_checks.ts、tests/unit/kol_journey.test.ts、tests/unit/kol_lists.test.ts |
 | 达人业务规则（审批层级、权限） | src/kol/rules.ts、service.ts |
 | 达人收件箱：每店完整拉完未读游标后原子更新，失败保留旧数；`kol_unread:{shop}` 记最近成功时间和同步状态。未读数、整理页及会话仅 BD、主管和管理员按店铺与负责人查看，含曾用名；打开不自动修改平台，仅本人确认后标已读，跟进待办独立 | src/kol/inbox_sync.ts、src/kol/messages.ts、src/app/kol.ts |
 | 达人 TikTok 接口 / 寄样 / 私信 / 合同审核 / 打分 / 每日提醒 | src/kol/tiktok.ts、samples.ts、messages.ts、review.ts、scoring.ts、reminders.ts |

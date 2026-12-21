@@ -4,7 +4,7 @@ import {canActAs} from '../kol/rules';
 import type {InviteDeal} from '../kol/contract_invite';
 import {archiveNeeds,type ArchiveRow} from '../kol/closure_checks';
 import {maySettle} from '../kol/settlement';
-import {actionsFor,actionUrl,jt,phaseKeys,phaseOf,type JourneyData,type Action} from './kol_journey';
+import {actionsFor,actionUrl,jt,pendingOriginalSql,phaseKeys,phaseOf,type JourneyData,type Action} from './kol_journey';
 import {dealScope,type dealPage} from './kol_lists';
 import {portrait} from './portraits';
 import {k,stageName} from './kol_i18n';
@@ -49,7 +49,9 @@ export async function pageSteps(env:Env,u:SessionUser,L:Lang,rows:Row[]){
     query(`SELECT collab_id,id,status,ship_by FROM kol_sample_plans WHERE collab_id`,'ORDER BY id DESC'),
     query(`SELECT collab_id,status,kind FROM kol_changes WHERE status='pending' AND collab_id`),
     query(`SELECT collab_id,role FROM kol_ratings WHERE collab_id`),
-    ...(wrap.length?[env.DB.prepare(`SELECT v.*,EXISTS(SELECT 1 FROM kol_events e WHERE e.collab_id=v.id
+    ...(wrap.length?[env.DB.prepare(`SELECT v.*,
+        (SELECT COUNT(*) FROM kol_assets a WHERE a.collab_id=v.id AND ${pendingOriginalSql}) pending_files,
+        EXISTS(SELECT 1 FROM kol_events e WHERE e.collab_id=v.id
         AND e.kind='settle_request' AND e.settlement_status='pending' AND e.user_id IS NOT ?) can_review
         FROM kol_close_state v WHERE v.id IN (${scope})`).bind(u.id,JSON.stringify(wrap.map(c=>c.id)),...args)]:[]),
   ]);
@@ -58,13 +60,13 @@ export async function pageSteps(env:Env,u:SessionUser,L:Lang,rows:Row[]){
   const versions=items<JourneyData['versions'][number]>(2),delivs=items<JourneyData['delivs'][number]>(3);
   const plans=items<JourneyData['plans'][number]>(4),changes=items<JourneyData['changes'][number]>(5);
   const ratings=items<{role:string}>(6);
-  const checked=(batch[7]?.results??[]) as (ArchiveRow&{can_review:number})[];
+  const checked=(batch[7]?.results??[]) as (ArchiveRow&{can_review:number;pending_files:number})[];
   const end=new Map(checked.map(r=>[r.id,r]));
   for(const c of current){
     const id=c.id,v=end.get(id),slots=delivs(id);
     const previous=!slots.length&&c.stage==='accepted'&&!!c.publish_url&&!!c.accepted_at;
     const recovery=previous||slots.some(s=>s.status!=='pending')?
-      {ratings:ratings(id),needs:c.stage==='accepted'?archiveNeeds(v??null,L):[]}:undefined;
+      {ratings:ratings(id),pendingFiles:v?.pending_files,needs:c.stage==='accepted'?archiveNeeds(v??null,L):[]}:undefined;
     const settlement=maySettle(c,u);
     byDeal.set(id,actionsFor(L,u,c,{
       approvals:approvals(id),payments:payments(id),versions:versions(id),delivs:slots,changes:changes(id),

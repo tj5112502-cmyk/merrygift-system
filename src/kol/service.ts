@@ -7,6 +7,14 @@ import { audit } from '../lib/db';
 import { approverRoles, paymentAmount, type Stage, type Step, type Trigger } from './rules';
 
 export class KolError extends Error {}
+// 只在已有合作对当前经办人可见且为正式 KOL 时，才提供可返回的原单编号。
+export class OpenCollabError extends KolError {
+  readonly dealId:number|null;
+  constructor(message:string,dealId:number|null){
+    super(message);
+    this.dealId=dealId;
+  }
+}
 
 export interface Collab {
   id: number;
@@ -107,7 +115,7 @@ export async function createCollab(env: Env, user: SessionUser, creatorId: numbe
   // 查重条件沿用原有的同店、同达人、同类型和在办阶段。历史重复记录只提示，不合并或改写。
   const active="creator_id=? AND shop_id=? AND kind=? AND stage NOT IN ('accepted','closed','rejected','cancelled')";
   const key=[creatorId,shopId,kind];
-  const result=await db.batch<{id:number;created:number;bd_user_id:number|null}>([
+  const result=await db.batch<{id:number;created:number;bd_user_id:number|null;is_koc:number}>([
     db.prepare(`INSERT INTO kol_collabs (shop_id,creator_id,kind,stage,bd_user_id,is_koc,script_rounds,draft_rounds,created_at,updated_at,koc_mode)
       SELECT ?,?,?,'draft',COALESCE(?,(SELECT owner_user_id FROM creators WHERE id=?)),?,?,?,?,?,?
       WHERE NOT EXISTS(SELECT 1 FROM kol_collabs WHERE ${active})`)
@@ -119,13 +127,15 @@ export async function createCollab(env: Env, user: SessionUser, creatorId: numbe
     db.prepare(`INSERT INTO audit_log(at,actor_type,actor_id,action,target,shop_id)
       SELECT ?,'user',?,'kol.collab.create',CAST(id AS TEXT),shop_id FROM kol_collabs WHERE changes()=1 AND ${active}`)
       .bind(at,String(user.id),...key),
-    db.prepare(`SELECT id,bd_user_id,changes() created FROM kol_collabs WHERE ${active} ORDER BY id LIMIT 1`).bind(...key),
+    db.prepare(`SELECT id,bd_user_id,is_koc,changes() created FROM kol_collabs WHERE ${active} ORDER BY id LIMIT 1`).bind(...key),
   ]);
   const row=result.at(-1)?.results[0];
   if(!row)throw new KolError('合作状态已变化，请刷新核对');
   if(row.created!==1){
-    const number=user.role==='bd'&&row.bd_user_id!==user.id?'':`（#${row.id}）`;
-    throw new KolError(`这个达人在该店已有进行中的${kind==='live'?'直播':'短视频'}合作${number}`);
+    const visible=inShopScope(user.shop_scope,shopId)&&(user.role!=='bd'||row.bd_user_id===user.id);
+    const number=visible?`（#${row.id}）`:'';
+    throw new OpenCollabError(`这个达人在该店已有进行中的${kind==='live'?'直播':'短视频'}合作${number}`,
+      visible&&row.is_koc===0?row.id:null);
   }
   return row.id;
 }

@@ -83,7 +83,7 @@ import { registerBoard } from './kol_board';
 import { registerFollowups } from './kol_followups';
 import { registerKocSamples } from './kol_koc_samples';
 import { kocText } from './koc_i18n';
-import { checkApprovalBatch } from '../kol/sample_whatsapp';
+import { sameBatchShop, checkApprovalBatch } from '../kol/sample_whatsapp';
 import { waFields,waControls } from './kol_sample_whatsapp';
 import {partnerLink,partnerPanel} from './kol_partner_book';
 import {naturalLink,naturalPanel} from './kol_natural';
@@ -1655,6 +1655,14 @@ const SAMPLE_TABS: Record<string, { statuses?: string[]; label: string }> = {
 };
 const STUCK_DAYS = 14; // 收样后超过 14 天还没出内容，或 TikTok 判定未履约
 
+// 审核页只代表一家店。跳转地址只取已验证的数字和固定标签。
+function batchLink(shop:unknown,tab:'pending'|'shipped'='pending',page?:unknown){
+  const s=typeof shop==='string'||typeof shop==='number'?String(shop):'';
+  const id=/^[1-9]\d*$/.test(s)&&Number.isSafeInteger(Number(s))?'&shop='+s:'';
+  const pg=typeof page==='string'&&/^[1-9]\d{0,5}$/.test(page)?'&pg='+page:'';
+  return '/kol/work/batch?tab='+tab+id+pg;
+}
+
 kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
@@ -1662,11 +1670,19 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
   const listPath=archive?'/kol/work/samples':'/kol/work/batch';
   const tab = Object.hasOwn(SAMPLE_TABS,c.req.query('tab') ?? '') ? c.req.query('tab')! : archive?'all':'pending';
   const shops = await visibleShops(c.env, u);
-  const shop=Number(c.req.query('shop'));
-  const scopedShop=Number.isSafeInteger(shop) && shop>0 ? shop : null;
+  const rawShop=c.req.query('shop');
+  const shop=Number(rawShop);
+  const scopedShop=Number.isSafeInteger(shop) && shop>0 ? shop : archive?null:shops[0]?.id??null;
+  if(!archive && rawShop!=null && (c.req.queries('shop')?.length!==1||
+    !/^[1-9]\d*$/.test(rawShop)||!shops.some(s=>s.id===shop)))return c.notFound();
   const shopIds = shops.map(s=>s.id).filter(id=>scopedShop===null || id===scopedShop);
   if (!shopIds.length) return c.html(page(u, L, '/kol', k(L, 'samples'), `${subnav(L, 'samples', 0)}<div class="card">${k(L, 'none')}</div>`));
-  const sample=scopedShop?c.req.query('sample'):undefined;
+  const sample=scopedShop&&rawShop?c.req.query('sample'):undefined;
+  const shopName=esc(shops.find(s=>s.id===scopedShop)?.name??'');
+  const choose=archive?'':`<nav class="inline" aria-label="${k(L,'shop')}" data-batch-shops>
+    ${shops.map(s=>`<a class="pill${s.id===scopedShop?' on':''}" href="${listPath}?tab=${tab}&amp;shop=${s.id}"${s.id===scopedShop?' aria-current="page"':''}>${esc(s.name)}</a>`).join('')}
+    <a href="/kol/work/koc?store=${scopedShop}">${kocText(L,'title')} →</a></nav>
+    <p class="muted">${kocText(L,'oneShop')}</p>`;
   const statuses=SAMPLE_TABS[tab].statuses;
   const cutoff=now()-STUCK_DAYS*86400;
   // 互斥的状态组允许分别按索引范围取页，包括少数超期样品；标签总数仍覆盖所有可见状态。
@@ -1714,7 +1730,7 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
   const total:number=result.results[0].matched;
   const counts=new Map(Object.entries<number>(JSON.parse(result.results[0].status_totals)));
   const paging=listPage(c.req.query(),total,requested.per);
-  const nav=listPager(L,total,paging,n=>listLink(listPath,{...c.req.query(),tab},n,['tab','sample','shop']));
+  const nav=listPager(L,total,paging,n=>listLink(listPath,{...c.req.query(),tab,...(!archive?{shop:String(scopedShop)}:{})},n,['tab','sample','shop']));
   const rows=total?result.results:[];
   const tabCount = (key: string) => (SAMPLE_TABS[key].statuses ?? []).reduce((s, st) => s + (counts.get(st) ?? 0), 0);
   const tabs = Object.keys(SAMPLE_TABS)
@@ -1764,10 +1780,10 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
     .join('');
   const table = rows.length
     ? tab === 'pending' && canWrite
-      ? `<p class="muted">${kocText(L,'waBatch')} ${kocText(L,'waGuide')}</p><div class="tbl-scroll"><table style="min-width:840px" data-cards="samples">${head}${body}</table></div>${waControls}<form id="sampleApproval" method="post" action="/kol/samples/approve" data-review="TikTok" data-review-items><p><label><input type="checkbox" name="confirm" value="1" required> ${k(L, 'confirm_tiktok')}</label> <button>${k(L, 'approve_samples')}</button></p></form>`
+      ? `<p class="muted">${kocText(L,'waBatch')} ${kocText(L,'waGuide')}</p><div class="tbl-scroll"><table style="min-width:840px" data-cards="samples">${head}${body}</table></div>${waControls}<form id="sampleApproval" method="post" action="/kol/samples/approve" data-review="TikTok" data-review-items><input type="hidden" name="shop" value="${scopedShop}"><input type="hidden" name="pg" value="${paging.pg}"><p><b>${shopName}</b> · <label><input type="checkbox" name="confirm" value="1" required> ${k(L, 'confirm_tiktok')}</label> <button>${k(L, 'approve_samples')}</button></p></form>`
       : `<div class="tbl-scroll"><table style="min-width:840px" data-cards="samples">${head}${body}</table></div>`
     : `<p class="empty">${k(L, 'none')}</p>`;
-  const shopOpts = shops.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+  const shopOpts = shops.filter(s=>s.id===scopedShop).map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
   const manual = canWrite
     ? `<details class="card"><summary><b>${k(L, 'manual_sample')}</b></summary><form method="post" action="/kol/samples/manual" class="inline" style="margin-top:10px">
 <label>${k(L, 'shop')}<select name="shop_id">${shopOpts}</select></label><label>${k(L, 'handle')}<input name="handle" required placeholder="@username"></label>
@@ -1775,9 +1791,9 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
 <label>${k(L, 'tracking')}<input name="tracking" required></label><label>${k(L, 'collab_no')}<input name="collab_id" type="number" min="1" style="width:90px"></label>
 ${parcelFields(L,'ship')}<label>${k(L, 'notes')}<input name="note"></label><button>${k(L, 'manual_sample')}</button></form></details>`
     : '';
-  const syncBtn = !archive && (u.role === 'admin' || u.role === 'supervisor') ? `<form method="post" action="/kol/samples/sync" style="display:inline"><button class="ghost">${k(L, 'sync_samples')}</button></form>` : '';
+  const syncBtn = !archive && (u.role === 'admin' || u.role === 'supervisor') ? `<form method="post" action="/kol/samples/sync" style="display:inline"><input type="hidden" name="shop" value="${scopedShop}"><button class="ghost">${k(L, 'sync_samples')}</button></form>` : '';
   return c.html(
-    page(u, L, '/kol', k(L, archive?'wd_archive':'samples'), `${subnav(L,archive?'samples':'batch',menuFor(u))}<div class="card"><div style="line-height:2;margin-bottom:10px">${tabs} ${syncBtn}</div>${table}${nav}</div>${manual}`, flashOf(c)),
+    page(u, L, '/kol', k(L, archive?'wd_archive':'samples'), `${subnav(L,archive?'samples':'batch',menuFor(u))}<div class="card">${choose}<div style="line-height:2;margin-bottom:10px">${tabs} ${syncBtn}</div>${table}${nav}</div>${manual}`, flashOf(c)),
   );
 });
 
@@ -1785,11 +1801,14 @@ kol.post('/samples/approve', async (c) => {
   const u = c.get('user')!;
   if (u.role === 'brand_manager') return back(c, '/kol/samples', '没有权限', true);
   const f = await c.req.parseBody({ all: true });
-  if (f.confirm !== '1') return back(c, '/kol/samples', '请勾选确认', true);
+  const ret=batchLink(f.shop,'pending',f.pg);
+  if (f.confirm !== '1') return back(c,ret,'请勾选确认',true);
+  if(typeof f.shop!=='string'||!inShopScope(u.shop_scope,Number(f.shop))||
+    !sameBatchShop(f))return back(c,ret,kocText(c.get('lang'),'mixedShops'),true);
   let batch:ReturnType<typeof checkApprovalBatch>;
   try {batch=checkApprovalBatch(f);}
-  catch {return back(c,'/kol/samples',kocText(c.get('lang'),'waInvalid'),true);}
-  if(batch.some(x=>!inShopScope(u.shop_scope,x.shop))) return back(c,'/kol/samples',kocText(c.get('lang'),'invalid'),true);
+  catch {return back(c,ret,kocText(c.get('lang'),'waInvalid'),true);}
+  if(batch.some(x=>!inShopScope(u.shop_scope,x.shop))) return back(c,ret,kocText(c.get('lang'),'invalid'),true);
   let ok = 0;
   const errs: string[] = [];
   for (const {shop,id,token,contact} of batch) {
@@ -1800,28 +1819,28 @@ kol.post('/samples/approve', async (c) => {
       errs.push(`${id} · ${e instanceof KolError?e.message:kocText(c.get('lang'),'failed')}`);
     }
   }
-  return back(c, '/kol/samples', `已通过 ${ok} 个${errs.length ? `；失败 ${errs.length} 个：${errs.slice(0, 3).join('；')}` : ''}`, errs.length > 0 && ok === 0);
+  return back(c, ret, `已通过 ${ok} 个${errs.length ? `；失败 ${errs.length} 个：${errs.slice(0, 3).join('；')}` : ''}`, errs.length > 0 && ok === 0);
 });
 
 kol.post('/samples/:shop/:id/release', async (c) => {
   const f=await c.req.parseBody();
-  if(f.confirm!=='1') return back(c,'/kol/samples','请勾选确认',true);
+  if(f.confirm!=='1') return back(c,batchLink(c.req.param('shop')),'请勾选确认',true);
   try {
     await releaseReview(c.env,c.get('user')!,Number(c.req.param('shop')),c.req.param('id'),String(f.attempt??''),String(f.note??''));
-    return back(c,'/kol/samples','已解锁，请重新核对再操作');
-  } catch(e) { return back(c,'/kol/samples',(e as Error).message,true); }
+    return back(c,batchLink(c.req.param('shop')),'已解锁，请重新核对再操作');
+  } catch(e) { return back(c,batchLink(c.req.param('shop')),(e as Error).message,true); }
 });
 
 kol.post('/samples/:shop/:id/reject', async (c) => {
   const u = c.get('user')!;
   const shopId = Number(c.req.param('shop'));
-  if (u.role === 'brand_manager' || !inShopScope(u.shop_scope, shopId)) return back(c, '/kol/samples', '没有权限', true);
+  if (u.role === 'brand_manager' || !inShopScope(u.shop_scope, shopId)) return back(c, batchLink(shopId), '没有权限', true);
   const f = await c.req.parseBody();
   try {
     await reviewSample(c.env, u, shopId, c.req.param('id'), false, String(f.reason ?? '') as RejectReason, String(f.token??''));
-    return back(c, '/kol/samples', '已拒绝');
+    return back(c, batchLink(shopId), '已拒绝');
   } catch (e) {
-    return back(c, '/kol/samples', (e as Error).message, true);
+    return back(c, batchLink(shopId), (e as Error).message, true);
   }
 });
 
@@ -1829,7 +1848,7 @@ kol.post('/samples/manual', async (c) => {
   const u = c.get('user')!;
   const f = await c.req.parseBody();
   const shopId = Number(f.shop_id);
-  if (u.role === 'brand_manager' || !inShopScope(u.shop_scope, shopId)) return back(c, '/kol/samples', '没有权限', true);
+  if (u.role === 'brand_manager' || !inShopScope(u.shop_scope, shopId)) return back(c, batchLink(shopId), '没有权限', true);
   try {
     const collabId = Number(f.collab_id) || null;
     if (collabId) {
@@ -1837,35 +1856,37 @@ kol.post('/samples/manual', async (c) => {
       if (!canView(u, col)) throw new KolError('没有这个合作的权限');
     }
     await recordManualSample(c.env, u, { ...parcelInput(f),shop_id: shopId, handle: String(f.handle ?? ''), product: String(f.product ?? ''), courier: String(f.courier ?? ''), tracking: String(f.tracking ?? ''), collab_id: collabId, note: String(f.note ?? '') });
-    return back(c, '/kol/samples?tab=shipped', '已登记');
+    return back(c, batchLink(shopId,'shipped'), '已登记');
   } catch (e) {
-    return back(c, '/kol/samples', (e as Error).message, true);
+    return back(c, batchLink(shopId), (e as Error).message, true);
   }
 });
 
 kol.post('/samples/:shop/:id/manual', async (c) => {
   const u = c.get('user')!;
   const shopId = Number(c.req.param('shop'));
-  if (u.role === 'brand_manager' || !inShopScope(u.shop_scope, shopId)) return back(c, '/kol/samples', '没有权限', true);
+  if (u.role === 'brand_manager' || !inShopScope(u.shop_scope, shopId)) return back(c, batchLink(shopId), '没有权限', true);
   const f = await c.req.parseBody();
   try {
     await setManualStatus(c.env, u, shopId, c.req.param('id'), f.status === 'COMPLETED' ? 'COMPLETED' : 'CONTENT_PENDING',receiptInput(f));
-    return back(c, '/kol/samples?tab=shipped', '已更新');
+    return back(c, batchLink(shopId,'shipped'), '已更新');
   } catch (e) {
-    return back(c, '/kol/samples', (e as Error).message, true);
+    return back(c, batchLink(shopId), (e as Error).message, true);
   }
 });
 
 kol.post('/samples/sync', async (c) => {
   const u = c.get('user')!;
   if (!(u.role === 'admin' || u.role === 'supervisor')) return back(c, '/kol/samples', '没有权限', true);
-  const shops = await visibleShops(c.env, u);
+  const f=await c.req.parseBody();
+  const shops=(await visibleShops(c.env,u)).filter(s=>String(s.id)===f.shop);
+  if(shops.length!==1)return c.notFound();
   c.executionCtx.waitUntil(
     (async () => {
       for (const s of shops) await syncSamples(c.env, s.id, ACTIVE_STATUSES, 10, 12_000).catch(() => 0);
     })(),
   );
-  return back(c, '/kol/samples', '已开始同步，稍后刷新');
+  return back(c,batchLink(f.shop),'已开始同步，稍后刷新');
 });
 
 // ---------- 私信（KOL-10） ----------

@@ -21,10 +21,17 @@ export function checkWhatsApp(choice?:WhatsAppInput) {
   throw new KolError(invalid);
 }
 
+// 和当前页的店铺绑定，即使账号同时管理多店，也不能把不同店铺的申请拼成一批。
+export function sameBatchShop(fields:Record<string,unknown>) {
+  const shop=fields.shop,ids=Array.isArray(fields.ids)?fields.ids:[fields.ids];
+  return typeof shop==='string' && /^[1-9]\d*$/.test(shop) && Number.isSafeInteger(Number(shop))
+    && ids.length>0 && ids.length<=50 && ids.every(pair=>typeof pair==='string' && pair.startsWith(shop+':'));
+}
+
 // 先整批校验再开始调用平台。键带店铺和申请 ID，避免未勾选行、排序或同号跨店串号。
 export function checkApprovalBatch(fields:Record<string,unknown>) {
   const ids=Array.isArray(fields.ids)?fields.ids:[fields.ids];
-  if(!ids.length||ids.length>50) throw new KolError(invalid);
+  if(!sameBatchShop(fields))throw new KolError(invalid);
   const seen=new Set<string>();
   return ids.map(pair=>{
     if(typeof pair!=='string'||!/^[1-9]\d*:[\w-]{1,64}(?::[\w-]{1,100})?$/.test(pair)) throw new KolError(invalid);

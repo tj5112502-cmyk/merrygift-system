@@ -37,6 +37,9 @@ const shopLabels={
   denied:['店铺接口未授权','Shop access denied','Akses toko ditolak'],
   error:['店铺核验未完成','Shop check incomplete','Pemeriksaan toko belum selesai'],
   stale:['状态已变化，已跳过','Skipped after a change','Dilewati karena status berubah'],
+  absent:['店铺列表未找到该视频','Video absent from shop list','Video tidak ada di daftar toko'],
+  pending:['店铺数据尚未更新到这一天','Shop data not ready for this day','Data toko untuk hari ini belum tersedia'],
+  page:['本页未找到该视频','Video missing from this page','Video tidak ada di halaman ini'],
   stats:['店铺区间统计','Shop totals by period','Total toko per periode'],
   note:['按雅加达日期统计，单独展示，不计入采集曲线。','Totals use Jakarta dates and are excluded from the tracking charts.','Total memakai tanggal Jakarta dan tidak masuk grafik pemantauan.'],
   synced:['同步于','Synced','Disinkronkan'],
@@ -46,7 +49,7 @@ export const shopLabel=(L:Lang,key:keyof typeof shopLabels)=>shopLabels[key][L==
 
 export function shopCheckText(L:Lang,state:string|null) {
   switch(state){
-    case 'filled':case 'unnamed':case 'partial':case 'conflict':case 'missing':case 'limited':case 'denied':case 'error':case 'stale':
+    case 'absent':case 'pending':case 'page':case 'filled':case 'unnamed':case 'partial':case 'conflict':case 'missing':case 'limited':case 'denied':case 'error':case 'stale':
       return shopLabel(L,state);
     default:return '';
   }

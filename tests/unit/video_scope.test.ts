@@ -318,6 +318,12 @@ test('新发和采集器沿用店铺、经办人和周期权限，店铺结果�
   }
   assert.deepEqual(dump(),before);
   lang='zh';
+  db.exec(`UPDATE video_recovery SET list_result='partial',list_checked_at=unixepoch(),list_code=238899001
+    WHERE purpose='account' AND shop_id=1`);
+  const paged=await render(recent);
+  assert.match(paged,/本页未找到该视频/);
+  assert.doesNotMatch(paged,/238899001|店铺未提供账号/);
+  db.exec(`UPDATE video_recovery SET list_result='unnamed' WHERE purpose='account' AND shop_id=1`);
   actor={...user,id:3};
   assert.doesNotMatch(await render(retry),/店铺区间统计/);
   assert.doesNotMatch(await render(recent),/店铺未提供账号/);

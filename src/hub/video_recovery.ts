@@ -177,12 +177,19 @@ async function identify(env:Env, row:Candidate, request:typeof fetch):Promise<Ev
 
 export const noDisagreement = `NOT EXISTS(SELECT 1 FROM (${videoAuthors('current')}) WHERE account<>?)`;
 export async function fillVideoAccount(env:Env, row:Candidate, account:string, at:number,
-  shopCheck?:{checked_at:number;lease:number;post_time:number}):Promise<Status> {
+  shopCheck?:{checked_at:number;lease:number;post_time:number;list?:{checked_at:number;lease:number;openId:string|null}}):Promise<Status> {
   // 店铺数据可能延后。只对刚过期的空白记录补身份，绝不延长自动入队窗口。
+  const list=shopCheck?.list;
+  // 列表与详情独立领取。平台提供了同店身份编号时，还要校验现有绑定，不能凭编号推断缺失的用户名。
+  const identity=list?.openId?`AND NOT EXISTS(SELECT 1 FROM kol_creator_accounts a WHERE a.shop_id=v.shop_id
+    AND ((a.open_id=? AND a.handle<>?) OR (a.handle=? AND a.open_id<>?)))`:'';
   const guard=shopCheck?`AND v.post_time=? AND EXISTS (SELECT 1 FROM video_recovery q
     WHERE q.shop_id=v.shop_id AND q.video_id=v.video_id AND q.purpose='account'
-      AND q.checked_at=? AND q.shop_next_at=? AND q.status NOT IN ('checking','verified'))`:'';
-  const args=shopCheck?[shopCheck.post_time,shopCheck.checked_at,shopCheck.lease]:[];
+      AND q.checked_at=? AND q.shop_next_at=? AND q.status NOT IN ('checking','verified')
+      ${list?'AND q.shop_checked_at=? AND q.list_next_at=?':''}) ${identity}`:'';
+  const args:(number|string)[]=shopCheck?[shopCheck.post_time,shopCheck.checked_at,shopCheck.lease]:[];
+  if(list)args.push(list.checked_at,list.lease);
+  if(list?.openId)args.push(list.openId,account,account,list.openId);
   const result = await env.DB.prepare(`UPDATE creator_videos AS v SET username=?,updated_at=?
     WHERE v.shop_id=? AND v.video_id=? AND v.post_time BETWEEN ? AND ? AND ${missingAccount}
       AND EXISTS(SELECT 1 FROM shops WHERE id=v.shop_id AND status='active') AND ${recoveryEnabled} AND ${noDisagreement} ${guard}`)

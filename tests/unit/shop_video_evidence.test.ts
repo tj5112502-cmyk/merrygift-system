@@ -256,3 +256,138 @@ test('店铺异常核验从到期任务开始，选取和提交都按追踪编�
     assert.doesNotMatch(plan,/\bSCAN (?:s|video_stats|video_samples)\b/);
   }
 });
+
+import {refreshShopAuthors} from '../../src/hub/shop_author_list';
+
+function unresolved(db:any){
+  db.exec(`UPDATE video_recovery SET shop_result='error',shop_code=NULL,shop_next_at=unixepoch()+21500,shop_checked_at=unixepoch()-100`);
+}
+
+test('店铺列表仅信同一店和视频的明确作者，嵌套字段、大小写、重复调用和跨店同号',async()=>{
+  const {db,env,at,add,found,result}=fixture();
+  add();add(second);add(third,2);
+  unresolved(db);
+  const calls:any[]=[];
+  const read=async(shop:number,from:string,until:string)=>{
+    calls.push([shop,from,until]);
+    return {videos:shop===1?[
+      {id:third,username:'never_other'},
+      {id:second,creator:{user_name:'@Beta',open_id:'TEST_ID'}},
+      {id,username:'ALPHA',creator:{user_name:'alpha',open_id:'TEST_ID_A'}}
+    ]:[{id,username:'wrong'},{id:third,username:'third'}]};
+  };
+  await Promise.all([refreshShopAuthors(env,read),refreshShopAuthors(env,read)]);
+  await refreshShopAuthors(env,read);
+  const day=(t:number)=>new Date((t+7*3600)*1000).toISOString().slice(0,10);
+  assert.deepEqual(calls.sort(),[1,2].map(s=>[s,day(at-3*86400),day(at-2*86400)]));
+  assert.equal(found().username,'alpha');
+  assert.equal(found(second).username,'beta');
+  assert.equal(found(third,2).username,'third');
+  assert.equal(result().shop_result,'error');
+  assert.equal(result(second).list_result,'filled');
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM video_tracks WHERE origin='auto'").get().n,3);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM creators').get().n,0);
+  assert.doesNotMatch(JSON.stringify(db.prepare('SELECT * FROM video_recovery').all()),/TEST_ID|alpha|wrong/);
+  assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);
+});
+
+test('掩码、歧义、同店编号冲突、无账号或列表尚未就绪都不填入达人姓名', async()=>{
+  const {db,env,add,found,result}=fixture();
+  add();unresolved(db);
+  db.exec(`INSERT INTO creators(id,handle,created_at,updated_at) VALUES(1,'prior',0,0);
+    INSERT INTO kol_creator_accounts(shop_id,creator_id,handle,open_id,verified_at,source)
+      VALUES(1,1,'prior','known',0,'manual')`);
+  for(const [want,data] of [
+    ['conflict',{videos:[{id,username:'alpha',creator:{user_name:'other'}}]}],
+    ['conflict',{videos:[{id,username:'@a***'}]}],
+    ['conflict',{videos:[{id,username:'alpha'},{id,username:'alpha'}]}],
+    ['conflict',{videos:[{id,username:'alpha',creator:{author_type:'OFFICIAL_ACCOUNTS'}}]}],
+    ['unnamed',{videos:[{id,creator:{open_id:'known',nick_name:'prior'}}]}],
+    ['absent',{videos:[{id:Number(id),username:'alpha'}]}],
+    ['partial',{videos:[{id:second,username:'alpha'}],next_page_token:'secret'}],
+    ['pending',{videos:[{id,username:'alpha'}],latest_available_date:'2000-01-01'}],
+    ['stale',{videos:[{id,username:'other',creator:{open_id:'known'}}]}],
+    ['stale',{videos:[{id,username:'prior',creator:{open_id:'different'}}]}],
+    ['error',{videos:'bad'}],
+  ] as const){
+    db.exec('UPDATE video_recovery SET list_next_at=0');
+    await refreshShopAuthors(env,async()=>data as any);
+    assert.equal(result().list_result,want);
+    assert.equal(found().username,null);
+    assert.equal(found().track_id,null);
+  }
+});
+
+test('过期两天内仅补身份，七天外不重开。关闭、公开隐私或未查过详情的记录都不会发请求',async()=>{
+  const {db,env,add,found}=fixture();
+  add(id,1,null,8);add(second,2,null,10);add(third,2);
+  let calls=0;
+  const read=async()=>{calls++;return {videos:[{id,username:'late'}]}};
+  await refreshShopAuthors(env,read);
+  unresolved(db);
+  await setSetting(env,'monitor_paused','1');
+  await refreshShopAuthors(env,read);
+  assert.equal(calls,0);
+  await setSetting(env,'monitor_paused','0');
+  db.prepare("UPDATE video_recovery SET detail='private' WHERE video_id=?").run(third);
+  await refreshShopAuthors(env,read);
+  assert.equal(calls,1);
+  assert.equal(found().username,'late');
+  assert.equal(found().track_id,null);
+  assert.equal(found(third,2).username,null);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM video_tracks').get().n,0);
+});
+
+test('并发有新证据、先入队、暂停或关店时放弃本次写入；限流时不再查下一店',async()=>{
+  for(const change of [
+    "UPDATE creator_videos SET username='earlier'",
+    "UPDATE shops SET status='deauthorized'",
+    "UPDATE video_recovery SET shop_checked_at=shop_checked_at+1",
+    "UPDATE video_recovery SET list_next_at=0",
+    "INSERT INTO settings(key,value,updated_at) VALUES('creator_videos_autotrack','0',0)"
+  ]){
+    const {db,env,add,found}=fixture();
+    add();unresolved(db);
+    let ran=0;
+    await refreshShopAuthors(env,async()=>{db.exec(change);ran++;return {videos:[{id,username:'late'}]}});
+    assert.equal(ran,1);
+    assert.notEqual(found().username,'late');
+    assert.equal(found().track_id,null);
+  }
+  const {db,env,add,result}=fixture();
+  add();add(second,2);unresolved(db);
+  let calls=0;
+  await refreshShopAuthors(env,async()=>{calls++;throw new TtsError(36009002,'DO NOT SAVE',undefined,429)});
+  assert.equal(calls,1);
+  assert.equal(result().list_result,'limited');
+  assert.equal(result(second,2).list_result,null);
+});
+
+test('店铺作者列表使用已授权店铺的只读 GET，同店同日合并且不翻页，不保留原文',async t=>{
+  const {db,env,add,at}=fixture();
+  const {encryptString}=await import('../../src/lib/crypto');
+  env.MASTER_KEY=Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64');
+  env.TTS_API_BASE='https://example.invalid';
+  const enc=await encryptString(env.MASTER_KEY,'LOCAL_ONLY');
+  db.prepare('UPDATE apps SET app_secret_enc=?').run(enc);
+  db.prepare("INSERT INTO shop_credentials(shop_id,access_token_enc,refresh_token_enc,access_expires_at,refresh_expires_at,refreshed_at) VALUES(1,?,?,1,1,1)").run(enc,enc);
+  db.exec("UPDATE shops SET shop_cipher='DEMO' WHERE id=1");
+  const ids=Array.from({length:7},(_,i)=>String(BigInt(id)+BigInt(i)));
+  for (const vid of ids) add(vid);
+  unresolved(db);
+  let req:URL|null=null,calls=0;
+  t.mock.method(globalThis,'fetch',async(url:string,opts:RequestInit)=>{
+    calls++;req=new URL(url);
+    assert.equal(opts.method,'GET');
+    assert.equal(opts.body,undefined);
+    return Response.json({code:0,data:{videos:ids.map(i=>({id:i,title:'DO_NOT_SAVE'})),next_page_token:'NO_STORE'}});
+  });
+  await refreshShopAuthors(env);
+  assert.equal(calls,1);
+  assert.equal(req!.pathname,'/analytics/202605/shop_videos/performance');
+  for(const [k,v] of Object.entries({shop_cipher:'DEMO',sort_field:'post_time',account_type:'AFFILIATE_ACCOUNTS',page_size:'100'}))
+    assert.equal(req!.searchParams.get(k),v);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM video_recovery WHERE list_result='unnamed'").get().n,5);
+  assert.doesNotMatch(JSON.stringify(db.prepare('SELECT * FROM video_recovery').all()),/LOCAL_ONLY|DEMO|DO_NOT_SAVE|NO_STORE/);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM raw_objects').get().n,0);
+});

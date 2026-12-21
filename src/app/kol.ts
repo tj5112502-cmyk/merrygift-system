@@ -2,7 +2,7 @@ import {topicButton} from './kol_team_view';
 import {team} from './kol_team_routes';
 import {careMarks} from '../kol/koc_care';
 import {careBadge} from './koc_care';
-import {batchCSS,batchControls} from './koc_desk_style';
+import {batchCSS,batchControls,stageControls} from './koc_desk_style';
 import {sampleScores,scoreKey,planScores} from '../kol/koc_score';
 import {scoreCard as initialScore,scorePreview,scoreStyles} from './koc_score';
 import { productPicture, withProductPictures } from './product_photos';
@@ -101,7 +101,7 @@ import { watchCard } from './video_monitor';
 import { issueCount, latestCheck, runScriptPrecheck, type CheckResult } from '../kol/precheck';
 import type { WatchTrack } from '../hub/video_watch';
 import { amountIdr, toIdrMinor, usdIdr } from '../lib/fx';
-import { k, stageName, stepLabel } from './kol_i18n';
+import { k, stageName, stepLabel, type KKey } from './kol_i18n';
 import { esc, money, page, portraitCss, subnav as segNav, ts, type NavItem } from './layout';
 import { normEmail, normWa, waLink, waShow } from '../kol/contact';
 import { contactLinkAllowed,revealContact,updateContact } from '../kol/contact_access';
@@ -1653,7 +1653,7 @@ kol.post('/reviews/:id',async c=>{
 });
 
 // ---------- 寄样（KOL-11） ----------
-const SAMPLE_TABS: Record<string, { statuses?: string[]; label: string }> = {
+const SAMPLE_TABS: Record<string, { statuses?: string[]; label: KKey }> = {
   pending: { statuses: ['PENDING'], label: 'sm_pending' },
   to_ship: { statuses: ['AWAITING_SHIPMENT'], label: 'sm_to_ship' },
   shipped: { statuses: ['SHIPPED'], label: 'sm_shipped' },
@@ -1666,6 +1666,11 @@ const SAMPLE_TABS: Record<string, { statuses?: string[]; label: string }> = {
   },
   all: { label: 'sm_all' },
 };
+// 仅一对一的状态使用本地化名称。取消、异常等多状态分组保留平台原因。
+const sampleLabels = new Map<string,KKey>();
+for(const {statuses,label} of Object.values(SAMPLE_TABS)){
+  if(statuses?.length===1) sampleLabels.set(statuses[0],label);
+}
 const STUCK_DAYS = 14; // 收样后超过 14 天还没出内容，或 TikTok 判定未履约
 
 // 审核页只代表一家店。跳转地址只取已验证的数字和固定标签。
@@ -1745,10 +1750,17 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
   const nav=listPager(L,total,paging,n=>listLink(listPath,{...c.req.query(),tab,...(!archive?{shop:String(scopedShop)}:{})},n,['tab','sample','shop']));
   const rows=total?result.results:[];
   const tabCount = (key: string) => (SAMPLE_TABS[key].statuses ?? []).reduce((s, st) => s + (counts.get(st) ?? 0), 0);
+  const tabTitle=(key:string)=>{
+    const label=k(L,SAMPLE_TABS[key].label);
+    // 单笔跳转时标签仍统计本店整组。「寄了样没出内容」是跨状态的时限筛选。
+    if(!archive && key==='all')return label+' '+[...counts.values()].reduce((a,b)=>a+b,0);
+    if(!archive && key==='stuck' && key===tab && !sample)return label+' '+total;
+    const n=tabCount(key);
+    return n || (!archive && key===tab && SAMPLE_TABS[key].statuses) ? label+' '+n : label;
+  };
   const tabs = Object.keys(SAMPLE_TABS)
     .map((key) => {
-      const n = tabCount(key);
-      return `<a href="${listPath}?tab=${key}${scopedShop?`&amp;shop=${scopedShop}`:''}" class="pill${key === tab ? ' on' : ''}">${k(L, SAMPLE_TABS[key].label as any)}${n ? ` ${n}` : ''}</a>`;
+      return `<a href="${listPath}?tab=${key}${scopedShop?`&amp;shop=${scopedShop}`:''}" class="pill${key === tab ? ' on' : ''}"${key===tab?' aria-current="page"':''}>${tabTitle(key)}</a>`;
     })
     .join(' ');
   const names = await userNames(c.env);
@@ -1810,10 +1822,11 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
           <td class="ks-review">${decision}</td>
           <td class="ks-contact">${wa}</td></tr>`;
       }
+      const label=sampleLabels.get(r.status);
       return `<tr><td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ` · ${k(L, 'manual_tag')}` : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div>${grades?initialScore(L,grades.get(scoreKey(r))):''}${flag}${kocLink}</td>
 <td>${parcelPictures(r,42)}${esc(r.product_title ?? '')}${r.sku_name ? `<div class="muted">${esc(r.sku_name)}</div>` : ''}${r.tracking_number ? `<div class="muted">${esc(r.courier ?? '')} ${esc(r.tracking_number)}</div>` : ''}</td>
 <td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>
-<td><span class="pill">${esc(r.status)}</span>${r.fulfillment_status ? `<div class="muted">${esc(r.fulfillment_status)}</div>` : ''}</td>
+<td><span class="pill long" title="${esc(r.status)}">${esc(label?k(L,label):r.status)}</span>${r.fulfillment_status ? `<div class="muted">${esc(r.fulfillment_status)}</div>` : ''}</td>
 <td>${tab === 'pending' ? ts(r.approve_deadline) : days(r.status_changed_at)}</td><td>${actions}</td></tr>`;
     })
     .join('');
@@ -1838,8 +1851,10 @@ ${scorePreview(L)}<label>${k(L, 'product')}<input name="product" required></labe
 <label>${k(L, 'tracking')}<input name="tracking" required></label><label>${k(L, 'collab_no')}<input name="collab_id" type="number" min="1" style="width:90px"></label>
 ${parcelFields(L,'ship')}<label>${k(L, 'notes')}<input name="note"></label><button>${k(L, 'manual_sample')}</button></form></details>`
     : '';
-  const syncBtn = !archive && (u.role === 'admin' || u.role === 'supervisor') ? `<form method="post" action="/kol/samples/sync" style="display:inline"><input type="hidden" name="shop" value="${scopedShop}"><button class="ghost">${k(L, 'sync_samples')}</button></form>` : '';
-  const links=archive?tabs:`<div class="ks-states">${tabs}</div>${syncBtn}`;
+  const syncBtn = !archive && (u.role === 'admin' || u.role === 'supervisor') ? `<form method="post" action="/kol/samples/sync" style="display:inline"><input type="hidden" name="shop" value="${scopedShop}"><button class="ghost" aria-label="${k(L,'sync_samples')}"><span class="ks-sync-full">${k(L,'sync_samples')}</span><span class="ks-sync-short">${actionText(L,'sync_now')}</span></button></form>` : '';
+  const links=archive?tabs:`<button type="button" class="ks-toggle" hidden aria-expanded="false" aria-controls="ks-stage-options"
+      aria-label="${kocText(L,'stage')} · ${tabTitle(tab)}">${tabTitle(tab)}</button>
+    <nav class="ks-states" id="ks-stage-options" aria-label="${kocText(L,'stage')}">${tabs}</nav>${syncBtn}${stageControls}`;
   return c.html(
     page(u, L, '/kol', k(L, archive?'wd_archive':tab==='pending'?'wd_bulkSamples':'samples'), `${subnav(L,archive?'samples':'batch',menuFor(u),scopedShop??undefined)}
       <style>${scoreStyles}${archive?'':batchCSS}</style><div class="card${archive?'':' ks-bulk'}">${choose}

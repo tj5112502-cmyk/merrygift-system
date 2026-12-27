@@ -7,7 +7,7 @@ import {encryptString} from '../../src/lib/crypto';
 import {now} from '../../src/env';
 import {checkAllPush,readPush} from '../../src/hub/push_topics';
 import {pushCard} from '../../src/app/push_card';
-import {processEvent,receiveWebhook} from '../../src/hub/webhooks';
+import {processEvent,receiveWebhook,retryPendingEvents} from '../../src/hub/webhooks';
 
 async function setup(t:any,reply:(shop:string,path:string,init:any)=>any){
   const db=schemaDb();
@@ -92,4 +92,13 @@ test('退货推送触发退货同步，库存推送只改已有规格',async t=>
   assert.deepEqual({...db.prepare('SELECT stock,stock_json FROM product_skus').get()},{stock:3,stock_json:'[{"warehouse_id":"w1","quantity":3},{"warehouse_id":"w2","quantity":0}]'});
   assert.equal(calls.filter(c=>c.includes('returns/search')).length,1);
   assert.equal((db.prepare("SELECT COUNT(*) n FROM webhook_events WHERE status='processed'").get() as any).n,3);
+});
+
+test('反复失败的旧推送不会挤占新推送的补处理名额',async t=>{
+  const {env,db}=await setup(t,()=>({code:36009,message:'x'}));
+  const add=db.prepare("INSERT INTO webhook_events(notification_id,shop_tts_id,shop_id,type,payload,received_at,status) VALUES(?,'T1',1,?,?,?,?)");
+  for(let i=0;i<60;i++)add.run('e'+i,1,JSON.stringify({type:1,data:{order_id:'1'}}),now()-5000+i,'error');
+  add.run('new',99,'{"type":99}',now()-300,'received');
+  await retryPendingEvents(env);
+  assert.equal((db.prepare("SELECT status FROM webhook_events WHERE notification_id='new'").get() as any).status,'ignored');
 });

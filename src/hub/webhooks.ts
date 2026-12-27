@@ -119,7 +119,8 @@ export async function processEvent(env: Env, nid: string) {
 // 定时补处理：失败或卡住的事件重试（最多回看 1 天）
 export async function retryPendingEvents(env: Env) {
   const r = await env.DB.prepare(
-    `SELECT notification_id FROM webhook_events WHERE status IN ('received','error') AND received_at > ? AND received_at < ? LIMIT 50`,
+    `SELECT notification_id FROM webhook_events WHERE status IN ('received','error') AND received_at > ? AND received_at < ?
+     ORDER BY status = 'error', processed_at, received_at LIMIT 50`,
   )
     .bind(now() - 86400, now() - 120)
     .all<{ notification_id: string }>();

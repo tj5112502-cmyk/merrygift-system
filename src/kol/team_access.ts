@@ -62,7 +62,7 @@ export const teamAccess=(focus:keyof typeof focuses)=>`WITH me AS (${activeViewe
     LEFT JOIN users ow ON ow.id=CASE t.kind
       WHEN 'deal' THEN k.bd_user_id WHEN 'creator' THEN c.owner_user_id WHEN 'bd' THEN b.id
       WHEN 'lead' THEN COALESCE(f.owner_id,c.owner_user_id)
-      WHEN 'sample' THEN COALESCE(k.bd_user_id,c.owner_user_id,
+      WHEN 'sample' THEN COALESCE(k.bd_user_id,c.owner_user_id,s.assigned_bd_id,
         (SELECT h.owner_id FROM kol_sample_care_events h WHERE h.shop_id=s.shop_id AND h.sample_id=s.id
           AND h.id=(SELECT MAX(x.id) FROM kol_sample_care_events x WHERE x.shop_id=s.shop_id AND x.sample_id=s.id)
           AND (s.status IN ('COMPLETED','OPS_COMPLETED') OR h.received_at=(SELECT r.received_at FROM kol_care_receipts r

@@ -234,7 +234,8 @@ test('每张迁移表都有明确备份或排除策略，恢复顺序满足外�
   for (const [i, table] of names.entries()) {
     for (const fk of db.prepare(`PRAGMA foreign_key_list(${table})`).all()) {
       // 同表引用也必须按备份的 rowid 升序可恢复。只允许有向前约束的指定父记录。
-      if (fk.table===table && ['kol_versions.parent_script','kol_deliverables.makeup_for','kol_sample_records.target_id','kol_team_messages.reply_id'].includes(table+'.'+fk.from)) {
+      if (fk.table===table && ['kol_versions.parent_script','kol_versions.brief_ref','kol_versions.revised_from',
+        'kol_deliverables.makeup_for','kol_sample_records.target_id','kol_team_messages.reply_id'].includes(table+'.'+fk.from)) {
         assert.equal(fk.to,'id');
         const ddl=db.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?").get(table).sql.toLowerCase().replace(/\s/g,'');
         assert.ok(ddl.includes('idintegerprimarykey'));
@@ -257,6 +258,14 @@ test('原 11 张表及所有业务板块可按清单恢复到全新隔离库，�
   if (db.prepare("SELECT 1 FROM pragma_table_info('kol_versions') WHERE name='parent_script'").get()) {
     db.exec(`INSERT INTO kol_versions(id,collab_id,kind,version,status,created_at) VALUES(2,1,'script',1,'approved',2);
       INSERT INTO kol_versions(id,collab_id,kind,version,parent_script,created_at) VALUES(3,1,'draft',2,2,3)`);
+  }
+  if (db.prepare("SELECT 1 FROM pragma_table_info('kol_versions') WHERE name='brief_ref'").get()) {
+    db.exec(`INSERT INTO kol_versions(id,collab_id,kind,version,status,created_at,delivery_seq,round_no,
+       brief_ref,revised_from,parent_script,exchange,feedback) VALUES
+       (4,1,'brief',1,'approved',4,NULL,NULL,NULL,NULL,NULL,'{"products":["911111111"]}',NULL),
+       (5,1,'script',2,'approved',5,1,1,4,NULL,NULL,'{"via":"email"}',NULL),
+       (6,1,'draft',3,'rejected',6,1,1,4,NULL,5,'{"via":"other"}','{"reply":"已收到"}'),
+       (7,1,'draft',4,'approved',7,1,2,4,6,5,'{"resolution":"已修改"}',NULL)`);
   }
   if (db.prepare("SELECT 1 FROM pragma_table_info('kol_deliverables') WHERE name='makeup_for'").get()) {
     db.exec("INSERT INTO kol_deliverables(id,collab_id,seq,kind,makeup_for,created_at,updated_at) VALUES(2,1,2,'live',1,1,1)");

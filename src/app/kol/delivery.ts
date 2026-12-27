@@ -1,4 +1,5 @@
 // 合作寄样计划、交付、问题跟进、评价与结案。
+import { external } from '../../kol/content_exchange';
 import type { Env, SessionUser } from '../../env';
 import type { WatchTrack } from '../../hub/video_watch';
 import { claimList, eligibleVersions, type Slot } from '../../kol/publication';
@@ -80,7 +81,9 @@ export async function deliverablesCard(env:Env,L: Lang, col: Collab, ds: Slot[],
       <td>${esc(k(L, ('dv_' + d.status) as any))}${d.status==='published' && !pendingCheck(d)?` <span class="bad">${k(L, 'no_check_yet')}</span>`:''}
         ${d.return_note?`<div class="bad">${esc(d.return_note)} · ${esc(d.revision_due||'')}</div>`:''}</td></tr>`;
   }).join('');
-  const pending = op && col.stage==='content' ? ds.filter(d=>d.status==='pending'&&(col.is_koc||!shortLive(d))) : [];
+  const pending = op && col.stage==='content' ? ds.filter(d=>d.status==='pending'&&(col.is_koc||!shortLive(d))&&
+    (!external(col)||eligibleVersions(versions,ds,d,'draft').some(v=>v.exchange&&v.parent_script&&
+      eligibleVersions(versions,ds,d,'script').some(x=>x.id===v.parent_script)))) : [];
   const claims = pending.length && col.kind==='video' ? await claimList(env,col,selected) : [];
   const items = (col.products?JSON.parse(col.products):[]) as {product_id:string}[];
   const forms=pending.map((d,i)=>{

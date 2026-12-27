@@ -1,3 +1,4 @@
+import {external} from '../kol/content_exchange';
 import {intentMissing,termsMissing,scopeReady} from '../kol/commercial';
 import {isTZ} from '../kol/tz';
 import {tzWord} from './kol_commercial';
@@ -73,6 +74,7 @@ const labels={
   inviteMissing:['平台邀约还需要合作商品和佣金。已在外部完成时可登记原邀约。','An invitation needs a product and commission. Record the original if already sent.','Undangan memerlukan produk dan komisi. Catat undangan asli jika sudah dikirim.'],
   inviteSent:['结果尚未确认，请勿重发','Outcome pending. Do not resend.','Hasil belum pasti. Jangan kirim ulang.'],
   another:['需另一位处理人','Another reviewer needed','Perlu pemeriksa lain'],
+  relay:['将退稿意见转给达人并登记','Record feedback sent to the creator','Catat penyampaian revisi ke kreator'],
   nextDraft:['按本条已通过的脚本提交初稿','Submit a draft for this approved script','Ajukan draf dari skrip yang disetujui'],
   verifyPost:['核实发布记录与审批状态','Check publication and approval status','Cek publikasi dan persetujuan'],
   lateReview:['核对原审批记录','Check the review history','Periksa riwayat persetujuan'],
@@ -178,7 +180,7 @@ export function actionsFor(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData):Acti
     const pay=p?.label;
     const hold=a.step!=='payment'?'':p?.status==='pending_approval'?paymentHold(L,c,p,payments,d.changes):tr('reviewHold');
     const ref=[seq?'#'+seq:'',version?'v'+version.version:'',pay].filter(Boolean).join(' · ');
-    const mine=!hold&&mayReview(u,a,approvals);
+    const mine=!hold&&mayReview(u,a,approvals)&&!(version?.exchange&&version.submitted_by===u.id);
     add(stepLabel(L,a.step),role(a.role),mine?'vote-'+a.id:'decisions',mine,
       [ref,hold||(!mine&&canActAs(u,a.role)?tr('another'):'')].filter(Boolean).join(' · '));
   }
@@ -276,16 +278,21 @@ export function actionsFor(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData):Acti
       const seq=slot.seq,num='#'+seq;
       if(versions.some(v=>v.status==='submitted'&&(v.delivery_seq==null||v.delivery_seq===seq)))continue;
       if(slot.kind==='live'&&(slot.actual_minutes==null||shortLive(slot)))continue;
-      if(c.stage==='invited')continue;
+      if(c.stage==='invited'||(external(c)&&!brief))continue;
       if(slot.kind==='video'){
         const scripts=eligibleVersions(versions,delivs,slot,'script');
         const drafts=eligibleVersions(versions,delivs,slot,'draft');
-        const kind=c.script_rounds!==0&&!scripts.length&&(!!c.script_rounds||c.draft_rounds!==0)?'script':
-          c.draft_rounds!==0&&!drafts.some(v=>!v.parent_script||scripts.some(s=>s.id===v.parent_script))?'draft':null;
+        const kind=!scripts.length&&(external(c)||c.script_rounds!==0&&(!!c.script_rounds||c.draft_rounds!==0))?'script':
+          (external(c)||c.draft_rounds!==0)&&!drafts.some(v=>!v.parent_script||scripts.some(s=>s.id===v.parent_script))?'draft':null;
         if(kind){
           if(head)continue;
           const current=versions.find(v=>v.delivery_seq===seq&&v.kind===kind);
           const note=current?.status==='rejected'?reason(kind,current.id):'';
+          if(current?.status==='rejected'&&current.exchange&&!current.feedback){
+            next(tr('relay')+' '+num+' · '+k(L,kind)+' v'+current.version,op?'feedback-'+current.id:'content',
+              [note,current.revision_due].filter(Boolean).join(' · '));
+            continue;
+          }
           next(k(L,kind==='script'?'ns_script':'ns_draft')+' '+num,op?kind+'-form-'+seq:'content',
             [note,current?.revision_due,kind==='draft'&&scripts.length?tr('nextDraft'):''].filter(Boolean).join(' · '));
           continue;

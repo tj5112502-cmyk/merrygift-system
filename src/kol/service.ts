@@ -1,3 +1,4 @@
+import {reviewContent} from './content';
 import {requireTZ,tzAccount,tzArgs} from './tz';
 import {canOperate} from './rules';
 import {saveBoost,type BoostFacts} from './boost';
@@ -30,6 +31,7 @@ export interface Collab {
   currency: string;
   quote_note: string | null;
   tz_intent_by?:number|null; tz_intent_at?:number|null;
+  content_flow?:number|null;
   tz_terms_by?:number|null; tz_terms_at?:number|null;
   tz_revision?:string|null; tz_state?:'pending'|'returned'|'confirmed'|null; tz_note?:string|null;
   tz_basis?:string|null; sow?:string|null; publish_plan?:string|null;
@@ -227,6 +229,10 @@ export async function decide(env: Env, user: SessionUser, approvalId: number, ap
   const a = await env.DB.prepare('SELECT * FROM kol_approvals WHERE id = ?').bind(approvalId).first<any>();
   if (a?.step === 'change') return decideChange(env,user,a,approve,comment);
   if (!a || a.status !== 'pending') throw new KolError('这条审批已处理或不存在');
+  if (a.step==='script'||a.step==='draft') {
+    await reviewContent(env,user,approvalId,approve,comment,revisionDue??undefined);
+    return (await getCollab(env,a.collab_id)).stage;
+  }
   if (a.step==='payment') return decidePayment(env,user,a.ref_id,a.id,approve,comment);
   if (!(user.role === 'admin' || user.role === a.role)) throw new KolError('没有这一步的审批权限');
   if (approve && a.step==='publish') await checkKocSample(env,a.collab_id);
@@ -265,7 +271,6 @@ export async function decide(env: Env, user: SessionUser, approvalId: number, ap
     else if (a.step === 'payment') await env.DB.prepare(`UPDATE kol_payments SET status = 'waiting', updated_at = ? WHERE id = ?`).bind(now(), a.ref_id).run();
     else if (a.step === 'sample') await env.DB.prepare(`UPDATE kol_sample_plans SET status = 'rejected', updated_at = ? WHERE id = ?`).bind(now(), a.ref_id).run();
     else if (a.step === 'publish') await decidePublish(env, user, c, a.ref_id ?? null, false, comment);
-    else if (a.ref_id) await env.DB.prepare(`UPDATE kol_versions SET status = 'rejected' WHERE id = ?`).bind(a.ref_id).run();
     return c.stage;
   }
   if (!allApproved) return c.stage;
@@ -280,11 +285,6 @@ export async function decide(env: Env, user: SessionUser, approvalId: number, ap
       break;
     case 'payment':
       await env.DB.prepare(`UPDATE kol_payments SET status = 'approved', updated_at = ? WHERE id = ?`).bind(now(), a.ref_id).run();
-      break;
-    case 'script':
-    case 'draft':
-      await env.DB.prepare(`UPDATE kol_versions SET status = 'approved' WHERE id = ?`).bind(a.ref_id).run();
-      await triggerPayments(env, c, a.step === 'script' ? 'script_approved' : 'draft_approved');
       break;
     case 'publish':
       await decidePublish(env, user, c, a.ref_id ?? null, true, comment);

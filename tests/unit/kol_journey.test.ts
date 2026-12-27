@@ -167,10 +167,14 @@ test('正式 KOL 实际页面走完提报、退回、合同双审、复核付款
   assert.equal(pay().status,'paid');
   await post(bd,'/c/1/invite-record',{target_collab_id:'7111222333555666'});
   assert.match((await view(bd)).guide,/href="#brief-form" data-mine/);
-  await post(bd,'/c/1/version',{kind:'brief',body:'DEMO ONLY'});
+  const exchange={via:'whatsapp',sent_at:new Date((now()+25200)*1000).toISOString().slice(0,16),confirm:'1',previous_id:'0'};
+  assert.equal((await c()).content_flow,1);
+  await post(bd,'/c/1/version',{kind:'brief',body:'DEMO ONLY',...exchange});
   for(const kind of ['script','draft']){
     assert.ok((await view(bd)).guide.includes('#'+kind+'-form-1'));
-    await post(bd,'/c/1/version',{kind,delivery_seq:'1',body:'LOCAL ONLY'});
+    await post(bd,'/c/1/version',{kind,delivery_seq:'1',body:'LOCAL ONLY',...exchange,
+      brief_id:String(row("SELECT id FROM kol_versions WHERE kind='brief'").id),
+      script_id:String(row("SELECT id FROM kol_versions WHERE kind='script'")?.id??'')});
     await vote(bm,kind);
     await vote(sup,kind);
   }

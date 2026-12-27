@@ -1,4 +1,6 @@
 // 单个合作详情。页面组合审批、商务、付款、寄样、交付和回收区块。
+import { external } from '../../kol/content_exchange';
+import { exchangeHistory, exchangeFields, contentWord } from '../kol_exchange';
 import { intentMissing, termsMissing } from '../../kol/commercial';
 import { contactLinkAllowed } from '../../kol/contact_access';
 import { pendingExecution } from '../../kol/contract_evidence';
@@ -97,6 +99,7 @@ export function registerCollaborationDetail(kol: KolRouter) {
     // 我能处理的待审批
     const hold=(p:any)=>paymentHold(L,col,p,payments,changes);
     const mine = approvals.filter(a => !col.is_koc?currentVote(col,a) && mayReview(u,a,approvals) &&
+      !(['script','draft'].includes(a.step)&&versions.some(v=>v.id===a.ref_id&&v.exchange&&v.submitted_by===u.id))&&
       (a.step!=='change'||!changes.some(x=>x.id===a.ref_id&&x.tz_wait))&&
       (a.step!=='payment'||payments.some(p=>p.id===a.ref_id&&p.status==='pending_approval'&&!hold(p))):a.status==='pending' && canActAs(u,a.role) && (isTZ(u)||!['list','sample'].includes(a.step)) &&
       (a.step!=='contract' || (a.ref_id && !approvals.some(x=>x.step==='contract' && x.ref_id===a.ref_id && x.decided_by===u.id))));
@@ -134,7 +137,7 @@ export function registerCollaborationDetail(kol: KolRouter) {
                   ? `${budgetLine}<p>${k(L,'contract_version')} #${a.ref_id} · ${k(L,'contract_proxy')}</p>`
                   : '';
             const queued=!col.is_koc&&a.step==='list'&&cr.enrich_pending!=null&&cr.enrich_shop===col.shop_id;
-            return `<div id="vote-${a.id}">${queued?`<p class="muted">${k(L,'enrich_pending')}</p>`:''}${proposalBlock(L,a)}${ver ? `<div class="card" style="background:var(--hover)">${ver.delivery_seq?'#'+ver.delivery_seq+' · ':''}${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" ${pay?`data-review="#${pay.id} · ${esc(pay.label)} · ${esc(money(pay.amount_minor,col.currency))}"`:''} class="inline" style="margin-bottom:8px">${a.step==='contract'?inspection(L,col,a.ref_id,review):''}${ver?`<label>${k(L,'contentDue')}<input type="date" name="content_due" value="${esc(col.delivery_date||'')}"></label>`:''}<b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
+            return `<div id="vote-${a.id}">${queued?`<p class="muted">${k(L,'enrich_pending')}</p>`:''}${proposalBlock(L,a)}${ver ? `<div class="card" style="background:var(--hover)">${ver.delivery_seq?'#'+ver.delivery_seq+' · ':''}${esc(k(L, a.step))} v${ver.version}${vShow(ver)}${exchangeHistory(L,col,ver,names)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" ${pay?`data-review="#${pay.id} · ${esc(pay.label)} · ${esc(money(pay.amount_minor,col.currency))}"`:''} class="inline" style="margin-bottom:8px">${a.step==='contract'?inspection(L,col,a.ref_id,review):''}${ver?`<label>${k(L,'contentDue')}<input type="date" name="content_due" value="${esc(col.delivery_date||'')}"></label>`:''}<b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
 <span class="muted">（${esc(col.is_koc&&a.status==='pending'&&['list','sample'].includes(a.step)?'TZ':roleNames[a.role]?.[L] ?? a.role)}）</span><input name="comment" placeholder="${esc(k(L, 'comment'))}" style="min-width:260px">
 ${a.delivery_key ? `<label>${k(L,'deliveryDue')}<input type="date" name="revision_due" value="${esc(col.delivery_date||'')}"></label>` : ''}
 <button name="decision" value="approve">${k(L, 'approve')}</button><button name="decision" value="reject" ${a.step==='contract'?'formnovalidate':''} class="ghost">${k(L, 'reject')}</button></form></div>`;
@@ -331,6 +334,7 @@ ${
       const archivedPost=!isKoc&&!delivs.length&&['accepted','closed'].includes(col.stage);
       const contentSlots = delivs.length||archivedPost ? delivs : await deliverablesOf(c.env,col);
       slots=contentSlots;
+      const strict=external(col),brief=versions.find(v=>v.kind==='brief');
       const section = (kind: 'brief' | 'script' | 'draft') => {
         const list = versions.filter((v) => v.kind === kind);
         const rounds = kind === 'script' ? col.script_rounds : kind === 'draft' ? col.draft_rounds : null;
@@ -339,6 +343,13 @@ ${
         const form=!canSubmit || locked?'':choices.map(seq=>{
           const last=list.find(v=>v.delivery_seq===seq);
           const label=seq?'#'+seq+' · ':'';
+          const script=versions.find(v=>v.kind==='script'&&v.delivery_seq===seq);
+          if(strict){
+            if(kind==='brief'&&(versions.some(v=>v.status==='submitted')||!contentSlots.some(d=>d.status==='pending')))return '';
+            if(kind!=='brief'&&!brief?.exchange)return '';
+            if(kind==='draft'&&(script?.status!=='approved'||script.brief_ref!==brief?.id))return '';
+            if(last?.status==='rejected'&&!last.feedback)return `<p><a href="#feedback-${last.id}">${label}${contentWord(L,'next')}</a></p>`;
+          }
           if (seq && versions.some(v=>v.status==='submitted' && (v.delivery_seq===seq || v.delivery_seq==null))) {
             return `<p class="muted">${label}${k(L,'submitted')}</p>`;
           }
@@ -346,6 +357,7 @@ ${
         <form id="${kind}-form${seq?'-'+seq:''}" method="post" action="/kol/c/${col.id}/version" enctype="multipart/form-data">
           <input type="hidden" name="kind" value="${kind}"><input type="hidden" name="delivery_seq" value="${seq??''}">
           <input type="hidden" name="previous_id" value="${last?.id??0}">
+            ${strict?exchangeFields(L,col,kind,last,brief,script):''}
           <label>${k(L,'text_or_link')}<textarea name="body" rows="3"></textarea></label>
           <div class="inline"><label>${k(L,'link')}<input type="url" name="link"></label><label>${k(L,kind)}<input type="file" name="file"></label>
           <button class="ghost">${label}${k(L,'submit_version')} ${k(L,kind)}</button></div></form></details>`;
@@ -355,14 +367,23 @@ ${
           return `<div class="muted">${v.delivery_seq?'#'+v.delivery_seq+' · '+k(L,'contentRound')+' '+v.round_no:''}
           ${v.parent_script?' · '+k(L,'script')+' v'+(versions.find(x=>x.id===v.parent_script)?.version??'—'):''}</div>
           ${vShow(v)}${decisions.map(a=>`<div>${esc(names.get(a.decided_by)??'')} · ${ts(a.decided_at)} · ${esc(a.comment||k(L,a.status))}</div>`).join('')}
-          ${v.revision_due?`<div class="bad">${k(L,'contentDue')} · ${esc(v.revision_due)}</div>`:''}`;
+            ${v.revision_due?`<div class="bad">${k(L,'contentDue')} · ${esc(v.revision_due)}</div>`:''}
+            ${exchangeHistory(L,col,v,names,canSubmit&&list.find(x=>x.delivery_seq===v.delivery_seq)?.id===v.id&&
+              contentSlots.some(d=>d.seq===v.delivery_seq&&d.status==='pending'))}`;
         };
-        return `<div style="margin-bottom:14px"><h3 style="margin:6px 0">${k(L, kind)}${rounds != null ? ` <span class="muted" style="font-weight:400;font-size:13px">${k(L, 'rounds_left')} ${rounds}</span>` : ''}</h3>
-${list.length ? `<table>${list.map((v) => `<tr><td style="width:60px">v${v.version}</td><td>${history(v)}</td><td style="width:90px">${esc(k(L, v.status))}</td><td class="muted" style="width:150px">${ts(v.created_at)}</td></tr>${kind === 'script' && seesPrecheck(u) ? `<tr><td></td><td colspan="3">${precheckHtml(L, col.id, v, checks.get(v.id))}</td></tr>` : ''}`).join('')}</table>` : `<span class="muted">${k(L, 'none')}</span>`}
+        const flowHistory=strict?list.map(v=>{
+          const latest=list.find(x=>x.delivery_seq===v.delivery_seq)?.id===v.id;
+          return `<details class="more"${latest?' open':''}><summary>${v.delivery_seq?'#'+v.delivery_seq+' · ':''}v${v.version}
+            · ${esc(k(L,v.status))} · ${ts(v.created_at)}</summary>
+            <div style="overflow-wrap:anywhere">${history(v)}
+            ${kind==='script'&&seesPrecheck(u)?precheckHtml(L,col.id,v,checks.get(v.id)):''}</div></details>`;
+        }).join(''):'';
+        return `<div style="margin-bottom:14px"><h3 style="margin:6px 0">${strict&&kind==='script'?contentWord(L,'storyline'):k(L, kind)}${rounds != null ? ` <span class="muted" style="font-weight:400;font-size:13px">${k(L, 'rounds_left')} ${rounds}</span>` : ''}</h3>
+  ${list.length ? strict?flowHistory:`<table>${list.map((v) => `<tr><td style="width:60px">v${v.version}</td><td>${history(v)}</td><td style="width:90px">${esc(k(L, v.status))}</td><td class="muted" style="width:150px">${ts(v.created_at)}</td></tr>${kind === 'script' && seesPrecheck(u) ? `<tr><td></td><td colspan="3">${precheckHtml(L, col.id, v, checks.get(v.id))}</td></tr>` : ''}`).join('')}</table>` : `<span class="muted">${k(L, 'none')}</span>`}
 ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}</div>`;
       };
       // KOC 不走 brief / 脚本 / 初稿审批
-      if (!isKoc) contentCard = `<div id="content" class="card"><h2>${k(L, 'content')}</h2>${pendingExecution(col,payments)?`<p class="muted">${contractWord(L,'wait')}</p>`:''}${section('brief')}${col.script_rounds === 0 ? '' : section('script')}${col.draft_rounds === 0 ? '' : section('draft')}</div>`;
+      if (!isKoc) contentCard = `<div id="content" class="card"><h2>${k(L, 'content')}</h2>${pendingExecution(col,payments)?`<p class="muted">${contractWord(L,'wait')}</p>`:''}${strict?`<p class="muted">${contentWord(L,'first')}</p>`:''}${section('brief')}${!strict&&col.script_rounds === 0 ? '' : section('script')}${!strict&&col.draft_rounds === 0 ? '' : section('draft')}</div>`;
       const ds = contentSlots;
       contentCard += archivedPost?previousPost(L,col):await deliverablesCard(c.env, L, col, ds, approvals, op&&!pendingExecution(col,payments), versions, c.req.query('claim'));
       if (col.kind === 'live') contentCard = (await liveCard(c.env, L, col, op)) + contentCard;

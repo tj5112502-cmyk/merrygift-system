@@ -4,6 +4,7 @@ import type { Lang } from './i18n';
 type Pair = [en: string, id: string];
 
 const EXACT: Record<string, Pair> = {
+  '改价或改期需要 TZ 本人先确认本版变更':['TZ must confirm this fee or schedule change first','TZ harus mengonfirmasi perubahan tarif atau jadwal ini dahulu'],
   '仅限 TZ 本人使用已启用且有该店权限的账号确认':['Only TZ can confirm with an active account scoped to this shop','Hanya TZ dengan akun aktif dan akses toko ini yang dapat mengonfirmasi'],
   '请先由 TZ 确认谈判意向':['TZ must confirm negotiation intent first','TZ perlu mengonfirmasi minat negosiasi dahulu'],
   '请先由 TZ 确认当前价格、交付范围和发布时间':['TZ must confirm the latest fee, scope and posting times first','TZ perlu mengonfirmasi tarif, cakupan dan waktu tayang terbaru dahulu'],

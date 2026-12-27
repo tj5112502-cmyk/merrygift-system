@@ -77,6 +77,19 @@ export async function syncProducts(env: Env, shopId: number, budgetMs = 120_000)
   }
 }
 
+/** 库存推送用：只更新已有规格的可售库存。available_quantity 与商品列表的 quantity 同口径 */
+export async function refreshStock(env: Env, shopId: number, skuId: string) {
+  if (!/^\d{6,25}$/.test(skuId)) return false;
+  const d = await ttsCall<any>(env, await loadShopCtx(env, shopId), '/product/202309/inventory/search', { method: 'POST', body: { sku_ids: [skuId] } });
+  const sku = (d?.inventory ?? []).flatMap((p: any) => p.skus ?? []).find((s: any) => String(s.id) === skuId);
+  if (!Array.isArray(sku?.warehouse_inventory) || !sku.warehouse_inventory.length) return false;
+  const inv = sku.warehouse_inventory.map((w: any) => ({ warehouse_id: String(w.warehouse_id ?? ''), quantity: Number(w.available_quantity ?? 0) }));
+  if (inv.some((w: { quantity: number }) => !Number.isSafeInteger(w.quantity) || w.quantity < 0)) return false;
+  const r = await env.DB.prepare('UPDATE product_skus SET stock=?,stock_json=?,synced_at=? WHERE shop_id=? AND sku_id=?')
+    .bind(inv.reduce((t: number, w: { quantity: number }) => t + w.quantity, 0), JSON.stringify(inv), now(), shopId, skuId).run();
+  return (r.meta.changes ?? 0) > 0;
+}
+
 export async function syncAllProducts(env: Env) {
   for (const s of await activeShops(env)) await syncProducts(env, s.id);
 }

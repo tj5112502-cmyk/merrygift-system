@@ -46,7 +46,7 @@ export async function syncAfterSales(env: Env, shopId: number, kind: Kind, budge
   const deadline = Date.now() + budgetMs;
   const resource = kind === 'return' ? 'returns' : 'cancellations';
   const watermark = await takeLease(env, shopId, resource, 900);
-  if (watermark === null) return;
+  if (watermark === null) return false;
   const from = Math.max(0, (watermark || now() - BACKFILL_DAYS * 86400) - 300);
   const to = now();
   const runId = await startRun(env, shopId, resource, from, to);
@@ -97,9 +97,11 @@ export async function syncAfterSales(env: Env, shopId: number, kind: Kind, budge
     }
     await releaseLease(env, shopId, resource, complete ? to : maxUpdate);
     await finishRun(env, runId, pages, rows);
+    return complete;
   } catch (e) {
     await releaseLease(env, shopId, resource, null);
     await finishRun(env, runId, pages, rows, String(e));
+    return false;
   }
 }
 

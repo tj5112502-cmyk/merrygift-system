@@ -1,3 +1,4 @@
+import { pushCard, registerPush } from './push_card';
 import {withProductPictures} from './product_photos';
 import {manifest,homeIcon} from './install';
 import {freshness} from './freshness';
@@ -722,9 +723,11 @@ ${r.shop_id && r.status === 'active' ? `<form method="post" action="/admin/shops
 <label>App Secret<input name="app_secret" type="password" required></label><label>Service ID<input name="service_id" required></label><button>${t(L, 'save')}</button></form>
 <p class="muted">在 Partner Center 的 App 详情页能看到这三项。App Secret 加密保存，保存后任何页面都不再显示。
 每个自用 App 只能绑定一个店：MerryGift 和 Made Anna 各添加一个。<br>
-Partner Center 里该 App 的 Redirect URL 要填 <code>https://${esc(c.env.API_HOST)}/oauth/callback</code>，Webhook URL 填 <code>https://${esc(c.env.API_HOST)}/webhooks/tiktok</code>。</p></div>${syncCard}`, flash),
+Partner Center 里该 App 的 Redirect URL 要填 <code>https://${esc(c.env.API_HOST)}/oauth/callback</code>，Webhook URL 填 <code>https://${esc(c.env.API_HOST)}/webhooks/tiktok</code>。</p></div>${await pushCard(c.env, L)}${syncCard}`, flash),
   );
 });
+
+registerPush(web, requireAdmin);
 
 web.post('/admin/apps', requireAdmin, async (c) => {
   const f = await c.req.parseBody();

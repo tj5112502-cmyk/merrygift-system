@@ -1,3 +1,5 @@
+import {canOperate} from './rules';
+import {saveBoost,type BoostFacts} from './boost';
 // 达人联盟的数据操作：建达人、建合作、提交和处理审批、付款节点
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
@@ -309,7 +311,7 @@ export type VersionKind = 'brief' | 'script' | 'draft';
 export { submitVersion } from './content';
 
 // ---------- 交付内容（一个合作多条视频 / 多场直播） ----------
-export type Deliverable = { id: number; collab_id: number; seq: number; kind: 'video' | 'live'; status: 'pending' | 'published' | 'accepted'; publish_url: string | null; published_at: number | null; ad_code: string | null; accepted_at: number | null };
+export type Deliverable = BoostFacts & { id: number; collab_id: number; seq: number; kind: 'video' | 'live'; status: 'pending' | 'published' | 'accepted'; publish_url: string | null; published_at: number | null; ad_code: string | null; accepted_at: number | null };
 
 /** 按合同的条数 / 场数生成交付项；已经有发布的就不动 */
 export async function syncDeliverables(env: Env, c: Collab, count: number) {
@@ -397,16 +399,15 @@ export async function requestPublishCheck(env: Env, user: SessionUser, c: Collab
   await event(env, c.id, user.id, 'publish', '提交发布核对');
 }
 
-export async function setAdCode(env: Env, user: SessionUser, c: Collab, code: string, deliverableId?: number | null) {
-  if (!['content', 'published', 'accepted', 'closed'].includes(c.stage)) throw new KolError('发布后才能填广告码');
+export async function setAdCode(env: Env, user: SessionUser, c: Collab, code: string, deliverableId?: number | null, stamp?:string) {
+  if (!['content', 'published', 'accepted'].includes(c.stage)) throw new KolError('发布后才能填广告码');
+  if(!inShopScope(user.shop_scope,c.shop_id)||!canOperate(user,c.bd_user_id))throw new KolError('没有权限');
   const v = code.trim();
   if (!v) throw new KolError('请填写广告码');
   const ds = await deliverablesOf(env, c);
   const d = deliverableId ? ds.find((x) => x.id === deliverableId) : ds.find((x) => x.kind === 'video' && x.status !== 'pending');
   if (!d || d.status === 'pending') throw new KolError('这条还没发布');
-  await env.DB.prepare('UPDATE kol_deliverables SET ad_code = ?, updated_at = ? WHERE id = ?').bind(v, now(), d.id).run();
-  await env.DB.prepare('UPDATE kol_collabs SET ad_code = COALESCE(ad_code, ?), updated_at = ? WHERE id = ?').bind(v, now(), c.id).run();
-  await event(env, c.id, user.id, 'ad_code', `第 ${d.seq} 条广告码：${v}`);
+  await saveBoost(env,user,c,d,v,stamp);
 }
 
 // ---------- 合作变更 / 取消 ----------

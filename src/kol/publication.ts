@@ -1,3 +1,4 @@
+import {releaseFinal} from './boost';
 // 一条交付、一份审过的初稿、一个平台 ID。原监测周期和采样永远保留。
 import { now, jakartaDay, type Env, type SessionUser } from '../env';
 import { inShopScope } from '../lib/db';
@@ -227,13 +228,7 @@ export async function voteDelivery(env:Env,u:SessionUser,a:Vote,approve:boolean,
       AND NOT EXISTS(SELECT 1 FROM kol_approvals WHERE delivery_key=? AND status!='approved')`).bind(t,t,a.ref_id,key),
     db.prepare(`UPDATE kol_collabs SET stage='accepted',accepted_at=?,updated_at=? WHERE id=?
       AND NOT EXISTS(SELECT 1 FROM kol_deliverables WHERE collab_id=? AND status!='accepted')`).bind(t,t,c.id,c.id),
-    db.prepare(`UPDATE kol_payments SET status='pending_approval',release_key=?,updated_at=? WHERE collab_id=?
-      AND trigger='published' AND status='waiting' AND EXISTS(SELECT 1 FROM kol_collabs WHERE id=? AND stage='accepted' AND is_koc=0)
-      AND NOT EXISTS(SELECT 1 FROM kol_approvals a WHERE a.step='payment' AND a.ref_id=kol_payments.id AND a.status='pending')`)
-      .bind(key,t,c.id,c.id),
-    db.prepare(`INSERT INTO kol_approvals(collab_id,step,ref_id,role,created_at)
-      SELECT collab_id,'payment',id,'supervisor',? FROM kol_payments WHERE release_key=?`).bind(t,key),
-    db.prepare(`INSERT INTO kol_events(collab_id,at,kind,text) SELECT collab_id,?,'payment',label FROM kol_payments WHERE release_key=?`).bind(t,key)
+    ...releaseFinal(env,c.id)
   );
   sql.push(db.prepare('SELECT stage FROM kol_collabs WHERE id=?').bind(c.id));
   const results=await transact(env,sql,'审批有变化或需要另一位审核人，请刷新核对');

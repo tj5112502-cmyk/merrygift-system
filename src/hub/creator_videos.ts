@@ -4,6 +4,7 @@
 // 来源 2：联盟订单（affiliate_orders，content_type=VIDEO）：出了单的视频更早发现，但没出单的发现不了。
 // 每 2 小时跑一次（index.ts，雅加达奇数点，机主 2026-12-10 定）；发现后对上达人库 / 合作；默认自动加入采集器（setting creator_videos_autotrack=0 关）；
 // Lark 每天 09 点那一轮汇总前 24 小时发现的（setting creator_videos_notify=0 关）。
+import { systemName } from '../lib/system_name';
 import type { Env } from '../env';
 import { now, toMinor } from '../env';
 import { getSetting } from '../lib/db';
@@ -316,7 +317,7 @@ export async function runCreatorVideos(env: Env, notify: boolean, appUrl = 'http
       await alert(
         env,
         'creator-videos-daily',
-        `【MerryGift 新发视频】近 24 小时发现 ${fresh.length} 条\n达人 ${kol.length} 条（${new Set(kol.map((x) => x.username)).size} 位达人，其中合作达人 ${kol.filter((x) => x.collab_id).length} 条）· 自营 ${fresh.length - kol.length} 条\n${[...byShop].map(([k, n]) => `${k}：${n}`).join('；')}\n${appUrl}/videos/creators`,
+        `【${systemName.zh} 新发视频】近 24 小时发现 ${fresh.length} 条\n达人 ${kol.length} 条（${new Set(kol.map((x) => x.username)).size} 位达人，其中合作达人 ${kol.filter((x) => x.collab_id).length} 条）· 自营 ${fresh.length - kol.length} 条\n${[...byShop].map(([k, n]) => `${k}：${n}`).join('；')}\n${appUrl}/videos/creators`,
       );
     }
   }

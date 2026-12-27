@@ -1,6 +1,7 @@
 // 售后工单（规格书 ORD-04）：异常订单自动建工单，指派给「仓库」角色（用户确认 2026-11-27），没有仓库账号就给电商主管。
 // 四类：售后待处理（退款 / 退货 / 取消申请等商家处理）、快超时未发货（离最晚发货 < 12 小时）、物流停滞（4 天没有新轨迹）、派送失败 / 拒收。
 // 条件消失的自动关闭（派送失败的要人工跟进后关闭）；不存、不显示买家个人信息。
+import { systemName } from '../lib/system_name';
 import type { Env } from '../env';
 import { now } from '../env';
 import { FATE_SQL } from '../app/fulfillment';
@@ -126,7 +127,7 @@ export async function scanTickets(env: Env) {
       const k = c.split(' ').slice(0, -1).join(' ');
       by.set(k, (by.get(k) ?? 0) + 1);
     }
-    await alert(env, `tickets-${Math.floor(t / 3600)}`, `【MerryGift 售后工单】新增 ${created.length} 张：${[...by].map(([k, n]) => `${k} ${n}`).join('；')}\n请到工作台「售后工单」处理`);
+    await alert(env, `tickets-${Math.floor(t / 3600)}`, `【${systemName.zh} 售后工单】新增 ${created.length} 张：${[...by].map(([k, n]) => `${k} ${n}`).join('；')}\n请到工作台「售后工单」处理`);
   }
   return created.length;
 }

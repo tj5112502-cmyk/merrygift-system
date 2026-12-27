@@ -1,4 +1,5 @@
 // 只发容量、增长和任务状态，不发送记录内容、链接、凭据或异常正文。
+import { systemName } from '../lib/system_name';
 import {jakartaDay, now, type Env} from '../env';
 import {storageLimits,type StorageLimits} from './storage_limits';
 import {sha256Hex, toHex} from '../lib/crypto';
@@ -27,7 +28,7 @@ export function compareStorage(s:Stats,prev:Stats|undefined,limits:StorageLimits
 
 export function storageMessage(s:Stats,prev:Stats|undefined,limits:StorageLimits) {
   const lines=[
-    '【MerryGift】存储周报 · '+s.day+'（雅加达）',
+    `【${systemName.zh}】存储周报 · `+s.day+'（雅加达）',
     `D1  ${fmt(s.size)} / ${limits.capacity} GB，${compareStorage(s,prev,limits)}`,
     s.r2 ? `R2  ${fmt(s.r2.all)} · 原始 ${fmt(s.r2.raw)} · 备份 ${fmt(s.r2.backup)} · 归档 ${fmt(s.r2.archive)} · 素材 ${fmt(s.r2.media)}（${jakartaDay(s.r2.at)} 扫描）`:'R2  暂无完整扫描',
     ...(s.r2?.rawAudit ? [`原始响应  上传已超 182 天 ${s.r2.rawAudit.over182} 个 · 其他原始前缀 ${s.r2.rawAudit.other} 个`] : []),
@@ -161,7 +162,7 @@ export async function storageReport(env:Env,at=now()) {
     if(!row?.warn_sent) {
       const {urgent,warn}=storageWarnings(s,limits);
       const list=[...urgent.map(x=>'紧急 · '+x),...warn.map(x=>'提醒 · '+x)];
-      if(!list.length||await notifyOnce(env,'threshold','【MerryGift】存储监控\n'+list.join('\n'),12*3600)==='accepted')
+      if(!list.length||await notifyOnce(env,'threshold',`【${systemName.zh}】存储监控\n`+list.join('\n'),12*3600)==='accepted')
         await env.DB.prepare('UPDATE storage_snapshots SET warn_sent=? WHERE day=?').bind(now(),day).run();
     }
     if(monday&&!row?.sent_at){
@@ -172,7 +173,7 @@ export async function storageReport(env:Env,at=now()) {
         await env.DB.prepare('UPDATE storage_snapshots SET sent_at=? WHERE day=?').bind(now(),day).run();
     }
   }catch{
-    await notifyOnce(env,'snapshot','【MerryGift】容量采样或周报生成失败，请查看运行状态。');
+    await notifyOnce(env,'snapshot',`【${systemName.zh}】容量采样或周报生成失败，请查看运行状态。`);
     throw new Error('storage_snapshot');
   }
 }

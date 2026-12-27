@@ -4,6 +4,10 @@ import type { Lang } from './i18n';
 type Pair = [en: string, id: string];
 
 const EXACT: Record<string, Pair> = {
+  '请核实视频、授权对象和有效期，填写核验依据':['Verify the video, advertiser and expiry and record the evidence','Periksa video, pengiklan, dan masa berlaku lalu catat buktinya'],
+  '视频或授权码已变化，请刷新后重新核对':['Video or code changed. Reload and verify again','Video atau kode berubah. Muat ulang dan verifikasi lagi'],
+  '尾款需先签署、付清前款、全部验收并核实约定的广告码':['Sign, settle earlier payments, accept all videos and verify required codes first','Tandatangani, selesaikan pembayaran sebelumnya, setujui semua video dan verifikasi kode iklan dahulu'],
+  '短视频最后一笔必须在全部发布验收后审批，尾款不能提前':['Approve the last video payment only after all deliverables are accepted','Pelunasan video harus setelah semua hasil disetujui'],
   'TikTok 返回的邀约列表不完整，请稍后再读': ['TikTok returned an incomplete invite list. Read again later.', 'Daftar undangan dari TikTok tidak lengkap. Baca ulang nanti.'],
   '名单已更新或超过 24 小时，请重新读取后再确认': ['The list changed or is over 24 hours old. Read again first.', 'Daftar berubah atau lebih dari 24 jam. Baca ulang dulu.'],
   '名单已变化，请刷新后再确认': ['The list changed. Refresh and confirm again.', 'Daftar berubah. Muat ulang lalu konfirmasi.'],

@@ -1,3 +1,5 @@
+import {verifyBoost} from '../kol/boost';
+import {boostRow,boostWord} from './kol_boost';
 import {topicButton} from './kol_team_view';
 import {team} from './kol_team_routes';
 import {careMarks} from '../kol/koc_care';
@@ -444,7 +446,7 @@ function nextStep(L: Lang, col: Collab, approvals: any[], payments: any[], versi
   const approvedPay = payments.find((p) => p.status === 'approved');
   if (approvedPay && live) return { text: `${k(L, 'ns_upload_proof')}：${approvedPay.label}${approvedPay.reject_note ? `（${k(L, 'proof_returned')}）` : ''}`, who: 'bd' };
   if (col.contract_nonce && !col.contract_signed_at && ['contracted','invited','content','published','accepted'].includes(col.stage)) return {text:k(L,'contract_sign'),who:'bd'};
-  const paidHead = !payments.some((p) => p.trigger === 'signing' && p.status !== 'paid');
+  const paidHead = !payments.some((p) => p.trigger === 'signing' && p.status !== 'paid' && !p.final_hold);
   const latest = (kind: string) => versions.find((v) => v.kind === kind);
   const bd = (key: string) => ({ text: k(L, key as any), who: 'bd' as const });
   switch (col.stage) {
@@ -1026,7 +1028,7 @@ kol.get('/c/:id', async (c) => {
           AND e.kind='proposal_note' AND CASE WHEN json_valid(e.text) THEN json_extract(e.text,'$.approval_id')=a.id END
         ORDER BY e.at DESC,e.id DESC LIMIT 1) END proposal_note
         FROM kol_approvals a WHERE a.collab_id=? ORDER BY a.id DESC`).bind(col.id),
-      DB.prepare('SELECT * FROM kol_payments WHERE collab_id = ? ORDER BY seq').bind(col.id),
+      DB.prepare('SELECT p.*,(SELECT reason FROM kol_video_final_gate WHERE id=p.id) final_hold FROM kol_payments p WHERE collab_id = ? ORDER BY seq').bind(col.id),
       DB.prepare('SELECT * FROM kol_events WHERE collab_id = ? ORDER BY at DESC LIMIT 100').bind(col.id),
       DB.prepare('SELECT * FROM kol_versions WHERE collab_id = ? ORDER BY kind, version DESC').bind(col.id),
       DB.prepare('SELECT * FROM kol_deliverables WHERE collab_id = ? ORDER BY seq').bind(col.id),
@@ -1158,7 +1160,7 @@ ${
     : ''
 }</div>
 <label style="display:block;margin-top:10px">${k(L, 'products')}<br><textarea name="products" style="min-height:70px" placeholder="${esc(k(L, 'products_hint'))}">${esc(products.map((p) => `${p.product_id} ${p.commission_bp / 100}`).join('\n'))}</textarea></label>
-<div style="margin-top:12px"><div class="muted" style="margin-bottom:6px">${k(L, 'payments')}</div><div style="overflow-x:auto"><table><thead><tr><th>${k(L, 'pay_name')}</th><th>${k(L, 'pay_pct')}</th><th>${k(L, 'pay_trigger')}</th><th>${k(L, 'pay_due')}</th><th>${k(L, 'due_value')}</th></tr></thead><tbody>${payRows()}</tbody></table></div>
+<div style="margin-top:12px"><div class="muted" style="margin-bottom:6px">${k(L, 'payments')}</div>${col.kind==='video'?`<p class="muted">${boostWord(L,'rule')}</p>`:''}<div style="overflow-x:auto"><table><thead><tr><th>${k(L, 'pay_name')}</th><th>${k(L, 'pay_pct')}</th><th>${k(L, 'pay_trigger')}</th><th>${k(L, 'pay_due')}</th><th>${k(L, 'due_value')}</th></tr></thead><tbody>${payRows()}</tbody></table></div>
 <span class="muted" style="font-size:12px">${k(L, 'pay_rows_hint')}</span></div>
 <p><button>${k(L, 'save_fields')}</button></p></form>
 ${col.stage === 'negotiating' ? `<form id="send-contract" method="post" action="/kol/c/${col.id}/submit-contract">${revisionField}<button>${k(L, 'submit_contract')}</button></form>` : ''}`
@@ -1197,7 +1199,7 @@ ${col.kind === 'live' ? `<tr><th>${k(L, 'live_sessions')}</th><td>${col.live_ses
 ${payments
   .map(
     (p) => `<tr id="pay-${p.id}"><td>${p.seq}</td><td>${esc(p.label)} <span class="muted">${k(L, `trig_${p.trigger}` as any)}</span></td><td>${p.percent_bp / 100}%</td><td>${money(p.amount_minor, col.currency)}</td><td>${dueCell(p)}</td>
-<td>${esc(k(L, p.status))}${resubmit(p)}${proofHistory(p)}${p.status==='paid'&&p.transfer_ref?`<div>${esc(p.transfer_ref)}</div>`:''}${p.paid_at ? `<div class="muted">${ts(p.paid_at)} ${esc(p.paid_note ?? '')}</div>` : ''}</td>
+<td>${esc(k(L, p.status))}${p.final_hold&&['waiting','pending_approval'].includes(p.status)?`<div class="muted">${esc(hold(p))}</div>`:''}${resubmit(p)}${proofHistory(p)}${p.status==='paid'&&p.transfer_ref?`<div>${esc(p.transfer_ref)}</div>`:''}${p.paid_at ? `<div class="muted">${ts(p.paid_at)} ${esc(p.paid_note ?? '')}</div>` : ''}</td>
 <td>${
       p.status === 'paid'
         ? `${p.proof_key ? `<a href="/kol/payments/${p.id}/proof" target="_blank">${k(L, 'proof')}</a> · ` : ''}${esc(p.paid_date ?? '')} ${esc(p.payee_name ?? '')}${p.paid_by ? ` <span class="muted">(${esc(names.get(p.paid_by) ?? '')})</span>` : ''}`
@@ -1268,7 +1270,7 @@ ${
   (col as any)._plans = plans.length;
   const samplePlanCard = (await samplePlansCard(c.env, L, col, plans, op)) + await parcelHistory(c.env,L,col,op,canActAs(u,'supervisor'));
   if (['invited', 'content', 'published', 'accepted', 'closed'].includes(col.stage)) {
-    const headUnpaid = payments.some((p) => p.trigger === 'signing' && p.status !== 'paid');
+    const headUnpaid = payments.some((p) => p.trigger === 'signing' && p.status !== 'paid' && !p.final_hold);
     const canSubmit = op && ['invited', 'content'].includes(col.stage);
     const checks = new Map<number, any>();
     if (seesPrecheck(u) && versions.some(v=>v.kind==='script')) {
@@ -2472,12 +2474,23 @@ kol.post('/c/:id/purpose', async (c) => {
   }
 });
 
+kol.post('/c/:id/boost-check',async c=>{
+  const path=`/kol/c/${c.req.param('id')}#codes`;
+  try{
+    const {u,col}=await loadForOp(c);
+    const f=await c.req.parseBody();
+    await verifyBoost(c.env,u,col,Number(f.deliverable_id),{until:String(f.until??''),scope:String(f.scope??''),
+      stamp:String(f.stamp??''),confirmed:f.confirm==='1'});
+    return back(c,path,boostWord(c.get('lang'),'active'));
+  }catch(e){return back(c,path,(e as Error).message,true)}
+});
+
 kol.post('/c/:id/adcode', async (c) => {
   const path = `/kol/c/${c.req.param('id')}#recover`;
   try {
     const { u, col } = await loadForOp(c);
     const f = await c.req.parseBody();
-    await setAdCode(c.env, u, col, String(f.ad_code ?? ''), Number(f.deliverable_id) || null);
+    await setAdCode(c.env, u, col, String(f.ad_code ?? ''), Number(f.deliverable_id) || null, String(f.stamp??''));
     return back(c, path, '已保存广告码');
   } catch (e) {
     return back(c, path, (e as Error).message, true);
@@ -3445,12 +3458,7 @@ async function buildRecoverCard(env: Env, L: Lang, u: SessionUser, col: any, ds:
   }
   if (vids.length)
     parts.push(
-      `<div id="codes"><h3 style="margin:0 0 8px">${k(L, 'ad_code')}</h3><table>${vids
-        .map(
-          (d) => `<tr><td>#${d.seq}</td><td>${d.ad_code ? esc(d.ad_code) : `<span class="${col.need_ad_code ? 'bad' : 'muted'}">${k(L, 'none')}</span>`}</td>
-<td>${op ? `<form method="post" action="/kol/c/${col.id}/adcode" class="inline"><input type="hidden" name="deliverable_id" value="${d.id}"><input name="ad_code" value="${esc(d.ad_code ?? '')}" required size="16"><button class="ghost">${k(L, 'save')}</button></form>` : ''}</td></tr>`,
-        )
-        .join('')}</table></div>`,
+      `<div id="codes"><h3 style="margin:0 0 8px">${k(L, 'ad_code')}</h3><table>${(await Promise.all(vids.map(d=>boostRow(L,col,u,d,op)))).join('')}</table></div>`,
     );
   // 每条视频的曲线
   const tracks = (await env.DB.prepare('SELECT * FROM video_tracks WHERE collab_id = ? ORDER BY id').bind(col.id).all<Track>()).results;

@@ -118,7 +118,8 @@ test('正式 KOL 实际页面走完提报、退回、合同双审、复核付款
   assert.equal((await send(bd,'/c/1/upload',{revision:await stamp(),contract:file('contract')})).status,200);
   await post(bd,'/c/1/fields',{revision:await stamp(),quote:'6000000',gross:'6000000',project_id:'1',
     script_rounds:'1',draft_rounds:'1',video_count:'1',need_ad_code:'1',products:'99123456789 10',
-    pay_label_0:'DP',pay_pct_0:'100',pay_trig_0:'signing',pay_due_0:'signing',pay_dv_0:'1'});
+    pay_label_0:'DP',pay_pct_0:'30',pay_trig_0:'signing',pay_due_0:'signing',pay_dv_0:'1',
+    pay_label_1:'尾款',pay_pct_1:'70',pay_trig_1:'published',pay_due_1:'accepted',pay_dv_1:'3'});
   assert.match((await view(bd)).guide,/href="#send-contract" data-mine/);
   await post(bd,'/c/1/submit-contract',{revision:await stamp()});
   await vote(sup,'contract');
@@ -160,6 +161,19 @@ test('正式 KOL 实际页面走完提报、退回、合同双审、复核付款
   assert.match(wrap,/#ratings/);
   assert.doesNotMatch(wrap,/可以结案/);
   await post(bd,'/c/1/adcode',{deliverable_id:String(slot.id),ad_code:'DEMO AD CODE'});
+  const tail=()=>row("SELECT * FROM kol_payments WHERE collab_id=1 AND seq=2");
+  assert.equal(tail().status,'waiting');
+  const check=await view(sup);
+  assert.match(check.guide,/href="#codes" data-mine/);
+  const verification=check.html.match(/action="\/kol\/c\/1\/boost-check"[^>]*>[\s\S]*?name="stamp" value="([^"]+)"/)?.[1];
+  assert.ok(verification);
+  await post(sup,'/c/1/boost-check',{deliverable_id:String(slot.id),scope:'Test only',until:'2099-05-01',stamp:verification,confirm:'1'});
+  assert.equal(tail().status,'pending_approval');
+  await vote(sup,'payment');
+  await post(bd,'/payments/'+tail().id+'/paid',{verified:'1',proof:file('tail'),stamp:paymentStamp(tail()),
+    paid_date:day,payee_name:'Sample Creator',transfer:'LOCAL-DEMO-67890'});
+  await post(sup,'/payments/'+tail().id+'/confirm',{stamp:paymentStamp(tail()),decision:'approve',history_checked:'1'});
+  assert.equal(tail().status,'paid');
   for(const user of [bd,sup,bm]){
     assert.match((await view(user)).guide,/href="#ratings" data-mine/);
     await post(user,'/c/1/rate',{cooperation:'5',quality:'4',punctuality:'5',rehire:'yes'});

@@ -167,6 +167,7 @@ const d = {
   wd_fixProof: { zh: "重传付款凭证", en: "Replace payment proof", id: "Unggah ulang bukti bayar" },
   wd_pay: { zh: "核对并登记付款", en: "Check and record transfer", id: "Periksa dan catat pembayaran" },
   wd_resubmit: { zh: "补件重提付款", en: "Resubmit payment request", id: "Ajukan ulang pembayaran" },
+  wd_boost: { zh:'核验广告码', en:'Verify Boost Code', id:'Verifikasi kode iklan' },
   wd_verify: { zh: "复核转账凭证", en: "Verify transfer", id: "Verifikasi transfer" },
   wd_adjustment: { zh: "复核结算调整", en: "Review settlement", id: "Tinjau penyesuaian" },
   wd_list: { zh: "送审名单", en: "Submit creator", id: "Ajukan kreator" },

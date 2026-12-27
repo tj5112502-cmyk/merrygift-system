@@ -1,3 +1,4 @@
+import {paymentGate,releaseFinal} from './boost';
 // 付款审批、真实转账、凭证复核是三件事。这里仅保存经办人确认的事实，不能发起转账。
 import { jakartaDay, now, type Env, type SessionUser } from '../env';
 import { inShopScope } from '../lib/db';
@@ -13,10 +14,10 @@ const duplicate='流水号或凭证已在其他付款使用，请核对';
 const active = "c.stage IN ('contracted','invited','content','published','accepted') AND c.is_koc=0";
 const noChange = "NOT EXISTS(SELECT 1 FROM kol_changes WHERE collab_id=c.id AND status='pending' AND kind IN ('quote','cancel'))";
 const last = `(SELECT a.id FROM kol_approvals a WHERE a.collab_id=p.collab_id AND a.step='payment' AND a.ref_id=p.id ORDER BY a.id DESC LIMIT 1)`;
-const current = `SELECT p.*,c.shop_id,c.stage,c.bd_user_id,c.accepted_at,(${noChange}) unlocked,(${active}) active,${balanced} balanced,
+const current = `SELECT p.*,(SELECT reason FROM kol_video_final_gate WHERE id=p.id) final_hold,c.shop_id,c.stage,c.bd_user_id,c.accepted_at,(${noChange}) unlocked,(${active}) active,${balanced} balanced,
   (SELECT status FROM kol_approvals WHERE id=${last}) review_status
   FROM kol_payments p JOIN kol_collabs c ON c.id=p.collab_id WHERE p.id=?`;
-type Node = {stage:Collab['stage'];id:number;collab_id:number;shop_id:number;amount_minor:number;approved_minor:number|null;label:string;
+type Node = {final_hold:string|null;stage:Collab['stage'];id:number;collab_id:number;shop_id:number;amount_minor:number;approved_minor:number|null;label:string;
   status:string;bd_user_id:number|null;trigger:Trigger;paid_by:number|null;proof_key:string|null;proof_digest:string|null;
   proof_revision:string|null;transfer_ref:string|null;paid_date:string|null;payee_name:string|null;updated_at:number;review_status:string|null;
   unlocked:number;active:number;balanced:number|null;accepted_at:number|null};
@@ -36,6 +37,7 @@ export async function triggerPayments(env:Env,c:Collab,trigger:Trigger) {
   await env.DB.batch([
     env.DB.prepare(`UPDATE kol_payments AS p SET status='pending_approval',updated_at=?,proof_revision=?
       WHERE collab_id=? AND trigger=? AND status='waiting' AND ${last} IS NULL
+        AND NOT EXISTS(SELECT 1 FROM kol_video_final_gate g WHERE g.id=p.id AND g.reason IS NOT NULL)
         AND EXISTS(SELECT 1 FROM kol_collabs c WHERE c.id=p.collab_id AND ${active} AND (?<>'published' OR c.accepted_at IS NOT NULL))`)
       .bind(t,token,c.id,trigger,trigger),
     env.DB.prepare(`INSERT INTO kol_approvals(collab_id,step,ref_id,role,created_at)
@@ -52,6 +54,7 @@ export async function decidePayment(env:Env,u:SessionUser,id:number,approvalId:n
   if (!note && !ok) throw new KolError('退回必须填写意见');
   if (!note && u.role==='admin') throw new KolError('请填写付款代审原因');
   const p=await loadNode(env,u,id);
+  if (ok && p.final_hold) throw new KolError(paymentGate);
   if (ok && !p.balanced) throw new KolError(imbalance);
   const t=now();
   await commit(env,[
@@ -75,7 +78,7 @@ export async function decidePayment(env:Env,u:SessionUser,id:number,approvalId:n
 
 async function commit(env:Env,stmts:D1PreparedStatement[]) {
   try { await env.DB.batch(stmts); }
-  catch (e) { throw new KolError(/UNIQUE|transfer_ref|proof_digest/i.test(String(e))?duplicate:mismatch); }
+  catch (e) { throw new KolError(/video final payment held/.test(String(e))?paymentGate:/UNIQUE|transfer_ref|proof_digest/i.test(String(e))?duplicate:mismatch); }
 }
 function log(env:Env,u:SessionUser,p:Node,action:string,extra:object={}) {
   return env.DB.prepare(`INSERT INTO audit_log(at,actor_type,actor_id,action,target,shop_id,after_json) VALUES(?,'user',?,?,?,?,?)`)
@@ -85,13 +88,15 @@ function log(env:Env,u:SessionUser,p:Node,action:string,extra:object={}) {
 export async function resubmitPayment(env:Env,u:SessionUser,id:number,prior:number,note:string) {
   const p=await loadNode(env,u,id);
   if (!canOperate(u,p.bd_user_id)) throw new KolError('没有权限');
+  if (p.final_hold) throw new KolError(paymentGate);
   if (!note.trim()) throw new KolError('请说明补件内容');
   const t=now();
   await commit(env,[
     env.DB.prepare(`INSERT INTO kol_events(collab_id,at,user_id,kind,text,payment_id)
       VALUES((SELECT c.id FROM kol_payments p JOIN kol_collabs c ON c.id=p.collab_id JOIN kol_approvals a ON a.id=${last}
         WHERE p.id=? AND p.status='waiting' AND p.amount_minor=? AND c.bd_user_id IS ? AND a.id=? AND a.status='rejected'
-        AND ${active} AND ${noChange} AND (p.trigger<>'published' OR c.accepted_at IS NOT NULL)),?,?,'payment',?,?)`)
+        AND ${active} AND ${noChange} AND NOT EXISTS(SELECT 1 FROM kol_video_final_gate g WHERE g.id=p.id AND g.reason IS NOT NULL)
+        AND (p.trigger<>'published' OR c.accepted_at IS NOT NULL)),?,?,'payment',?,?)`)
       .bind(id,p.amount_minor,p.bd_user_id,prior,t,u.id,`#${id} 补件重提 · ${note.trim().slice(0,500)}`,id),
     env.DB.prepare(`UPDATE kol_payments SET status='pending_approval',proof_revision=?,updated_at=? WHERE id=?`).bind(crypto.randomUUID(),t,id),
     env.DB.prepare(`INSERT INTO kol_approvals(collab_id,step,ref_id,role,created_at) VALUES(?,'payment',?,'supervisor',?)`).bind(p.collab_id,id,t),
@@ -122,6 +127,7 @@ export async function submitPaymentProof(env:Env,u:SessionUser,id:number,f:Proof
   if (!p.active || !p.unlocked || p.status!=='approved' || p.amount_minor<=0 || f.stamp!==paymentStamp(p)
     || (p.approved_minor!=null && p.approved_minor!==p.amount_minor)) throw new KolError(mismatch);
   if (!p.balanced) throw new KolError(imbalance);
+  if (p.final_hold) throw new KolError(paymentGate);
   if (p.trigger==='published' && !p.accepted_at) throw new KolError('尾款只能在发布核对通过后支付');
   const day=f.paid_date;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day))
@@ -168,6 +174,7 @@ export async function confirmPayment(env:Env,u:SessionUser,id:number,ok:boolean,
   let ref=p.transfer_ref, digest=p.proof_digest;
   let prior:ProofCheck|undefined;
   if (ok) {
+    if (p.final_hold) throw new KolError(paymentGate);
     if (!p.balanced) throw new KolError(imbalance);
     if (!p.proof_key || !p.paid_by || !p.paid_date || !p.payee_name || (p.approved_minor!=null && p.approved_minor!==p.amount_minor)
       || (p.trigger==='published' && !p.accepted_at)) throw new KolError(mismatch);
@@ -196,6 +203,7 @@ export async function confirmPayment(env:Env,u:SessionUser,id:number,ok:boolean,
           transfer_ref=?,proof_digest=? WHERE id=?`).bind(t,u.id,t,t,ref,digest,id)
       : env.DB.prepare(`UPDATE kol_payments SET status='approved',reject_note=?,updated_at=?,proof_revision=? WHERE id=?`)
           .bind(comment.trim().slice(0,500),t,crypto.randomUUID(),id),
+    ...(ok&&p.stage==='accepted' ? releaseFinal(env,p.collab_id) : []),
     log(env,u,p,ok?'confirm':'reject',{comment:comment.trim().slice(0,500),historyChecked:prior?.incomplete&&historyChecked}),
   ]);
 }

@@ -1,6 +1,7 @@
 import {unclaimedPosts} from './video_sales';
 import {fulfillmentTitle} from './fulfillment';
 import { canSeeBiz } from './section_access';
+import { unsettledTitle } from './unsettled_page';
 import {orderLink,refundDone as REFUND_DONE,orderSource} from './order_list';
 import {dailyBatch,saleTotals} from '../hub/daily';
 import { uploadSum } from '../hub/ads_upload';
@@ -255,11 +256,12 @@ export const bt = (L: Lang, key: K) => T[key][L === 'en' ? 1 : L === 'id' ? 2 : 
 export { canSeeBiz } from './section_access';
 export const canEditCosts = (u: SessionUser) => ['admin', 'supervisor'].includes(u.role);
 
-export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'costs' | 'daily' | 'weekly' | 'funnel' | 'insights' | 'trends' | 'fulfillment') {
+export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'costs' | 'daily' | 'weekly' | 'funnel' | 'insights' | 'trends' | 'fulfillment' | 'unsettled') {
   const items: Array<[string, string, string]> = [];
   if (canSeeBiz(u)) items.push(['biz', '/orders', bt(L, 'biz')]);
   if (canSeeBiz(u)) items.push(['weekly', '/orders?report=weekly', weeklyTitle(L)]);
   if (canSeeBiz(u)) items.push(['insights', '/orders/insights', it(L, 'in_title')]);
+  if (canSeeBiz(u)) items.push(['unsettled', '/orders/unsettled', unsettledTitle(L)]);
   items.push(['list', '/orders/list', bt(L, 'list')]);
   items.push(['fulfillment','/orders/fulfillment',fulfillmentTitle(L)]);
   return subnav(items.map(([k, href, label]) => ({ href, label, on: k === (active==='daily'?'biz':active) })));

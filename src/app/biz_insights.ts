@@ -183,6 +183,21 @@ const FEE_LABEL: Record<string, [string, string, string]> = {
   customer_refund_amount: ['退给买家', 'Customer refund', 'Refund ke pembeli'],
   platform_discount_amount: ['平台优惠', 'Platform discount', 'Diskon platform'],
   platform_discount_refund_amount: ['平台优惠退回', 'Platform discount refund', 'Pengembalian diskon platform'],
+  shipping_fee_discount_amount: ['平台运费补贴', 'Platform shipping subsidy', 'Subsidi ongkir platform'],
+  exchange_shipping_fee_amount: ['换货运费', 'Exchange shipping fee', 'Ongkir penukaran'],
+  logistics_service_fee: ['物流服务费', 'Logistics service fee', 'Biaya layanan logistik'],
+  seller_growth_fee_amount: ['商家成长服务费', 'Seller growth fee', 'Biaya pertumbuhan penjual'],
+  article_22_income_tax_withheld: ['第 22 条所得税代扣', 'Article 22 income tax withheld', 'PPh Pasal 22 dipotong'],
+  affiliate_commission_deposit: ['达人佣金预留', 'Creator commission deposit', 'Deposit komisi kreator'],
+  affiliate_commission_release: ['达人佣金预留退回', 'Creator commission release', 'Pelepasan komisi kreator'],
+  gmv_max_ad_fee_amount: ['GMV Max 广告费', 'GMV Max ad fee', 'Biaya iklan GMV Max'],
+  gmv_max_coupon_fee: ['GMV Max 优惠券费', 'GMV Max coupon fee', 'Biaya kupon GMV Max'],
+  tap_shop_ads_commission: ['联盟机构广告佣金', 'Affiliate partner ads commission', 'Komisi iklan mitra afiliasi'],
+  failed_delivery_shipping_fee: ['派送失败运费', 'Failed delivery shipping', 'Ongkir gagal kirim'],
+  buyer_fault_return_shipping_fee: ['买家原因退货运费', 'Buyer-fault return shipping', 'Ongkir retur karena pembeli'],
+  sfp_plus_service_fee_amount: ['包邮计划 Plus 服务费', 'Free-shipping Plus fee', 'Biaya program gratis ongkir Plus'],
+  pre_order_service_fee_amount: ['预售服务费', 'Pre-order service fee', 'Biaya layanan pre-order'],
+  shipping_fee_guarantee_service_fee: ['运费保障服务费', 'Shipping guarantee fee', 'Biaya jaminan ongkir'],
   isr_income_tax_amount: ['ISR 所得税', 'ISR income tax', 'Pajak penghasilan ISR'],
   pph_amount: ['PPh 税', 'PPh tax', 'PPh'],
   customer_shipping_fee_amount: ['买家运费', 'Customer shipping fee', 'Ongkir pembeli'],
@@ -200,7 +215,7 @@ function groupOf(k: string): 'revenue' | 'fee' | 'ship' | 'adj' {
   if (/commission|_fee|fee_|tax|vat|pph/.test(l)) return 'fee';
   return 'revenue';
 }
-function feeLabel(L: Lang, k: string) {
+export function feeLabel(L: Lang, k: string) {
   const f = FEE_LABEL[leaf(k)];
   if (f) return f[L === 'en' ? 1 : L === 'id' ? 2 : 0];
   return leaf(k).replace(/_amount$/, '').replace(/_/g, ' ');

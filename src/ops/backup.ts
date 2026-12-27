@@ -125,7 +125,7 @@ function recordFile(files: Files, table: string, key: unknown, size?: unknown) {
   files.set(key, { table, bytes });
 }
 
-function collectFiles(files: Files, table: string, row: Record<string, unknown>) {
+export function collectFiles(files: Files, table: string, row: Record<string, unknown>) {
   // 删除自营素材时会移除原件并保留历史行。仍导出整行，不要求已删除的原件存在。
   if (table === 'media_assets' && row.deleted_at != null) return;
   for (const field of fileFields[table] ?? []) {
@@ -218,7 +218,7 @@ async function verifyCollabs(db: D1Database, tables: BackupTable[], bounds: D1Re
   if ((await db.batch(guards)).some(r => r.results.length)) throw new Error('合作状态不一致');
 }
 
-const attachmentPrefixes = ['kol/', 'assets/', 'thumbs/', 'media/', 'cuts/', 'kb/', 'img/'];
+export const attachmentPrefixes = ['kol/', 'assets/', 'thumbs/', 'media/', 'cuts/', 'kb/', 'img/'];
 
 // 按前缀翻页对照私有 R2 元数据，不下载原片或抓取外链。核对后只留下异常项。
 async function verifyFiles(bucket: R2Bucket, prefixes: string[], files: Files, fingerprint?: { hash: string }) {

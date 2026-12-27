@@ -403,3 +403,117 @@ test('核账通过后普通文字日志不影响结案，回单被替换仍拦�
   assert.equal((await getCollab(env,1)).stage,'closed');
   assert.deepEqual(db.prepare('SELECT * FROM kol_payments').all(),paid);
 });
+
+import {boostStamp,verifyBoost,saveBoost,releaseFinal} from '../../src/kol/boost';
+import {validFinalPlan} from '../../src/kol/contract_rounds';
+
+test('短视频尾款不靠名称放行，单次全款、改名、多个尾款、合同中的提前尾款都需核对',()=>{
+  const dp={label:'DP',trigger:'signing'},end={label:'pelunasan',trigger:'published'};
+  assert.ok(validFinalPlan([dp,end]));assert.ok(validFinalPlan([end]));
+  for(const p of [[dp],[dp,{...end,trigger:'draft_approved'}],[end,end],[{...dp,label:'Final payment'},end],
+    [{...dp,label:'尾 款'},end],[{...dp,label:'Pelunasan'},end]])assert.equal(validFinalPlan(p),false);
+});
+
+async function acceptedBoost(){
+  const f=setup(),{db,env,row}=f;
+  db.exec(`UPDATE kol_collabs SET stage='accepted',accepted_at=1,need_ad_code=1,contract_nonce='v1',contract_signed_at=1;
+    UPDATE kol_payments SET status='paid' WHERE id=1;
+    INSERT INTO kol_deliverables(id,collab_id,seq,kind,status,publish_url,ad_code,created_at,updated_at) VALUES
+    (1,1,1,'video','accepted','https://www.tiktok.com/@alpha/video/123456789','offline-A',1,1),
+    (2,1,2,'video','accepted','https://www.tiktok.com/@alpha/video/987654321','offline-B',1,1)`);
+  const deal=await getCollab(env,1);
+  const slot=(id=1)=>row('SELECT * FROM kol_deliverables WHERE id=?',id);
+  const check=async(id=1)=>({scope:'shop A · ads · mock',confirmed:true,until:'2099-01-01',stamp:await boostStamp(slot(id))});
+  const approveCode=async(id:number)=>verifyBoost(env,sup,deal,id,await check(id));
+  return {...f,deal,slot,check,approveCode};
+}
+test('逐条人工核码，前款、签署、有效期、跨店、旧页与双击都不能提前释放尾款',async()=>{
+  const {db,env,row,deal,slot,check,approveCode,node,latest}=await acceptedBoost();
+  const one=await check(1);
+  for(const u of [bd,bm,{...sup,shop_scope:'2'}])await assert.rejects(verifyBoost(env,u,deal,1,one));
+  for(const f of [{confirmed:false},{scope:' '},{until:'2000-01-01'},{until:'2099-02-29'},{stamp:'other'}]){
+    await assert.rejects(verifyBoost(env,sup,deal,1,{...one,...f}));
+  }
+  assert.equal(slot().boost_by,null);
+  await approveCode(1);assert.equal(node(2).status,'waiting');
+  await assert.rejects(verifyBoost(env,sup,deal,1,one));
+  db.exec('UPDATE kol_collabs SET contract_signed_at=NULL');
+  await approveCode(2);assert.equal(node(2).status,'waiting');
+  db.exec("UPDATE kol_collabs SET contract_signed_at=1;UPDATE kol_payments SET status='approved' WHERE id=1");
+  await env.DB.batch(releaseFinal(env,1));assert.equal(node(2).status,'waiting');
+  db.exec("UPDATE kol_payments SET status='paid' WHERE id=1");
+  await Promise.all([env.DB.batch(releaseFinal(env,1)),env.DB.batch(releaseFinal(env,1))]);
+  assert.equal(row("SELECT count(*) n FROM kol_approvals WHERE step='payment'").n,1);
+  assert.equal(node(2).status,'pending_approval');
+  db.exec("UPDATE kol_deliverables SET boost_until='2000-01-01' WHERE id=2");
+  await assert.rejects(decide(env,sup,latest(2).id,true,''),/广告码/);
+  assert.equal(latest(2).status,'pending');
+  await approveCode(2);
+  await decide(env,sup,latest(2).id,false,'confirm the agreement');
+  await approveCode(2);assert.equal(node(2).status,'waiting');
+  assert.equal(row("SELECT count(*) n FROM kol_approvals WHERE step='payment'").n,1);
+  db.exec("UPDATE kol_deliverables SET publish_url='updated' WHERE id=2");
+  await assert.rejects(resubmitPayment(env,bd,2,latest(2).id,'late'),/广告码/);
+  assert.equal(slot(2).boost_by,null);
+  db.close();
+});
+
+test('改码立即失效。提凭证、复核和写入途中在数据库内再次校验，不回退已付前款',async()=>{
+  const {env,db,files,slot,deal,approveCode,node,proof,latest}=await acceptedBoost();
+  await approveCode(1);await approveCode(2);await decide(env,sup,latest(2).id,true,'');
+  const old=slot(),stamp=await boostStamp(old);
+  await saveBoost(env,bd,deal,old,'mock-replacement',stamp);
+  assert.equal(slot().boost_by,null);
+  await assert.rejects(saveBoost(env,bd,deal,old,'conflict',stamp));
+  await assert.rejects(submitPaymentProof(env,bd,2,proof(2)),/广告码/);
+  assert.equal(files.size,0);
+  await approveCode(1);
+  const put=env.RAW.put;
+  env.RAW.put=async(key:string,data:ArrayBuffer)=>{
+    db.exec("UPDATE kol_deliverables SET ad_code='different' WHERE id=2");return put(key,data);
+  };
+  await assert.rejects(submitPaymentProof(env,bd,2,proof(2)));
+  assert.equal(node(2).status,'approved');
+  env.RAW.put=put;await approveCode(2);
+  await submitPaymentProof(env,bd,2,proof(2));
+  db.exec("UPDATE kol_deliverables SET ad_code='changed twice' WHERE id=2");
+  await assert.rejects(confirmPayment(env,sup,2,true,'',paymentStamp(node(2))),/广告码/);
+  assert.equal(node(2).status,'proof_submitted');assert.equal(node().status,'paid');
+  await approveCode(2);
+  const get=env.RAW.get;
+  env.RAW.get=async(k:string)=>{db.exec("UPDATE kol_deliverables SET ad_code='new' WHERE id=2");return get(k)};
+  await assert.rejects(confirmPayment(env,sup,2,true,'',paymentStamp(node(2))));
+  assert.equal(node(2).status,'proof_submitted');
+  await confirmPayment(env,sup,2,false,'new code',paymentStamp(node(2)));
+  assert.equal(node(2).status,'approved');db.close();
+});
+test('旧尾款即使曾设为初稿触发也不能提前批。既有付款和直播计划不改写',async()=>{
+  const {db,env,latest,node}=setup();
+  db.exec(`UPDATE kol_payments SET trigger='draft_approved',label='custom',status='pending_approval' WHERE id=2;
+    INSERT INTO kol_approvals(collab_id,step,ref_id,role,created_at) VALUES(1,'payment',2,'supervisor',1)`);
+  await assert.rejects(decide(env,sup,latest(2).id,true,''),/尾款/);
+  assert.equal(node(2).status,'pending_approval');
+  db.exec("UPDATE kol_collabs SET kind='live'");
+  await decide(env,sup,latest(2).id,true,'');
+  assert.equal(node(2).status,'approved');db.close();
+});
+
+test('旧合同最后一笔误设签约时仍可先交稿，真正的头款必须已经付清，验收后只放一次尾款',async()=>{
+  const {db,env,node,latest}=setup();
+  db.exec(`UPDATE kol_payments SET trigger='signing' WHERE id=2;
+    UPDATE kol_collabs SET stage='content',script_rounds=1,need_ad_code=0;
+    INSERT INTO kol_deliverables(collab_id,kind,seq,status,created_at,updated_at) VALUES(1,'video',1,'pending',1,1)`);
+  const {submitVersion}=await import('../../src/kol/content');
+  const c=await getCollab(env,1);
+  await assert.rejects(submitVersion(env,bd,c,'script',{body:'v1'}),/头款/);
+  db.exec("UPDATE kol_payments SET status='paid' WHERE id=1");
+  await submitVersion(env,bd,c,'script',{body:'v1'});
+  assert.equal(node(2).status,'waiting');
+  db.exec("UPDATE kol_collabs SET stage='accepted',accepted_at=5;UPDATE kol_deliverables SET status='accepted'");
+  const {releaseFinal}=await import('../../src/kol/boost');
+  await env.DB.batch(releaseFinal(env,1));await env.DB.batch(releaseFinal(env,1));
+  assert.equal(latest(2).status,'pending');
+  assert.equal(db.prepare("SELECT id FROM kol_approvals WHERE step='payment'").all().length,1);
+  assert.equal(node(2).trigger,'signing');
+  db.close();
+});

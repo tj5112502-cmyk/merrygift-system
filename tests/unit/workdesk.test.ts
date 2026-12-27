@@ -449,12 +449,19 @@ test('正式合作只显示本轮本人可审批入口，凭证异人复核，�
   assert.ok(!(await bdTasks()).includes('/kol/c/1#pay-11'));
   assert.ok(!(await desk(env,sup,{filter:'kolWork'})).items.map(deskActionUrl).includes('/kol/c/1#pay-3'));
   db.exec("UPDATE kol_collabs SET accepted_at=5 WHERE id=1");
-  assert.ok((await vote()).includes('/kol/c/1#vote-57'));
-  assert.ok((await bdTasks()).includes('/kol/c/1#pay-11'));
+  assert.ok(!(await vote()).includes('/kol/c/1#vote-57'));
+  assert.ok(!(await bdTasks()).includes('/kol/c/1#pay-11'));
   const {html}=await taskPanel(env,bd,'zh',[{id:1,name:'A'}],{task:'kolWork',store:'1'});
   assert.match(html,/KOL 合作待办/);
   assert.match(html,/href="\/kol\/c\/1#pay-2"/);
   assert.doesNotMatch(html,/href="\/kol\/c\/1#vote-|<script>EXAMPLE/);
+  db.exec("UPDATE kol_collabs SET stage='accepted' WHERE id=1; UPDATE kol_deliverables SET status='accepted' WHERE collab_id=1");
+  assert.ok(!(await vote()).includes('/kol/c/1#vote-57')); // 已验收，前款仍待复核
+  db.exec("UPDATE kol_payments SET status='paid' WHERE collab_id=1 AND seq<4");
+  assert.ok((await vote()).includes('/kol/c/1#vote-57'));
+  assert.ok(!(await bdTasks()).includes('/kol/c/1#pay-11'));
+  db.exec("UPDATE kol_payments SET status='paid' WHERE id=10");
+  assert.ok((await bdTasks()).includes('/kol/c/1#pay-11'));
   db.close();
 });
 

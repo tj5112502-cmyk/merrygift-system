@@ -1,3 +1,5 @@
+import {boostWord} from './kol_boost';
+import {boostOk} from '../kol/boost';
 // 只根据当前用户已经可见的业务记录生成入口。没有流程副本，表单和最终判断仍由原路由负责。
 import {now,type SessionUser} from '../env';
 import type {LiveSlot} from '../kol/lives';
@@ -62,6 +64,7 @@ const labels={
   quote:['税前报价','Pre-tax quote','Tarif sebelum pajak'],
   file:['合同原件','Contract file','Berkas kontrak'],
   plan:['付款计划及合计','Payment plan and totals','Rencana dan total pembayaran'],
+  finalPlan:['尾款应在全部验收后审批','Payment after final acceptance','Pelunasan setelah semua hasil disetujui'],
   dates:['各笔付款的到期规则','Due rules for every payment','Jatuh tempo tiap pembayaran'],
   inviteMissing:['平台邀约还需要合作商品和佣金。已在外部完成时可登记原邀约。','An invitation needs a product and commission. Record the original if already sent.','Undangan memerlukan produk dan komisi. Catat undangan asli jika sudah dikirim.'],
   inviteSent:['结果尚未确认，请勿重发','Outcome pending. Do not resend.','Hasil belum pasti. Jangan kirim ulang.'],
@@ -90,7 +93,7 @@ export const phaseOf=(stage:string)=>phaseKeys.find(p=>(phases[p] as readonly st
 
 type Approval={id:number;step:string;role:string;ref_id:number|null;status:string;decided_by:number|null;
   comment?:string|null;created_at:number;delivery_key?:string|null};
-type Payment=PlanRow & {id:number;label:string;trigger:string;status:string;reject_note?:string|null;paid_by?:number|null;approved_minor?:number|null};
+type Payment=PlanRow & {final_hold?:string|null;id:number;label:string;trigger:string;status:string;reject_note?:string|null;paid_by?:number|null;approved_minor?:number|null};
 type Version=Parameters<typeof eligibleVersions>[0][number]&{revision_due?:string|null};
 type Plan={id:number;status:string;ship_by?:string|null};
 // 仅用于交接提示。归档仍须主管逐份核实 R2 对象并去重。
@@ -131,6 +134,7 @@ export function mayReview(u:SessionUser,a:Approval,all:Approval[]){
 export function paymentHold(L:Lang,c:InviteDeal,p:Payment,ps:Payment[],changes:JourneyData['changes']) {
   if(c.is_koc)return '';
   if(changes.some(a=>a.status==='pending'&&['quote','cancel'].includes(a.kind)))return jt(L,'change');
+  if(p.final_hold)return p.final_hold==='delivery'?jt(L,'tail'):boostWord(L,p.final_hold==='signature'?'sign':p.final_hold==='prior'?'prior':'verify');
   if(p.trigger==='published'&&!c.accepted_at&&p.status!=='proof_submitted')return jt(L,'tail');
   if(p.status==='approved'&&(
     !Number.isSafeInteger(c.gross_minor)||!c.gross_minor||c.gross_minor<(c.quote_minor??0)||
@@ -248,7 +252,7 @@ export function actionsFor(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData):Acti
   }
   const canSubmit=['invited','content'].includes(c.stage);
   if(canSubmit){
-    const head=payments.some(p=>p.trigger==='signing'&&p.status!=='paid');
+    const head=payments.some(p=>p.trigger==='signing'&&p.status!=='paid'&&!p.final_hold);
     const brief=versions.some(v=>v.kind==='brief');
     if(!brief||c.stage==='invited')next(k(L,'ns_brief'),op?'brief-form':'content',head?tr('waitHead'):'');
     if(head&&brief&&c.kind==='video')add(tr('waitHead'),sup,'debt',false);
@@ -285,6 +289,8 @@ export function actionsFor(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData):Acti
   if(recovery){
     if(c.need_ad_code){
       const missing=delivs.filter(v=>v.kind==='video'&&v.status!=='pending'&&!v.ad_code?.trim());
+      const checks=delivs.filter(v=>v.kind==='video'&&v.status==='accepted'&&v.ad_code?.trim()&&!boostOk(v));
+      if(checks.length&&payments.some(p=>p.status!=='paid'))add(boostWord(L,'verify'),sup,'codes',manager,checks.map(v=>'#'+v.seq).join(', '));
       if(missing.length)next(k(L,'ad_code'),'codes',tr('missing')+' · '+missing.map(v=>'#'+v.seq).join(', '));
       else if(!delivs.length&&c.kind==='video'&&!c.ad_code?.trim())next(k(L,'ad_code'),'codes',tr('missing'));
     }

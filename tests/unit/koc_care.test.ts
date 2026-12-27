@@ -245,7 +245,7 @@ test('同店标记出现在审核与达人档案，权限收回、同名不同 I
   assert.deepEqual(Array.from(marks.keys()).sort(),[0,3,4]);
   for(const route of ['/work/batch?shop=1&sample=again','/koc/1/again','/work/koc?store=1&stage=review&q=again',
     '/identities/1?shop=1','/koc/estimate?store=1&handle=alpha']){
-    const resp=await req(route),html=await resp.text();
+    const resp=await req(route,{...boss,username:'tobiah'}),html=await resp.text();
     assert.equal(resp.status,200,route);
     assert.match(html,/本店黑名单/,route);
     if(route.includes('batch'))assert.match(html,/name="ids" value="1:again"/);

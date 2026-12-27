@@ -420,7 +420,8 @@ async function runInvite(env: Env, b: any, deadline: number) {
       products: p.products.map(inviteProduct),
       creator_user_open_ids: items,
       seller_contact_info: contact.includes('@') ? { email: contact } : { whatsapp: contact },
-      free_sample_rule: { has_free_sample: p.free_sample, is_sample_approval_exempt: p.free_sample && p.sample_exempt },
+      // 兼容历史模板字段，执行时不允许免审跳过 TZ。
+      free_sample_rule: { has_free_sample: p.free_sample, is_sample_approval_exempt: false },
     };
     try {
       sentOnce = true;

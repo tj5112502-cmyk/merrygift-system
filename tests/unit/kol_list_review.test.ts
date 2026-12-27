@@ -8,6 +8,7 @@ import {sendProposal} from '../../src/kol/list_review';
 const boss = {id:1,role:'admin',shop_scope:'*',username:'boss',display_name:'Boss',lang:'zh'} as const;
 const bd = {...boss,id:2,role:'bd',username:'bd1',shop_scope:'1'} as const;
 const sup = {...boss,id:3,role:'supervisor',username:'sup'} as const;
+const tz={...sup,id:6,username:'tobiah'} as const;
 const bm = {...boss,id:4,role:'brand_manager',username:'bm'} as const;
 function fixture() {
   const db = schemaDb();
@@ -16,7 +17,7 @@ function fixture() {
     INSERT INTO shops(id,app_id,name,status,created_at,updated_at) VALUES(1,1,'A','active',1,1),(2,2,'B','active',1,1);
     INSERT INTO users(id,username,display_name,role,shop_scope,pw_hash,active,created_at,updated_at) VALUES
       (1,'boss','Boss','admin','*','x',1,0,0),(2,'bd1','A','bd','1','x',1,0,0),(3,'sup','Sup','supervisor','*','x',1,0,0),
-      (4,'bm','Brand','brand_manager','*','x',1,0,0),(5,'bd2','B','bd','*','x',1,0,0);
+      (4,'bm','Brand','brand_manager','*','x',1,0,0),(5,'bd2','B','bd','*','x',1,0,0),(6,'tobiah','TZ','supervisor','*','x',1,0,0);
     INSERT INTO creators(id,handle,open_id,owner_user_id,created_at,updated_at) VALUES(1,'alpha','id-a',2,0,0),(2,'beta','id-b',5,0,0);
     INSERT INTO kol_projects(id,name,shop_id,created_at,updated_at) VALUES (1,'P1',1,0,0),(2,'P2',2,0,0);`);
   const env = { DB:d1(db) } as any;
@@ -122,7 +123,8 @@ test('KOC 仍沿用原免合同流程，正式合作不会被录成 KOC',async()
   const {db,env,pending,stage,row}=proposal();
   db.exec("UPDATE kol_collabs SET is_koc=1,koc_mode='choose' WHERE id=1");
   await submitList(env,bd,[1]);
-  await decide(env,sup,pending()[0].id,true,'通过');
+  await assert.rejects(decide(env,sup,pending()[0].id,true,'通过'),/TZ/);
+  await decide(env,tz,pending()[0].id,true,'通过');
   assert.equal(await stage(),'content');
   assert.equal(row('SELECT COUNT(*) n FROM kol_deliverables WHERE collab_id=1').n,1);
   assert.equal(row('SELECT COUNT(*) n FROM kol_payments WHERE collab_id=1').n,0);

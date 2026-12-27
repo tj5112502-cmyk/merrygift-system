@@ -1,3 +1,4 @@
+import {requireTZ,tzAccount,tzArgs} from './tz';
 import {canOperate} from './rules';
 import {saveBoost,type BoostFacts} from './boost';
 // 达人联盟的数据操作：建达人、建合作、提交和处理审批、付款节点
@@ -155,12 +156,13 @@ export async function importAsNegotiating(env: Env, user: SessionUser, collabId:
   await setStage(env, c, 'negotiating', user, `从 Lark 报价表导入（${source}），价格已在 Lark 确认，跳过名单审核`);
 }
 
-/** 从 Lark KOC 表导入：Lark 里已经 APPROVAL = YES，直接进内容阶段（寄样 → 发布 → 核对） */
+/** 外部已同意只作为来源，仍需 TZ 在系统内确认。 */
 export async function importKocApproved(env: Env, user: SessionUser, collabId: number, bdUserId: number | null, source: string, info: string) {
   const c = await getCollab(env, collabId);
   if (bdUserId) await env.DB.prepare('UPDATE kol_collabs SET bd_user_id = ?, updated_at = ? WHERE id = ?').bind(bdUserId, now(), c.id).run();
   await syncDeliverables(env, c, 1);
-  await setStage(env, c, 'content', user, `从 Lark KOC 表导入（${source}），Lark 里已确认合作${info ? `；${info}` : ''}`);
+  await openApprovals(env,c,'list',null,approverRoles('list',null));
+  await setStage(env,c,'list_review',user,`Lark KOC · ${source} · ${info}`);
 }
 
 async function openApprovals(env: Env, c: Collab, step: Step, refId: number | null, roles: string[]) {
@@ -242,8 +244,13 @@ export async function decide(env: Env, user: SessionUser, approvalId: number, ap
   if (!inShopScope(user.shop_scope, c.shop_id)) throw new KolError('没有权限');
   if (a.step==='list' && !c.is_koc) return reviewProposal(env,user,c,approvalId,approve,comment);
   if (a.step === 'contract') return decideContract(env,user,c,a,approve,comment,checkForm);
-  const saved = await env.DB.prepare(`UPDATE kol_approvals SET status = ?, decided_by = ?, comment = ?, decided_at = ? WHERE id = ? AND status='pending'`)
-    .bind(approve ? 'approved' : 'rejected', user.id, comment.trim() || null, now(), a.id)
+  const controlled=c.is_koc&&['list','sample'].includes(a.step);
+  if(controlled)await requireTZ(env,user,c.shop_id);
+  const saved = await env.DB.prepare(`UPDATE kol_approvals SET status = ?, decided_by = ?, comment = ?, decided_at = ?
+    WHERE id = ? AND status='pending' ${controlled?'AND '+tzAccount+` AND EXISTS(SELECT 1 FROM kol_collabs
+      WHERE id=kol_approvals.collab_id AND is_koc=1 AND shop_id=? AND stage=?)`:''}`)
+    .bind(approve ? 'approved' : 'rejected', user.id, comment.trim() || null, now(), a.id,
+      ...(controlled?[...tzArgs(user,c.shop_id),c.shop_id,c.stage]:[]))
     .run();
   if (!saved.meta.changes) throw new KolError('这条审批已处理或不存在');
   await event(env, c.id, user.id, 'approval', `${stepName(a.step)}${approve ? '通过' : '退回'}${comment.trim() ? `：${comment.trim()}` : ''}`);

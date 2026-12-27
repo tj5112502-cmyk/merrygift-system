@@ -235,11 +235,11 @@ export async function applyImport(env: Env, u: SessionUser, preview: PreviewRow[
     if (!col) {
       if (!['new','new_collab','new_koc'].includes(p.status)) throw new KolError(changed);
       stmts.push(env.DB.prepare(`INSERT INTO kol_collabs(shop_id,creator_id,kind,project_id,stage,bd_user_id,is_koc,script_rounds,draft_rounds,
-          quote_minor,quote_note,created_at,updated_at)
+          quote_minor,quote_note,created_at,updated_at,koc_mode)
         VALUES(?,(SELECT r.id FROM creators r WHERE ${identity} AND NOT EXISTS(
-          SELECT 1 FROM kol_collabs WHERE creator_id=r.id AND shop_id=? AND kind=? AND ${active})),?,?,?,?,?,?,?,?,?,?,?)`)
-        .bind(shopId,...args,shopId,kind,kind,projectId,koc?'content':'negotiating',p.assignee,Number(koc),koc?0:null,koc?0:null,
-          p.quote,p.note,t,t));
+          SELECT 1 FROM kol_collabs WHERE creator_id=r.id AND shop_id=? AND kind=? AND ${active})),?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .bind(shopId,...args,shopId,kind,kind,projectId,koc?'list_review':'negotiating',p.assignee,Number(koc),koc?0:null,koc?0:null,
+          p.quote,p.note,t,t,koc?'choose':null));
       created++;
     }
     const guard = col ? `AND c.id=? AND c.stage=? AND c.quote_minor IS ? AND c.quote_note IS ? AND c.updated_at=? AND c.bd_user_id IS ?
@@ -253,6 +253,8 @@ export async function applyImport(env: Env, u: SessionUser, preview: PreviewRow[
       .bind(...args,shopId,kind,Number(koc),projectId,...(col ? [col.id,col.stage,col.quote_minor,col.quote_note,col.updated_at,col.bd_user_id,p.candidates.length] : []),t,u.id,msg,p.key));
     if (col) stmts.push(env.DB.prepare(`UPDATE kol_collabs SET quote_minor=?,quote_note=COALESCE(?,quote_note),updated_at=? WHERE id=?`)
       .bind(p.quote,p.note,t,col.id));
+    if(koc)stmts.push(env.DB.prepare(`INSERT INTO kol_approvals(collab_id,step,role,created_at)
+      SELECT collab_id,'list','supervisor',? FROM kol_events WHERE quote_import_key=?`).bind(t,p.key));
     if (koc) stmts.push(env.DB.prepare(`INSERT INTO kol_deliverables(collab_id,seq,kind,created_at,updated_at)
       SELECT collab_id,1,'video',?,? FROM kol_events WHERE quote_import_key=?`).bind(t,t,p.key));
     if (p.wa || p.email) {

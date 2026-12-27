@@ -152,6 +152,11 @@ function seedOtherModules({ db, files }: ReturnType<typeof setup>) {
       VALUES (1,1,'原片','media/big/1/demo',4,1,0,NULL),(2,1,'已移除','media/1/gone',7,1,0,1);
     INSERT INTO footage_meta(source,asset_id,thumb_key,updated_at) VALUES ('own',1,'thumbs/own-1.jpg',0);
     INSERT INTO clips(id,source,asset_id,created_at,updated_at) VALUES (2,'own',1,0,0);
+    INSERT INTO footage_analysis_batches(owner_id,batch_key,request_json,created_at) VALUES(1,'backup-fixture','[]',1);
+    INSERT INTO footage_analysis_jobs(id,batch_key,owner_id,source,asset_id,shop_id,pipeline_version,state,duration_ms,transcript_json,created_at,updated_at)
+      VALUES(1,'backup-fixture',1,'own',1,1,'v1','succeeded',60000,'[{"id":"t1","startMs":1000,"endMs":3000,"text":"Wangi bunga"}]',1,1);
+    INSERT INTO footage_analysis_segments(job_id,ordinal,source,asset_id,shop_id,kind,purpose,audio_start_ms,audio_end_ms,quote,transcript_ids,review_state,reviewed_by,linked_clip,created_at,updated_at)
+      VALUES(1,0,'own',1,1,'audio','scent',1000,3000,'Wangi bunga','["t1"]','confirmed',1,2,1,1);
     INSERT INTO cuts(id,shop_id,title,editor_id,version,r2_key,size,duration,created_at,updated_at)
       VALUES (1,1,'混剪',1,2,'cuts/big/1/current',4,12.5,0,0);
     INSERT INTO cut_versions(cut_id,version,r2_key,duration,created_at)
@@ -316,6 +321,8 @@ test('原 11 张表及所有业务板块可按清单恢复到全新隔离库，�
   assert.equal(restored.prepare('SELECT COUNT(*) AS n FROM cut_clips JOIN clips ON clips.id=clip_id').get().n, 2);
   assert.equal(restored.prepare('SELECT deleted_at FROM media_assets WHERE id=2').get().deleted_at, 1);
   assert.equal(files.get(restored.prepare('SELECT r2_key FROM kb_files').get().r2_key)?.toString(), 'demo');
+  assert.equal(restored.prepare('SELECT quote FROM footage_analysis_segments WHERE linked_clip=2').get().quote,'Wangi bunga');
+  assert.equal(JSON.parse(restored.prepare('SELECT transcript_json FROM footage_analysis_jobs WHERE id=1').get().transcript_json)[0].endMs,3000);
 });
 
 test('自营素材、成片各版本、知识库、商品和 SKU 原图缺失时告警，保留上次备份且不外发文件名', async t => {

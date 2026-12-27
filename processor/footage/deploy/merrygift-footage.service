@@ -1,0 +1,34 @@
+# Managed by MerryGift footage bootstrap. Keep local changes in a systemd drop-in.
+[Unit]
+Description=MerryGift creator footage processor
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/var/lib/merrygift-footage/session.txt
+
+[Service]
+Type=simple
+User=mg-footage
+Group=mg-footage
+WorkingDirectory=/opt/merrygift-footage/current
+Environment=HOME=/var/lib/merrygift-footage
+Environment=HF_HOME=/var/cache/merrygift-footage/huggingface
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=MG_BASE_URL=https://app.tobiahwork.com
+UMask=0077
+ExecStart=/usr/bin/flock --nonblock --no-fork /var/lib/merrygift-footage/worker.lock /opt/merrygift-footage/current/.venv/bin/python /opt/merrygift-footage/current/worker.py run --cookie-file /var/lib/merrygift-footage/session.txt --workdir /var/cache/merrygift-footage/jobs --model small --device cpu
+Nice=10
+CPUQuota=100%
+MemoryMax=2300M
+Restart=no
+KillSignal=SIGINT
+KillMode=control-group
+TimeoutStopSec=60
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/merrygift-footage /var/cache/merrygift-footage
+
+[Install]
+WantedBy=multi-user.target

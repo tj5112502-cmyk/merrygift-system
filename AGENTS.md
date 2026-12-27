@@ -21,6 +21,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 |---|---|
 | 达人待办性能。催片、候选送审共用本次请求内按店铺和 BD 权限筛过的签收记录，仍分别核对负责人。按店铺搭配账号、达人编号或平台编号分别查唯一索引，任一身份冲突都不推荐。导航和今日摘要按各来源预先计数，列表和汇总沿用同一优先级和审批规则。 | src/kol/workdesk.ts、src/kol/care_query.ts、src/kol/sample_discovery.ts、tests/unit/query_plans.test.ts、tests/unit/workdesk.test.ts、tests/unit/koc_acceptance.test.ts |
 | 结算单差额。/admin/checks 与 /orders/finance-check 共用明细完整性判断，按店、结算单和币种核对，明细未齐或金额缺失时不显示差额。 | src/app/statement_check.ts、shop_check.ts、biz.ts |
+| 达人素材批量拆解 /own/analysis（0120）。复用原片，按活动店铺及角色分批领取，租约与尝试编号保护回传；AI 产出候选，人工确认才进入 clips。原声与画面保留整数毫秒，同期音画须同区间；转写引用完整句，三个新表纳入备份。FFmpeg/本地 ASR 处理器须单独启动，不随 Worker 部署；模型沿用 sensitive_providers。 | src/media/analysis.ts、src/app/asset_analysis.ts、processor/footage/README.md、processor/footage/deploy/README.md、src/ops/backup.ts |
 | 操作反馈和同次提交防重。按钮保留 submitter，使用 aria-busy 与原生确认框，返回页面解锁。已登录表单由服务端按账号和一次性操作编号防重，沿用原权限、业务版本、人工确认及平台零重试。直接邀约必须明确选择发送或只存模板。 | src/app/actions.ts、src/app/layout.ts、src/app/web.ts、src/app/outreach.ts |
 | 页面性能（0099）。经营渠道按选店和下单日取订单，再按同店订单号查联盟归因；待办优先数字预先排除纯线索，不改列表和授权；采集端最近回传走条件索引。管理员 Server-Timing 含 first 的读取量。 | src/app/biz.ts、src/kol/workdesk.ts、src/lib/dbtiming.ts、tests/unit/query_plans.test.ts、tests/bench/monitor.ts |
 | 存储周报（0100）。雅加达每日 05:17 保存 D1 容量、R2 最近扫描（复用原分页，单独检查 raw/api/ 上传超过 182 天的残留，只报数不自动删）、备份耗时和保留积压，周一计各表行数并发前十及变化。06:17 仅补未确认项。/admin 管理员可调告警阈值，Lark 接口接受后记录周报时间，不能据此推断群成员已读。storage_snapshots 是运行统计。 | src/ops/storage.ts、src/ops/storage_limits.ts、src/app/web.ts、src/ops/retention.ts、src/index.ts、wrangler.toml |
@@ -242,7 +243,7 @@ npx wrangler d1 migrations apply merrygift-hub-apac --local   # / --remote
 npx wrangler deploy                         # 需要 CLOUDFLARE_API_TOKEN
 ```
 部署：PR 合并到 main 后 GitHub Actions（.github/workflows/deploy.yml）先过上线闸门（提交必须来自检查通过的已合并 PR），再类型检查 → 应用新迁移 → 部署 → 健康检查；仓库没配 `CLOUDFLARE_API_TOKEN` 时只做类型检查。迁移只能加新文件，推之前本地跑通。
-本地账号：boss / sup / bm / bd1 / bd2 / ed，密码 pass123456。
+本地测试账号及测试凭据见 `tests/e2e/kol_full_flow.py`；仅用于 localhost 测试，不用于生产。
 
 ## 定时同步频率（机主 2026-12-08 定，省 TikTok 额度；src/index.ts scheduled，时间按雅加达）
 - 每小时：订单增量、售后、商品流量、补省份；每 6 小时（0/6/12/18 点）：物流轨迹；每 2 小时（雅加达奇数点，12-10 机主改）：联盟订单回看 1 天（03 / 15 点回看 3 天）；每 12 小时（3/15 点）：结算单 7 天、自营视频直播；每天 4 点：商品和 SKU、商品图片

@@ -1,6 +1,6 @@
 # 达人素材批量拆解：开发阶段复核
 
-审查日期：2026-12-27（Asia/Jakarta）。初次复核时的主线基线：`08a937d747746466d6a022687f473bc1dee3af38`；部署前集成基线和最新验证见文末。R1–R3 修复已落地，补查处理器登录、租约和完成回执；这是未部署工作区的范围审查，不是已发布版本的完整安全认证。
+审查日期：2026-12-27（Asia/Jakarta）。当前集成主线：`2924d8bd6b23edda0fa33e68d85a90a1b8211dfc`。R1–R3 修复已落地，已补查处理器登录、租约和完成回执；最新测试结果及处理机容量验证见文末。这是本次改动的范围审查，不是已发布版本的完整安全认证。
 
 范围：`src/media/analysis.ts`、`src/app/asset_analysis.ts`、`migrations/0120_footage_analysis.sql`、`processor/footage/worker.py`，以及一层依赖中的原片删除、旧镜头消费和备份恢复。重点为访问控制、租约、幂等、跨店隔离、AI 输出校验、原意与来源留存。
 
@@ -30,7 +30,7 @@
 
 本轮早期运行页面与 `tests/unit/backup.test.ts` 合计 26/26 通过，包含三张分析表及来源关系的备份恢复样例。新增 `processor/footage/test_worker_boundaries.py` 的 10 项本地模拟测试；运行 `python3 -m unittest discover -s processor/footage -p 'test_worker*.py' -v`：14/14 通过，含既有 4 项与真实 FFmpeg 合成媒体读取测试。登录与完成回执测试没有使用真实账号或生产服务。
 
-类型检查、116 项迁移编号检查及 Wrangler 本地数据库迁移通过。完整测试的封版结果以 PR 检查为准。新增真实 HTTP 联调脚本 `tests/e2e/footage_smoke.ts` 已通过，覆盖完整网页会话、批次提交、Python 领取下载、FFmpeg 解析、候选检索复核、跨店隔离及缺模型失败。测试使用合成无音乐视频、固定转写与候选，未连接生产账号或实际模型。
+类型检查及当前 120 项迁移编号检查通过，完整测试的封版结果以新 PR 检查为准。真实 HTTP 联调脚本 `tests/e2e/footage_smoke.ts` 已通过，覆盖完整网页会话、批次提交、Python 领取下载、FFmpeg 解析、候选检索复核、跨店隔离及缺模型失败。测试使用合成无音乐视频、固定转写与候选，未连接生产账号或实际模型。
 
 浏览器视觉验收未完成：环境缺少可运行的 Chromium，下载地址不可用；Wrangler dev 另因系统网络接口枚举失败不能启动。真实 HTTP 联调通过 Node 包装完整 web.fetch 与隔离 SQLite 完成，不冒充浏览器或 Cloudflare 云端验收。上线后需试跑真实达人素材，核对 ASR 和分类质量，剪映工程导出属后续阶段。
 
@@ -38,16 +38,16 @@
 
 ## 部署前主线集成复核
 
-2026-12-27 将功能提交 `c1de0cb4b92fc83f379d4c96d0215e728bfda3cb` 合入主线 `bd359c74b2d9726b5517c4f66168b602cb9b7bdc` 的独立工作区。主线 813 个文件的内容与文件模式逐项核对，基线 tree 为 `3fe814412b9bbdb78ed2094f2332861d49ee59a1`。此处的验证对象是合并后的代码，不沿用旧 PR 的绿色检查作为新基线的证据。
+2026-12-27 将功能提交 `c1de0cb4b92fc83f379d4c96d0215e728bfda3cb` 合入主线 `2924d8bd6b23edda0fa33e68d85a90a1b8211dfc` 的独立工作区。主线 813 个文件的内容与文件模式逐项核对，基线 tree 为 `d577016d34e9aa0c9c08bca6eaacb55cfbe5c1e0`。此处的验证对象是合并后的代码，不沿用旧 PR 的绿色检查作为新基线的证据。
 
 - 主线已有 0116–0119 迁移原样保留，新增素材分析迁移顺延至 `0120_footage_analysis.sql`，仅调整新功能的文件名及文档引用。
 - 主线已将 `src/app/kol.ts` 拆成模块；素材来源删除保护移至 `src/app/kol/assets.ts`，保留原角色、合作可见性、成片引用、授权和归档约束，没有恢复旧的单文件路由。
 - `.gitignore` 保留主线通用 Python 缓存规则，补入处理器虚拟环境；功能说明和备份清单在主线新增项之上追加。KOC、内容流程和发布前审核功能均保留。
 - Ubuntu 部署支持在 `processor/footage/deploy/`：独立用户、独立 release、共享文件锁、受限 systemd 服务、仅交互 SSH 登录。安装不启动服务、不读取凭据。`worker.py` 与原功能提交逐字节相同。
 
-本地 Node 24.24.0、Python 3.12.16 验证：`npx tsc --noEmit -p .` 通过；`npm test` 648/648 通过；120 个迁移编号及只新增检查通过；处理器单元测试 14/14 通过；完整 HTTP 会话、队列、Python 下载及 FFmpeg、检索确认、跨店隔离和错误边界联调通过。部署脚本 Bash/Python 语法检查通过，3 秒静音合成视频技术自测通过，非交互登录按设计拒绝。
+本地 Node 24.24.0、Python 3.12.16 验证：`npx tsc --noEmit -p .` 通过；`npm test` 650/650 通过；120 个迁移编号及只新增检查通过；处理器单元测试 14/14 通过；完整 HTTP 会话、队列、Python 下载及 FFmpeg、检索确认、跨店隔离和错误边界联调通过。部署脚本 Bash/Python 语法检查通过，3 秒静音合成视频技术自测通过，非交互登录按设计拒绝。
 
-实际处理机准备时发现 `faster-whisper 1.2.1` 与自动安装的 `av 19.1.0` 在 `metadata_errors` 参数上不兼容。依赖现固定为 `faster-whisper==1.2.1`、`av==15.1.0`。为避免仅安装包就误判可运行，`technical_smoke.py --require-asr-package` 新增对合成静音媒体的 `decode_audio` 真解码检查，并返回 `audioDecodeTested`。该检查已配置到 PR CI 的独立临时虚拟环境，等待新一轮 CI 运行；远端此前安装的旧 bootstrap 尚未包含此检查，其自测结果不作为新增解码检查通过的证据。该检查不下载模型、不进行 ASR 推理，`asrInferenceTested` 仍为 false。
+实际处理机准备时发现 `faster-whisper 1.2.1` 与自动安装的 `av 19.1.0` 在 `metadata_errors` 参数上不兼容。依赖现固定为 `faster-whisper==1.2.1`、`av==15.1.0`。为避免仅安装包就误判可运行，`technical_smoke.py --require-asr-package` 新增对合成静音媒体的 `decode_audio` 真解码检查，并返回 `audioDecodeTested`。该检查已配置到 PR CI 的独立临时虚拟环境，等待新一轮 CI 运行；根代理已确认远端 `65d5b5173e788fa0bd7497f41313fbcd7105e917` release 安装后通过新增解码自测。该检查不下载模型、不进行 ASR 推理，`asrInferenceTested` 仍为 false。
 
 这轮本地集成复核没有调用生产接口、真实转写模型或分类模型，也没有完成浏览器视觉验收。合并后的 GitHub CI 使用 Node 22，仍须等待该次 CI 通过后再发布；完整视频和分类质量、浏览器及用户原片入库首条试跑仍属于部署验收。
 

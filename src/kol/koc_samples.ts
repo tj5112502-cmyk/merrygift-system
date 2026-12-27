@@ -55,7 +55,7 @@ export type Row={
   tracking_number:string|null;collab_id:number|null;is_koc:number|null;approve_deadline:number|null;
   ship_deadline:number|null;status_changed_at:number;dispatched_at:number|null;received_at:number|null;
   next_on:string|null;signed_on:string|null;videos:number;
-  follow_name?:string|null;wa?:ContactFilter|null;shipment_lines?:string|null;
+  follow_id?:number|null;video_step?:CheckStep|null;follow_name?:string|null;wa?:ContactFilter|null;shipment_lines?:string|null;
 };
 export type Sample=Row & {
   video_step:CheckStep|null;video_check_id:number|null;formal_ok:number;
@@ -159,11 +159,12 @@ export async function kocList(env:Env,u:SessionUser,q:Record<string,string>) {
     SELECT totals.counts,totals.due,totals.future,q.lane,q.next_on,q.signed_on,q.videos,s.shop_id,s.id,s.status,s.source,sh.name shop_name,s.creator_username,s.product_id,s.sku_id,s.product_title,
       s.sku_name,s.courier,s.tracking_number,s.collab_id,c.is_koc,s.approve_deadline,s.ship_deadline,
       s.status_changed_at,s.dispatched_at,s.received_at,CASE WHEN s.source='manual' THEN s.shipment_lines END shipment_lines,
-      (SELECT b.display_name FROM users b WHERE b.id=${sampleBd}) follow_name,
+      s.video_step,handler.id follow_id,handler.display_name follow_name,
       CASE WHEN ${contact.sql} THEN COALESCE(w.state,'missing') END wa
       FROM totals LEFT JOIN subset q ON 1=1
       LEFT JOIN kol_samples s ON s.shop_id=q.shop_id AND s.id=q.id LEFT JOIN shops sh ON sh.id=s.shop_id
       LEFT JOIN kol_collabs c ON c.id=s.collab_id AND c.shop_id=s.shop_id
+      LEFT JOIN users handler ON handler.id=${sampleBd}
       ${waJoin}
     ORDER BY q.visit_order,q.priority,q.position,q.shop_id,q.id`)
     .bind(+(u.role!=='bd'),u.id,...args,JSON.stringify(selected),visit,visit,visit,visit,visit,

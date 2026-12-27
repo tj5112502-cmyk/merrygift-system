@@ -4,6 +4,12 @@ import type {Sample} from './koc_samples';
 
 // 签收只是时间下限，仍需本人核对订单。跨店、已有关联合作、身份冲突或退回过的同条误记均不作推荐。
 // 先用 kol_care_video 按店、账号和签收时间找候选，最后才展开挂车 JSON。
+// 未收集统计信息时，(handle OR creator_id OR open_id) 只命中店铺前缀，逐视频遍历整店账号。
+// 三条相同的冲突判定分别走现有的同店唯一索引。保留 NULL 的原比较规则，任一冲突都不推荐。
+const conflictingAccount=['b.handle=v.username','b.creator_id=s.creator_id','b.open_id=s.creator_open_id'].map(key=>
+  `SELECT 1 FROM kol_creator_accounts b WHERE b.shop_id=s.shop_id AND ${key}
+    AND (b.handle<>v.username OR b.open_id<>NULLIF(s.creator_open_id,'') OR b.creator_id<>s.creator_id OR b.creator_id<>v.creator_id)`
+).join(' UNION ALL ');
 const found=`creator_videos v INDEXED BY kol_care_video
   LEFT JOIN kol_sample_records seen INDEXED BY kol_sample_records_history
     ON seen.shop_id=s.shop_id AND seen.sample_id=s.id AND seen.kind='video' AND seen.video_id=v.video_id
@@ -17,9 +23,7 @@ const found=`creator_videos v INDEXED BY kol_care_video
     AND (s.creator_id IS NOT NULL OR NULLIF(s.creator_open_id,'') IS NOT NULL)
     AND (s.creator_id IS NULL OR v.creator_id IS NULL OR v.creator_id=s.creator_id)
     AND NOT EXISTS(SELECT 1 FROM creators c WHERE c.id IN (s.creator_id,v.creator_id) AND c.handle<>v.username)
-    AND NOT EXISTS(SELECT 1 FROM kol_creator_accounts b WHERE b.shop_id=s.shop_id
-      AND (b.handle=v.username OR b.creator_id=s.creator_id OR b.open_id=s.creator_open_id)
-      AND (b.handle<>v.username OR b.open_id<>NULLIF(s.creator_open_id,'') OR b.creator_id<>s.creator_id OR b.creator_id<>v.creator_id))
+    AND NOT EXISTS(${conflictingAccount})
     AND NOT EXISTS(SELECT 1 FROM kol_deliverables d WHERE d.platform_video_id=v.video_id)
     AND NOT EXISTS(SELECT 1 FROM video_tracks t WHERE t.video_id=v.video_id AND
       (t.collab_id IS NOT NULL OR t.kind='own' OR t.source='own' OR lower(ltrim(COALESCE(NULLIF(t.account,''),t.creator_handle),'@'))<>v.username))

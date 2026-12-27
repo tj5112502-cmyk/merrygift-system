@@ -46,12 +46,13 @@ test('标出自营商品和已有达人，关键词取并集，内容转义，�
     {rank:1,id:'1',name:'Parfum <b>X</b>',shop_id:'T1',shop_name:'MG',product_image:{thumb_urls:['javascript:alert(1)']}},
     {rank:2,id:'2',name:'Hampers Natal',shop_id:'T9',shop_name:'Lain',product_image:{thumb_urls:['https://img.example/x.jpg']}},{rank:3,id:'3',name:'Sabun',shop_id:'T9'}]}
     :p.includes('videos')?{videos:[{rank:1,id:'77',nick_name:'N',views:5,product_infos:[{product_id:'P1',product_name:'Punya kita'}]}]}
-    :{creators:[{rank:1,user_name:'Ani',nick_name:'A'},{rank:2,user_name:'budi',nick_name:'B'}]}}));
+    :{creators:[{rank:1,user_name:'Ani',nick_name:'A'},{rank:2,user_name:'budi',nick_name:'B',followers_count:5000},{rank:3,user_name:'adagency',nick_name:'C',followers_count:136}]}}));
   const p=await hotPage(env,boss,'zh',{q:'parfum，hampers'});
   assert.ok(p.includes('Parfum &lt;b&gt;X')&&p.includes('Hampers Natal')&&!p.includes('Sabun'));
   assert.equal(p.match(/>我们的</g)?.length,1);assert.ok(!p.includes('javascript:'));assert.match(p,/img\.example/);
   assert.match(await hotPage(env,boss,'zh',{kind:'videos'}),/Punya kita <span class="pill ok">我们的/);
   const c=await hotPage(env,boss,'zh',{kind:'creators'});
+  assert.ok(!c.includes('adagency')&&c.includes('已隐藏 1 个粉丝不到'));
   assert.equal(c.match(/达人库已有/g)?.length,1);assert.match(c,/keyword=budi&amp;shop=1/);
   assert.ok(!(await hotPage(env,{...boss,role:'brand_manager'},'zh',{kind:'creators'})).includes('keyword=budi'));
   assert.equal(canSeeHot({...boss,role:'warehouse'}),false);

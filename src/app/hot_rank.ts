@@ -1,6 +1,7 @@
 // 市场热销榜 /products/hot：全印尼市场前 100，标出两家自营店的商品和达人库已有的达人
 import type {Env,SessionUser} from '../env';
 import {HOT_KINDS,HOT_SLOTS,hotList,type HotKind,type HotRow,type HotSlot} from '../hub/bestsellers';
+import {MIN_FOLLOWERS} from '../hub/creator_radar';
 import {activeShops} from '../hub/sync';
 import {TtsError} from '../lib/tts';
 import {numLocale} from '../lib/fmt';
@@ -24,6 +25,7 @@ const W={
   upto:['截至 {d}，{t} 更新','Up to {d}, updated {t}','Sampai {d}, diperbarui {t}'],
   stale:['TikTok 暂时读不到，下面是上次的榜单','TikTok is unavailable. Showing the last ranking.','TikTok tidak tersedia. Menampilkan peringkat terakhir.'],
   fail:['TikTok 暂时没有返回榜单，请稍后再试','TikTok did not return the ranking. Try again later.','TikTok tidak mengembalikan peringkat. Coba lagi nanti.'],
+  tiny:['已隐藏 {n} 个粉丝不到 1,000 的账号，多是广告代理号，名次按 TikTok 原榜','{n} accounts under 1,000 followers are hidden, mostly ad agencies. Ranks follow TikTok.','{n} akun di bawah 1.000 pengikut disembunyikan, umumnya agensi iklan. Peringkat mengikuti TikTok.'],
   none:['榜单里没有符合的','No match in this ranking','Tidak ada yang cocok'],
   rank:['名次','Rank','Peringkat'],gmv:['成交额区间','GMV range','Rentang GMV'],shop:['店铺','Shop','Toko'],rating:['评分','Rating','Rating'],
   views:['播放','Views','Tayangan'],eng:['点赞 / 评论 / 分享','Likes / comments / shares','Suka / komentar / bagikan'],posted:['发布时间','Posted','Diposting'],
@@ -61,7 +63,9 @@ ${kind==='creators'?'':`<div class="page-tools">${(['perfume','gift'] as const).
   try{list=await hotList(env,kind,slot,cat)}
   catch(e){return `${head}</div><div class="card"><p class="bad">${esc(w(L,'fail'))}${e instanceof TtsError?` (${e.code})`:''}</p></div>`}
   const find=words(key),hit=(r:HotRow)=>!find.length||find.some(x=>`${r.name} ${r.handle??''} ${r.shop??''} ${(r.items??[]).map(i=>i.name).join(' ')}`.toLowerCase().includes(x));
-  const rows=list.rows.filter(hit);
+  // 投放代理号靠广告消耗上榜，没有粉丝，邀约没意义；门槛和达人雷达一致
+  const real=(r:HotRow)=>kind!=='creators'||r.followers===undefined||r.followers>=MIN_FOLLOWERS;
+  const rows=list.rows.filter(r=>real(r)&&hit(r)),tiny=list.rows.filter(r=>!real(r)).length;
   const [mine,ownItems,known]=await env.DB.batch([
     env.DB.prepare("SELECT tts_shop_id id FROM shops WHERE tts_shop_id IS NOT NULL"),
     env.DB.prepare('SELECT DISTINCT product_id id FROM products WHERE product_id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(rows.flatMap(r=>(r.items??[]).map(i=>i.id)))),
@@ -77,7 +81,7 @@ ${kind==='creators'?'':`<div class="page-tools">${(['perfume','gift'] as const).
   const invite=(r:HotRow)=>r.handle&&canOutreach(u)&&shops.length?`<div class="f12">${shops.map(s=>`<a href="/kol/outreach/search?${esc(new URLSearchParams({keyword:r.handle!,shop:String(s.id)}).toString())}">${esc(w(L,'invite'))} · ${esc(s.name)}</a>`).join(' ')}</div>`:'';
   const cols:Record<HotKind,[string,(r:HotRow)=>string][]>={
     products:[[w(L,'products'),r=>`<div class="pr-name">${r.img?`<img src="${esc(r.img)}" alt="" loading="lazy" referrerpolicy="no-referrer" width="44" height="44" class="thumb" onerror="this.removeAttribute('src')">`:'<span class="thumb" style="width:44px;height:44px"></span>'}<div style="min-width:180px">${esc(r.name)}${mine.has(r.shopId??'')?pill('ours'):''}<div class="muted f12">${esc(r.id)}</div></div></div>`],
-      [w(L,'shop'),r=>esc(r.shop||'—')],[w(L,'rating'),r=>esc(r.rating??'—')]],
+      [w(L,'shop'),r=>esc(r.shop||'—')],[w(L,'rating'),r=>Number(r.rating)>0?Number(r.rating).toFixed(1):'—']],
     videos:[[w(L,'videos'),r=>`<b>${esc(r.name||'—')}</b><div class="f12">${/^\d+$/.test(r.id)?out(`https://www.tiktok.com/@/video/${r.id}`,esc(w(L,'watch'))+' ↗'):''}</div>`],
       [w(L,'hung'),r=>(r.items??[]).map(i=>`<div class="f12">${esc(i.name)}${ownItems.has(i.id)?pill('ours'):''}</div>`).join('')||'—'],
       [w(L,'views'),r=>n(r.views)],[w(L,'eng'),r=>`${n(r.likes)} / ${n(r.comments)} / ${n(r.shares)}`],[w(L,'posted'),r=>ts(r.at)]],
@@ -87,7 +91,7 @@ ${kind==='creators'?'':`<div class="page-tools">${(['perfume','gift'] as const).
   };
   const c=cols[kind];
   return `${head}
-<p class="f12 ${list.stale?'bad':'muted'}" role="status">${list.stale?esc(w(L,'stale'))+' · ':''}${list.day?esc(w(L,'upto',{d:list.day,t:ts(list.at)})):''}</p></div>
+<p class="f12 ${list.stale?'bad':'muted'}" role="status">${list.stale?esc(w(L,'stale'))+' · ':''}${list.day?esc(w(L,'upto',{d:list.day,t:ts(list.at)})):''}${tiny?`<br>${esc(w(L,'tiny',{n:String(tiny)}))}`:''}</p></div>
 <div class="card">${rows.length?`<table><thead><tr><th>${esc(w(L,'rank'))}</th><th>${esc(c[0][0])}</th><th>${esc(w(L,'gmv'))}</th>${c.slice(1).map(x=>`<th>${esc(x[0])}</th>`).join('')}</tr></thead><tbody>
 ${rows.map(r=>`<tr><td>${r.rank}</td><td>${c[0][1](r)}</td><td>${esc(rangeText(r.gmv))}</td>${c.slice(1).map(x=>`<td>${x[1](r)}</td>`).join('')}</tr>`).join('')}</tbody></table>`:`<p class="empty">${esc(w(L,'none'))}</p>`}</div>`;
 }

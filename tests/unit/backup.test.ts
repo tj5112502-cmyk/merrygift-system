@@ -827,6 +827,11 @@ test('真实备份导出到独立目录并离线恢复，可信清单、所有�
   };
   const signed=Buffer.from('%PDF-1.7 signed demo %%EOF'),signedKey='kol/1/signed-copy.pdf';
   files.set(signedKey,signed);
+  const cover=Buffer.from('demo jpeg'),coverId=crypto.randomUUID(),coverKey='kol/1/cover-'+coverId+'.jpg';
+  const snapshot=JSON.stringify({cover:coverId,digest:digest(cover)});
+  files.set(coverKey,cover);
+  db.prepare("INSERT INTO kol_events(collab_id,at,kind,post_snapshot,cover_key) VALUES (1,0,'post_submit',?,?)")
+    .run(snapshot,coverKey);
   db.prepare('UPDATE kol_reviews SET signed_key=?,signed_digest=? WHERE collab_id=1').run(signedKey,digest(signed));
   const archive=await savePart(env,'webhook_events',0,[{received_at:at}],r=>r.received_at);
   const video=await savePart(env,'video_samples',1,[{track_id:1,at:1,views:120}],r=>r.at);
@@ -859,7 +864,7 @@ test('真实备份导出到独立目录并离线恢复，可信清单、所有�
   const report=JSON.parse(result.stdout.trim().split('\n').at(-1)!);
   assert.equal(report.tables,(await backupTables(env.DB)).length);
   assert.equal(report.archiveFiles,4);
-  assert.equal(report.attachments,6+otherFiles.length);
+  assert.equal(report.attachments,7+otherFiles.length);
   const sqlite=join(out,'restored.sqlite');
   assert.equal(statSync(sqlite).mode&0o077,0);
   const restored=new DatabaseSync(sqlite,{readOnly:true});
@@ -867,6 +872,8 @@ test('真实备份导出到独立目录并离线恢复，可信清单、所有�
     assert.deepEqual(restored.prepare('PRAGMA foreign_key_check').all(),[]);
     assert.equal(restored.prepare("SELECT SUM(amount_minor) n FROM kol_payments WHERE status='paid'").get().n,40000000);
     assert.equal(restored.prepare('SELECT SUM(settlement_minor) n FROM fin_transactions').get().n,-12345);
+    assert.equal(restored.prepare("SELECT post_snapshot FROM kol_events WHERE cover_key=?").get(coverKey).post_snapshot,snapshot);
+    assert.equal(digest(readFileSync(join(out,'objects',coverKey))),digest(cover));
     assert.equal(restored.prepare('SELECT COUNT(*) n FROM sessions').get().n,0);
     assert.equal(restored.prepare('SELECT COUNT(*) n FROM summary_checks').get().n,0);
   }finally{restored.close()}
@@ -906,6 +913,7 @@ test('真实备份导出到独立目录并离线恢复，可信清单、所有�
   save(gz,Buffer.alloc(files.get(gz)!.length));reject();save(gz,files.get(gz)!);
   // 即使原始导出已被同长度替换，也必须对照签约时产生的 SHA-256 拦截。
   save(signedKey,Buffer.alloc(signed.length));reject();save(signedKey,signed);
+  save(coverKey,Buffer.alloc(cover.length));reject();save(coverKey,cover);
   const file=join(source,'assets/big/demo');
   writeFileSync(file,'x');reject();
   renameSync(file,join(dir,'private'));reject();

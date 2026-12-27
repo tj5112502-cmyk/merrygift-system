@@ -1,4 +1,6 @@
 // 合作寄样计划、交付、问题跟进、评价与结案。
+import { readPack } from '../../kol/post_pack';
+import { postWord } from '../kol_post_pack';
 import { external } from '../../kol/content_exchange';
 import type { Env, SessionUser } from '../../env';
 import type { WatchTrack } from '../../hub/video_watch';
@@ -82,11 +84,13 @@ export async function deliverablesCard(env:Env,L: Lang, col: Collab, ds: Slot[],
         ${d.return_note?`<div class="bad">${esc(d.return_note)} · ${esc(d.revision_due||'')}</div>`:''}</td></tr>`;
   }).join('');
   const pending = op && col.stage==='content' ? ds.filter(d=>d.status==='pending'&&(col.is_koc||!shortLive(d))&&
-    (!external(col)||eligibleVersions(versions,ds,d,'draft').some(v=>v.exchange&&v.parent_script&&
+    (!external(col)||readPack(d)?.state==='approved'&&eligibleVersions(versions,ds,d,'draft').some(v=>v.exchange&&v.parent_script&&
       eligibleVersions(versions,ds,d,'script').some(x=>x.id===v.parent_script)))) : [];
   const claims = pending.length && col.kind==='video' ? await claimList(env,col,selected) : [];
   const items = (col.products?JSON.parse(col.products):[]) as {product_id:string}[];
   const forms=pending.map((d,i)=>{
+    const pack=readPack(d);
+    const confirm=pack?'style="display:flex;align-items:center;gap:8px;min-height:44px"':'';
     const select=(kind:'script'|'draft',current?:number|null)=>{
       const options=eligibleVersions(versions,ds,d,kind);
       return !options.length?'':`<label>${k(L,kind)}<select name="${kind}_id"><option value="">—</option>${options.map(v=>
@@ -102,12 +106,15 @@ export async function deliverablesCard(env:Env,L: Lang, col: Collab, ds: Slot[],
           <label>${k(L,'deliveryAt')}<input type="datetime-local" name="published_at"></label>
         </div>
         <div class="inline">${select('script',d.script_ref)}${select('draft',d.draft_ref)}
-        <label>${k(L,'product')}${items.length?`<select name="product_id"><option value="">—</option>${items.map(p=>`<option ${p.product_id===d.product_id || items.length===1?'selected':''}>${esc(p.product_id)}</option>`).join('')}</select><span data-mg-picks="" hidden>${items.map(p=>`<span hidden data-pick="${esc(p.product_id)}">${productPicture(col.shop_id,p.product_id,null,36)}</span>`).join('')}</span>`:'<input name="product_id" maxlength="80">'}</label>
+        <label>${k(L,'product')}${items.length?`<select name="product_id"><option value="">—</option>${items.map(p=>`<option ${p.product_id===(pack?.product??d.product_id) || items.length===1?'selected':''}>${esc(p.product_id)}</option>`).join('')}</select><span data-mg-picks="" hidden>${items.map(p=>`<span hidden data-pick="${esc(p.product_id)}">${productPicture(col.shop_id,p.product_id,null,36)}</span>`).join('')}</span>`:'<input name="product_id" maxlength="80">'}</label>
         <label>${k(L,'deliveryRights')}<input name="authorization_ref" maxlength="300" value="${esc(d.authorization_ref||'')}"></label>
         ${d.kind==='video'?`<label>${k(L,'ad_code')}<input name="ad_code" maxlength="512" value="${esc(d.ad_code||'')}"></label>`:''}
         </div>
-        <label><input type="checkbox" name="matches_draft" value="1" required> ${k(L,col.is_koc?'matches_brief_koc':'matches_draft')}</label>
-        <label><input type="checkbox" name="product_ok" value="1" required> ${k(L,'product_ok')}</label>
+        ${pack?`<input type="hidden" name="post_revision" value="${esc(pack.revision)}">
+          <label ${confirm}><input type="checkbox" name="matches_post" value="1" required> ${postWord(L,'published')}</label>
+          <a href="#art-${d.id}">${postWord(L,'open')} →</a>`:''}
+        <label ${confirm}><input type="checkbox" name="matches_draft" value="1" required> ${k(L,col.is_koc?'matches_brief_koc':'matches_draft')}</label>
+        <label ${confirm}><input type="checkbox" name="product_ok" value="1" required> ${k(L,'product_ok')}</label>
         <p class="muted">${k(L,'deliveryHint')}</p><button>${k(L,'publish')} #${d.seq}</button>
       </form></details>`;
   }).join('');

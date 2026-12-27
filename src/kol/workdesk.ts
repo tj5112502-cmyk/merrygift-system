@@ -90,6 +90,13 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
         SELECT 1 FROM kol_deliverables d WHERE d.collab_id=k.id))) AND (${rater})`:'';
   if(rating)add('rating','rate',`deals k CROSS JOIN who w WHERE ${rating}`,'k.id','NULL',
     u.role==='supervisor'?`CASE WHEN ${needsSupervisor} THEN 'supervisor' ELSE 'bd' END`:'w.role');
+  const artwork=has('kol_deliverables','post_pack');
+  if(artwork&&(manager||brand))add('approval','checkArt',`deals k JOIN kol_deliverables d ON d.collab_id=k.id
+    CROSS JOIN who w WHERE d.status='pending' AND k.stage='content' AND k.content_flow=1
+      AND d.post_pack->>'state'='pending' AND d.post_pack->>'by'<>w.uid
+      AND EXISTS(SELECT 1 FROM json_each(d.post_pack,'$.roles') x WHERE w.role='admin' OR x.value=w.role)
+      AND NOT EXISTS(SELECT 1 FROM json_each(d.post_pack,'$.votes') x
+        WHERE x.value->>'by'=w.uid OR x.value->>'role'=w.role)`,'d.id',"(d.post_pack->>'at')+172800",'CAST(d.seq AS TEXT)');
   if(brand) return arms;
   const signing=has('kol_collabs','contract_nonce')?`CASE WHEN k.contract_nonce IS NOT NULL THEN k.contract_signed_at ELSE
     (SELECT MAX(a.decided_at) FROM kol_approvals a WHERE a.collab_id=k.id AND a.step='contract' AND a.status='approved') END`:
@@ -169,16 +176,23 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
         ELSE d.live_start IS NULL OR d.live_start<unixepoch() OR d.sample_ok_at IS NULL OR d.cart_ok_at IS NULL END`,
       'd.id','CASE WHEN d.actual_minutes IS NULL THEN d.live_start END','CAST(d.seq AS TEXT)',fix);
   }
-  add('delivery',`CASE WHEN ${fix} IS NOT NULL THEN 'fixDelivery'
+  const prepared=artwork?`k.content_flow=1 AND v.kind='draft' AND v.status='approved'
+    AND v.brief_ref=(SELECT MAX(b.id) FROM kol_versions b WHERE b.collab_id=k.id AND b.kind='brief')`:'0';
+  const editArt=artwork?"d.post_pack->>'state'='returned'":'0';
+  add('delivery',`CASE
+    ${artwork?`WHEN ${editArt} THEN 'redoArt' WHEN ${prepared} AND d.post_pack IS NULL THEN 'submitArt'
+      WHEN d.post_pack->>'state'='approved' THEN 'registerPost'`:''}
+    WHEN ${fix} IS NOT NULL THEN 'fixDelivery'
     ${has('kol_versions','exchange')?"WHEN v.status='rejected' AND v.exchange IS NOT NULL AND v.feedback IS NULL THEN 'relayContent'":''}
     WHEN v.status='rejected' THEN 'fixContent'
     WHEN d.kind='live' THEN 'live' WHEN k.is_koc=1 THEN 'koc'
     WHEN (v.id IS NULL OR v.kind<>'draft') AND ${receipt} THEN 'received' ELSE 'content' END`,
     `work k JOIN kol_deliverables d ON d.collab_id=k.id LEFT JOIN kol_versions v ON ${version}
       WHERE d.status='pending' AND k.stage IN ('invited','content') ${live?'AND NOT ('+formalLive+')':''} AND (v.id IS NULL OR v.status<>'submitted' OR ${fix} IS NOT NULL)
+      ${artwork?"AND d.post_pack->>'state' IS NOT 'pending'":''}
       ${kocFilter}`,'d.id',
-    `COALESCE(${kocDue},d.live_start,${end(dueDay)})`,'CAST(d.seq AS TEXT)',
-    `COALESCE(${fix},CASE WHEN v.status='rejected' THEN (SELECT a.comment FROM kol_approvals a WHERE a.collab_id=k.id AND a.step=v.kind
+    `COALESCE(${artwork?end("d.post_pack->>'due'")+',':''}${kocDue},d.live_start,${end(dueDay)})`,'CAST(d.seq AS TEXT)',
+    `COALESCE(${artwork?`CASE WHEN ${editArt} THEN d.post_pack->>'$.votes[#-1].note' END,`:''}${fix},CASE WHEN v.status='rejected' THEN (SELECT a.comment FROM kol_approvals a WHERE a.collab_id=k.id AND a.step=v.kind
       AND a.ref_id=v.id AND a.status='rejected' ORDER BY a.id DESC LIMIT 1) END)`);
   add('delivery','content',`work k WHERE k.stage IN ('invited','content')
     AND NOT EXISTS(SELECT 1 FROM kol_deliverables d WHERE d.collab_id=k.id) ${kocFilter}`,'NULL',`COALESCE(${kocDue},${end('k.delivery_date')})`);
@@ -296,7 +310,7 @@ const filters:Record<string,string>={
   follow:"q.area='follow' AND q.bucket<>'signals'",
   duePay:"q.area='payment' AND q.task IN ('pay','fixProof') AND q.due<=unixepoch()+172800",
   soon:'q.due BETWEEN unixepoch() AND unixepoch()+172800',
-  returned:"q.task IN ('fixProof','resubmit','fixSample','relayContent','fixContent','fixDelivery','sampleRedo') OR (q.task IN ('list','terms') AND q.note IS NOT NULL)",
+  returned:"q.task IN ('fixProof','resubmit','fixSample','relayContent','fixContent','fixDelivery','sampleRedo','redoArt') OR (q.task IN ('list','terms') AND q.note IS NOT NULL)",
 };
 export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;today?:boolean;filter?:string;shop?:number;page?:number}={}) {
   const types=blankTypes();
@@ -376,6 +390,8 @@ export function deskActionUrl(t:Work) {
   if(!t.deal||t.koc!==0)return taskUrl(t);
   const deal='/kol/c/'+t.deal+'#',ref=Number(t.ref);
   if(t.task==='vote')return deal+'vote-'+ref;
+  if(['checkArt','submitArt','redoArt'].includes(t.task))return deal+'art-'+ref;
+  if(t.task==='registerPost')return deal+'delivery-'+ref;
   if(t.task==='rate')return deal+'ratings';
   if(t.task==='liveBrief')return deal+'brief-form';
   if(t.task==='postLive')return deal+'delivery-'+ref;

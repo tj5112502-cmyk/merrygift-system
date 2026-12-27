@@ -4,6 +4,8 @@ import type { Lang } from './i18n';
 type Pair = [en: string, id: string];
 
 const EXACT: Record<string, Pair> = {
+  '请先核对本条终稿、封面、标题、标签和挂车商品':['Check the final draft, cover, title, hashtags and product for this video','Periksa draf akhir, sampul, judul, tagar dan produk untuk video ini'],
+  '请核对标题、标签、商品和封面图片后确认':['Check title, hashtags, product and cover before confirming','Periksa judul, tagar, produk dan sampul sebelum mengonfirmasi'],
   '请核对交接渠道、实际时间、本版依据和修改说明':['Check the channel, time, source version and revision notes','Periksa kanal, waktu, acuan versi dan catatan revisi'],
   '请先把 Brief 和带货商品发给达人并登记':['Send and log the brief and products first','Kirim dan catat brief serta produk lebih dahulu'],
   '请先登记这版修改意见已转达给达人':['First log that this feedback was sent to the creator','Catat penyampaian masukan versi ini kepada kreator dahulu'],

@@ -1,14 +1,18 @@
 """Local-only checks for queue receipts, sessions and leases; no live account calls."""
 import contextlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import importlib.util
 import io
 import json
 from pathlib import Path
+import secrets
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 import urllib.error
+import urllib.parse
 
 
 spec = importlib.util.spec_from_file_location('worker_boundaries', Path(__file__).with_name('worker.py'))
@@ -67,6 +71,63 @@ class QueueClient:
         target.write_bytes(b'local fixture')
 
 
+@contextlib.contextmanager
+def local_http_server():
+    """Record real loopback requests without printing credentials or cookies."""
+    records = []
+    session = secrets.token_urlsafe(24)
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def handle_request(self):
+            body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+            records.append({'method': self.command, 'path': self.path,
+                            'headers': dict(self.headers), 'body': body})
+            status, payload, headers = 200, b'', {}
+            if self.path == '/login' and self.command == 'POST':
+                status = 303
+                headers = {'Location': '/never-followed',
+                           'Set-Cookie': 'mg_session=' + session + '; Path=/; HttpOnly'}
+            elif self.path == '/redirect':
+                status, headers = 302, {'Location': '/never-followed'}
+            elif self.path == '/cross-origin-redirect':
+                status, headers = 302, {'Location': self.server.foreign_base + '/never-followed'}
+            elif self.headers.get('Cookie') != 'mg_session=' + session:
+                status = 401
+            elif self.path == '/api':
+                payload = json.dumps({'ok': True, 'result': {'received': True}}).encode()
+                headers = {'Content-Type': 'application/json'}
+            elif self.path == '/media':
+                payload = b'local media fixture'
+                headers = {'Content-Type': 'application/octet-stream'}
+            else:
+                status = 404
+            self.send_response(status)
+            for key, value in headers.items():
+                self.send_header(key, value)
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        do_GET = handle_request
+        do_POST = handle_request
+
+    server = HTTPServer(('127.0.0.1', 0), Handler)
+    server.base = 'http://127.0.0.1:' + str(server.server_port)
+    server.records = records
+    server.session = session
+    thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
 class WorkerBoundaryTests(unittest.TestCase):
     def client(self, directory):
         return worker.Client('https://example.invalid', Path(directory) / 'session')
@@ -117,6 +178,52 @@ class WorkerBoundaryTests(unittest.TestCase):
                 with self.assertRaisesRegex(worker.WorkerError, 'LOGIN_FAILED'):
                     client.login('fixture-user')
             self.assertFalse(Path(client.cookies.filename).exists())
+
+    def test_http_login_json_and_media_send_application_user_agent(self):
+        with local_http_server() as server, tempfile.TemporaryDirectory() as directory:
+            username, password = secrets.token_urlsafe(12), secrets.token_urlsafe(24)
+            cookie_file = Path(directory) / 'session'
+            client = worker.Client(server.base, cookie_file)
+            with patch.object(worker.getpass, 'getpass', return_value=password):
+                client.login(username)
+            self.assertEqual(cookie_file.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(client.json('/api', {'probe': 'ua'}), {'received': True})
+            target, alive = Path(directory) / 'media', Mock()
+            client.download('/media', target, 1024, alive)
+            self.assertEqual(target.read_bytes(), b'local media fixture')
+            alive.assert_called_once_with()
+            self.assertEqual([(r['method'], r['path']) for r in server.records],
+                             [('POST', '/login'), ('POST', '/api'), ('GET', '/media')])
+            for request in server.records:
+                self.assertEqual(request['headers'].get('User-Agent'), 'MerryGiftFootage/1.0')
+            login, api, media = server.records
+            self.assertEqual(login['headers'].get('Content-Type'), 'application/x-www-form-urlencoded')
+            self.assertEqual(urllib.parse.parse_qs(login['body'].decode()),
+                             {'username': [username], 'password': [password]})
+            self.assertNotIn('Cookie', login['headers'])
+            self.assertEqual(api['headers'].get('Content-Type'), 'application/json')
+            self.assertEqual(json.loads(api['body']), {'probe': 'ua'})
+            for request in (api, media):
+                self.assertEqual(request['headers'].get('Cookie'), 'mg_session=' + server.session)
+
+    def test_http_auth_redirect_and_cross_origin_boundaries_remain_enforced(self):
+        with local_http_server() as server, local_http_server() as foreign, tempfile.TemporaryDirectory() as directory:
+            server.foreign_base = foreign.base
+            client = worker.Client(server.base, Path(directory) / 'session')
+            with self.assertRaisesRegex(worker.WorkerError, '^SESSION_EXPIRED$'):
+                client.json('/api', {})
+            with patch.object(worker.getpass, 'getpass', return_value=secrets.token_urlsafe(24)):
+                client.login(secrets.token_urlsafe(12))
+            for path in ('/redirect', '/cross-origin-redirect'):
+                with self.assertRaisesRegex(worker.WorkerError, '^SESSION_EXPIRED$'):
+                    client.json(path, {})
+            target = Path(directory) / 'rejected-media'
+            with self.assertRaisesRegex(worker.WorkerError, '^CROSS_ORIGIN_SOURCE$'):
+                client.download(foreign.base + '/media', target, 1024, Mock())
+            self.assertFalse(target.exists())
+            self.assertEqual([r['path'] for r in server.records],
+                             ['/api', '/login', '/redirect', '/cross-origin-redirect'])
+            self.assertEqual(foreign.records, [])
 
     def test_failed_heartbeat_stops_further_work(self):
         client = SimpleNamespace(json=Mock(side_effect=worker.WorkerError('HTTP_409')))

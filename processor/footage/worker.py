@@ -49,6 +49,7 @@ class Client:
         if cookie_file.exists():
             self.cookies.load(ignore_discard=True)
         self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.cookies), NoRedirect())
+        self.opener.addheaders = [('User-Agent', 'MerryGiftFootage/1.0')]
 
     def url(self, path: str) -> str:
         url = urllib.parse.urljoin(self.base + '/', path)

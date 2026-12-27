@@ -1,6 +1,6 @@
 # 达人素材批量拆解：开发阶段复核
 
-审查日期：2026-12-27（Asia/Jakarta）。当前集成主线：`2924d8bd6b23edda0fa33e68d85a90a1b8211dfc`。R1–R3 修复已落地，已补查处理器登录、租约和完成回执；最新测试结果及处理机容量验证见文末。这是本次改动的范围审查，不是已发布版本的完整安全认证。
+审查日期：2026-12-27（Asia/Jakarta）。当前集成主线：`4ccbf7927bd3878d691f628399d539d81a48031a`。R1–R3 修复已落地，已补查处理器登录、租约和完成回执；最新测试结果及处理机容量验证见文末。这是本次改动的范围审查，不是已发布版本的完整安全认证。
 
 范围：`src/media/analysis.ts`、`src/app/asset_analysis.ts`、`migrations/0120_footage_analysis.sql`、`processor/footage/worker.py`，以及一层依赖中的原片删除、旧镜头消费和备份恢复。重点为访问控制、租约、幂等、跨店隔离、AI 输出校验、原意与来源留存。
 
@@ -38,18 +38,20 @@
 
 ## 部署前主线集成复核
 
-2026-12-27 将功能提交 `c1de0cb4b92fc83f379d4c96d0215e728bfda3cb` 合入主线 `2924d8bd6b23edda0fa33e68d85a90a1b8211dfc` 的独立工作区。主线 813 个文件的内容与文件模式逐项核对，基线 tree 为 `d577016d34e9aa0c9c08bca6eaacb55cfbe5c1e0`。此处的验证对象是合并后的代码，不沿用旧 PR 的绿色检查作为新基线的证据。
+2026-12-27 将功能提交 `c1de0cb4b92fc83f379d4c96d0215e728bfda3cb` 合入主线 `4ccbf7927bd3878d691f628399d539d81a48031a` 的独立工作区。主线 813 个文件的内容与文件模式逐项核对，基线 tree 为 `c8e2e41c2fdd275b032539b354671217cd3f3bb8`。此处的验证对象是合并后的代码，不沿用旧 PR 的绿色检查作为新基线的证据。
 
 - 主线已有 0116–0119 迁移原样保留，新增素材分析迁移顺延至 `0120_footage_analysis.sql`，仅调整新功能的文件名及文档引用。
 - 主线已将 `src/app/kol.ts` 拆成模块；素材来源删除保护移至 `src/app/kol/assets.ts`，保留原角色、合作可见性、成片引用、授权和归档约束，没有恢复旧的单文件路由。
 - `.gitignore` 保留主线通用 Python 缓存规则，补入处理器虚拟环境；功能说明和备份清单在主线新增项之上追加。KOC、内容流程和发布前审核功能均保留。
-- Ubuntu 部署支持在 `processor/footage/deploy/`：独立用户、独立 release、共享文件锁、受限 systemd 服务、仅交互 SSH 登录。安装不启动服务、不读取凭据。`worker.py` 与原功能提交逐字节相同。
+- Ubuntu 部署支持在 `processor/footage/deploy/`：独立用户、独立 release、共享文件锁、受限 systemd 服务、仅交互 SSH 登录。安装不启动服务、不读取凭据。客户端登录、API 和同源下载统一发送应用标识 `MerryGiftFootage/1.0`，沿用原有认证、重定向拒绝及跨域限制。
 
-本地 Node 24.24.0、Python 3.12.16 验证：`npx tsc --noEmit -p .` 通过；`npm test` 650/650 通过；120 个迁移编号及只新增检查通过；处理器单元测试 14/14 通过；完整 HTTP 会话、队列、Python 下载及 FFmpeg、检索确认、跨店隔离和错误边界联调通过。部署脚本 Bash/Python 语法检查通过，3 秒静音合成视频技术自测通过，非交互登录按设计拒绝。
+本地 Node 24.24.0、Python 3.12.16 验证：`npx tsc --noEmit -p .` 通过；`npm test` 654/654 通过；120 个迁移编号及只新增检查通过；处理器单元测试 16/16 通过；完整 HTTP 会话、队列、Python 下载及 FFmpeg、检索确认、跨店隔离和错误边界联调通过。部署脚本 Bash/Python 语法检查通过，3 秒静音合成视频技术自测通过，非交互登录按设计拒绝。
 
 实际处理机准备时发现 `faster-whisper 1.2.1` 与自动安装的 `av 19.1.0` 在 `metadata_errors` 参数上不兼容。依赖现固定为 `faster-whisper==1.2.1`、`av==15.1.0`。为避免仅安装包就误判可运行，`technical_smoke.py --require-asr-package` 新增对合成静音媒体的 `decode_audio` 真解码检查，并返回 `audioDecodeTested`。该检查已配置到 PR CI 的独立临时虚拟环境，等待新一轮 CI 运行；根代理已确认远端 `65d5b5173e788fa0bd7497f41313fbcd7105e917` release 安装后通过新增解码自测。该检查不下载模型、不进行 ASR 推理，`asrInferenceTested` 仍为 false。
 
 这轮本地集成复核没有调用生产接口、真实转写模型或分类模型，也没有完成浏览器视觉验收。合并后的 GitHub CI 使用 Node 22，仍须等待该次 CI 通过后再发布；完整视频和分类质量、浏览器及用户原片入库首条试跑仍属于部署验收。
+
+处理机联网检查中，根代理观察到默认 Python User-Agent 请求 `/login` 和 `/health` 均被 Cloudflare 以 HTTP 403 / 1010 拒绝。按 [Cloudflare 官方 1010 说明](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/error-1010/) 使用真实应用标识，客户端统一发送 `MerryGiftFootage/1.0`。根代理只读复测得到 API `/health` HTTP 200（0.12 秒）、应用 `/login` HTTP 200（0.08 秒）。这只证明这两个公开入口可达，尚未证明账号登录或生产队列处理成功。登录 Cookie、重定向拒绝、HTTPS 与跨域限制均保留。新增两项实际 `127.0.0.1` HTTP 接收端回归，使用运行时随机生成的本地凭据，验证登录、JSON API 与下载均发送应用标识，且 Cookie、401、同源/跨源重定向拒绝及直接跨域拦截保持有效。去掉应用标识的隔离副本会被同一回归测试检出失败，修复版本 16 项处理器测试通过。
 
 ## 处理机音轨容量试跑
 

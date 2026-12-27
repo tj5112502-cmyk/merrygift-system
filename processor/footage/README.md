@@ -30,6 +30,8 @@ python3 -m venv .venv-footage
 
 `--once` 只处理一条领取到的任务。`--base-url` 可指定测试系统，远端必须 HTTPS；HTTP 仅允许 localhost / 127.0.0.1。临时下载仅向同站请求，不跟随外站重定向。
 
+登录、API 与同源下载统一使用真实应用标识 `User-Agent: MerryGiftFootage/1.0`，避免默认 Python 标识触发 Cloudflare 1010。该标识不伪装浏览器，不改变登录认证、站点防护或跨域限制；若仍被拒绝，保留失败状态并检查站点配置。
+
 若已有人工核对的转写，可用 `--transcript-dir /path/to/transcripts`。文件名为 `own-123.json` 或 `kol-123.json`，内容如下；时间必须是原片上的整数毫秒，不能截掉否定或转折。
 
 ```json

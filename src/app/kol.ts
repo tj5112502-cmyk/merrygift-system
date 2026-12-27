@@ -1,3 +1,4 @@
+import {isTZ} from '../kol/tz';
 import {editSchedule,changeHistory,changeCheck} from './kol_change_check';
 import {publishSlots,confirmCommercial,confirmIntent,intentMissing,termsMissing,type TzAction} from '../kol/commercial';
 import {commercialPanel,editScope,tzWord} from './kol_commercial';
@@ -69,7 +70,7 @@ import { paymentStamp, resubmitPayment } from '../kol/payment_ledger';
 import { DIMENSIONS, latestScores, scoreCreator, type ScoreDetail } from '../kol/scoring';
 import { canReadInbox, readVersion, inboxJoin, unreadSync } from '../kol/inbox_sync';
 import { fetchMessages, listConversations, markRead, openConversation, sendMessage, type MsgType } from '../kol/messages';
-import { sampleQuiet, sampleScope, scopedSamples, releaseReview } from '../kol/sample_review';
+import { batchStamp,batchReviewFacts,sampleQuiet, sampleScope, scopedSamples, releaseReview } from '../kol/sample_review';
 import { syncSamples } from '../kol/sample_sync';
 import { lateFilters, lateInfo, POST_DAYS } from '../kol/sample_late';
 import { sampleSyncNote } from './sample_note';
@@ -440,7 +441,7 @@ function nextStep(L: Lang, col: Collab, approvals: any[], payments: any[], versi
   const roleTxt = (roles: string[]) => [...new Set(roles)].map((r) => roleNames[r]?.[L] ?? r).join(' + ');
   if (pend.length) {
     const steps = [...new Set(pend.map((a) => stepLabel(L, a.step)))].join('、');
-    return { text: `${k(L, 'ns_wait')} ${roleTxt(pend.map((a) => a.role))} ${k(L, 'ns_approve')}：${steps}`, who: 'approver' };
+    return { text: `${k(L, 'ns_wait')} ${roleTxt(pend.map((a) => col.is_koc&&['list','sample'].includes(a.step)?'TZ':a.role))} ${k(L, 'ns_approve')}：${steps}`, who: 'approver' };
   }
   const live = !['draft', 'list_review', 'cancelled', 'rejected'].includes(col.stage);
   const proofPay = payments.find((p) => p.status === 'proof_submitted');
@@ -880,6 +881,7 @@ kol.get('/approvals', async (c) => {
          FROM kol_approvals a JOIN kol_collabs k ON k.id = a.collab_id JOIN creators cr ON cr.id = k.creator_id JOIN shops s ON s.id = k.shop_id
          LEFT JOIN kol_payments p ON a.step = 'payment' AND p.id = a.ref_id
         WHERE a.status = 'pending' AND a.role IN (${roles.map(() => '?').join(',')})
+          ${isTZ(u)?'':"AND (k.is_koc=0 OR a.step NOT IN ('list','sample'))"}
           AND (a.step<>'change' OR NOT EXISTS(SELECT 1 FROM kol_change_tz g WHERE g.id=a.ref_id AND g.collab_id=k.id AND g.tz_wait=1))
           AND k.shop_id IN (SELECT value FROM json_each(?)) AND k.stage NOT IN ('closed','cancelled','rejected')
           AND NOT EXISTS(SELECT 1 FROM kol_approvals x WHERE x.collab_id=k.id AND x.step=a.step AND x.ref_id IS a.ref_id
@@ -1061,7 +1063,7 @@ kol.get('/c/:id', async (c) => {
   const hold=(p:any)=>paymentHold(L,col,p,payments,changes);
   const mine = approvals.filter(a => !col.is_koc?currentVote(col,a) && mayReview(u,a,approvals) &&
     (a.step!=='change'||!changes.some(x=>x.id===a.ref_id&&x.tz_wait))&&
-    (a.step!=='payment'||payments.some(p=>p.id===a.ref_id&&p.status==='pending_approval'&&!hold(p))):a.status==='pending' && canActAs(u,a.role) &&
+    (a.step!=='payment'||payments.some(p=>p.id===a.ref_id&&p.status==='pending_approval'&&!hold(p))):a.status==='pending' && canActAs(u,a.role) && (isTZ(u)||!['list','sample'].includes(a.step)) &&
     (a.step!=='contract' || (a.ref_id && !approvals.some(x=>x.step==='contract' && x.ref_id===a.ref_id && x.decided_by===u.id))));
   // 合同审批时给审批人看项目预算：已占用 + 本单 → 通过后剩余
   const pb = mine.some((a) => a.step === 'contract') && col.project_id ? await projectBudget(c.env, col.project_id, u.shop_scope) : null;
@@ -1098,7 +1100,7 @@ kol.get('/c/:id', async (c) => {
                 : '';
           const queued=!col.is_koc&&a.step==='list'&&cr.enrich_pending!=null&&cr.enrich_shop===col.shop_id;
           return `<div id="vote-${a.id}">${queued?`<p class="muted">${k(L,'enrich_pending')}</p>`:''}${proposalBlock(L,a)}${ver ? `<div class="card" style="background:var(--hover)">${ver.delivery_seq?'#'+ver.delivery_seq+' · ':''}${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" ${pay?`data-review="#${pay.id} · ${esc(pay.label)} · ${esc(money(pay.amount_minor,col.currency))}"`:''} class="inline" style="margin-bottom:8px">${a.step==='contract'?inspection(L,col,a.ref_id,review):''}${ver?`<label>${k(L,'contentDue')}<input type="date" name="content_due" value="${esc(col.delivery_date||'')}"></label>`:''}<b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
-<span class="muted">（${esc(roleNames[a.role]?.[L] ?? a.role)}）</span><input name="comment" placeholder="${esc(k(L, 'comment'))}" style="min-width:260px">
+<span class="muted">（${esc(col.is_koc&&a.status==='pending'&&['list','sample'].includes(a.step)?'TZ':roleNames[a.role]?.[L] ?? a.role)}）</span><input name="comment" placeholder="${esc(k(L, 'comment'))}" style="min-width:260px">
 ${a.delivery_key ? `<label>${k(L,'deliveryDue')}<input type="date" name="revision_due" value="${esc(col.delivery_date||'')}"></label>` : ''}
 <button name="decision" value="approve">${k(L, 'approve')}</button><button name="decision" value="reject" ${a.step==='contract'?'formnovalidate':''} class="ghost">${k(L, 'reject')}</button></form></div>`;
         })
@@ -1378,7 +1380,7 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
   const approvalHistory = reviewLink+(approvals.length
     ? `<div class="card"><h3>${k(L, 'approvers')}</h3>${approvals
         .map(
-          (a) => `<div class="li"><div><b>${esc(stepLabel(L, a.step))}</b> <span class="muted">${esc(roleNames[a.role]?.[L] ?? a.role)}</span> <span class="pill${a.status === 'approved' ? ' ok' : a.status === 'rejected' ? ' bad' : ''}">${esc(k(L, a.status))}</span></div>${proposalBlock(L,a)}${a.comment ? `<div>${esc(a.comment)}</div>` : ''}<div class="muted" style="font-size:12px">${esc(names.get(a.decided_by) ?? '')} ${a.decided_at ? ts(a.decided_at) : ts(a.created_at)}</div></div>`,
+          (a) => `<div class="li"><div><b>${esc(stepLabel(L, a.step))}</b> <span class="muted">${esc(col.is_koc&&a.status==='pending'&&['list','sample'].includes(a.step)?'TZ':roleNames[a.role]?.[L] ?? a.role)}</span> <span class="pill${a.status === 'approved' ? ' ok' : a.status === 'rejected' ? ' bad' : ''}">${esc(k(L, a.status))}</span></div>${proposalBlock(L,a)}${a.comment ? `<div>${esc(a.comment)}</div>` : ''}<div class="muted" style="font-size:12px">${esc(names.get(a.decided_by) ?? '')} ${a.decided_at ? ts(a.decided_at) : ts(a.created_at)}</div></div>`,
         )
         .join('')}</div>`
     : '');
@@ -1796,7 +1798,8 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
   const notices=canFollow(u)&&rows.length?await careMarks(c.env,u,scopedShop??0,rows):null;
   const fx = await usdIdr(c.env);
   const grades=canWrite?await sampleScores(c.env,u,rows,fx):null;
-  const reviewing=tab==='pending'&&canWrite,clock=now();
+  const reviewing=tab==='pending'&&canWrite&&isTZ(u),clock=now();
+  const evidence=canWrite&&isTZ(u)?await Promise.all(rows.map(r=>r.status==='PENDING'?batchStamp(r):'')):[];
   const lateTab=tab==='late'||tab==='missing',lates=lateTab&&rows.length?await lateInfo(c.env,rows):null;
   const lateCell=(r:any)=>{
     const x=lates?.get(r.shop_id+':'+r.id),d=(sec:number)=>Math.max(1,Math.ceil(sec/86400));
@@ -1821,9 +1824,10 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
                 <label>${k(L,'srNote')}<input name="note" required maxlength="250"></label>
                 <label><input type="checkbox" name="confirm" value="1" required> ${k(L,'srConfirm')}</label>
                 <button class="ghost">${k(L,'srRelease')}</button></form>`:''}`
+            : !isTZ(u)?`<span class="muted">${k(L,'tzSample')}</span>`
             : r.is_approvable === 0
             ? `<span class="bad">${k(L, 'not_approvable')}</span><div class="muted">${esc(r.disapprovable ?? '')}</div>`
-            : `<form method="post" action="/kol/samples/${r.shop_id}/${encodeURIComponent(r.id)}/reject" class="inline"><input type="hidden" name="token" value="${esc(r.review_token??'')}"><select name="reason" required><option value="">${k(L, 'reject_reason')}</option>${REJECT_REASONS.map((x) => `<option value="${x}">${esc(k(L, ('rr_' + x) as any))}</option>`).join('')}</select><button class="ghost">${k(L, 'reject')}</button></form>`
+            : `<form method="post" action="/kol/samples/${r.shop_id}/${encodeURIComponent(r.id)}/reject" class="inline"><input type="hidden" name="token" value="${esc(r.review_token??'')}"><input type="hidden" name="stamp" value="${esc(evidence[i])}"><select name="reason" required><option value="">${k(L, 'reject_reason')}</option>${REJECT_REASONS.map((x) => `<option value="${x}">${esc(k(L, ('rr_' + x) as any))}</option>`).join('')}</select><label><input type="checkbox" name="confirm" value="1" required> ${k(L,'confirm_tiktok')}</label><button class="ghost">${k(L, 'reject')}</button></form>`
           : r.source === 'manual' && ['SHIPPED', 'CONTENT_PENDING'].includes(r.status) && canWrite
             ? `<form method="post" action="/kol/samples/${r.shop_id}/${encodeURIComponent(r.id)}/manual" class="inline">${r.status==='SHIPPED'?receiveFields(L):''}<button class="ghost" name="status" value="${r.status === 'SHIPPED' ? 'CONTENT_PENDING' : 'COMPLETED'}">${k(L, r.status === 'SHIPPED' ? 'mark_received' : 'mark_completed')}</button></form>`
             : r.reject_reason
@@ -1833,7 +1837,7 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
       const selectable=reviewing&&!expired&&r.source==='tiktok'&&r.status==='PENDING'
         && r.review_started==null && r.reviewed_at==null && r.is_approvable!==0;
       const pick = reviewing ? `<td class="ks-pick">${selectable ? `<label><input class="sp" type="checkbox" form="sampleApproval" aria-label="${esc(r.shop_name)} #${esc(r.id)}" name="ids" value="${r.shop_id}:${esc(r.id)}${r.review_token?`:${esc(r.review_token)}`:''}"></label>` : ''}</td>` : '';
-      const wa=selectable?waFields(L,r.shop_id+':'+r.id):'';
+      const wa=selectable?`<input type="hidden" form="sampleApproval" name="stamp:${r.shop_id}:${esc(r.id)}" value="${esc(evidence[i])}">`+waFields(L,r.shop_id+':'+r.id):'';
       const kocLink=canFollow(u)?`<a href="/kol/koc/${r.shop_id}/${encodeURIComponent(r.id)}">${kocText(L,'title')} →</a>`:'';
       if(reviewing){
         const locked=r.review_started!=null||r.reviewed_at!=null;
@@ -1899,7 +1903,7 @@ ${parcelFields(L,'ship')}<label>${k(L, 'notes')}<input name="note"></label><butt
 
 kol.post('/samples/approve', async (c) => {
   const u = c.get('user')!;
-  if (u.role === 'brand_manager') return back(c, '/kol/samples', '没有权限', true);
+  if (!isTZ(u)||u.role === 'brand_manager') return back(c, '/kol/samples', k(c.get('lang'),'tzSample'), true);
   const f = await c.req.parseBody({ all: true });
   const ret=batchLink(f.shop,'pending',f.pg);
   if (f.confirm !== '1') return back(c,ret,'请勾选确认',true);
@@ -1909,11 +1913,15 @@ kol.post('/samples/approve', async (c) => {
   try {batch=checkApprovalBatch(f);}
   catch {return back(c,ret,kocText(c.get('lang'),'waInvalid'),true);}
   if(batch.some(x=>!inShopScope(u.shop_scope,x.shop))) return back(c,ret,kocText(c.get('lang'),'invalid'),true);
+  let facts:Awaited<ReturnType<typeof batchReviewFacts>>;
+  try {
+    facts=await batchReviewFacts(c.env,u,Number(f.shop),batch.map(({id,token,shop})=>({id,token,stamp:f['stamp:'+shop+':'+id]})),true);
+  } catch {return back(c,ret,kocText(c.get('lang'),'changed'),true);}
   let ok = 0;
   const errs: string[] = [];
   for (const {shop,id,token,contact} of batch) {
     try {
-      await reviewSample(c.env,u,shop,id,true,null,token,undefined,contact);
+      await reviewSample(c.env,u,shop,id,true,null,token,facts.get(id)!,contact);
       ok++;
     } catch (e) {
       errs.push(`${id} · ${e instanceof KolError?e.message:kocText(c.get('lang'),'failed')}`);
@@ -1934,10 +1942,13 @@ kol.post('/samples/:shop/:id/release', async (c) => {
 kol.post('/samples/:shop/:id/reject', async (c) => {
   const u = c.get('user')!;
   const shopId = Number(c.req.param('shop'));
-  if (u.role === 'brand_manager' || !inShopScope(u.shop_scope, shopId)) return back(c, batchLink(shopId), '没有权限', true);
-  const f = await c.req.parseBody();
+  if (!isTZ(u)||u.role === 'brand_manager' || !inShopScope(u.shop_scope, shopId)) return back(c, batchLink(shopId), k(c.get('lang'),'tzSample'), true);
+  const f = await c.req.parseBody({all:true});
+  if(f.confirm!=='1'||typeof f.reason!=='string')return back(c,batchLink(shopId),'请勾选确认',true);
   try {
-    await reviewSample(c.env, u, shopId, c.req.param('id'), false, String(f.reason ?? '') as RejectReason, String(f.token??''));
+    const id=c.req.param('id'),token=String(f.token??'');
+    const facts=await batchReviewFacts(c.env,u,shopId,[{id,token,stamp:f.stamp}],false);
+    await reviewSample(c.env,u,shopId,id,false,f.reason as RejectReason,token,facts.get(id)!);
     return back(c, batchLink(shopId), '已拒绝');
   } catch (e) {
     return back(c, batchLink(shopId), (e as Error).message, true);

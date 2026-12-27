@@ -180,8 +180,8 @@ export async function sendTargetInvite(env: Env, user: SessionUser, collabId: nu
     products: products.map((p) => ({ id: p.product_id, target_commission_rate: p.commission_bp })),
     creator_user_open_ids: [cr.open_id],
     seller_contact_info: contactInfo,
-    // 已签约的达人：免审直接发样
-    free_sample_rule: { has_free_sample: true, is_sample_approval_exempt: true },
+    // 短视频样品仍需 TZ 人工审核。直播沿用已有合同约定。
+    free_sample_rule: { has_free_sample: true, is_sample_approval_exempt: c.kind==='live' },
   };
   const token=await claimInvite(env,user,c,cr.open_id,reviewed);
   try {

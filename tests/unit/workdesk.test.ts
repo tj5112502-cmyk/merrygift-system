@@ -12,6 +12,7 @@ import { d1 } from './d1shim';
 const boss = {id:1,role:'admin',shop_scope:'*',username:'boss',display_name:'Boss',lang:'zh'} as const;
 const bd = {...boss,id:2,role:'bd',username:'bd1',shop_scope:'1'} as const;
 const sup = {...boss,id:3,role:'supervisor',username:'sup'} as const;
+const tz={...sup,id:6,username:'tobiah'} as const;
 const bm = {...boss,id:4,role:'brand_manager',username:'bm'} as const;
 function fixture() {
   const db = schemaDb();
@@ -20,7 +21,7 @@ function fixture() {
     INSERT INTO shops(id,app_id,name,status,created_at,updated_at) VALUES(1,1,'A','active',1,1),(2,2,'B','active',1,1);
     INSERT INTO users(id,username,display_name,role,shop_scope,pw_hash,active,created_at,updated_at) VALUES
       (1,'boss','Boss','admin','*','x',1,0,0),(2,'bd1','A','bd','1','x',1,0,0),(3,'sup','Sup','supervisor','*','x',1,0,0),
-      (4,'bm','Brand','brand_manager','*','x',1,0,0),(5,'bd2','B','bd','*','x',1,0,0);
+      (4,'bm','Brand','brand_manager','*','x',1,0,0),(5,'bd2','B','bd','*','x',1,0,0),(6,'tobiah','TZ','supervisor','*','x',1,0,0);
     INSERT INTO creators(id,handle,open_id,owner_user_id,created_at,updated_at) VALUES(1,'alpha','id-a',2,0,0),(2,'beta','id-b',5,0,0);
     INSERT INTO kol_projects(id,name,shop_id,created_at,updated_at) VALUES (1,'P1',1,0,0),(2,'P2',2,0,0);`);
   const env = { DB:d1(db) } as any;
@@ -70,7 +71,8 @@ test('BD 只见自己和可认领的线索，退回可直达，处理后消失�
   const {env,db}=queue();
   const q=await desk(env,bd);
   assert.ok(q.items.every(x=>x.shop_id===1 && x.owner_id===2 && x.task!=='vote' && x.task!=='verify'));
-  assert.equal(taskUrl(q.items.find(x=>x.task==='application')!),'/kol/samples?tab=pending&shop=1&sample=sample-A');
+  assert.equal(q.items.some(x=>x.task==='application'),false);
+  assert.equal(taskUrl((await desk(env,tz,{shop:1})).items.find(x=>x.task==='application')!),'/kol/samples?tab=pending&shop=1&sample=sample-A');
   const rejected=await desk(env,bd,{filter:'returned'});
   assert.deepEqual(rejected.items.map(taskUrl),['/kol/c/1#debt']);
   for(const lang of ['zh','en','id'] as const) {
@@ -126,8 +128,10 @@ test('未绑定档案时用账号与平台 ID 双重限定寄样待办，在途�
     UPDATE kol_samples SET review_started=100 WHERE id='sample-A' AND shop_id=1`);
   const mine=(await desk(env,bd,{filter:'samples'})).items;
   assert.equal(mine.some(x=>x.ref==='hidden'),false);
-  assert.equal(taskUrl(mine.find(x=>x.task==='verifySample')!),'/kol/samples?tab=pending&shop=1&sample=sample-A');
-  assert.equal((await desk(env,sup,{filter:'samples'})).items.some(x=>x.ref==='hidden'),true);
+  assert.equal(mine.length,0);
+  assert.equal(taskUrl((await desk(env,sup,{filter:'samples'})).items.find(x=>x.task==='verifySample')!),'/kol/samples?tab=pending&shop=1&sample=sample-A');
+  assert.equal((await desk(env,sup,{filter:'samples'})).items.some(x=>x.ref==='hidden'),false);
+  assert.equal((await desk(env,tz,{filter:'samples'})).items.some(x=>x.ref==='hidden'),true);
 });
 
 test('已停批次仍保留未知结果，已核实和明确失败不重复挂账',async()=>{
@@ -151,15 +155,15 @@ test('未认领且只有会话或申样的线索单列，已读不删除，真�
       VALUES(1,'a','PENDING','sample_only',unixepoch()+200000,3,3,3),(1,'b','PENDING','both',unixepoch()+99,3,3,3);
     INSERT INTO kol_followups(shop_id,handle,owner_id,state,created_at,updated_at) VALUES(1,'noted',2,'open',1,1)`);
   const work=await desk(env,bd);
-  assert.deepEqual(work.summary,{priority:4,later:1,signals:3,koc:0});
-  assert.equal(work.total,4);
-  assert.deepEqual(work.items.map(t=>t.handle).sort(),['alpha','both','noted','reply']);
-  assert.equal((await desk(env,bd,{filter:'all'})).total,5);
+  assert.deepEqual(work.summary,{priority:3,later:0,signals:3,koc:0});
+  assert.equal(work.total,3);
+  assert.deepEqual(work.items.map(t=>t.handle).sort(),['alpha','noted','reply']);
+  assert.equal((await desk(env,bd,{filter:'all'})).total,3);
   assert.equal(work.types.replies,1);
-  assert.equal(work.types.samples,2);
+  assert.equal(work.types.samples,0);
   assert.equal(work.types.visits,0);
   assert.equal((await desk(env,bd,{filter:'replies'})).items[0].handle,'reply');
-  for(const user of [bd,boss,bm])for(const shop of [1,2]){
+  for(const user of [bd,boss,bm,tz])for(const shop of [1,2]){
     const totals=(await desk(env,user,{shop})).types;
     for(const [filter,n] of Object.entries(totals)){
       assert.equal((await desk(env,user,{filter,shop,count:true})).total,n);
@@ -171,7 +175,7 @@ test('未认领且只有会话或申样的线索单列，已读不删除，真�
   assert.equal((await desk(env,bd,{filter:'leadBoth'})).total,1);
   assert.equal((await desk(env,bd,{filter:'follow'})).total,3);
   assert.equal((await desk(env,bd,{filter:'overdue'})).total,1);
-  assert.equal((await desk(env,bd,{filter:'free'})).total,3);
+  assert.equal((await desk(env,bd,{filter:'free'})).total,1);
   assert.equal((await desk(env,boss,{filter:'signals'})).total,4);
   assert.equal((await desk(env,bm,{filter:'signals'})).total,0);
   db.exec(`INSERT INTO kol_followups(shop_id,handle,owner_id,state,seen,next_at,created_at,updated_at)
@@ -184,7 +188,7 @@ test('未认领且只有会话或申样的线索单列，已读不删除，真�
   assert.equal((await desk(env,bd,{filter:'signals'})).total,3);
   db.exec("INSERT INTO kol_messages(shop_id,message_id,conversation_id,type,from_creator,create_time) VALUES(1,'real','i','TEXT',1,unixepoch())");
   assert.equal((await desk(env,bd,{filter:'signals'})).total,2);
-  assert.equal((await desk(env,bd,{count:true})).total,5);
+  assert.equal((await desk(env,bd,{count:true})).total,4);
   assert.ok((await desk(env,bd)).items.some(t=>t.handle==='chat_only'));
 });
 
@@ -197,27 +201,27 @@ test('申样按截止与待核实拆分，保留逐申请动作，页码越界�
    WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<105)
    INSERT INTO kol_samples(shop_id,id,status,creator_username,approve_deadline,first_seen_at,status_changed_at,updated_at)
       SELECT 1,'late-'||i,'PENDING','newbie',unixepoch()+172999,1,1,1 FROM seq;`);
-  const result=await desk(env,boss);
+  const result=await desk(env,tz);
   assert.deepEqual(result.summary,{priority:5,later:105,signals:3,koc:0});
   assert.equal(result.total,5);
   assert.deepEqual(result.items.map(x=>x.ref).sort(),['expired','none','ship','sooner','unconfirmed']);
-  assert.equal((await desk(env,boss,{filter:'applications'})).total,109);
-  assert.equal((await desk(env,boss,{filter:'expired'})).total,1);
-  assert.equal((await desk(env,boss,{filter:'verifySample'})).total,1);
-  assert.equal((await desk(env,boss,{filter:'dispatch'})).total,1);
-  const urgent=await desk(env,boss,{filter:'escalate'});
+  assert.equal((await desk(env,tz,{filter:'applications'})).total,109);
+  assert.equal((await desk(env,tz,{filter:'expired'})).total,1);
+  assert.equal((await desk(env,tz,{filter:'verifySample'})).total,1);
+  assert.equal((await desk(env,tz,{filter:'dispatch'})).total,1);
+  const urgent=await desk(env,tz,{filter:'escalate'});
   assert.equal(urgent.total,5);
   assert.ok(urgent.items.every(x=>x.area==='samples'));
-  const none=await desk(env,boss,{filter:'payment'});
+  const none=await desk(env,tz,{filter:'payment'});
   assert.equal(none.total,0);
   assert.deepEqual(none.summary,result.summary);
   assert.equal(none.items.length,0);
-  assert.equal((await desk(env,boss,{filter:'later',page:9999})).items.length,5);
-  const pages=(await Promise.all([1,2,3].map(page=>desk(env,boss,{filter:'later',page})))).flatMap(x=>x.items);
+  assert.equal((await desk(env,tz,{filter:'later',page:9999})).items.length,5);
+  const pages=(await Promise.all([1,2,3].map(page=>desk(env,tz,{filter:'later',page})))).flatMap(x=>x.items);
   assert.equal(new Set(pages.map(x=>x.ref)).size,105);
-  assert.equal((await desk(env,boss,{filter:'__proto__'})).total,5);
+  assert.equal((await desk(env,tz,{filter:'__proto__'})).total,5);
   for(const L of ['zh','en','id'] as const) {
-    const {html:s}=await taskPanel(env,boss,L,[{id:1,name:'<shop>'}],{store:'1',task:'later',page:'2'});
+    const {html:s}=await taskPanel(env,tz,L,[{id:1,name:'<shop>'}],{store:'1',task:'later',page:'2'});
     assert.match(s,/task=later&amp;store=1&amp;page=3/);
     assert.match(s,/task=signals&amp;store=1/);
     assert.doesNotMatch(s,/undefined|<shop>|NaN/);
@@ -247,17 +251,17 @@ test('顶部在大型自动线索队列中仍按可见店铺的优先事项计�
     INSERT INTO kol_samples(shop_id,id,status,creator_username,first_seen_at,status_changed_at,updated_at)
        VALUES(2,'ship','AWAITING_SHIPMENT','shipper',1,1,1)`);
   const shops=[{id:1,name:'A'},{id:2,name:'B'}];
-  const panel=await taskPanel(env,boss,'zh',shops,{});
+  const panel=await taskPanel(env,tz,'zh',shops,{});
   assert.equal(panel.priority,251);
   assert.match(panel.html,/自动线索\s+4,100/);
   assert.match(panel.html,/稍后申样\s+939/);
-  assert.equal((await taskPanel(env,boss,'zh',shops,{store:'2'})).priority,undefined);
-  assert.equal((await desk(env,boss,{count:true})).total,251);
-  assert.equal((await desk(env,bd,{count:true})).total,250);
-  assert.equal((await desk(env,boss,{filter:'signals',count:true})).total,4100);
-  assert.equal((await desk(env,boss,{filter:'all',count:true})).total,1190);
-  assert.equal((await desk(env,boss,{filter:'expired',count:true})).total,104);
-  assert.equal((await desk(env,boss,{filter:'escalate',count:true})).total,251);
+  assert.equal((await taskPanel(env,tz,'zh',shops,{store:'2'})).priority,undefined);
+  assert.equal((await desk(env,tz,{count:true})).total,251);
+  assert.equal((await desk(env,bd,{count:true})).total,0);
+  assert.equal((await desk(env,tz,{filter:'signals',count:true})).total,4100);
+  assert.equal((await desk(env,tz,{filter:'all',count:true})).total,1190);
+  assert.equal((await desk(env,tz,{filter:'expired',count:true})).total,104);
+  assert.equal((await desk(env,tz,{filter:'escalate',count:true})).total,251);
   assert.equal(db.prepare('SELECT COUNT(*) n FROM kol_followups').get().n,0);
 });
 test('导航优先数与工作台相同，工单按在用店铺和默认指派范围，未授权项无计数',async()=>{

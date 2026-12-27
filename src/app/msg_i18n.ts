@@ -4,6 +4,11 @@ import type { Lang } from './i18n';
 type Pair = [en: string, id: string];
 
 const EXACT: Record<string, Pair> = {
+  '请逐项核对合同正文，补全风险处理或人工复核说明':['Check every clause and document risks or manual review','Periksa setiap butir dan catat penanganan risiko atau tinjauan manual'],
+  '审核结果已变化或正在审核，请刷新后核对':['Review changed or in progress. Refresh and check again','Tinjauan berubah atau sedang berlangsung. Muat ulang dan periksa kembali'],
+  '请上传双方已签署的 PDF 并确认与审批版一致（最多 10 MB）':['Upload a signed PDF up to 10 MB and confirm it matches the approved copy','Unggah PDF bertanda tangan maksimal 10 MB dan periksa dengan versi yang disetujui'],
+  '签署版保存失败，未触发签约款':['Signed file not saved. No deposit requested','Salinan belum tersimpan. Uang muka belum diajukan'],
+  '请先归档签署版，并复核约定的头款已付':['File the signed contract and verify any deposit first','Arsipkan kontrak bertanda tangan dan verifikasi uang muka terlebih dahulu'],
   '请核实视频、授权对象和有效期，填写核验依据':['Verify the video, advertiser and expiry and record the evidence','Periksa video, pengiklan, dan masa berlaku lalu catat buktinya'],
   '视频或授权码已变化，请刷新后重新核对':['Video or code changed. Reload and verify again','Video atau kode berubah. Muat ulang dan verifikasi lagi'],
   '尾款需先签署、付清前款、全部验收并核实约定的广告码':['Sign, settle earlier payments, accept all videos and verify required codes first','Tandatangani, selesaikan pembayaran sebelumnya, setujui semua video dan verifikasi kode iklan dahulu'],

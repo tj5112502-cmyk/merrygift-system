@@ -1,3 +1,4 @@
+import {pendingExecution} from '../kol/contract_evidence';
 import {boostWord} from './kol_boost';
 import {boostOk} from '../kol/boost';
 // 只根据当前用户已经可见的业务记录生成入口。没有流程副本，表单和最终判断仍由原路由负责。
@@ -213,7 +214,7 @@ export function actionsFor(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData):Acti
   if(c.stage==='contracted'){
     const uncertain=['sending','unknown'].includes(c.invite_state??'');
     if(uncertain)add(k(L,'wd_checkInvite'),sup,op?'invite':'timeline',manager&&canReconcile(c),tr('inviteSent'));
-    else {
+    else if(!pendingExecution(c,payments)) {
       const info=[d.contactHold?tr('contactHold'):d.hasAccount===false?tr('account'):'',
         d.changes.some(x=>x.status==='pending')?tr('changing'):'',
         !c.products||c.products==='[]'?tr('inviteMissing'):''].filter(Boolean);
@@ -250,7 +251,7 @@ export function actionsFor(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData):Acti
       }
     }
   }
-  const canSubmit=['invited','content'].includes(c.stage);
+  const canSubmit=['invited','content'].includes(c.stage)&&!pendingExecution(c,payments);
   if(canSubmit){
     const head=payments.some(p=>p.trigger==='signing'&&p.status!=='paid'&&!p.final_hold);
     const brief=versions.some(v=>v.kind==='brief');

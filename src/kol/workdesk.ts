@@ -1,3 +1,4 @@
+import {workReady} from './contract_evidence';
 // 队列由当前业务状态推导，不复制一份能被手动误关的审批、应付、交付或跟进状态。
 import type {Env,SessionUser} from '../env';
 import {canActAs,canSeeKol,JT} from './rules';
@@ -50,6 +51,7 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
     :"prev.ref_id IS a.ref_id AND prev.created_at=a.created_at";
   const noChange="NOT EXISTS(SELECT 1 FROM kol_changes z WHERE z.collab_id=k.id AND z.status='pending' AND z.kind IN ('quote','cancel'))";
   const boost=has('kol_deliverables','boost_by');
+  const execution=boost?workReady.replaceAll('kol_collabs.','k.'):'1';
   const ready="(p.trigger<>'published' OR k.accepted_at IS NOT NULL)"+(boost?
     " AND NOT EXISTS(SELECT 1 FROM kol_video_final_gate g WHERE g.id=p.id AND g.reason IS NOT NULL)":"");
   if(manager||brand) add('approval','vote',`deals k JOIN kol_approvals a ON a.collab_id=k.id CROSS JOIN who w
@@ -109,6 +111,7 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
   add('delivery',`CASE WHEN k.stage='draft' THEN 'list' WHEN k.stage='negotiating' THEN 'terms'
       WHEN k.stage='accepted' THEN 'close' WHEN ${invitation} THEN 'checkInvite' WHEN ${sign} THEN 'sign' ELSE 'invite' END`,
     `work k CROSS JOIN who w WHERE k.stage IN ('draft','negotiating','accepted','contracted')
+      AND (k.stage<>'contracted' OR ${sign} OR ${invitation} OR ${execution})
       AND (k.stage<>'accepted' OR (NOT ${past}${rating?' AND NOT ('+rating+')':''}))`,'k.id','NULL','NULL',returned);
   add('delivery','contractReturn',`work k WHERE k.is_koc=0 AND k.stage='contract_review'
     AND NOT EXISTS(SELECT 1 FROM kol_approvals a WHERE a.collab_id=k.id AND a.step='contract' AND a.status='pending'

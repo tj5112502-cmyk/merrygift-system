@@ -17,15 +17,24 @@ function fixture() {
       (4,'bm','Brand','brand_manager','*','x',1,0,0),(5,'bd2','B','bd','*','x',1,0,0);
     INSERT INTO creators(id,handle,open_id,owner_user_id,created_at,updated_at) VALUES(1,'alpha','id-a',2,0,0),(2,'beta','id-b',5,0,0);
     INSERT INTO kol_projects(id,name,shop_id,created_at,updated_at) VALUES (1,'P1',1,0,0),(2,'P2',2,0,0);`);
-  const env = { DB:d1(db) } as any;
+  const env = { DB:d1(db),RAW:{put:async(_:string,bytes:ArrayBuffer)=>({size:bytes.byteLength})} } as any;
   const row = (sql:string,...args:unknown[]) => db.prepare(sql).get(...args);
   return { db,env,row };
 }
-import { saveContractFields, submitContract, getCollab, decide, requestChange } from '../../src/kol/service';
+import { saveContractFields, submitContract, getCollab, decide as vote, requestChange } from '../../src/kol/service';
 import { attachContract, recordSigning, withdrawContract, contractStamp } from '../../src/kol/contract_rounds';
 import { signedAtMap, dueOf } from '../../src/kol/payplan';
 import { latestReview } from '../../src/kol/review';
 
+import {checklist,riskState} from '../../src/kol/contract_evidence';
+async function checked(env:any) {
+  return {...Object.fromEntries(checklist.map(k=>['check_'+k,'1'])),contract_nonce:(await getCollab(env,1)).contract_nonce,
+    review_stamp:riskState(await latestReview(env,1)).stamp,manual_review:'逐条核对，无额外风险'};
+}
+async function decide(env:any,u:Parameters<typeof vote>[1],id:number,approve:boolean,comment:string) {
+  return vote(env,u,id,approve,comment,null,await checked(env));
+}
+const signed={file:new File(['%PDF-1.4\nSigned copy\n%%EOF'],'signed.pdf',{type:'application/pdf'}),matches:true};
 const fields = (amount:number) => ({
   quote_minor:amount,gross_minor:amount,need_ad_code:true,project_id:1,video_count:2,quote_note:'2 videos',
   payments:[
@@ -102,10 +111,18 @@ test('分级、签约和应付日分开，登记真实签署只触发一次签�
   const before=await get();
   await assert.rejects(recordSigning(env,bd,before,'2024-02-30'));
   await assert.rejects(recordSigning(env,bd,before,'2999-12-30'));
-  await recordSigning(env,bd,before,'2024-09-09');
+  await assert.rejects(recordSigning(env,bd,before,'2024-09-09'),/PDF/);
+  await assert.rejects(recordSigning(env,bd,before,'2024-09-09',{...signed,matches:false}),/PDF/);
+  await assert.rejects(recordSigning(env,bd,before,'2024-09-09',{...signed,file:new File(['not pdf'],'x.pdf')}),/PDF/);
+  assert.equal(row("SELECT count(*) n FROM kol_approvals WHERE step='payment'").n,0);
+  await recordSigning(env,bd,before,'2024-09-09',signed);
+  const copy=row('SELECT signed_key,signed_digest,contract_key FROM kol_reviews WHERE terms_json IS NOT NULL');
+  assert.match(copy.signed_key,/signed-/);
+  assert.equal(copy.signed_digest.length,64);
+  assert.equal(copy.contract_key,'first.pdf');
   await assert.rejects(recordSigning(env,bd,before,'2024-09-10'));
-  const signed=(await signedAtMap(env,[1])).get(1);
-  assert.equal(dueOf({due_mode:'signing',due_days:3,due_date:null},signed,null),'2024-09-12');
+  const signedDate=(await signedAtMap(env,[1])).get(1);
+  assert.equal(dueOf({due_mode:'signing',due_days:3,due_date:null},signedDate,null),'2024-09-12');
   assert.equal(row("SELECT COUNT(*) n FROM kol_approvals WHERE step='payment' AND status='pending'").n,1);
   assert.equal(row("SELECT status FROM kol_payments WHERE seq=2").status,'waiting');
 });
@@ -225,4 +242,35 @@ test('审核中转页支持跨页与减少动态效果。服务商、文件异�
   await assert.rejects(trialReview(env,bd,'demo'),{message:safe});
   assert.equal(mock.mock.callCount(),1);
   assert.equal(row("SELECT error FROM ai_calls WHERE task='contract_review'").error,'合同审核服务调用失败');
+});
+
+test('合同逐项核验，自动审阅缺失需人工说明，换结果不能沿用旧页面和上一位审核',async()=>{
+  const {env,db,get,pending,row}=await setup(600_000_000);
+  await submitContract(env,bd,await get());
+  const id=pending().id,form=await checked(env);
+  const approve=(f:any)=>vote(env,sup,id,true,'',null,f);
+  await assert.rejects(approve({}),/审核结果/);
+  await assert.rejects(approve({...form,check_identity:''}),/核对合同/);
+  await assert.rejects(approve({...form,manual_review:' '}),/核对合同/);
+  const insert=db.prepare(`INSERT INTO kol_reviews(collab_id,created_at,finished_at,contract_key,invoice_key,status,result)
+    VALUES(1,1,2,'first.pdf','tax.pdf','done',?)`);
+  insert.run(JSON.stringify({issues:[{severity:'high'},{severity:'high'}]}));
+  await assert.rejects(approve(form),/审核结果/);
+  const high={...await checked(env),risk_0:'补充条款'};
+  await assert.rejects(approve(high),/核对合同/);
+  await approve({...high,risk_1:'书面例外确认'});
+  assert.deepEqual(JSON.parse(row("SELECT contract_check FROM kol_approvals WHERE id=?",id).contract_check).risks,['补充条款','书面例外确认']);
+  insert.run(JSON.stringify({issues:[]}));
+  await assert.rejects(decide(env,bm,pending('brand_manager').id,true,''),/刷新/);
+  assert.equal((await get()).stage,'contract_review');
+  await decide(env,bm,pending('brand_manager').id,false,'重新核对');
+  assert.equal((await get()).stage,'negotiating');
+});
+test('签署版写入失败不能记录签署日、触发 DP 或冒充已签',async()=>{
+  const {env,get,pending,row}=await setup();
+  await submitContract(env,bd,await get());await decide(env,sup,pending().id,true,'');
+  env.RAW.put=async()=>null;
+  await assert.rejects(recordSigning(env,bd,await get(),'2025-01-01',signed),/签署版/);
+  assert.equal((await get()).contract_signed_at,null);
+  assert.equal(row("SELECT count(*) n FROM kol_approvals WHERE step='payment'").n,0);
 });

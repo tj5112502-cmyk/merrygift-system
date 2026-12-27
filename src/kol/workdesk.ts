@@ -60,7 +60,7 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
     WHERE g.tz_wait=1 AND (w.role<>'bd' OR k.bd_user_id=w.uid)`,'g.id','g.created_at+172800');
   if(manager||brand) add('approval','vote',`deals k JOIN kol_approvals a ON a.collab_id=k.id CROSS JOIN who w
     WHERE a.status='pending' AND (w.role='admin' OR w.role=a.role) AND (
-      (k.is_koc=1 AND NOT EXISTS(SELECT 1 FROM kol_approvals prev WHERE prev.collab_id=a.collab_id AND prev.step=a.step
+      (k.is_koc=1 ${isTZ(u)?'':"AND a.step NOT IN ('list','sample')"} AND NOT EXISTS(SELECT 1 FROM kol_approvals prev WHERE prev.collab_id=a.collab_id AND prev.step=a.step
         AND prev.ref_id IS a.ref_id AND prev.created_at=a.created_at AND prev.decided_by=w.uid AND prev.status='approved'))
       OR (k.is_koc=0 AND (a.step<>'list' OR k.stage='list_review')
         ${changeGate?`AND (a.step<>'change' OR NOT EXISTS(SELECT 1 FROM kol_change_tz g WHERE g.id=a.ref_id AND g.collab_id=k.id AND g.tz_wait=1))`:''}
@@ -222,6 +222,7 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
     JOIN allowed b ON b.id=s.shop_id LEFT JOIN deals k ON k.id=s.collab_id AND k.shop_id=s.shop_id
     LEFT JOIN creators c ON c.id=COALESCE(s.creator_id,(SELECT id FROM creators WHERE handle=s.creator_username)) CROSS JOIN who w
     WHERE s.source='tiktok' AND s.status IN ('PENDING','AWAITING_SHIPMENT')
+    ${isTZ(u)?'':`AND (s.status<>'PENDING' OR (w.manager AND ${held}))`}
     AND (w.manager OR (k.bd_user_id=w.uid AND (s.creator_id IS NULL OR s.creator_id=k.creator_id))
       OR (s.collab_id IS NULL AND NOT EXISTS(SELECT 1 FROM creators r WHERE r.owner_user_id<>w.uid AND r.id IN (
          ${sampleCreatorIds(has('kol_contact_rules'))}))))`,'s.id',

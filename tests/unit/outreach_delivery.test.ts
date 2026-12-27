@@ -326,3 +326,19 @@ test('领取后才出现同父旧私信，开会话、发文字后都要在下�
     mock.mock.restore();
   }
 });
+
+test('历史免审模板发送新邀约时强制保留 TZ 申样审核，不回写历史配置',async t=>{
+  const {db,env,batch,row}=await fixture();batch(1);
+  db.exec(`UPDATE outreach_batches SET params_json=json_set(params_json,'$.sample_exempt',json('true'),'$.free_sample',json('true'))`);
+  const before=db.prepare("SELECT params_json FROM outreach_batches WHERE id=1").get().params_json;
+  let rule:unknown;
+  t.mock.method(globalThis,'fetch',async(url:string,opts:any)=>{
+    if(url.includes('quota'))return Response.json({code:0,data:{unlimited:true}});
+    rule=JSON.parse(opts.body).free_sample_rule;
+    return Response.json({code:0,data:{target_collaboration:{id:'62000001'}}});
+  });
+  await runBatches(env,900);
+  assert.equal(row().status,'sent');
+  assert.deepEqual(rule,{has_free_sample:true,is_sample_approval_exempt:false});
+  assert.equal(db.prepare("SELECT params_json FROM outreach_batches WHERE id=1").get().params_json,before);
+});

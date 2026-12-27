@@ -6,6 +6,7 @@ import { d1 } from './d1shim';
 const boss = {id:1,role:'admin',shop_scope:'*',username:'boss',display_name:'Boss',lang:'zh'} as const;
 const bd = {...boss,id:2,role:'bd',username:'bd1',shop_scope:'1'} as const;
 const sup = {...boss,id:3,role:'supervisor',username:'sup'} as const;
+const tz={...sup,id:6,username:'tobiah'} as const;
 const bm = {...boss,id:4,role:'brand_manager',username:'bm'} as const;
 function fixture() {
   const db = schemaDb();
@@ -14,7 +15,7 @@ function fixture() {
     INSERT INTO shops(id,app_id,name,status,created_at,updated_at) VALUES(1,1,'A','active',1,1),(2,2,'B','active',1,1);
     INSERT INTO users(id,username,display_name,role,shop_scope,pw_hash,active,created_at,updated_at) VALUES
       (1,'boss','Boss','admin','*','x',1,0,0),(2,'bd1','A','bd','1','x',1,0,0),(3,'sup','Sup','supervisor','*','x',1,0,0),
-      (4,'bm','Brand','brand_manager','*','x',1,0,0),(5,'bd2','B','bd','*','x',1,0,0);
+      (4,'bm','Brand','brand_manager','*','x',1,0,0),(5,'bd2','B','bd','*','x',1,0,0),(6,'tobiah','TZ','supervisor','*','x',1,0,0);
     INSERT INTO creators(id,handle,open_id,owner_user_id,created_at,updated_at) VALUES(1,'alpha','id-a',2,0,0),(2,'beta','id-b',5,0,0);
     INSERT INTO kol_projects(id,name,shop_id,created_at,updated_at) VALUES (1,'P1',1,0,0),(2,'P2',2,0,0);`);
   const env = { DB:d1(db) } as any;
@@ -60,7 +61,7 @@ test('平台样品通过与拒绝同时提交，只有一次对外写入，迟�
     return Response.json({code:0,data:{}});
   });
   const decisions=await Promise.allSettled([
-    reviewSample(env,bd,1,'test1',true,null,'',undefined,{state:'unreached'}),reviewSample(env,sup,1,'test1',false,'OTHER')
+    reviewSample(env,tz,1,'test1',true,null,'',undefined,{state:'unreached'}),reviewSample(env,tz,1,'test1',false,'OTHER')
   ]);
   assert.equal(decisions.filter(x=>x.status==='fulfilled').length,1);
   assert.equal(votes.length,1);
@@ -78,7 +79,7 @@ test('样品申请超时只允许主管核实后解锁，旧表单不能重放�
     n++; if(n===1) throw new Error('interrupted');
     return Response.json({code:0,data:{}});
   });
-  const op=(v='')=>reviewSample(env,bd,1,'test1',true,null,v,undefined,{state:'unreached'});
+  const op=(v='')=>reviewSample(env,tz,1,'test1',true,null,v,undefined,{state:'unreached'});
   await assert.rejects(op(),/核实/);
   const token=one().review_token;
   assert.equal(db.prepare("SELECT state FROM kol_sample_whatsapp WHERE sample_id='test1'").get().state,'unreached');
@@ -102,13 +103,13 @@ test('平台审批成功但审计失败时不重发，同步可确认实际状�
   t.mock.method(globalThis,'fetch',async()=>{n++;return Response.json({code:0,data:{}});});
   db.exec(`CREATE TRIGGER offline_audit BEFORE INSERT ON audit_log WHEN NEW.action='kol.sample.approve'
     BEGIN SELECT RAISE(ABORT,'offline'); END;`);
-  await assert.rejects(reviewSample(env,bd,1,'test1',true,null,'',undefined,{state:'unreached'}),/核实/);
-  await assert.rejects(reviewSample(env,bd,1,'test1',false,'OTHER'),/核实/);
+  await assert.rejects(reviewSample(env,tz,1,'test1',true,null,'',undefined,{state:'unreached'}),/核实/);
+  await assert.rejects(reviewSample(env,tz,1,'test1',false,'OTHER'),/核实/);
   assert.equal(one().status,'PENDING');
   await upsertSample(env,1,{id:'test1',status:'SHIPPED',creator:{username:'alpha'}});
   assert.equal(one().status,'SHIPPED');
   assert.equal(db.prepare("SELECT state FROM kol_sample_whatsapp WHERE sample_id='test1'").get().state,'unreached');
-  await assert.rejects(reviewSample(env,bd,1,'test1',true,null),/待审核/);
+  await assert.rejects(reviewSample(env,tz,1,'test1',true,null),/待审核/);
   assert.equal(n,1);
 });
 
@@ -117,9 +118,31 @@ test('审批联系记录写入失败则回滚领取，禁止在没有先保存 W
   let n=0;
   t.mock.method(globalThis,'fetch',async()=>{n++;return Response.json({code:0});});
   db.exec("CREATE TRIGGER simulate_storage_error BEFORE INSERT ON kol_sample_whatsapp BEGIN SELECT RAISE(ABORT,'full'); END");
-  await assert.rejects(reviewSample(env,bd,1,'test1',true,null,'',undefined,{state:'reached',phone:'081200003456'}));
+  await assert.rejects(reviewSample(env,tz,1,'test1',true,null,'',undefined,{state:'reached',phone:'081200003456'}));
   assert.equal(n,0);
   assert.equal(one().review_started,null);
   assert.equal(row("SELECT COUNT(*) n FROM audit_log WHERE action='kol.sample.review'").n,0);
+  assert.equal(row('SELECT COUNT(*) n FROM kol_sample_whatsapp').n,0);
+});
+
+test('申样只有本人能决定，停用、冒名、变更范围和领取前权限变化都不能触发申请或写入联系状态',async t=>{
+  const {env,db,row,one}=await start();
+  const hit=t.mock.method(globalThis,'fetch',async()=>Response.json({code:0,data:{}}));
+  const submit=(u:any)=>reviewSample(env,u,1,'test1',true,null,'',undefined,{state:'unreached'});
+  for(const u of [bd,boss,sup,{...sup,username:'tobiah'},{...tz,username:'Tobiah'},{...tz,shop_scope:'2'}]){
+    await assert.rejects(submit(u),/权限/);
+    await assert.rejects(reviewSample(env,u,1,'test1',false,'OTHER'),/权限/);
+  }
+  db.exec("UPDATE users SET active=0 WHERE id=6");
+  await assert.rejects(submit(tz),/权限/);
+  db.exec("UPDATE users SET active=1 WHERE id=6");
+  const original=env.DB.batch.bind(env.DB);
+  env.DB.batch=(...args:any[])=>{
+    db.exec("UPDATE users SET shop_scope='2' WHERE id=6");
+    return original(...args);
+  };
+  await assert.rejects(submit(tz),/刷新/);
+  assert.equal(one().review_started,null);
+  assert.equal(hit.mock.callCount(),0);
   assert.equal(row('SELECT COUNT(*) n FROM kol_sample_whatsapp').n,0);
 });

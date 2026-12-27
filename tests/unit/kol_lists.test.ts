@@ -8,6 +8,7 @@ import { d1 } from './d1shim';
 const boss = {id:1,role:'admin',shop_scope:'*',username:'boss',display_name:'Boss',lang:'zh'} as const;
 const bd = {...boss,id:2,role:'bd',username:'bd1',shop_scope:'1'} as const;
 const sup = {...boss,id:3,role:'supervisor',username:'sup'} as const;
+const tz={...sup,id:6,username:'tobiah'} as const;
 const bm = {...boss,id:4,role:'brand_manager',username:'bm'} as const;
 function fixture() {
   const db = schemaDb();
@@ -16,7 +17,7 @@ function fixture() {
     INSERT INTO shops(id,app_id,name,status,created_at,updated_at) VALUES(1,1,'A','active',1,1),(2,2,'B','active',1,1);
     INSERT INTO users(id,username,display_name,role,shop_scope,pw_hash,active,created_at,updated_at) VALUES
       (1,'boss','Boss','admin','*','x',1,0,0),(2,'bd1','A','bd','1','x',1,0,0),(3,'sup','Sup','supervisor','*','x',1,0,0),
-      (4,'bm','Brand','brand_manager','*','x',1,0,0),(5,'bd2','B','bd','*','x',1,0,0);
+      (4,'bm','Brand','brand_manager','*','x',1,0,0),(5,'bd2','B','bd','*','x',1,0,0),(6,'tobiah','TZ','supervisor','*','x',1,0,0);
     INSERT INTO creators(id,handle,open_id,owner_user_id,created_at,updated_at) VALUES(1,'alpha','id-a',2,0,0),(2,'beta','id-b',5,0,0);
     INSERT INTO kol_projects(id,name,shop_id,created_at,updated_at) VALUES (1,'P1',1,0,0),(2,'P2',2,0,0);`);
   const env = { DB:d1(db) } as any;
@@ -103,7 +104,8 @@ test('合作列表、总览与原片库可达末页，移动窄屏保留表内�
 });
 
 test('寄样按每页最多 50 笔选择，批量通过不包裹单条拒绝表单',async()=>{
-  const {html,db}=setup();
+  const {html,db,env}=setup();
+  env.actor=tz;
   db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<301)
     INSERT INTO kol_samples(shop_id,id,status,creator_id,creator_username,first_seen_at,status_changed_at,updated_at)
       SELECT 1,CAST(i AS TEXT),'PENDING',1,'alpha',1,i,i FROM n`);
@@ -120,7 +122,8 @@ test('寄样按每页最多 50 笔选择，批量通过不包裹单条拒绝表�
 });
 
 test('寄样处理中和已审不显示可通过项，解锁后的新表单带核实版本',async()=>{
-  const {html,db}=setup();
+  const {html,db,env}=setup();
+  env.actor=tz;
   if (!db.prepare("SELECT 1 FROM pragma_table_info('kol_samples') WHERE name='review_token'").get())
     db.exec('ALTER TABLE kol_samples ADD COLUMN review_token TEXT; ALTER TABLE kol_samples ADD COLUMN review_started INTEGER');
   db.exec(`INSERT INTO kol_samples(shop_id,id,status,creator_id,first_seen_at,status_changed_at,updated_at,review_started,reviewed_at,review_token)
@@ -223,7 +226,11 @@ test('寄样完整档案、批量与定位共用实时权限，跨店、旧名�
   assert.doesNotMatch(blocked,/foreignAlias|data-cards="samples"/);
   assert.match(blocked,/tab=pending[^>]+>[^<]* 201</);
   const saved=await html('/work/batch?tab=pending&shop=1&sample=s001');
-  assert.match(saved,/value="1:s001"/);
+  assert.match(saved,/case001/);
+  assert.doesNotMatch(saved,/value="1:s001"|name="ids"/);
+  env.actor=tz;
+  assert.match(await html('/work/batch?tab=pending&shop=1&sample=s001'),/value="1:s001"/);
+  env.actor=bd;
   assert.doesNotMatch(saved,/case002/);
   db.exec('UPDATE kol_collabs SET bd_user_id=2 WHERE id=102');
   assert.match(await html('/work/samples?shop=1&sample=c'),/otherBD/);

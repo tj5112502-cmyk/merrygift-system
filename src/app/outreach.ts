@@ -232,7 +232,7 @@ const O = {
   message: ['给达人的留言（显示在邀约里）', 'Message to creators (shown in invite)', 'Pesan untuk kreator (di undangan)'],
   days: ['邀约有效天数', 'Invite valid days', 'Masa berlaku undangan (hari)'],
   free_sample: ['提供免费样品', 'Offer free samples', 'Sediakan sampel gratis'],
-  sample_exempt: ['样品免审核（自动通过）', 'Auto-approve samples', 'Sampel disetujui otomatis'],
+  sample_exempt: ['申样由 TZ 本人审核', 'Only TZ can review sample requests', 'Hanya TZ yang dapat meninjau permintaan sampel'],
   template: ['私信内容（{name} = 达人昵称，{handle} = @账号）', 'Message ({name} = nickname, {handle} = @username)', 'Pesan ({name} = nama, {handle} = @username)'],
   use_tpl: ['用话术模板', 'Use template', 'Pakai template'],
   product_card: ['附一张商品卡（可不选）', 'Attach a product card (optional)', 'Lampirkan kartu produk (opsional)'],
@@ -374,7 +374,7 @@ function readInvite(f: Record<string, any>): InviteParams | string {
     message: String(f.message ?? '').trim().slice(0, 500),
     days: Math.max(1, Math.min(180, Number(f.days) || 30)),
     free_sample: f.free_sample === '1',
-    sample_exempt: f.sample_exempt === '1',
+    sample_exempt: false,
   };
 }
 
@@ -505,7 +505,7 @@ ${await productPicker(c.env, L, shopId, [])}
 <label style="display:block;margin:8px 0">${esc(ot(L, 'dm_follow'))}<textarea name="dm_text" rows="2" maxlength="1000" style="width:100%" placeholder="${esc(ot(L, 'dm_follow_ph'))}"></textarea></label>
 <div class="inline"><label>${esc(ot(L, 'days'))}<input name="days" type="number" min="1" max="180" value="30" style="width:80px"></label>
 <label><input type="checkbox" name="free_sample" value="1" checked> ${esc(ot(L, 'free_sample'))}</label>
-<label><input type="checkbox" name="sample_exempt" value="1"> ${esc(ot(L, 'sample_exempt'))}</label></div>
+<span class="muted">${esc(ot(L, 'sample_exempt'))}</span></div>
 <div class="inline" style="margin-top:8px"><label>${esc(ot(L, 'direct_want'))}<select name="want">${TPL_COUNTS.map((n) => opt(String(n), '50', String(n))).join('')}</select></label>
 <label><input type="checkbox" name="save_tpl" value="1"> ${esc(ot(L, 'direct_save'))}</label><label>${esc(ot(L, 'tpl_name'))}<input name="tpl_name" maxlength="60"></label></div>
 <p><button name="send_now" value="1">${esc(ot(L, 'direct_go2'))}</button> <button class="ghost" name="save_only" value="1" formnovalidate>${esc(ot(L, 'save_only'))}</button></p></form></div>
@@ -675,7 +675,7 @@ ${await productPicker(c.env, L, b.shop_id, p.products)}
 <label style="display:block;margin:8px 0">${esc(ot(L, 'message'))}<textarea name="message" rows="3" maxlength="500" style="width:100%">${esc(p.message)}</textarea></label>
 <div class="inline"><label>${esc(ot(L, 'days'))}<input name="days" type="number" min="1" max="180" value="${p.days}" style="width:80px"></label>
 <label><input type="checkbox" name="free_sample" value="1" ${p.free_sample ? 'checked' : ''}> ${esc(ot(L, 'free_sample'))}</label>
-<label><input type="checkbox" name="sample_exempt" value="1" ${p.sample_exempt ? 'checked' : ''}> ${esc(ot(L, 'sample_exempt'))}</label></div>
+<span class="muted">${esc(ot(L, 'sample_exempt'))}</span></div>
 <p><button>${esc(ot(L, 'save'))}</button></p></form></div>`;
       } else {
         const p: DmParams = params ?? { template: '' };
@@ -923,7 +923,7 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
       const canDel = t.created_by === u.id || ['admin', 'supervisor'].includes(u.role);
       const detail =
         t.kind === 'invite'
-          ? `${await prodSummary(c.env, L, t.shop_id, (p as InviteParams).products)}<div class="muted f12">${esc(ot(L, 'days'))} ${(p as InviteParams).days} · ${esc(ot(L, 'free_sample'))} ${(p as InviteParams).free_sample ? '✓' : '—'}${(p as InviteParams).free_sample && (p as InviteParams).sample_exempt ? ` · ${esc(ot(L, 'sample_exempt'))}` : ''}</div>${(p as InviteParams).message ? `<div class="f12 or-msg">${esc((p as InviteParams).message)}</div>` : ''}`
+          ? `${await prodSummary(c.env, L, t.shop_id, (p as InviteParams).products)}<div class="muted f12">${esc(ot(L, 'days'))} ${(p as InviteParams).days} · ${esc(ot(L, 'free_sample'))} ${(p as InviteParams).free_sample ? '✓' : '—'}${(p as InviteParams).free_sample ? ` · ${esc(ot(L, 'sample_exempt'))}` : ''}</div>${(p as InviteParams).message ? `<div class="f12 or-msg">${esc((p as InviteParams).message)}</div>` : ''}`
           : `<div class="f12 or-msg">${esc((p as DmParams).template)}</div>`;
       cards.push(`<div class="card"><h3>${esc(t.name)} <span class="pill">${esc(ot(L, t.kind === 'dm' ? 'dm' : 'invite'))}</span></h3>
 <p class="muted f12">${esc(ot(L, 'tpl_shop'))} ${esc(shopName.get(t.shop_id) ?? String(t.shop_id))} · ${esc(t.who)} · ${esc(ot(L, 'tpl_max'))} ${t.max_creators} · ${esc(ot(L, 'filters_used'))} ${nf} · <a href="/kol/outreach/search?${filtersQs(f)}&shop=${t.shop_id}">${esc(ot(L, 'tpl_filters'))}</a>${t.last_used_at ? ` · ${esc(ot(L, 'tpl_used', { n: t.use_count }))} · ${ts(t.last_used_at)}` : ''}</p>

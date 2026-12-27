@@ -180,3 +180,36 @@ test('私信列表、整理、详情与写入不对品牌经理开放，改名�
   assert.equal(await visibleUnread(env,{...u,role:'brand_manager'}),0);
   assert.equal(calls,0);
 });
+
+test('总数对得上时只读第一页，对不上、返回 0 或查询失败都完整读取，满一小时必完整读',async t=>{
+  const {db,env}=await fixture();
+  const conv=(id:string,n=1)=>({id,unread_count:n});
+  let list=Array.from({length:120},(_,i)=>conv('c'+i)),count:any=120,urls:string[]=[];
+  t.mock.method(globalThis,'fetch',async(url:string)=>{
+    const u=new URL(url);urls.push(u.pathname);
+    if(u.pathname.endsWith('/group_counts')){
+      if(count===null)return Response.json({code:123,message:'x'});
+      return ok({data:{group_counts:[{group_type:'UNREAD',count},{group_type:'UNREPLIED',count:7}]}});
+    }
+    const from=Number(u.searchParams.get('page_token')||0),more=from+50<list.length;
+    return ok({conversations:list.slice(from,from+50),has_more:more,next_page_token:more?String(from+50):''});
+  });
+  const unread=()=>(db.prepare('SELECT COUNT(*) n FROM kol_conversations WHERE unread_count>0').get() as any).n;
+  const run=async()=>{urls=[];await refreshUnread(env);return urls.length};
+  assert.equal(await run(),3); // 第一次没有完整记录
+  assert.equal(await run(),2); // 总数 + 第一页
+  assert.deepEqual((await unreadSync(env,1))?.counts,{unread:120,unreplied:7});
+  list=[conv('fresh',4),...list];count=121;
+  assert.equal(await run(),2);
+  assert.equal(unread(),121);
+  list=list.slice(0,60);count=60; // 在 TikTok 里读掉了一批
+  await run();
+  assert.equal(unread(),60);
+  count=null;assert.equal(await run(),3);
+  list=[];count=0;await run();
+  assert.equal(unread(),0);
+  list=[conv('a')];count=1;await run();
+  const real=Date.now;t.mock.method(Date,'now',()=>real()+3_600_000);
+  assert.equal(await run(),1);
+  assert.ok(!urls[0].endsWith('/group_counts'));
+});

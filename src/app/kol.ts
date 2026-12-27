@@ -2024,8 +2024,10 @@ kol.on('GET',['/inbox','/work/inbox'], async (c) => {
   const status = (['UNREAD', 'UNREPLIED', 'ALL'].includes(c.req.query('status') ?? '') ? c.req.query('status') : 'UNREPLIED') as 'UNREAD' | 'UNREPLIED' | 'ALL';
   let listHtml = '';
   let syncHtml = '';
+  let live: {unread:number;unreplied:number}|undefined; // 全店总数，只给能看全部会话的人
   if (shops.some((s) => s.id === shopId)) {
     const sync = await unreadSync(c.env, shopId);
+    if (seesAllCollabs(u)) live = sync?.counts;
     syncHtml = `<p class="muted" role="status">${k(L,'inbox_sync')} · ${ts(sync?.at)}
       ${sync?.state === 'error' ? `<span class="bad">${k(L,'inbox_failed')}</span>` : sync?.state === 'running' ? k(L,'inbox_running') : ''}</p>`;
     try {
@@ -2051,7 +2053,7 @@ ${cr ? `<div class="muted">${k(L, 'in_library')}${cr.owner_user_id ? ` · ${esc(
     }
   }
   const tabs = (['UNREPLIED', 'UNREAD', 'ALL'] as const)
-    .map((st) => `<a class="pill${st === status ? ' on' : ''}" href="/kol/inbox?shop=${shopId}&status=${st}">${k(L, st === 'UNREAD' ? 'unread' : st === 'UNREPLIED' ? 'unreplied' : 'all_conv')}</a>`)
+    .map((st) => `<a class="pill${st === status ? ' on' : ''}" href="/kol/inbox?shop=${shopId}&status=${st}">${k(L, st === 'UNREAD' ? 'unread' : st === 'UNREPLIED' ? 'unreplied' : 'all_conv')}${st === 'UNREAD' && live?.unread ? ` ${live.unread}` : st === 'UNREPLIED' && live?.unreplied ? ` ${live.unreplied}` : ''}</a>`)
     .join(' ');
   const shopSel = shops.length > 1 ? shops.map((s) => `<a class="pill${s.id === shopId ? ' on' : ''}" href="/kol/inbox?shop=${s.id}&status=${status}">${esc(s.name)}</a>`).join(' ') + ' · ' : '';
   return c.html(page(u, L, '/kol', k(L, 'inbox'), `${subnav(L, 'inbox', menuFor(u))}<div class="card"><div style="line-height:2;margin-bottom:8px">${shopSel}${tabs} <a class="pill" href="/kol/inbox/triage?shop=${shopId}">${k(L, 'triage')}</a></div>${syncHtml}${listHtml}</div>`, flashOf(c)));

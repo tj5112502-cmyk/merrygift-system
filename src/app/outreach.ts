@@ -1,4 +1,5 @@
 import {findTabs} from './creator_search';
+import {canClean,cleanupTitle,registerCleanup} from './invite_cleanup';
 import {invitationMode} from './actions';
 import {t as actionText} from './i18n';
 import { portrait } from './portraits';
@@ -379,15 +380,18 @@ function readInvite(f: Record<string, any>): InviteParams | string {
 
 export function registerOutreach(kol: Hono<{ Bindings: Env; Variables: any }>, header: Header) {
   const render = async (c: any, title: string, body: string) => c.html(page(c.get('user'), c.get('lang'), '/kol', title, `${await header(c)}${body}`, flashOf(c)));
-  const tabs = (L: Lang, on: 'search' | 'batches' | 'templates') =>
+  const tabs = (L: Lang, on: 'search' | 'batches' | 'templates' | 'cleanup', u?: SessionUser) =>
     subnav(
       [
         { href: '/kol/outreach/search', label: ot(L, 'search'), on: on === 'search' },
         { href: '/kol/outreach', label: ot(L, 'batches'), on: on === 'batches' },
         { href: '/kol/outreach/templates', label: ot(L, 'templates'), on: on === 'templates' },
+        ...(u && canClean(u) ? [{ href: '/kol/outreach/cleanup', label: cleanupTitle(L), on: on === 'cleanup' }] : []),
       ],
       2,
     );
+
+  registerCleanup(kol, render, (L, u) => tabs(L, 'cleanup', u));
 
   // ---------- 筛选 ----------
   kol.on('GET',['/outreach/search','/creators/market'], async (c) => {
@@ -627,7 +631,7 @@ ${
           )
           .join('')}</tbody></table></div>`
       : `<div class="card muted">${esc(ot(L, 'no_batches'))}</div>`;
-    return render(c, ot(L, 'batches'), `${tabs(L, 'batches')}${body}`);
+    return render(c, ot(L, 'batches'), `${tabs(L, 'batches', u)}${body}`);
   });
 
   // ---------- 批次详情 ----------
@@ -739,7 +743,7 @@ ${tpl.length ? `<label>${esc(ot(L, 'use_tpl'))}<select onchange="if(this.value)t
           )}</span></td><td style="font-size:12px">${esc(i.reason ?? '')}${(['text','product','card'] as const).map((k,n)=>i.sent_parts & (1<<n) ? `<div class="ok">${esc(ot(L,`step_${k}`))} ✓</div>`:'').join('')}</td><td class="muted">${i.sent_at ? ts(i.sent_at) : ''}</td></tr>`,
       )
       .join('')}</tbody></table></div>${draft && mine && items.length ? `<p><button class="ghost">${esc(ot(L, 'remove'))}</button></p>` : ''}</form></div>`;
-    return render(c, b.name, `${tabs(L, 'batches')}${head}${content}${list}`);
+    return render(c, b.name, `${tabs(L, 'batches', u)}${head}${content}${list}`);
   });
 
   const mineDraft = async (c: any) => {
@@ -939,7 +943,7 @@ ${canDel ? `<form method="post" action="/kol/outreach/templates/${t.id}/delete" 
         : ''
     }</div>`;
     const body = rows.length ? `${autoCard}<div class="card muted f12">${esc(ot(L, 'direct_note'))}</div>${cards.join('')}` : `<div class="card muted">${esc(ot(L, 'tpl_none'))}</div>`;
-    return render(c, ot(L, 'templates'), `${tabs(L, 'templates')}${body}`);
+    return render(c, ot(L, 'templates'), `${tabs(L, 'templates', u)}${body}`);
   });
 
   const loadTpl = async (c: any) => {

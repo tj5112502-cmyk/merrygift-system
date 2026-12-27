@@ -91,9 +91,6 @@ async function setStage(env: Env, c: Collab, to: Stage, user: SessionUser | null
   c.stage = to;
 }
 
-export const openApprovalsExported = (env: Env, c: Collab, step: Step, refId: number | null, roles: string[]) => openApprovals(env, c, step, refId, roles);
-export const setStageExported = (env: Env, c: Collab, to: Stage, user: SessionUser | null, text?: string) => setStage(env, c, to, user, text);
-
 // ---------- 达人 ----------
 export async function upsertCreator(
   env: Env,
@@ -147,15 +144,6 @@ export async function createCollab(env: Env, user: SessionUser, creatorId: numbe
       visible&&row.is_koc===0?row.id:null);
   }
   return row.id;
-}
-
-/** 外部已同意只作为来源，仍需 TZ 在系统内确认。 */
-export async function importKocApproved(env: Env, user: SessionUser, collabId: number, bdUserId: number | null, source: string, info: string) {
-  const c = await getCollab(env, collabId);
-  if (bdUserId) await env.DB.prepare('UPDATE kol_collabs SET bd_user_id = ?, updated_at = ? WHERE id = ?').bind(bdUserId, now(), c.id).run();
-  await syncDeliverables(env, c, 1);
-  await openApprovals(env,c,'list',null,approverRoles('list',null));
-  await setStage(env,c,'list_review',user,`Lark KOC · ${source} · ${info}`);
 }
 
 async function openApprovals(env: Env, c: Collab, step: Step, refId: number | null, roles: string[]) {

@@ -24,7 +24,6 @@ const V = {
 export const vt = (L: Lang, k: keyof typeof V) => V[k][L === 'en' ? 1 : L === 'id' ? 2 : 0] as string;
 
 export type VideoTab = 'all' | 'cuts' | 'assets' | 'collector' | 'summary' | 'creators' | 'hot';
-export const VIDEO_MENU = '/video';
 
 /** 视频工作台标题 + 一级子菜单（cutsBadge = 待审成片数） */
 export function videoHead(L: Lang, on: VideoTab, cutsBadge = 0) {

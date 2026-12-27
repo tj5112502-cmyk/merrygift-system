@@ -29,17 +29,13 @@ const O = {
   ],
   you: ['（你）', ' (you)', ' (Anda)'],
   no_slots: ['这个月还没有排班，先在「直播排班」里排。', 'No schedule this month; add slots under "LIVE schedule".', 'Belum ada jadwal bulan ini.'],
-  assets: ['素材库', 'Footage', 'Materi'],
   cuts: ['成片审核', 'Final cuts', 'Video final'],
   shop: ['店铺', 'Shop', 'Toko'],
   all: ['全部', 'All', 'Semua'],
   range: ['时间', 'Period', 'Periode'],
   last_n: ['近 {n} 天', 'Last {n} days', '{n} hari terakhir'],
   account: ['账号', 'Account', 'Akun'],
-  official: ['官方号', 'Official', 'Resmi'],
   marketing: ['营销号', 'Marketing', 'Pemasaran'],
-  claim_f: ['认领', 'Claimed', 'Klaim'],
-  mine: ['我认领的', 'Mine', 'Milik saya'],
   unclaimed: ['未认领', 'Unclaimed', 'Belum diklaim'],
   video: ['视频', 'Video', 'Video'],
   posted: ['发布时间', 'Posted', 'Diunggah'],
@@ -48,20 +44,10 @@ const O = {
   orders: ['订单', 'Orders', 'Pesanan'],
   gmv: ['GMV', 'GMV', 'GMV'],
   gpm: ['千次播放 GMV', 'GMV per 1k views', 'GMV per 1rb tayangan'],
-  trend: ['近 3 天 vs 前 3 天播放', 'Views: last 3 days vs prior 3', 'Tayangan: 3 hari vs 3 sebelumnya'],
-  drop: ['掉量', 'Dropping', 'Turun'],
   owner: ['组员', 'Member', 'Anggota'],
   claim: ['认领', 'Claim', 'Klaim'],
   unclaim: ['取消认领', 'Unclaim', 'Batal klaim'],
-  assign: ['分给', 'Assign to', 'Tugaskan ke'],
-  k_videos: ['有数据的视频', 'Videos with data', 'Video dengan data'],
-  k_new: ['期间新发', 'Posted in period', 'Diunggah di periode'],
   no_data: ['还没有数据：等每小时同步，或管理员到「店铺管理」点「同步自营」（补 30 天）', 'No data yet: wait for the hourly sync, or an admin clicks "Sync own content" in Shops (30 days)', 'Belum ada data: tunggu sinkron per jam, atau admin klik "Sinkron konten sendiri" (30 hari)'],
-  v_note: [
-    '只算店铺官方号和营销号（达人视频在达人联盟）。数据分析接口约晚 1 天出数，按天累计。掉量：前 3 天播放至少 100，近 3 天不到一半。',
-    'Official and marketing accounts only (creator videos are under Affiliates). Analytics lag about 1 day; summed per day. Dropping: at least 100 views in the prior 3 days and under half that in the last 3.',
-    'Hanya akun resmi dan pemasaran (video kreator di Afiliasi). Data analitik telat ~1 hari; dijumlah per hari. Turun: minimal 100 tayangan 3 hari sebelumnya dan kurang dari setengahnya 3 hari terakhir.',
-  ],
   start: ['开播', 'Start', 'Mulai'],
   hours: ['时长（小时）', 'Hours', 'Jam'],
   gmv_h: ['每小时 GMV', 'GMV per hour', 'GMV per jam'],
@@ -159,89 +145,6 @@ export async function claimers(env: Env) {
 }
 
 // ---------- 短视频表现榜 ----------
-export async function videosPage(env: Env, u: SessionUser, L: Lang, q: Record<string, string | undefined>) {
-  const shops = await scopeShops(env, u);
-  const f = filters(q, shops);
-  const acct = q.acct === 'OFFICIAL_ACCOUNTS' || q.acct === 'MARKETING_ACCOUNTS' ? q.acct : '';
-  const cl = q.claim === 'mine' || q.claim === 'unclaimed' ? q.claim : '';
-  const extra = `<label>${esc(ot(L, 'account'))}<select name="acct">${opt('', acct, ot(L, 'all'))}${opt('OFFICIAL_ACCOUNTS', acct, ot(L, 'official'))}${opt('MARKETING_ACCOUNTS', acct, ot(L, 'marketing'))}</select></label>
-<label>${esc(ot(L, 'claim_f'))}<select name="claim">${opt('', cl, ot(L, 'all'))}${opt('mine', cl, ot(L, 'mine'))}${opt('unclaimed', cl, ot(L, 'unclaimed'))}</select></label>`;
-  const form = shopRangeForm(L, shops, f, extra);
-  if (!f.ids.length) return form;
-  const t3 = addDays(f.to, -2), p3 = addDays(f.to, -5);
-  const where = [`v.shop_id IN (${ph(f.ids)})`];
-  const args: unknown[] = [...f.ids];
-  if (acct) where.push('v.account_type = ?') && args.push(acct);
-  if (cl === 'mine') where.push('v.claimed_by = ?') && args.push(u.id);
-  if (cl === 'unclaimed') where.push('v.claimed_by IS NULL');
-  const rows = (
-    await env.DB.prepare(
-      `SELECT v.shop_id, s.name AS shop_name, v.video_id, v.account_type, v.username, v.title, v.post_time, v.claimed_by, cu.display_name AS claimer,
-              SUM(d.views) AS views, SUM(d.gmv_minor) AS gmv, SUM(d.sku_orders) AS orders, SUM(d.ctr * d.views) AS ctrw,
-              SUM(CASE WHEN d.day >= ? THEN d.views ELSE 0 END) AS v3, SUM(CASE WHEN d.day >= ? AND d.day < ? THEN d.views ELSE 0 END) AS p3
-         FROM own_video_days d JOIN own_videos v ON v.shop_id = d.shop_id AND v.video_id = d.video_id JOIN shops s ON s.id = v.shop_id
-         LEFT JOIN users cu ON cu.id = v.claimed_by
-        WHERE d.day BETWEEN ? AND ? AND ${where.join(' AND ')}
-        GROUP BY v.shop_id, v.video_id`,
-    )
-      .bind(t3, p3, t3, f.from, f.to, ...args)
-      .all<any>()
-  ).results;
-  const posted = await env.DB.prepare(
-    `SELECT COUNT(*) AS n FROM own_videos v WHERE v.post_time >= ? AND v.post_time < ? AND ${where.join(' AND ')}`,
-  )
-    .bind(Date.parse(`${f.from}T00:00:00+07:00`) / 1000, Date.parse(`${addDays(f.to, 1)}T00:00:00+07:00`) / 1000, ...args)
-    .first<{ n: number }>();
-  if (!rows.length) return `${form}<div class="card empty-hint">${esc(ot(L, 'no_data'))}</div>`;
-  const tot = rows.reduce((a, r) => ({ views: a.views + r.views, gmv: a.gmv + r.gmv, orders: a.orders + r.orders }), { views: 0, gmv: 0, orders: 0 });
-  const kpis = `<div class="grid">${kpi(ot(L, 'k_videos'), int(rows.length))}${kpi(ot(L, 'k_new'), int(posted?.n ?? 0))}${kpi(ot(L, 'views'), int(tot.views))}${kpi(ot(L, 'gmv'), money(tot.gmv, 'IDR'))}${kpi(
-    ot(L, 'orders'),
-    int(tot.orders),
-  )}${kpi(ot(L, 'gpm'), tot.views ? money(Math.round((tot.gmv / tot.views) * 1000), 'IDR') : '—')}</div>`;
-  rows.sort((a, b) => b.gmv - a.gmv || b.views - a.views);
-  const manage = canManageOwn(u);
-  const people = manage ? await claimers(env) : [];
-  const back = `/own/videos?shop=${f.shopId}&range=${f.range}&acct=${encodeURIComponent(acct)}&claim=${cl}`;
-  const claimCell = (r: any) => {
-    const base = `/own/videos/${r.shop_id}/${encodeURIComponent(r.video_id)}`;
-    const hidden = `<input type="hidden" name="back" value="${esc(back)}">`;
-    if (r.claimed_by) {
-      const can = manage || r.claimed_by === u.id;
-      return `${esc(r.claimer ?? '')}${can ? ` <form method="post" action="${base}/unclaim" style="display:inline">${hidden}<button class="link">${esc(ot(L, 'unclaim'))}</button></form>` : ''}`;
-    }
-    if (manage)
-      return `<form method="post" action="${base}/claim" class="inline">${hidden}<select name="user">${people.map((p) => opt(String(p.id), String(u.id), p.display_name)).join('')}</select><button class="ghost" style="font-size:12px">${esc(ot(L, 'assign'))}</button></form>`;
-    if (canClaim(u)) return `<form method="post" action="${base}/claim" class="inline">${hidden}<button class="ghost" style="font-size:12px">${esc(ot(L, 'claim'))}</button></form>`;
-    return '—';
-  };
-  const zh = await zhLines(env, L, rows.map((r) => r.title));
-  const head = [ot(L, 'video'), ot(L, 'account'), ot(L, 'posted'), ot(L, 'views'), ot(L, 'ctr'), ot(L, 'orders'), ot(L, 'gmv'), ot(L, 'gpm'), ot(L, 'trend'), ot(L, 'owner')];
-  const body = rows
-    .map((r) => {
-      const ctr = r.views ? r.ctrw / r.views : null;
-      const gpm = r.views ? Math.round((r.gmv / r.views) * 1000) : null;
-      const drop = f.range >= 7 && r.p3 >= 100 && r.v3 < r.p3 / 2;
-      const title = (r.title ?? '').slice(0, 70) || r.video_id;
-      const link = r.username ? `https://www.tiktok.com/@${encodeURIComponent(r.username)}/video/${encodeURIComponent(r.video_id)}` : '';
-      const cells: Array<[string, string | number]> = [
-        [`${link ? `<a href="${esc(link)}" target="_blank" rel="noopener">${esc(title)}</a>` : esc(title)}${zh(r.title, esc)}${f.ids.length > 1 ? `<div class="muted" style="font-size:12px">${esc(r.shop_name)}</div>` : ''}`, title],
-        [`${esc(r.username ?? '')}<div class="muted" style="font-size:12px">${esc(ot(L, r.account_type === 'OFFICIAL_ACCOUNTS' ? 'official' : 'marketing'))}</div>`, r.username ?? ''],
-        [ts(r.post_time), r.post_time ?? 0],
-        [int(r.views), r.views],
-        [pct(ctr), ctr ?? -1],
-        [int(r.orders), r.orders],
-        [money(r.gmv, 'IDR'), r.gmv],
-        [gpm == null ? '—' : money(gpm, 'IDR'), gpm ?? -1],
-        [`${int(r.v3)} / ${int(r.p3)}${drop ? ` <span class="pill bad">${esc(ot(L, 'drop'))}</span>` : ''}`, r.p3 ? r.v3 / r.p3 : r.v3 ? 99 : 0],
-        [claimCell(r), r.claimer ?? ''],
-      ];
-      return `<tr>${cells.map(([h, v]) => `<td data-v="${esc(v)}">${h}</td>`).join('')}</tr>`;
-    })
-    .join('');
-  return `${form}${kpis}<div class="card"><div style="overflow-x:auto"><table class="sortable"><thead><tr>${head
-    .map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(h)}</th>`)
-    .join('')}</tr></thead><tbody>${body}</tbody></table></div><p class="muted" style="font-size:12px">${esc(ot(L, 'v_note'))}</p></div>${sortScript}`;
-}
 
 export async function claimVideo(env: Env, u: SessionUser, L: Lang, shopId: number, videoId: string, f: Record<string, unknown>, unclaim: boolean) {
   if (!inShopScope(u.shop_scope, shopId)) return { msg: ot(L, 'no_perm'), err: true };

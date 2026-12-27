@@ -56,7 +56,6 @@ const M = {
   seeding: ['种草', 'Seeding', 'Seeding'],
   promo: ['机制', 'Promo', 'Promo'],
   audio: ['达人原声秒数', 'Creator audio (sec)', 'Audio kreator (detik)'],
-  pick_assets: ['用到的素材（勾选，算使用次数）', 'Footage used (tick to count usage)', 'Materi yang dipakai'],
   filter: ['筛选素材…', 'Filter footage…', 'Saring materi…'],
   rule: ['规则：成片 ≤ 30 秒；达人原声 ≤ 10 秒（剪辑自报，接入 AI 后自动初判）；电商主管审核通过才能发。', 'Rules: cut ≤ 30 s; creator audio ≤ 10 s (self-reported until AI checks are connected); supervisor approval before posting.', 'Aturan: ≤ 30 dtk; audio kreator ≤ 10 dtk; perlu persetujuan supervisor.'],
   too_long: ['成片超过 30 秒（{n} 秒），请剪短再传', 'Cut is over 30 s ({n} s); please shorten it', 'Video lebih dari 30 dtk ({n} dtk)'],
@@ -89,7 +88,6 @@ const M = {
   only_video: ['只能上传视频', 'Video files only', 'Hanya file video'],
   open_tiktok: ['打开 TikTok', 'Open on TikTok', 'Buka TikTok'],
   claimed: ['已自动认领给剪辑', 'Auto-claimed for the editor', 'Otomatis diklaim untuk editor'],
-  pending_n: ['待审核 {n}', '{n} to review', '{n} perlu review'],
 } as const;
 const mt = (L: Lang, k: keyof typeof M, v: Record<string, string | number> = {}) =>
   (M[k][L === 'en' ? 1 : L === 'id' ? 2 : 0] as string).replace(/\{(\w+)\}/g, (_, x) => String(v[x] ?? ''));

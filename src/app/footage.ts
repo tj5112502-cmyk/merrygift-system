@@ -70,7 +70,6 @@ const F = {
   set_out: ['当前画面设为结束', 'Set end here', 'Set selesai di sini'],
   add_clip: ['保存为新镜头', 'Save as new clip', 'Simpan klip baru'],
   tags: ['镜头标签', 'Clip tags', 'Tag klip'],
-  tags_more: ['其他标签（逗号分隔）', 'More tags (comma-separated)', 'Tag lain (pisah koma)'],
   clip_scent: ['镜头香型（空 = 跟文件）', 'Clip scent (blank = same as file)', 'Aroma klip (kosong = ikut file)'],
   quote: ['口播原句（选填）', 'Spoken line (optional)', 'Kalimat ucapan (opsional)'],
   preview: ['预览', 'Preview', 'Pratinjau'],

@@ -108,10 +108,6 @@ ${clip(script, 12000)}`;
   }
 }
 
-export async function latestCheck(env: Env, versionId: number) {
-  return env.DB.prepare('SELECT * FROM kol_ai_checks WHERE version_id = ? ORDER BY id DESC LIMIT 1').bind(versionId).first<any>();
-}
-
 /** 问题数：漏掉 / 部分讲到的卖点 + 不对的商品 + 违规 */
 export function issueCount(r: CheckResult) {
   return r.selling_points.filter((x) => x.covered !== 'yes').length + r.products.filter((x) => x.status !== 'ok').length + r.violations.length;

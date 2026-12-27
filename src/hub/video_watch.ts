@@ -14,7 +14,6 @@ import { detectHotVideos } from './video_hot';
 export const BASE_DAYS = 7;
 export const MAX_DAYS = 14;
 const DAY = 86400;
-export const TARGET_RE = /^https:\/\/www\.tiktok\.com\/@[\w.]+\/video\/\d+$/;
 
 export type Kind = 'own' | 'kol';
 export type WatchTrack = {

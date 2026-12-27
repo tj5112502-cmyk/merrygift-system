@@ -1,4 +1,4 @@
-import {external,currentActor,asActor,confirmedProducts,channelTime,noteText,requireBrief,requireFeedback,requireExchange,
+import {external,currentActor,asActor,confirmedProducts,channelTime,noteText,requireBrief,requireFeedback,
   type Exchange,type Feedback,type Handoff} from './content_exchange';
 import {assertExecution,workReady} from './contract_evidence';
 // 全局版号沿用旧链接/AI 初审；每条交付单独算修改轮次。每次提交和每次决定分别一次原子批写。

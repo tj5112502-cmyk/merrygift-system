@@ -47,7 +47,6 @@ const V = {
   tiktok_lives: ['TikTok 定向合作里的直播场数（按商品）', 'LIVE count in the target collaboration (by product)', 'Jumlah LIVE di kolaborasi target'],
   short: ['少于合同 {m} 分钟', 'Below the contracted {m} min', 'Kurang dari {m} menit'],
   not_enough: ['TikTok 统计的直播场数 {a} 少于合同 {b} 场', 'TikTok counts {a} LIVEs, contract needs {b}', 'TikTok mencatat {a} LIVE, kontrak {b}'],
-  need_actual: ['贴直播链接前，先在这里登记实际时长', 'Record the actual minutes here before posting the LIVE link', 'Catat menit aktual sebelum menempel link'],
   unscheduled: ['未排期', 'Not scheduled', 'Belum dijadwalkan'],
   st_pending: ['待播 / 待登记', 'Upcoming / to record', 'Akan datang'],
   st_published: ['已贴链接，待核对', 'Link posted, checking', 'Menunggu cek'],

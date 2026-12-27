@@ -27,7 +27,6 @@ type Deps = {
 
 const C = {
   title: ['采集器管理', 'Collector', 'Pengelola kolektor'],
-  back_list: ['← 视频监测', '← Video monitor', '← Pemantauan video'],
   status: ['采集状态', 'Collector status', 'Status kolektor'],
   sw: ['采集总开关', 'Master switch', 'Sakelar utama'],
   running: ['运行中', 'Running', 'Berjalan'],
@@ -88,7 +87,6 @@ const C = {
   no_product: ['不指定', 'Not set', 'Tidak dipilih'],
   product_hint: ['这条视频推的商品；按店铺列出，选了之后数据汇总页可以按商品看视频数据', 'The product this video promotes (listed per shop); lets the summary show video data by product', 'Produk yang dipromosikan video ini; ringkasan bisa per produk'],
   product_saved: ['已改商品', 'Product changed', 'Produk diubah'],
-  change: ['改', 'Change', 'Ubah'],
   search_product: ['搜商品名或商品 ID', 'Search product name or ID', 'Cari nama atau ID produk'],
   off_sale: ['已下架', 'Inactive', 'Nonaktif'],
   freq: ['采集频率', 'Frequency', 'Frekuensi'],
@@ -117,7 +115,6 @@ const C = {
   video: ['视频', 'Video', 'Video'],
   type: ['类型', 'Type', 'Jenis'],
   cycle: ['周期', 'Cycle', 'Siklus'],
-  day_of: ['第 {d} / {n} 天', 'Day {d}/{n}', 'Hari {d}/{n}'],
   day_short: ['{d}/{n} 天', 'Day {d}/{n}', 'H{d}/{n}'],
   ended: ['已结束', 'Ended', 'Selesai'],
   stopped: ['已停止', 'Stopped', 'Dihentikan'],

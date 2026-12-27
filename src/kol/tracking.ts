@@ -1,16 +1,13 @@
 import {fullCurve,beforeSamples} from '../ops/video_archive';
 import { retryDueSql } from '../hub/monitor_retry';
-import { lineChart, PALETTE } from '../app/charts';
 // KOL-14 / DATA-03：视频发布后的 15 分钟曲线追踪
 // 中台只登记「要追哪些视频、追到什么时候」。主采集是 Vultr 采集器（hub/video_monitor.ts，周期规则在 hub/video_watch.ts）；
 // Chrome 插件（DATA-03）保留作备用：只领最近 45 分钟没有采集器数据的视频。
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { alert } from '../ops/alerts';
-import { BASE_DAYS, dueSql, extendTrack, MAX_DAYS, monitorPaused, resolveUrl, watchVideo, type WatchTrack } from '../hub/video_watch';
+import { dueSql, extendTrack, MAX_DAYS, monitorPaused, resolveUrl, watchVideo, type WatchTrack } from '../hub/video_watch';
 
-export const TRACK_DAYS = BASE_DAYS;
-export const POTENTIAL_DAYS = MAX_DAYS;
 const DAY = 86400;
 const BACKUP_AFTER = 45 * 60; // 采集器 45 分钟没给数据，插件才接手
 const MIN_GAP = 10 * 60; // 两次采样至少间隔 10 分钟，插件按整 15 分钟来领
@@ -33,11 +30,6 @@ export type Track = {
 
 export type Sample = { at: number; views: number | null; likes: number | null; comments: number | null; shares: number | null; saves: number | null };
 
-export function videoIdFrom(url: string): string | null {
-  const m = url.match(/\/video\/(\d{8,25})/) ?? url.match(/[?&]item_id=(\d{8,25})/);
-  return m ? m[1] : null;
-}
-
 /** 贴了发布链接就开始追：进采集器 7 天（短链先解析）；同一视频只登记一次 */
 export async function startTrack(env: Env, opt: { url: string; shopId?: number | null; collabId?: number | null; handle?: string | null; source?: 'kol' | 'own'; userId?: number | null }) {
   const r = await resolveUrl(opt.url);
@@ -50,10 +42,6 @@ export async function startTrack(env: Env, opt: { url: string; shopId?: number |
     account: r?.handle ?? opt.handle?.replace(/^@/, '') ?? null,
     userId: opt.userId,
   });
-}
-
-export async function trackForCollab(env: Env, collabId: number) {
-  return env.DB.prepare('SELECT * FROM video_tracks WHERE collab_id = ? ORDER BY id DESC LIMIT 1').bind(collabId).first<Track>();
 }
 
 export async function getTrack(env: Env, id: number) {
@@ -71,7 +59,7 @@ export async function markPotential(env: Env, user: SessionUser, tr: Track) {
   await alert(
     env,
     `potential-${tr.id}`,
-    `🔥 爆款延长：@${tr.creator_handle ?? '?'} ${tr.url}\n${user.display_name} 标记；当前播放 ${last?.views ?? '-'}、点赞 ${last?.likes ?? '-'}、评论 ${last?.comments ?? '-'}；采集周期延到 ${POTENTIAL_DAYS} 天`,
+    `🔥 爆款延长：@${tr.creator_handle ?? '?'} ${tr.url}\n${user.display_name} 标记；当前播放 ${last?.views ?? '-'}、点赞 ${last?.likes ?? '-'}、评论 ${last?.comments ?? '-'}；采集周期延到 ${MAX_DAYS} 天`,
   ).catch(() => {});
 }
 
@@ -126,28 +114,3 @@ export async function recordSample(env: Env, tr: Track, body: any) {
   ]);
 }
 
-/** 三条线（播放 / 点赞 / 评论）：量级差很多，各自按自己的最大值缩放看形状，悬停显示真实数 */
-export function curveSvg(samples: Sample[], names: [string, string, string] = ['Views', 'Likes', 'Comments']): string {
-  if (samples.length < 2) return '';
-  const fmt = (t: number) => {
-    const d = new Date((t + 7 * 3600) * 1000); // 雅加达时间
-    return `${d.getUTCMonth() + 1}/${d.getUTCDate()} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
-  };
-  const keys = ['views', 'likes', 'comments'] as const;
-  return lineChart({
-    series: keys.map((k, i) => ({ name: names[i], ownScale: true, color: PALETTE[i], pts: samples.map((s) => ({ x: s.at, y: s[k] == null ? null : Number(s[k]), label: fmt(s.at) })) })),
-    xFmt: fmt,
-    xTicks: 5,
-    height: 210,
-    legend: true,
-  });
-}
-
-/** 最近 1 小时的增量（用来一眼看出「还在涨」） */
-export function lastHourGain(samples: Sample[], k: 'views' | 'likes' | 'comments'): number | null {
-  if (samples.length < 2) return null;
-  const last = samples[samples.length - 1];
-  const ref = [...samples].reverse().find((s) => s.at <= last.at - 3600) ?? samples[0];
-  if (last[k] == null || ref[k] == null) return null;
-  return Number(last[k]) - Number(ref[k]);
-}

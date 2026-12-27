@@ -52,12 +52,6 @@ const dict = {
   system: { zh: '系统设置', en: 'System settings', id: 'Pengaturan sistem' },
   api_clients: { zh: '接口密钥', en: 'API keys', id: 'Kunci API' },
   audit: { zh: '操作日志', en: 'Audit log', id: 'Log aktivitas' },
-  coming_soon: { zh: '待开发', en: 'Coming soon', id: 'Segera hadir' },
-  coming_soon_note: {
-    zh: '这个板块在后续分期开发，数据已在中台持续积累。',
-    en: 'This module ships in a later phase; data is already being collected.',
-    id: 'Modul ini dikembangkan di tahap berikutnya; data sudah mulai dikumpulkan.',
-  },
   shop: { zh: '店铺', en: 'Shop', id: 'Toko' },
   all_shops: { zh: '全部店铺', en: 'All shops', id: 'Semua toko' },
   status: { zh: '状态', en: 'Status', id: 'Status' },

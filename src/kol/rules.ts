@@ -70,6 +70,3 @@ export function canOperate(u: SessionUser, bdUserId: number | null) {
 // 付款节点的默认触发条件：按顺序头款签约后、尾款发布后
 export const TRIGGERS: Trigger[] = ['signing', 'script_approved', 'draft_approved', 'published'];
 
-export function paymentAmount(quoteMinor: number, percentBp: number) {
-  return Math.round((quoteMinor * percentBp) / 10000);
-}

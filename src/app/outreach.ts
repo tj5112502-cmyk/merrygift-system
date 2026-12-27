@@ -46,7 +46,8 @@ import { imgTag, thumbsOf } from './products';
 import type { MarketCreator } from '../kol/tiktok';
 import type { Lang } from './i18n';
 import { chips, esc, page, ts, subnav } from './layout';
-import { amountIdr, rpShort, usdIdr } from '../lib/fx';
+import { amountIdr, rpShort, readUsdIdr } from '../lib/fx';
+import { fxNote } from './fx_note';
 
 const O = {
   title: ['批量触达', 'Bulk outreach', 'Jangkauan massal'],
@@ -70,7 +71,6 @@ const O = {
   female: ['女性', 'Female', 'Perempuan'],
   male: ['男性', 'Male', 'Laki-laki'],
   sec_sales: ['带货（近 30 天）', 'Sales (30 days)', 'Penjualan (30 hari)'],
-  fx_note: ['金额按当天汇率换成印尼盾：1 USD ≈ {r} IDR。', 'Amounts converted at 1 USD ≈ {r} IDR.', 'Jumlah dikonversi 1 USD ≈ {r} IDR.'],
   more: ['更多条件', 'More filters', 'Filter lainnya'],
   used_n: ['已用 {n} 项', '{n} in use', '{n} dipakai'],
   clear: ['清空条件', 'Clear all', 'Hapus semua'],
@@ -414,7 +414,8 @@ export function registerOutreach(kol: Hono<{ Bindings: Env; Variables: any }>, h
     } catch {
       /* 类目取不到就不显示 */
     }
-    const fx = await usdIdr(c.env);
+    const snapshot = await readUsdIdr(c.env);
+    const fx = snapshot.rate;
     const usdTier = (g: string) => {
       const m = g.match(/GMV_RANGE_(\d+)_(\d+|AND_ABOVE)/);
       if (!m) return g;
@@ -450,7 +451,7 @@ ${opts.sorters.length ? sel('sorter', ot(L, 'sorter'), opts.sorters.map((x) => [
 </div>`;
     const more = `<details class="more"${moreUsed ? ' open' : ''}><summary>${esc(ot(L, 'more'))}${moreUsed ? ` · ${esc(ot(L, 'used_n', { n: moreUsed }))}` : ''}</summary><div class="fgrid">
 ${grp(ot(L, 'sec_follow'), `${multi('ages', ot(L, 'ages'), AGE_RANGES.map((a) => [a, range(a)]))}${sel('gender', ot(L, 'gender'), [['FEMALE', ot(L, 'female')], ['MALE', ot(L, 'male')]])}${inp('gender_pct', ot(L, 'gender_pct'), 'number', '60')}`)}
-${grp(ot(L, 'sec_sales'), `${inp('vgmv_min', ot(L, 'vgmv_min'))}${inp('lgmv_min', ot(L, 'lgmv_min'))}${sel('commission', ot(L, 'commission'), COMMISSION.map((x) => [x, x.replace('LESS_THAN_', '< ')]))}${sel('post_rate', ot(L, 'post_rate'), POST_RATE.map((x) => [x, x]))}${multi('gmv', ot(L, 'gmv'), GMV_RANGES.map((g) => [g, usdTier(g)]))}${multi('units', ot(L, 'units'), UNITS_RANGES.map((g) => [g, range(g)]))}<p class="note" style="grid-column:1/-1;margin:0">${esc(ot(L, 'fx_note', { r: Math.round(fx).toLocaleString(numLocale()) }))}</p>`)}
+${grp(ot(L, 'sec_sales'), `${inp('vgmv_min', ot(L, 'vgmv_min'))}${inp('lgmv_min', ot(L, 'lgmv_min'))}${sel('commission', ot(L, 'commission'), COMMISSION.map((x) => [x, x.replace('LESS_THAN_', '< ')]))}${sel('post_rate', ot(L, 'post_rate'), POST_RATE.map((x) => [x, x]))}${multi('gmv', ot(L, 'gmv'), GMV_RANGES.map((g) => [g, usdTier(g)]))}${multi('units', ot(L, 'units'), UNITS_RANGES.map((g) => [g, range(g)]))}`)}
 ${grp(ot(L, 'sec_content'), `${pair('er_kind', 'er', ot(L, 'er'), allV, '3')}${pair('live_kind', 'live', ot(L, 'live'), allL)}${inp('avgv_min', ot(L, 'avgv_min'))}${inp('liveuv_min', ot(L, 'liveuv_min'))}${multi('content', ot(L, 'content'), [['VIDEO', ot(L, 'video')], ['LIVE', ot(L, 'livek')]])}`)}
 ${subs.length ? grp(ot(L, 'sec_cat'), multi('subcat', ot(L, 'subcat'), subs.map((x) => [x.id, x.name]))) : ''}
 ${grp(ot(L, 'sec_profile'), `${inp('lvl_min', ot(L, 'lvl_min'))}${inp('lvl_max', ot(L, 'lvl_max'))}${sel('agency', ot(L, 'agency'), [['AGENCY_MANAGED', ot(L, 'agency_y')], ['INDEPENDENT', ot(L, 'agency_n')]])}${multi('clevel', ot(L, 'clevel'), opts.levels.map((x) => [x.id, x.name]))}${multi('lang', ot(L, 'lang'), opts.langs.map((x) => [x.id, x.name]))}${multi('vpro', ot(L, 'vpro'), opts.vpro.map((x) => [x.id, x.name]))}`)}
@@ -495,7 +496,7 @@ ${grp(ot(L, 'sec_profile'), `${inp('lvl_min', ot(L, 'lvl_min'))}${inp('lvl_max',
     };
     const active = FILTER_KEYS.filter((k) => !k.endsWith('_kind')).flatMap((k) => vals(f, k).map((v) => ({ label: labelOf(k, v), href: without(k, v) })));
     const form = `<div class="card"><form method="get" id="ff"><input type="hidden" name="go" value="1">
-${common}${more}
+${common}${more}${fxNote(L,snapshot)}
 <div class="fbar">${chips(active, active.length ? `/kol/outreach/search?shop=${shopId}` : undefined, ot(L, 'clear'))}<span class="sp"></span><button>${esc(ot(L, 'go'))}</button></div></form></div>`;
     // 直接批量邀约：选商品和佣金，点一次按上面的条件找达人并发出（不用再挑达人）
     const direct = `<div class="card"><h2>${esc(ot(L, 'direct_h'))}</h2><p class="muted f12">${esc(ot(L, 'direct_note'))}</p>
@@ -514,7 +515,7 @@ ${await productPicker(c.env, L, shopId, [])}
     let results = '';
     if (c.req.query('go') === '1') {
       try {
-        const r = await searchPage(c.env, shopId, f, c.req.query('page') || undefined, c.req.query('sk') || undefined);
+        const r = await searchPage(c.env, shopId, f, c.req.query('page') || undefined, c.req.query('sk') || undefined, fx);
         const drafts = (await c.env.DB.prepare(`SELECT id, name, kind FROM outreach_batches WHERE status = 'draft' AND created_by = ? AND shop_id = ? ORDER BY id DESC LIMIT 20`).bind(u.id, shopId).all<any>()).results;
         const target = `<label>${esc(ot(L, 'to'))}<select name="target">${opt('new_invite', '', ot(L, 'new_invite'))}${opt('new_dm', '', ot(L, 'new_dm'))}${drafts.map((d) => opt(String(d.id), '', `#${d.id} ${d.name}`)).join('')}</select></label>`;
         const fjson = esc(JSON.stringify(f));

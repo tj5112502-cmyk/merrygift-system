@@ -109,7 +109,7 @@ export function localPass(f: Filters, x: MarketCreator, rate: number) {
   return true;
 }
 
-export async function searchPage(env: Env, shopId: number, f: Filters, pageToken?: string, searchKey?: string) {
+export async function searchPage(env: Env, shopId: number, f: Filters, pageToken?: string, searchKey?: string, snapshotRate?: number) {
   const ctx = await loadShopCtx(env, shopId);
   const body = searchBody(f);
   if (searchKey) body.search_key = searchKey;
@@ -127,13 +127,14 @@ export async function searchPage(env: Env, shopId: number, f: Filters, pageToken
   }
   const all = d.creators ?? [];
   if(!hit) await rememberAvatars(env,shopId,all,'market');
-  const rate = await usdIdr(env);
+  const rate = snapshotRate ?? await usdIdr(env);
   return { rate, creators: all.filter((x) => localPass(f, x, rate)), scanned: all.length, next: d.next_page_token || undefined, searchKey: d.search_key };
 }
 
 /** 按筛选条件翻页拉，直到凑够 max 个或扫了 maxPages 页 */
 /** skip：已知不用再找的达人（本系统邀约过这些商品 / 近期触达过），翻页时直接略过、不占名额，好往后找新人 */
 export async function collectAll(env: Env, shopId: number, f: Filters, max: number, deadlineMs: number, skip?: Set<string>) {
+  const rate = await usdIdr(env); // 同一批次的各页使用同一换算标准。
   const out: MarketCreator[] = [];
   let token: string | undefined;
   let key: string | undefined;
@@ -143,7 +144,7 @@ export async function collectAll(env: Env, shopId: number, f: Filters, max: numb
     if (pages) await new Promise((res) => setTimeout(res, 400)); // 翻页之间留点间隔，别一口气打满额度
     let r;
     try {
-      r = await searchPage(env, shopId, f, token, key);
+      r = await searchPage(env, shopId, f, token, key, rate);
     } catch (e) {
       // 翻到一半被限流：已经拿到的先用上
       if (e instanceof TtsError && e.isRateLimited && out.length) return { creators: out.slice(0, max), scanned, more: true, limited: true };

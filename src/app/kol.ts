@@ -20,7 +20,6 @@ import { productPicture, withProductPictures } from './product_photos';
 import {reportTheme} from './appearance';
 import {assetTools,canDeleteAsset} from './asset_library';
 import {findTabs,findForm,filterCreators,searchUrl} from './creator_search';
-import {t as archiveT} from './i18n';
 import {t as actionText} from './i18n';
 // 工作台 · 达人联盟（第 1 期）：达人库、名单、审批、报价与合同、付款节点
 import { portrait, portraitResponse, withPortraits } from './portraits';
@@ -85,8 +84,7 @@ import { reviewNotice } from '../kol/review';
 import { latestReview, runContractReview, type ReviewResult } from '../kol/review';
 import { canReconcile,inviteReview,reconcileInvite,type InviteDeal } from '../kol/contract_invite';
 import { proposalProfiles } from '../kol/proposal_profiles';
-import { enrichCreator, enrichOrQueue, getMarketCreator, getQuota, inviteEndTime, searchMarketplace, sendTargetInvite } from '../kol/tiktok';
-import { getSetting } from '../lib/db';
+import { enrichOrQueue, getMarketCreator, getQuota, inviteEndTime, searchMarketplace, sendTargetInvite } from '../kol/tiktok';
 import { LarkError, listTabs, quoteSheets, readTab, resolveSheet } from '../lark/sheets';
 import { pageOf as quotePage, pager as quotePager } from './layout';
 import { applyImport, guessMapping, previewImport, importStamp, IMPORTABLE, IMPORT_STAGES, IMPORT_PAGE, type Mapping, type QuoteScope } from '../kol/quotes';
@@ -95,7 +93,7 @@ import { roiReport,coverageNote } from './kol_roi';
 import {currentVote,jt,journeyCard,mayReview,paymentHold,pendingOriginalSql,shortLive,type Recovery} from './kol_journey';
 import {workflowPanel} from './kol_workflow';
 import { addIssue, closeNeeds, closeCollab, ISSUE_CATEGORIES, rate, rateAs, raterRoles, ratingsOf } from '../kol/wrapup';
-import { curveSvg, getTrack, lastHourGain, markPotential, samplesOf, setPaused, trackForCollab, type Track } from '../kol/tracking';
+import { getTrack, markPotential, setPaused, type Track } from '../kol/tracking';
 import { roleNames, type Lang } from './i18n';
 import { registerOutreach } from './outreach';
 import { registerHandover } from './kol_handover';
@@ -112,7 +110,7 @@ import { canFollow } from '../kol/followups';
 import { registerRadar } from './kol_radar';
 import { liveCardFor, registerLives } from './kol_lives';
 import { watchCard } from './video_monitor';
-import { issueCount, latestCheck, runScriptPrecheck, type CheckResult } from '../kol/precheck';
+import { issueCount, runScriptPrecheck, type CheckResult } from '../kol/precheck';
 import type { WatchTrack } from '../hub/video_watch';
 import { amountIdr, toIdrMinor, usdIdr } from '../lib/fx';
 import { k, stageName, stepLabel, type KKey } from './kol_i18n';
@@ -3066,30 +3064,6 @@ function colLetter(i: number) {
 
 // ---------- KOL-14 视频曲线 ----------
 const fmtN = (v: number | null | undefined) => (v == null ? '-' : Number(v).toLocaleString(numLocale()));
-
-async function trackCard(env: Env, L: Lang, tr: Track, canOp: boolean) {
-  const ss = await samplesOf(env, tr.id).catch(()=>null);
-  if(!ss)return `<p class="card bad" role="alert">${esc(archiveT(L,'curve_offline'))}</p>`;
-  const last = ss[ss.length - 1];
-  const ended = tr.track_until <= Math.floor(Date.now() / 1000);
-  const state = tr.paused ? k(L, 'curve_paused') : ended ? k(L, 'curve_ended') : `${k(L, 'curve_until')} ${ts(tr.track_until)}`;
-  const g = (key: 'views' | 'likes' | 'comments') => {
-    const v = lastHourGain(ss, key);
-    return v == null ? '' : `<div class="muted" style="font-size:12px">${k(L, 'curve_1h')} +${fmtN(v)}</div>`;
-  };
-  const kpis = last
-    ? `<div class="stats" style="margin-bottom:14px">${(['views', 'likes', 'comments'] as const)
-        .map((key, i) => `<div><div class="l"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${['var(--accent)', 'var(--heat)', 'var(--ok)'][i]};margin-right:6px"></span>${k(L, key)}</div><div class="v">${fmtN(last[key])}</div>${g(key)}</div>`)
-        .join('')}</div>`
-    : '';
-  const acts = canOp
-    ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">${tr.potential ? '' : `<form method="post" action="/kol/track/${tr.id}/potential"><button class="ghost">${k(L, 'mark_potential')}</button></form>`}
-<form method="post" action="/kol/track/${tr.id}/${tr.paused ? 'resume' : 'pause'}"><button class="ghost">${k(L, tr.paused ? 'resume' : 'pause')}</button></form></div>`
-    : '';
-  return `<div class="card"><h2>${k(L, 'videos')} ${tr.potential ? `<span class="pill ok">🌟 ${k(L, 'potential')}</span>` : ''}</h2>
-<p class="muted">${state}${tr.last_sample_at ? ` · ${k(L, 'last_sample')} ${ts(tr.last_sample_at)}` : ''}${tr.last_error ? ` · <span class="bad">${esc(tr.last_error)}</span>` : ''}</p>
-${kpis}${ss.length > 1 ? curveSvg(ss, [k(L, 'views'), k(L, 'likes'), k(L, 'comments')]) : `<p class="muted">${k(L, 'curve_none')}</p>`}${acts}</div>`;
-}
 
 async function loadTrackForOp(c: any) {
   const u = c.get('user')!;

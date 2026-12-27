@@ -15,7 +15,7 @@ import { seesAllCollabs } from '../kol/rules';
 import type { Lang } from './i18n';
 import { evidenceText, shopCheckText, shopLabel, shopPeriod } from './video_evidence';
 import { esc, MENU_JS, page, pageOf, pager, ts } from './layout';
-import { allVideosNav, videoHead } from './video_nav';
+import { videoHead } from './video_nav';
 import { productPicker, productPickerData } from './product_picker';
 
 type Deps = {
@@ -235,11 +235,6 @@ ${isAdmin ? `<form method="post" action="/videos/collector/switch"${paused ? '' 
       : [];
     const pTitle = (sh: number | null, pid: string | null) => (pid ? prods.find((x) => x.shop_id === sh && x.product_id === pid)?.title ?? pid : '');
     const short = (t2: string) => (t2.length > 34 ? `${t2.slice(0, 33)}…` : t2).replace(/^MerryGift\s*-\s*/i, '');
-    const prodOpts = (sh: number | null, curP: string | null = null) =>
-      `<option value="">${esc(ct(L, 'no_product'))}</option>${prods
-        .filter((x) => sh == null || x.shop_id === sh)
-        .map((x) => `<option value="${esc(x.product_id)}" data-s="${x.shop_id}"${x.product_id === curP ? ' selected' : ''}>${esc(short(x.title ?? x.product_id))}</option>`)
-        .join('')}`;
     const canEditProjects = u.role === 'admin' || u.role === 'supervisor';
     const addCard = `<div class="card"><h2>${esc(ct(L, 'add'))}</h2><form method="post" action="/videos/add"><input type="hidden" name="back" value="/videos/collector">
 <div class="fgrid" style="grid-template-columns:repeat(auto-fill,minmax(170px,220px))"><label>${esc(ct(L, 'project'))}<select name="project">${projects.map((p) => `<option${p === q.p ? ' selected' : ''}>${esc(p)}</option>`).join('')}</select></label>

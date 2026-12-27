@@ -8,7 +8,6 @@ import {careWord} from './koc_care_i18n';
 import {deskCSS} from './koc_desk_style';
 import {sampleScores,scoreKey,planScores,previewScore,type KocScore} from '../kol/koc_score';
 import {scoreBadge,scoreCard,scoreStyles,scorePreview} from './koc_score';
-import { productPicture } from './product_photos';
 import { portrait } from './portraits';
 import type {Hono} from 'hono';
 import {jakartaDay,type Env,type SessionUser} from '../env';

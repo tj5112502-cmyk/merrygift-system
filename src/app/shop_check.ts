@@ -1,4 +1,5 @@
 import {jakartaDay,now,type Env,type SessionUser} from '../env';
+import {statementReadySql} from './statement_check';
 import {activeShops} from '../hub/sync';
 import {historyDays,readPlatformDay,snapshotKey} from '../hub/shop_check';
 import {inShopScope} from '../lib/db';
@@ -84,8 +85,7 @@ function dayQueries(env:Env,id:number,day:string) {
   // 按结算单逐张核对，正负差异不能互相抵消。缺明细或跨币种都不算一致。
   const finance=env.DB.prepare(`WITH bills AS (
     SELECT s.settlement_minor,s.currency,
-      s.tx_synced=1 AND s.settlement_minor IS NOT NULL AND COUNT(t.tx_id)>0
-      AND COUNT(t.tx_id)=COUNT(t.settlement_minor) AND COUNT(t.tx_id)=SUM(t.currency IS s.currency) ready,
+      ${statementReadySql} ready,
       SUM(t.settlement_minor) actual
     FROM fin_statements s LEFT JOIN fin_transactions t ON t.shop_id=s.shop_id AND t.statement_id=s.statement_id
     WHERE s.shop_id=? AND s.day=? GROUP BY s.shop_id,s.statement_id)

@@ -1,3 +1,6 @@
+import {bdField} from './koc_bd';
+import {sampleBd,readBd} from '../kol/sample_bd';
+import {careOwners} from '../kol/koc_care';
 import {isTZ} from '../kol/tz';
 import {editSchedule,changeHistory,changeCheck} from './kol_change_check';
 import {publishSlots,confirmCommercial,confirmIntent,intentMissing,termsMissing,type TzAction} from '../kol/commercial';
@@ -1755,7 +1758,7 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
     LIMIT CASE WHEN (SELECT matched FROM totals)>0 THEN ? ELSE 0 END
     OFFSET MIN(?,(SELECT CAST(MAX(0,matched-1)/? AS INTEGER)*? FROM totals))
   )
-  SELECT s.*,sh.name shop_name,cr.owner_user_id,t.matched,t.status_totals
+  SELECT s.*,sh.name shop_name,cr.owner_user_id,${sampleBd} follow_id,t.matched,t.status_totals
     FROM totals t LEFT JOIN picked p ON 1
     LEFT JOIN kol_samples s ON s.shop_id=p.shop_id AND s.id=p.id
     LEFT JOIN shops sh ON sh.id=s.shop_id
@@ -1797,6 +1800,7 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
   const fx = await usdIdr(c.env);
   const grades=canWrite?await sampleScores(c.env,u,rows,fx):null;
   const reviewing=tab==='pending'&&canWrite&&isTZ(u),clock=now();
+  const handlerChoices=reviewing?(u.role==='bd'?[{id:u.id,name:u.display_name}]:await careOwners(c.env,u,scopedShop!)):[];
   const evidence=canWrite&&isTZ(u)?await Promise.all(rows.map(r=>r.status==='PENDING'?batchStamp(r):'')):[];
   const lateTab=tab==='late'||tab==='missing',lates=lateTab&&rows.length?await lateInfo(c.env,rows):null;
   const lateCell=(r:any)=>{
@@ -1835,7 +1839,7 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
       const selectable=reviewing&&!expired&&r.source==='tiktok'&&r.status==='PENDING'
         && r.review_started==null && r.reviewed_at==null && r.is_approvable!==0;
       const pick = reviewing ? `<td class="ks-pick">${selectable ? `<label><input class="sp" type="checkbox" form="sampleApproval" aria-label="${esc(r.shop_name)} #${esc(r.id)}" name="ids" value="${r.shop_id}:${esc(r.id)}${r.review_token?`:${esc(r.review_token)}`:''}"></label>` : ''}</td>` : '';
-      const wa=selectable?`<input type="hidden" form="sampleApproval" name="stamp:${r.shop_id}:${esc(r.id)}" value="${esc(evidence[i])}">`+waFields(L,r.shop_id+':'+r.id):'';
+      const wa=selectable?`<input type="hidden" form="sampleApproval" name="stamp:${r.shop_id}:${esc(r.id)}" value="${esc(evidence[i])}">`+bdField(L,handlerChoices,r.follow_id,r.shop_id+':'+r.id)+waFields(L,r.shop_id+':'+r.id):'';
       const kocLink=canFollow(u)?`<a href="/kol/koc/${r.shop_id}/${encodeURIComponent(r.id)}">${kocText(L,'title')} →</a>`:'';
       if(reviewing){
         const locked=r.review_started!=null||r.reviewed_at!=null;
@@ -1845,7 +1849,7 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
           <td class="ks-person"><div class="ks-primary">
             <a href="/kol/koc/${r.shop_id}/${encodeURIComponent(r.id)}">${r.creator_username?portrait(r.creator_username,r.shop_id,{sample:r.id})+'@'+esc(r.creator_username):'#'+esc(r.id)}</a>
             ${grades?initialScore(L,grades.get(scoreKey(r))):''}${flag}</div>
-            ${r.owner_user_id?`<div class="muted">${k(L,'owner')} · ${esc(names.get(r.owner_user_id)??'')}</div>`:''}
+            ${!selectable&&r.follow_id?`<div class="muted">${k(L,'owner')} · ${esc(names.get(r.follow_id)??'')}</div>`:''}
             <details class="ks-profile"><summary>${k(L,'creator_detail')}</summary>
               ${handleCell}<div>${k(L,'followers')} ${r.follower_count?.toLocaleString(numLocale())??'—'}
               · ${k(L,'gmv30')} ${money(toIdrMinor(r.gmv_minor,r.gmv_currency,fx),'IDR')}
@@ -1913,13 +1917,13 @@ kol.post('/samples/approve', async (c) => {
   if(batch.some(x=>!inShopScope(u.shop_scope,x.shop))) return back(c,ret,kocText(c.get('lang'),'invalid'),true);
   let facts:Awaited<ReturnType<typeof batchReviewFacts>>;
   try {
-    facts=await batchReviewFacts(c.env,u,Number(f.shop),batch.map(({id,token,shop})=>({id,token,stamp:f['stamp:'+shop+':'+id]})),true);
-  } catch {return back(c,ret,kocText(c.get('lang'),'changed'),true);}
+    facts=await batchReviewFacts(c.env,u,Number(f.shop),batch.map(({id,token,shop})=>({id,token,stamp:f['stamp:'+shop+':'+id],bd:readBd(f['handler:'+shop+':'+id])})),true);
+  } catch {return back(c,ret,kocText(c.get('lang'),'bdStale'),true);}
   let ok = 0;
   const errs: string[] = [];
   for (const {shop,id,token,contact} of batch) {
     try {
-      await reviewSample(c.env,u,shop,id,true,null,token,facts.get(id)!,contact);
+      await reviewSample(c.env,u,shop,id,true,null,token,facts.get(id)!,contact,facts.get(id)!.chosen!);
       ok++;
     } catch (e) {
       errs.push(`${id} · ${e instanceof KolError?e.message:kocText(c.get('lang'),'failed')}`);

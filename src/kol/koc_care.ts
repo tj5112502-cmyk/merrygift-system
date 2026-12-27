@@ -74,7 +74,7 @@ export async function careDetail(env:Env,u:SessionUser,s:Sample) {
         (SELECT c.owner_user_id FROM creators c WHERE c.id=COALESCE(s.creator_id,
           (SELECT creator_id FROM kol_creator_accounts WHERE shop_id=s.shop_id AND open_id=s.creator_open_id),
           (SELECT id FROM creators WHERE handle=s.creator_username))),
-        (SELECT h.owner_id FROM kol_sample_care_events h WHERE h.shop_id=s.shop_id AND h.sample_id=s.id ORDER BY h.id DESC LIMIT 1))=?`}
+        s.assigned_bd_id,(SELECT h.owner_id FROM kol_sample_care_events h WHERE h.shop_id=s.shop_id AND h.sample_id=s.id ORDER BY h.id DESC LIMIT 1))=?`}
       ORDER BY e.id DESC LIMIT 50`).bind(s.shop_id,s.id,...(manager?[]:[u.id,u.id,u.id,u.id])).all<Event>()).results;
   return {row,events,owners};
 }

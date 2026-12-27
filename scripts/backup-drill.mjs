@@ -112,7 +112,7 @@ async function restore(source,day,expected,out,planOnly=false) {
   stage='空库迁移';
   const db=openDatabase(planOnly?null:target);
   let totals;
-  const files=new Map(),required=new Set();
+  const files=new Map(),required=new Set(),signed=new Map();
   try {
     const names=await backupTables({prepare:sql=>({all:()=>({results:db.prepare(sql).all()})})});
     stage='表清单与分片顺序';
@@ -134,6 +134,11 @@ async function restore(source,day,expected,out,planOnly=false) {
           const row=JSON.parse(line);
           check(Object.keys(row).length===columns.length&&columns.every(c=>Object.hasOwn(row,c)));
           collectFiles(files,t.table,row);
+          if(t.table==='kol_reviews'&&(row.signed_key!=null||row.signed_digest!=null)){
+            check(files.has(row.signed_key)&&digest(row.signed_digest));
+            check(!signed.has(row.signed_key)||signed.get(row.signed_key)===row.signed_digest);
+            signed.set(row.signed_key,row.signed_digest);
+          }
           if(!planOnly)insert.run(...columns.map(c=>row[c]));
           else if(t.table==='archive_parts'){
             const d=JSON.parse(row.manifest);
@@ -207,7 +212,9 @@ async function restore(source,day,expected,out,planOnly=false) {
     const stream=createReadStream(file),h=createHash('sha256');
     stream.on('data',data=>h.update(data));
     await pipeline(stream,createWriteStream(dest(key),{flags:'wx',mode:0o600}));
-    record('objects/'+key,size,h.digest('hex'));
+    const sha256=h.digest('hex');
+    if(signed.has(key))check(signed.get(key)===sha256);
+    record('objects/'+key,size,sha256);
   }
   stage='索引与复读';
   copyBytes(key,raw);

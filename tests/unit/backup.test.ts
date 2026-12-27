@@ -816,6 +816,9 @@ test('真实备份导出到独立目录并离线恢复，可信清单、所有�
     const data=await original(key);
     return data&&{...data,arrayBuffer:async()=>Uint8Array.from(files.get(key)!).buffer};
   };
+  const signed=Buffer.from('%PDF-1.7 signed demo %%EOF'),signedKey='kol/1/signed-copy.pdf';
+  files.set(signedKey,signed);
+  db.prepare('UPDATE kol_reviews SET signed_key=?,signed_digest=? WHERE collab_id=1').run(signedKey,digest(signed));
   const archive=await savePart(env,'webhook_events',0,[{received_at:at}],r=>r.received_at);
   const video=await savePart(env,'video_samples',1,[{track_id:1,at:1,views:120}],r=>r.at);
   db.prepare("UPDATE video_archive_state SET stage='cold',records=1,kept=1,manifests=?").run(JSON.stringify([video]));
@@ -847,7 +850,7 @@ test('真实备份导出到独立目录并离线恢复，可信清单、所有�
   const report=JSON.parse(result.stdout.trim().split('\n').at(-1)!);
   assert.equal(report.tables,(await backupTables(env.DB)).length);
   assert.equal(report.archiveFiles,4);
-  assert.equal(report.attachments,5+otherFiles.length);
+  assert.equal(report.attachments,6+otherFiles.length);
   const sqlite=join(out,'restored.sqlite');
   assert.equal(statSync(sqlite).mode&0o077,0);
   const restored=new DatabaseSync(sqlite,{readOnly:true});
@@ -892,6 +895,8 @@ test('真实备份导出到独立目录并离线恢复，可信清单、所有�
   save(manifest,bytes);reject(digest(bytes));save(manifest,raw);
   const gz=manifestKey(archive).replace('.manifest.json','.ndjson.gz');
   save(gz,Buffer.alloc(files.get(gz)!.length));reject();save(gz,files.get(gz)!);
+  // 即使原始导出已被同长度替换，也必须对照签约时产生的 SHA-256 拦截。
+  save(signedKey,Buffer.alloc(signed.length));reject();save(signedKey,signed);
   const file=join(source,'assets/big/demo');
   writeFileSync(file,'x');reject();
   renameSync(file,join(dir,'private'));reject();

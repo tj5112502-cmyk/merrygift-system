@@ -7,6 +7,9 @@ const boss = {id:1,role:'admin',shop_scope:'*',username:'boss',display_name:'Bos
 const bd = {...boss,id:2,role:'bd',username:'bd1',shop_scope:'1'} as const;
 const sup = {...boss,id:3,role:'supervisor',username:'sup'} as const;
 const bm = {...boss,id:4,role:'brand_manager',username:'bm'} as const;
+const tz={...sup,id:6,username:'tobiah'} as const;
+const tzAccount=`INSERT INTO users(id,username,display_name,role,shop_scope,pw_hash,active,created_at,updated_at)
+  VALUES(6,'tobiah','TZ','supervisor','*','test',1,0,0)`;
 function fixture() {
   const db = schemaDb();
   db.exec(`PRAGMA foreign_keys=ON;
@@ -35,7 +38,15 @@ async function decide(env:any,u:Parameters<typeof vote>[1],id:number,approve:boo
   return vote(env,u,id,approve,comment,null,await checked(env));
 }
 const signed={file:new File(['%PDF-1.4\nSigned copy\n%%EOF'],'signed.pdf',{type:'application/pdf'}),matches:true};
+import {confirmCommercial} from '../../src/kol/commercial';
+async function act(env:any,step:'intent'|'request'|'terms',u:Parameters<typeof vote>[1]=step==='request'?bd:tz){
+  const c=await getCollab(env,1);
+  return confirmCommercial(env,u,c,step,'approve',await contractStamp(c),'');
+}
+async function signOff(env:any){await act(env,'request');await act(env,'terms')}
 const fields = (amount:number) => ({
+  sow:'Two short videos',slots:['2099-01-01T12:30','2099-01-02T14:10'],
+  products:[{product_id:'12345679',commission_bp:1000}],script_rounds:0,draft_rounds:1,
   quote_minor:amount,gross_minor:amount,need_ad_code:true,project_id:1,video_count:2,quote_note:'2 videos',
   payments:[
     {label:'DP',percent_bp:5000,trigger:'signing' as const,due_mode:'signing' as const,due_days:3,due_date:null},
@@ -49,7 +60,10 @@ async function setup(amount=80_000_000) {
     VALUES (1,1,1,2,'negotiating','first.pdf','tax.pdf',0,0)`);
   const get=()=>getCollab(env,1);
   const pending=(role='supervisor')=>row("SELECT * FROM kol_approvals WHERE status='pending' AND role=? AND step='contract'",role);
+  db.exec(tzAccount);
+  await act(env,'intent');
   await saveContractFields(env,bd,await get(),fields(amount));
+  await signOff(env);
   return {env,db,row,get,pending};
 }
 
@@ -69,6 +83,7 @@ test('80 万送审锁报价、附件和付款，撤回改为 600 万改走双审
   await withdrawContract(env,bd,current,'补原件');
   await attachContract(env,bd,await get(),{contract:'second.pdf'});
   await saveContractFields(env,bd,await get(),fields(600_000_000));
+  await signOff(env);
   db.exec('UPDATE creators SET follower_count=2000');
   await submitContract(env,bd,await get());
   assert.equal(row('SELECT status FROM kol_approvals WHERE id=?',first.id).status,'void');
@@ -189,7 +204,9 @@ test('送审锁定原片数量和授权依据，不能用约定变更前打开�
   const terms={key:'revision1',raw:2,rights:['edit','ads'],note:'附件 2'};
   db.prepare("INSERT INTO kol_events(collab_id,user_id,at,kind,text) VALUES(1,2,1,'archive_terms',?)").run(JSON.stringify(terms));
   await assert.rejects(submitContract(env,bd,old),/刷新/);
-  await submitContract(env,bd,{...await get(),...{archive_key:terms.key}});
+  db.prepare('UPDATE kol_collabs SET archive_key=? WHERE id=1').run(terms.key);
+  await signOff(env);
+  await submitContract(env,bd,await get());
   const r=row("SELECT terms_json FROM kol_reviews WHERE id=?",pending().ref_id);
   assert.deepEqual(JSON.parse(r.terms_json).archive,terms);
   db.prepare("INSERT INTO kol_events(collab_id,user_id,at,kind,text) VALUES(1,2,1,'archive_terms',?)").run(JSON.stringify({...terms,raw:0}));
@@ -200,6 +217,7 @@ test('合同应付日可指定全部验收后，跨雅加达午夜按实际事�
   const {env,get,pending,row,db}=await setup();
   const payment=fields(80000000).payments;
   await saveContractFields(env,bd,await get(),{...fields(80000000),payments:[payment[0],{...payment[1],due_mode:'accepted'}]});
+  await signOff(env);
   await submitContract(env,bd,await get());
   const id=pending().id;
   const terms=row('SELECT terms_json FROM kol_reviews WHERE id=?',pending().ref_id);
@@ -273,4 +291,48 @@ test('签署版写入失败不能记录签署日、触发 DP 或冒充已签',as
   await assert.rejects(recordSigning(env,bd,await get(),'2025-01-01',signed),/签署版/);
   assert.equal((await get()).contract_signed_at,null);
   assert.equal(row("SELECT count(*) n FROM kol_approvals WHERE step='payment'").n,0);
+});
+
+test('意向和条件只认 TZ 本人。伪造登录名、主管、管理员、禁用、越店、旧页、重复点击均无效',async()=>{
+  const {env,db,row}=fixture();db.exec(tzAccount);
+  db.exec("INSERT INTO kol_collabs(id,shop_id,creator_id,stage,bd_user_id,contract_key,created_at,updated_at) VALUES(1,1,1,'negotiating',2,'a.pdf',1,1)");
+  const get=()=>getCollab(env,1);
+  await assert.rejects(saveContractFields(env,bd,await get(),fields(80000000)),/意向/);
+  await assert.rejects(attachContract(env,bd,await get(),{contract:'other.pdf'}),/意向/);
+  for(const user of [sup,boss,{...boss,username:'tobiah'}, {...tz,shop_scope:'2'},{...tz,role:'admin' as const}])
+    await assert.rejects(act(env,'intent',user));
+  db.exec('UPDATE users SET active=0 WHERE id=6');
+  await assert.rejects(act(env,'intent'));
+  db.exec("UPDATE users SET active=1,shop_scope='2' WHERE id=6");
+  await assert.rejects(act(env,'intent'));
+  db.exec("UPDATE users SET shop_scope='*' WHERE id=6");
+  const c=await get(),stamp=await contractStamp(c);
+  const yes=()=>confirmCommercial(env,tz,c,'intent','approve',stamp,'');
+  assert.equal((await Promise.allSettled([yes(),yes()])).filter(x=>x.status==='fulfilled').length,1);
+  assert.equal((await get()).tz_intent_by,6);
+  const v=fields(80000000);
+  await saveContractFields(env,bd,await get(),{...v,sow:''});
+  await assert.rejects(act(env,'request'),/SOW/);
+  await assert.rejects(saveContractFields(env,bd,await get(),{...v,slots:['2099-02-29T13:00']}),/SOW/);
+  await saveContractFields(env,bd,await get(),v);
+  await act(env,'request');
+  await assert.rejects(act(env,'terms',boss),/TZ/);
+  await assert.rejects(submitContract(env,bd,await get()),/TZ/);
+  const before=await get();
+  await confirmCommercial(env,tz,before,'terms','return',await contractStamp(before),'改排期');
+  assert.equal((await get()).tz_state,'returned');
+  await assert.rejects(confirmCommercial(env,tz,before,'terms','approve',await contractStamp(before),''),/刷新/);
+  await signOff(env);
+  const approved=await get();
+  assert.equal(approved.delivery_date,'2099-01-02');
+  db.exec("UPDATE kol_collabs SET quote_minor=70000000 WHERE id=1");
+  assert.equal((await get()).tz_state,null);
+  await assert.rejects(submitContract(env,bd,approved));
+  await assert.rejects(submitContract(env,bd,await get()),/TZ/);
+  await saveContractFields(env,bd,await get(),v);await signOff(env);
+  db.exec("UPDATE kol_payments SET label='new' WHERE seq=1");
+  await assert.rejects(submitContract(env,bd,await get()),/刷新/);
+  assert.equal(row("SELECT count(*) n FROM kol_events WHERE kind='tz_intent'").n,1);
+  assert.equal(row("SELECT count(*) n FROM kol_approvals WHERE step='contract'").n,0);
+  db.close();
 });

@@ -28,6 +28,10 @@ export interface Collab {
   quote_minor: number | null;
   currency: string;
   quote_note: string | null;
+  tz_intent_by?:number|null; tz_intent_at?:number|null;
+  tz_terms_by?:number|null; tz_terms_at?:number|null;
+  tz_revision?:string|null; tz_state?:'pending'|'returned'|'confirmed'|null; tz_note?:string|null;
+  tz_basis?:string|null; sow?:string|null; publish_plan?:string|null;
   contract_nonce?: string | null;
   contract_signed_at?: number | null;
   contract_signed_by?: number | null;
@@ -190,6 +194,8 @@ export async function submitList(env: Env, user: SessionUser, ids: number[], pro
 }
 
 export interface ContractFields {
+  sow?:string|null;
+  slots?:string[];
   quote_minor: number;
   quote_note?: string | null;
   script_rounds?: number | null;

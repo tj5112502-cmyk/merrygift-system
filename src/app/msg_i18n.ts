@@ -4,6 +4,12 @@ import type { Lang } from './i18n';
 type Pair = [en: string, id: string];
 
 const EXACT: Record<string, Pair> = {
+  '仅限 TZ 本人使用已启用且有该店权限的账号确认':['Only TZ can confirm with an active account scoped to this shop','Hanya TZ dengan akun aktif dan akses toko ini yang dapat mengonfirmasi'],
+  '请先由 TZ 确认谈判意向':['TZ must confirm negotiation intent first','TZ perlu mengonfirmasi minat negosiasi dahulu'],
+  '请先由 TZ 确认当前价格、交付范围和发布时间':['TZ must confirm the latest fee, scope and posting times first','TZ perlu mengonfirmasi tarif, cakupan dan waktu tayang terbaru dahulu'],
+  '请补全报价、项目、税费、商品佣金、修改轮次、付款、SOW 和逐条发布时间':['Complete the quote, project, tax, products, commission, revisions, payments, SOW and posting times','Lengkapi harga, proyek, pajak, produk, komisi, revisi, pembayaran, SOW dan waktu tayang'],
+  '商务条件已变化或已处理，请刷新后核对':['Terms changed or already processed. Reload and check again','Ketentuan berubah atau sudah diproses. Muat ulang dan periksa lagi'],
+  '已记录本次商务处理':['Commercial decision recorded','Keputusan bisnis disimpan'],
   '请逐项核对合同正文，补全风险处理或人工复核说明':['Check every clause and document risks or manual review','Periksa setiap butir dan catat penanganan risiko atau tinjauan manual'],
   '审核结果已变化或正在审核，请刷新后核对':['Review changed or in progress. Refresh and check again','Tinjauan berubah atau sedang berlangsung. Muat ulang dan periksa kembali'],
   '请上传双方已签署的 PDF 并确认与审批版一致（最多 10 MB）':['Upload a signed PDF up to 10 MB and confirm it matches the approved copy','Unggah PDF bertanda tangan maksimal 10 MB dan periksa dengan versi yang disetujui'],

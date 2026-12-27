@@ -135,7 +135,8 @@ export async function runCleanup(env:Env,budgetMs:number){
       AND json_extract(value,'$.finished') IS NULL AND json_extract(value,'$.lease')<=?4 RETURNING value`)
       .bind(t,jobKey(shop),head.token,t-LEASE).first<{value:string}>();
     if(!got)continue;
-    await work(env,shop,JSON.parse(got.value) as Job,until);
+    try{await work(env,shop,JSON.parse(got.value) as Job,until)}
+    catch(e){console.warn('[invite_cleanup]',shop,e instanceof TtsError?e.code:'failed')} // 一家店授权出错，不挡住另一家
   }
 }
 

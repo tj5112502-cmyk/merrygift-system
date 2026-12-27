@@ -36,7 +36,9 @@ test('最新一天没出数就往前找，6 小时内不重复调用，平台报
   assert.equal(r.day,day(3));assert.deepEqual(r.rows.map(x=>x.id),['8','9']);assert.equal(calls.length,3);
   await hotList(env,'products','7D','601450');assert.equal(calls.length,3);
   down=true;db.exec('UPDATE api_cache SET at=1');
-  assert.equal((await hotList(env,'products','7D','601450')).stale,true);
+  const stale=await hotList(env,'products','7D','601450');assert.equal(stale.stale,true);assert.equal(stale.at,r.at);
+  const used=calls.length;
+  assert.equal((await hotList(env,'products','7D','601450')).stale,true);assert.equal(calls.length,used); // 出错后 10 分钟内不再逐次重试
   const html=await hotPage(env,boss,'zh',{kind:'videos'});
   assert.match(html,/暂时没有返回榜单/);assert.ok(!html.includes('secret'));
 });

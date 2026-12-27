@@ -28,7 +28,7 @@ const labels={
 };
 const words=(L:Lang)=>(key:keyof typeof labels)=>esc(labels[key][{zh:0,en:1,id:2}[L]]);
 const amounts=(r:{gross:number|null;paid:number|null;unpaid:number|null})=>[r.gross,r.paid,r.unpaid].map(v=>v==null?'?':esc(money(v,'IDR'))).join(' / ');
-type Vars={user:SessionUser|null;lang:Lang;fx:number};
+type Vars={user:SessionUser|null;lang:Lang};
 type App=Hono<{Bindings:Env;Variables:Vars}>;
 type Shop={id:number;name:string};
 const addr=(shop:number,project:number)=>'/kol/intake?shop='+shop+'&project='+project;

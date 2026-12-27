@@ -14,7 +14,7 @@ import { KolError,normHandle } from '../kol/service';
 import { getMarketCreator,enrichOrQueue } from '../kol/tiktok';
 import { bindAccount,canManageIdentity,changePolicy,identity } from '../kol/identity';
 
-type Router=Hono<{Bindings:Env;Variables:{user:SessionUser|null;lang:Lang;fx:number}}>;
+type Router=Hono<{Bindings:Env;Variables:{user:SessionUser|null;lang:Lang}}>;
 export function registerIdentity(app:Router, shopsFor:(env:Env,u:SessionUser)=>Promise<{id:number;name:string}[]>,
   back:(c:any,path:string,msg:string,err?:boolean)=>Response,flash:(c:any)=>any) {
   app.get('/identities/:id',async c=>{

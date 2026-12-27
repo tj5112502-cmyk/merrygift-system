@@ -9,7 +9,7 @@ import type {Lang} from './i18n';
 import {esc,money,page,ts} from './layout';
 import {k,stageName} from './kol_i18n';
 
-type Router=Hono<{Bindings:Env;Variables:{user:SessionUser|null;lang:Lang;fx:number}}>;
+type Router=Hono<{Bindings:Env;Variables:{user:SessionUser|null;lang:Lang}}>;
 const link=(s:number,h:string)=>`/kol/follow/${s}/${encodeURIComponent(h)}`;
 const opt=(id:string|number,name:string,on=false)=>`<option value="${esc(id)}" ${on?'selected':''}>${esc(name)}</option>`;
 const label=(l:Lang,x:string)=>k(l,('fu_'+x) as any);

@@ -2,6 +2,7 @@
 //   api.tobiahwork.com → 数据中台（授权回调、TikTok 推送、/v1 内部接口）
 //   app.tobiahwork.com → 工作台
 import { reportNewKolVideos, runCreatorVideos } from './hub/creator_videos';
+import { capturePlatformDays } from './hub/shop_check';
 import { handleLarkEvent } from './lark/bot';
 import { ttsCooling } from './lib/tts';
 import { recoverVideos } from './hub/video_recovery';
@@ -189,6 +190,7 @@ export default {
         );
         break;
       case '13,43 * * * *': // 订单等增量之后，03:13 另外回看近 45 天
+        if(jm===43 && (jh===10||jh===17))ctx.waitUntil(capturePlatformDays(env,Math.floor(event.scheduledTime/1000)));
         ctx.waitUntil(runDaily(env,Math.floor(event.scheduledTime / 1000),jh===3 && jm===13));
         break;
       case '17 22,23 * * *': // 雅加达 05:17，每日监测、周一报告。06:17 仅重试缺少回执的项目。

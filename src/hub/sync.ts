@@ -78,9 +78,9 @@ export async function startRun(env: Env, shopId: number, resource: string, from:
   return r.meta.last_row_id as number;
 }
 
-export async function finishRun(env: Env, runId: number, pages: number, rows: number, error?: string) {
+export async function finishRun(env: Env, runId: number, pages: number, rows: number, error?: string, complete = true) {
   await env.DB.prepare('UPDATE sync_runs SET finished_at = ?, pages = ?, rows_written = ?, status = ?, error = ? WHERE id = ?')
-    .bind(now(), pages, rows, error ? 'error' : 'ok', error ?? null, runId)
+    .bind(now(), pages, rows, error ? 'error' : complete ? 'ok' : 'partial', error ?? null, runId)
     .run();
 }
 
@@ -222,7 +222,7 @@ export async function syncOrders(env: Env, shopId: number, budgetMs = 600_000) {
     }
     // 全部翻完才推进到窗口末尾；没翻完就停在已处理的最大 update_time
     await releaseLease(env, shopId, 'orders', complete ? to : maxUpdate);
-    await finishRun(env, runId, pages, rows);
+    await finishRun(env, runId, pages, rows, undefined, complete);
   } catch (e) {
     await releaseLease(env, shopId, 'orders', null);
     await finishRun(env, runId, pages, rows, String(e));
@@ -329,8 +329,8 @@ export async function syncAffiliateOrders(env: Env, shopId: number, lookbackDays
       rows += stmts.length / 2;
       pageToken = data.next_page_token || undefined;
     } while (pageToken && pages < 200 && Date.now() < deadline);
-    await releaseLease(env, shopId, resource, to);
-    await finishRun(env, runId, pages, rows);
+    await releaseLease(env, shopId, resource, pageToken ? null : to);
+    await finishRun(env, runId, pages, rows, undefined, !pageToken);
   } catch (e) {
     await releaseLease(env, shopId, resource, null);
     await finishRun(env, runId, pages, rows, String(e));

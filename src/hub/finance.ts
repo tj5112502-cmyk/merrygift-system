@@ -148,8 +148,12 @@ export async function syncFinance(env: Env, shopId: number, lookbackDays = 7, bu
       }
       if (done) await env.DB.prepare('UPDATE fin_statements SET tx_synced = 1 WHERE shop_id = ? AND statement_id = ?').bind(shopId, st.statement_id).run();
     }
-    await releaseLease(env, shopId, 'finance', to);
-    await finishRun(env, runId, pages, rows);
+    // 列表仍有下一页，或尚有结算单未取完明细（含本轮 60 张上限），都不能算完整成功。
+    const complete = !pageToken && !await env.DB.prepare(
+      'SELECT 1 FROM fin_statements WHERE shop_id = ? AND tx_synced = 0 LIMIT 1',
+    ).bind(shopId).first();
+    await releaseLease(env, shopId, 'finance', complete ? to : null);
+    await finishRun(env, runId, pages, rows, undefined, complete);
   } catch (e) {
     // 常见：应用没开通 Finance 权限。只记在同步记录里，经营页会提示，不发告警刷屏
     await releaseLease(env, shopId, 'finance', null);

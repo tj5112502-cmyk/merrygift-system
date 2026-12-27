@@ -53,6 +53,7 @@ const FEE_LABEL: Record<string, [string, string, string]> = {
   sfp_plus_service_fee_amount: ['包邮计划 Plus 服务费', 'Free-shipping Plus fee', 'Biaya program gratis ongkir Plus'],
   pre_order_service_fee_amount: ['预售服务费', 'Pre-order service fee', 'Biaya layanan pre-order'],
   shipping_fee_guarantee_service_fee: ['运费保障服务费', 'Shipping guarantee fee', 'Biaya jaminan ongkir'],
+  vn_fix_infrastructure_fee: ['订单处理费（每单固定）', 'Order processing fee (fixed per order)', 'Biaya proses pesanan (tetap per pesanan)'],
   isr_income_tax_amount: ['ISR 所得税', 'ISR income tax', 'Pajak penghasilan ISR'],
   pph_amount: ['PPh 税', 'PPh tax', 'PPh'],
   customer_shipping_fee_amount: ['买家运费', 'Customer shipping fee', 'Ongkir pembeli'],

@@ -28,7 +28,7 @@ function fixture() {
   return { db,env,row };
 }
 import {Hono} from 'hono';
-import {kol} from '../../src/app/kol';
+import {kol, parseIdr} from '../../src/app/kol';
 import {paymentStamp} from '../../src/kol/payment_ledger';
 import {contractStamp} from '../../src/kol/contract_rounds';
 import {jakartaDay,now,type SessionUser} from '../../src/env';
@@ -824,4 +824,57 @@ test('提报遇到冷却、其他店铺排队或排队失败，仍能按实际�
   assert.equal(row("SELECT count(*) n FROM kol_approvals WHERE step='list' AND status='pending'").n,7);
   assert.equal(remote.mock.callCount(),0);
   db.close();
+});
+
+test('达人模块保留原金额入口，报价和结算使用相同的印尼盾最小单位', () => {
+  for (const text of ['5000000', '5.000.000', '5jt']) assert.equal(parseIdr(text), 500_000_000);
+  assert.equal(parseIdr('1,5jt'), 150_000_000);
+  assert.equal(parseIdr('800k'), 80_000_000);
+  assert.equal(parseIdr('8,3rb'), 830_000);
+  for (const value of [null, '', '0', '-1', '未报价']) assert.equal(parseIdr(value), null);
+});
+
+test('批量审批和单笔审批分别匹配，主管只能处理自己店铺的名单', async t => {
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('network disabled'); });
+  const { db, post, send, row } = web();
+  t.after(() => db.close());
+  const otherBd = { ...bd, id: 5, username: 'bd2', shop_scope: '2' };
+  const reviewer = { ...sup, shop_scope: '1' };
+  db.exec("UPDATE users SET shop_scope='1' WHERE id=3; UPDATE users SET shop_scope='2' WHERE id=5");
+  await post(bd, '/propose', { shop_id: '1', handles: '@alpha', kind: 'video', flow: 'kol' });
+  await post(otherBd, '/propose', { shop_id: '2', handles: '@beta', kind: 'video', flow: 'kol' });
+  const approval = (shop: number) => row(
+    `SELECT a.id,a.status FROM kol_approvals a JOIN kol_collabs c ON c.id=a.collab_id
+     WHERE a.step='list' AND c.shop_id=?`, shop);
+  const own = approval(1), other = approval(2);
+  assert.equal(own.status, 'pending');
+  assert.equal(other.status, 'pending');
+
+  const denied = await send(reviewer, '/approvals/' + other.id, { decision: 'approve' });
+  assert.equal(denied.status, 404);
+  await post(reviewer, '/approvals/batch', { ids: String(other.id) });
+  assert.equal(approval(2).status, 'pending');
+  const accepted = await post(reviewer, '/approvals/batch', { ids: String(own.id) });
+  assert.equal(accepted.pathname, '/kol/approvals');
+  assert.equal(approval(1).status, 'approved');
+  assert.equal(approval(2).status, 'pending');
+});
+
+test('达人写操作和旧视频链接仍经过统一登录与角色校验', async t => {
+  const { db, send } = web();
+  t.after(() => db.close());
+  const editor = { ...bd, role: 'editor' } as const;
+  const actions = ['/propose', '/approvals/batch', '/samples/approve', '/inbox/1/1/send', '/payments/1/paid'];
+  for (const path of actions) {
+    const guest = await kol.request(path, { method: 'POST' });
+    assert.equal(guest.status, 302, path);
+    assert.equal(guest.headers.get('location'), '/login', path);
+    assert.equal((await send(editor, path, {})).status, 403, path);
+  }
+  for (const [path, target] of [['/videos', '/video?src=kol'], ['/videos/monitor', '/videos?kind=kol']]) {
+    assert.equal((await send(editor, path)).status, 403, path);
+    const res = await send(bd, path);
+    assert.equal(res.status, 302, path);
+    assert.equal(res.headers.get('location'), target, path);
+  }
 });

@@ -7,7 +7,7 @@ import {activeShops} from './sync';
 
 // key = 接口里的主题名。官方接口文档没列出的写 null，只能在 Partner Center 里开
 export const TOPICS=[
-  {type:1,key:'ORDER_STATUS_CHANGE'},{type:6,key:'SELLER_DEAUTHORIZATION'},{type:7,key:'UPCOMING_AUTHORIZATION_EXPIRATION'},
+  {type:1,key:'ORDER_STATUS_CHANGE'},
   {type:11,key:'CANCELLATION_STATUS_CHANGE'},{type:12,key:'RETURN_STATUS_CHANGE'},{type:33,key:'NEW_MESSAGE_LISTENER'},
   {type:27,key:null},{type:56,key:null},{type:67,key:null},
 ] as const;
@@ -17,6 +17,12 @@ export const pushUrl=(env:Env)=>`https://${env.API_HOST}/webhooks/tiktok`;
 
 export async function readPush(env:Env,shop:number):Promise<PushState|null>{
   try{return JSON.parse(await getSetting(env,stateKey(shop))??'null')}catch{return null}
+}
+/** 接口只列出用接口开的订阅，看不到在 Partner Center 开的；所以近 14 天真收到过的主题也算已开，不重复订阅 */
+export async function pushSeen(env:Env,shop:number){
+  const {results}=await env.DB.prepare('SELECT type,MAX(received_at) at FROM webhook_events WHERE shop_id=? AND received_at>? GROUP BY type')
+    .bind(shop,now()-14*86400).all<{type:number;at:number}>();
+  return new Map(results.map(r=>[r.type,r.at]));
 }
 const code=(e:unknown)=>e instanceof TtsError?String(e.code):'network';
 
@@ -33,8 +39,9 @@ export async function checkPush(env:Env,shop:number,fix:boolean){
     let on=await list();
     const failed:string[]=[];
     if(fix){
+      const seen=await pushSeen(env,shop);
       for(const t of TOPICS){
-        if(!t.key||on.some(x=>x.type===t.key&&x.ok))continue;
+        if(!t.key||seen.has(t.type)||on.some(x=>x.type===t.key&&x.ok))continue;
         try{await ttsCall(env,ctx,PATH,{method:'PUT',body:{event_type:t.key,address:url},retries:0})}
         catch(e){failed.push(`${t.key} ${code(e)}`)}
       }

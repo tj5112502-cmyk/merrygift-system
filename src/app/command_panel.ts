@@ -5,6 +5,7 @@ import { k } from './kol_i18n';
 import { esc } from './escape';
 import { navIcon, sections } from './navigation';
 import { canSeeBiz, seesOwn } from './section_access';
+import { canSeeHot, hotTitle } from './hot_rank';
 
 const labels={
   search:['搜索','Search','Cari'],
@@ -79,6 +80,7 @@ export function commandPages(u:SessionUser,L:Lang){
     add('/products/ranking',word('rank'));
   }
   if(lead)add('/ads#import',word('import'),'','action');
+  if(canSeeHot(u))add('/products/hot',hotTitle(L));
   add('/products/changes',word('changes'));
   if(canSeeKol(u)){
     add('/kol/results/content',k(L,'by_content'));

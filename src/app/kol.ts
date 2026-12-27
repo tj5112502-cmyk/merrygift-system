@@ -1,3 +1,10 @@
+import {editSchedule,changeHistory,changeCheck} from './kol_change_check';
+import {publishSlots,confirmCommercial,confirmIntent,intentMissing,termsMissing,type TzAction} from '../kol/commercial';
+import {commercialPanel,editScope,tzWord} from './kol_commercial';
+import {inspection,contractWord} from './contract_inspection';
+import {pendingExecution} from '../kol/contract_evidence';
+import {verifyBoost} from '../kol/boost';
+import {boostRow,boostWord} from './kol_boost';
 import {topicButton} from './kol_team_view';
 import {team} from './kol_team_routes';
 import {careMarks} from '../kol/koc_care';
@@ -109,7 +116,7 @@ import { esc, money, page, portraitCss, subnav as segNav, ts, type NavItem } fro
 import { normEmail, normWa, waLink, waShow } from '../kol/contact';
 import { contactLinkAllowed,revealContact,updateContact } from '../kol/contact_access';
 
-type Vars = { user: SessionUser | null; lang: Lang; fx: number };
+type Vars = { user: SessionUser | null; lang: Lang };
 export const kol = new Hono<{ Bindings: Env; Variables: Vars }>();
 
 kol.route('/team',team);
@@ -117,14 +124,13 @@ kol.route('/team',team);
 // 图片请求不查询汇率、不重新访问平台。先校验登录者、角色、店铺与短期签名。
 kol.get('/avatars/:path/:signature',c=>portraitResponse(c.env,c.get('user'),c.req.param('path'),c.req.param('signature')));
 
-// 达人广场金额是美元，页面统一按当天汇率换成印尼盾（见 lib/fx.ts）
+// 只在需要换算美元金额的页面读取本地汇率，附件、无权请求和其他业务不查。
 kol.use('*', async (c, next) => {
   const u = c.get('user');
   if (!u) return c.redirect('/login');
-  c.set('fx', await usdIdr(c.env)); // 每个请求自己的汇率，不放模块变量（会在请求之间共享）
   if (!canSeeKol(u)) return c.html(page(u, c.get('lang'), '/kol', k(c.get('lang'), 'no_kol_access'), `<div class="card">${esc(k(c.get('lang'), 'no_kol_access'))}</div>`), 403);
   const path=c.req.path.replace(/^\/kol(?=\/)/,'');
-  const file=/^\/(?:c\/\d+\/(?:vfile\/\d+|file\/(?:contract|invoice)|review\/\d+\/print|settlement\/\d+\/proof)|payments\/\d+\/proof|assets\/\d+)$/.test(path);
+  const file=/^\/(?:c\/\d+\/(?:vfile\/\d+|file\/(?:contract|invoice|signed)|review\/\d+\/print|settlement\/\d+\/proof)|payments\/\d+\/proof|assets\/\d+)$/.test(path);
   if(/^\/c\/\d+\/file\//.test(path)&&!file) return c.notFound();
   if(u.role==='brand_manager' && file && path.endsWith('/proof')) return c.notFound();
   const response=await withProductPictures(c.env,u,c.get('lang'),()=>withPortraits(c.env,u,async()=>{await next();return c.res;}));
@@ -444,15 +450,17 @@ function nextStep(L: Lang, col: Collab, approvals: any[], payments: any[], versi
   const approvedPay = payments.find((p) => p.status === 'approved');
   if (approvedPay && live) return { text: `${k(L, 'ns_upload_proof')}：${approvedPay.label}${approvedPay.reject_note ? `（${k(L, 'proof_returned')}）` : ''}`, who: 'bd' };
   if (col.contract_nonce && !col.contract_signed_at && ['contracted','invited','content','published','accepted'].includes(col.stage)) return {text:k(L,'contract_sign'),who:'bd'};
-  const paidHead = !payments.some((p) => p.trigger === 'signing' && p.status !== 'paid');
+  const paidHead = !payments.some((p) => p.trigger === 'signing' && p.status !== 'paid' && !p.final_hold);
   const latest = (kind: string) => versions.find((v) => v.kind === kind);
   const bd = (key: string) => ({ text: k(L, key as any), who: 'bd' as const });
   switch (col.stage) {
     case 'draft':
       return bd('ns_submit_list');
     case 'negotiating':
+      if(intentMissing(col)||col.tz_state==='pending')return {text:tzWord(L,intentMissing(col)?'intent':'terms'),who:'approver'};
       return bd(!col.contract_key ? 'ns_upload_contract' : !col.quote_minor ? 'ns_fill_fields' : 'ns_submit_contract');
     case 'contracted':
+      if(col.kind==='video'&&!paidHead)return {text:contractWord(L,'wait'),who:'approver'};
       return bd('ns_invite');
     case 'invited':
     case 'content':
@@ -711,6 +719,7 @@ kol.get('/creators', async (c) => {
   const shops = await visibleShops(c.env, u);
   const names = await userNames(c.env);
   const scores = await latestScores(c.env, rows.map((r) => r.id));
+  const fx = await usdIdr(c.env);
   const srcName = (s: string) => k(L, `src_${s}` as any);
   // 店铺 × 类型合成一个下拉，一行放下
   const skOpts = shops
@@ -728,7 +737,7 @@ kol.get('/creators', async (c) => {
 ${rows
   .map((r) => {
     const sc = scores.get(r.id);
-    const gmv = toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx'));
+    const gmv = toIdrMinor(r.gmv_minor, r.gmv_currency, fx);
     if (r.owner_user_id!==u.id && !(canActAs(u,'supervisor') && u.shop_scope==='*')) r.notes=null;
     const enrich = r.enrich_pending
       ? `<span class="meta">${k(L, 'enrich_pending')}</span>`
@@ -871,6 +880,7 @@ kol.get('/approvals', async (c) => {
          FROM kol_approvals a JOIN kol_collabs k ON k.id = a.collab_id JOIN creators cr ON cr.id = k.creator_id JOIN shops s ON s.id = k.shop_id
          LEFT JOIN kol_payments p ON a.step = 'payment' AND p.id = a.ref_id
         WHERE a.status = 'pending' AND a.role IN (${roles.map(() => '?').join(',')})
+          AND (a.step<>'change' OR NOT EXISTS(SELECT 1 FROM kol_change_tz g WHERE g.id=a.ref_id AND g.collab_id=k.id AND g.tz_wait=1))
           AND k.shop_id IN (SELECT value FROM json_each(?)) AND k.stage NOT IN ('closed','cancelled','rejected')
           AND NOT EXISTS(SELECT 1 FROM kol_approvals x WHERE x.collab_id=k.id AND x.step=a.step AND x.ref_id IS a.ref_id
             AND x.created_at=a.created_at AND x.status='approved' AND x.decided_by=?) ORDER BY a.created_at LIMIT 200`,
@@ -884,6 +894,7 @@ kol.get('/approvals', async (c) => {
   const crOf = new Map(crIds.map((x) => [x.id, x.creator_id]));
   const lscores = await latestScores(c.env, [...new Set(crIds.map((x) => x.creator_id))]);
   const otherRows = rows.filter((r) => r.step !== 'list');
+  const fx = await usdIdr(c.env);
   const listTable = listRows.length
     ? `<div class="card"><h2>${stepLabel(L, 'list')}（${listRows.length}）</h2><form method="post" action="/kol/approvals/batch" data-review="${esc(stepLabel(L,'list'))}" data-review-items><div class="tbl-scroll"><table style="min-width:760px" data-cards="review">
 <tr><th><input type="checkbox" aria-label="${k(L,'klSelect')}" onclick="document.querySelectorAll('.lb').forEach(x=>x.checked=this.checked)"></th><th>${k(L, 'handle')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'avg_views')}</th><th>${k(L, 'units_sold')}</th><th>${k(L, 'level')}</th><th>${k(L, 'ai_score')}</th><th>${k(L, 'owner')}</th><th></th></tr>
@@ -894,7 +905,7 @@ ${listRows
 <div class="muted" style="font-size:12px">${esc(r.shop_name)} · ${k(L, r.kind === 'live' ? 'kind_live' : 'kind_video')}${r.has_collaborated ? ` · ${k(L, 'collab_before')}` : ''}${r.mcn_name ? ` · MCN ${esc(r.mcn_name)}` : ''}</div>
 ${r.profile_queued ? `<div class="muted">${k(L, 'enrich_pending')}</div>` : r.profile_synced_at ? '' : `<div class="bad" style="font-size:12px">${k(L, 'no_market_data')}</div>`}${r.cr_notes ? `<div class="muted" style="font-size:12px">${esc(String(r.cr_notes).slice(0, 80))}</div>` : ''}</td>
 <td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td>
-<td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}${r.video_gmv_minor != null ? `<div class="muted" style="font-size:12px">${k(L, 'kind_video')} ${money(toIdrMinor(r.video_gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}${r.live_gmv_minor ? ` · ${k(L, 'kind_live')} ${money(toIdrMinor(r.live_gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}` : ''}</div>` : ''}</td>
+<td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, fx), 'IDR')}${r.video_gmv_minor != null ? `<div class="muted" style="font-size:12px">${k(L, 'kind_video')} ${money(toIdrMinor(r.video_gmv_minor, r.gmv_currency, fx), 'IDR')}${r.live_gmv_minor ? ` · ${k(L, 'kind_live')} ${money(toIdrMinor(r.live_gmv_minor, r.gmv_currency, fx), 'IDR')}` : ''}</div>` : ''}</td>
 <td>${r.avg_video_views?.toLocaleString(numLocale()) ?? '—'}</td><td>${esc(r.units_sold_range ?? '—')}</td><td>${r.creator_level ?? '—'}</td>
 <td>${scorePill(L, lscores.get(crOf.get(r.collab_id) ?? 0))}</td><td>${esc(names.get(r.bd_user_id) ?? '—')}</td>
 <td><a href="/kol/c/${r.collab_id}#approve">${k(L, 'reject')}…</a></td></tr>`,
@@ -994,7 +1005,7 @@ kol.post('/approvals/:id', async (c) => {
     }
   }
   try {
-    await decide(c.env, u, Number(c.req.param('id')), f.decision === 'approve', String(f.comment ?? ''), String(f.revision_due ?? ''));
+    await decide(c.env, u, Number(c.req.param('id')), f.decision === 'approve', String(f.comment ?? ''), String(f.revision_due ?? ''),f);
     return back(c, `/kol/c/${a.collab_id}`, '已处理');
   } catch (e) {
     return back(c, `/kol/c/${a.collab_id}`, (e as Error).message, true);
@@ -1026,12 +1037,12 @@ kol.get('/c/:id', async (c) => {
           AND e.kind='proposal_note' AND CASE WHEN json_valid(e.text) THEN json_extract(e.text,'$.approval_id')=a.id END
         ORDER BY e.at DESC,e.id DESC LIMIT 1) END proposal_note
         FROM kol_approvals a WHERE a.collab_id=? ORDER BY a.id DESC`).bind(col.id),
-      DB.prepare('SELECT * FROM kol_payments WHERE collab_id = ? ORDER BY seq').bind(col.id),
+      DB.prepare('SELECT p.*,(SELECT reason FROM kol_video_final_gate WHERE id=p.id) final_hold FROM kol_payments p WHERE collab_id = ? ORDER BY seq').bind(col.id),
       DB.prepare('SELECT * FROM kol_events WHERE collab_id = ? ORDER BY at DESC LIMIT 100').bind(col.id),
       DB.prepare('SELECT * FROM kol_versions WHERE collab_id = ? ORDER BY kind, version DESC').bind(col.id),
       DB.prepare('SELECT * FROM kol_deliverables WHERE collab_id = ? ORDER BY seq').bind(col.id),
       DB.prepare('SELECT * FROM kol_sample_plans WHERE collab_id = ? ORDER BY id DESC').bind(col.id),
-      DB.prepare('SELECT * FROM kol_changes WHERE collab_id = ? ORDER BY id DESC').bind(col.id),
+      DB.prepare('SELECT ch.*,g.basis,g.tz_wait FROM kol_changes ch LEFT JOIN kol_change_tz g ON ch.id=g.id WHERE ch.collab_id = ? ORDER BY ch.id DESC').bind(col.id),
     ]),
     userNames(c.env),
   ]);
@@ -1049,6 +1060,7 @@ kol.get('/c/:id', async (c) => {
   // 我能处理的待审批
   const hold=(p:any)=>paymentHold(L,col,p,payments,changes);
   const mine = approvals.filter(a => !col.is_koc?currentVote(col,a) && mayReview(u,a,approvals) &&
+    (a.step!=='change'||!changes.some(x=>x.id===a.ref_id&&x.tz_wait))&&
     (a.step!=='payment'||payments.some(p=>p.id===a.ref_id&&p.status==='pending_approval'&&!hold(p))):a.status==='pending' && canActAs(u,a.role) &&
     (a.step!=='contract' || (a.ref_id && !approvals.some(x=>x.step==='contract' && x.ref_id===a.ref_id && x.decided_by===u.id))));
   // 合同审批时给审批人看项目预算：已占用 + 本单 → 通过后剩余
@@ -1062,6 +1074,11 @@ kol.get('/c/:id', async (c) => {
         }</div>`;
       })()
     : '';
+  const [review, contractVersions, revision] = await Promise.all([
+    latestReview(c.env, col.id),
+    DB.prepare('SELECT id,created_at,created_by,terms_json,creator_snapshot,signed_key FROM kol_reviews WHERE collab_id=? AND terms_json IS NOT NULL ORDER BY id DESC').bind(col.id).all<any>(),
+    contractStamp(col),
+  ]);
   const approveBox = mine.length
     ? `<div class="card" id="approve" style="border-color:var(--accent)"><h2>${k(L, 'pending')}</h2>${mine
         .map((a) => {
@@ -1080,26 +1097,21 @@ kol.get('/c/:id', async (c) => {
                 ? `${budgetLine}<p>${k(L,'contract_version')} #${a.ref_id} · ${k(L,'contract_proxy')}</p>`
                 : '';
           const queued=!col.is_koc&&a.step==='list'&&cr.enrich_pending!=null&&cr.enrich_shop===col.shop_id;
-          return `<div id="vote-${a.id}">${queued?`<p class="muted">${k(L,'enrich_pending')}</p>`:''}${proposalBlock(L,a)}${ver ? `<div class="card" style="background:var(--hover)">${ver.delivery_seq?'#'+ver.delivery_seq+' · ':''}${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" ${pay?`data-review="#${pay.id} · ${esc(pay.label)} · ${esc(money(pay.amount_minor,col.currency))}"`:''} class="inline" style="margin-bottom:8px">${ver?`<label>${k(L,'contentDue')}<input type="date" name="content_due" value="${esc(col.delivery_date||'')}"></label>`:''}<b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
+          return `<div id="vote-${a.id}">${queued?`<p class="muted">${k(L,'enrich_pending')}</p>`:''}${proposalBlock(L,a)}${ver ? `<div class="card" style="background:var(--hover)">${ver.delivery_seq?'#'+ver.delivery_seq+' · ':''}${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" ${pay?`data-review="#${pay.id} · ${esc(pay.label)} · ${esc(money(pay.amount_minor,col.currency))}"`:''} class="inline" style="margin-bottom:8px">${a.step==='contract'?inspection(L,col,a.ref_id,review):''}${ver?`<label>${k(L,'contentDue')}<input type="date" name="content_due" value="${esc(col.delivery_date||'')}"></label>`:''}<b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
 <span class="muted">（${esc(roleNames[a.role]?.[L] ?? a.role)}）</span><input name="comment" placeholder="${esc(k(L, 'comment'))}" style="min-width:260px">
 ${a.delivery_key ? `<label>${k(L,'deliveryDue')}<input type="date" name="revision_due" value="${esc(col.delivery_date||'')}"></label>` : ''}
-<button name="decision" value="approve">${k(L, 'approve')}</button><button name="decision" value="reject" class="ghost">${k(L, 'reject')}</button></form></div>`;
+<button name="decision" value="approve">${k(L, 'approve')}</button><button name="decision" value="reject" ${a.step==='contract'?'formnovalidate':''} class="ghost">${k(L, 'reject')}</button></form></div>`;
         })
         .join('')}<p class="muted">${k(L, 'comment_required')}</p></div>`
     : '';
 
   const products: Array<{ product_id: string; commission_bp: number }> = col.products ? JSON.parse(col.products) : [];
-  const [review, contractVersions, revision] = await Promise.all([
-    latestReview(c.env, col.id),
-    DB.prepare('SELECT id,created_at,created_by,terms_json,creator_snapshot FROM kol_reviews WHERE collab_id=? AND terms_json IS NOT NULL ORDER BY id DESC').bind(col.id).all<any>(),
-    contractStamp(col),
-  ]);
   const revisionField = `<input type="hidden" name="revision" value="${revision}">`;
   const rf: ReviewResult['fields'] | undefined = review?.parsed?.fields;
   // 系统里还没填合同要点时，用 AI 提取的值预填表单（BD 核对后保存）
   const prefill = !col.quote_minor && rf ? rf : null;
   const pv = <T,>(own: T | null | undefined, ai: T | null | undefined) => (own != null && own !== ('' as any) ? own : prefill ? ai ?? null : null);
-  const fieldsEditable = op && col.stage==='negotiating';
+  const fieldsEditable = op && col.stage==='negotiating'&&!intentMissing(col);
   const fileLink = (which: 'contract' | 'invoice', key: string | null) =>
     key ? `<a href="/kol/c/${col.id}/file/${which}">${esc(key.split('/').pop())}</a>` : `<span class="muted">${k(L, 'none')}</span>`;
   const ACC = '.pdf,.doc,.docx,.jpg,.jpeg,.png';
@@ -1133,6 +1145,7 @@ ${a.delivery_key ? `<label>${k(L,'deliveryDue')}<input type="date" name="revisio
 <div class="grid"><div><div class="muted">${k(L, 'contract')}</div>${fileLink('contract', col.contract_key)}</div>
 <div><div class="muted">${k(L, 'invoice')}</div>${fileLink('invoice', col.invoice_key)}</div></div>${uploadBoth}
 <div id="signature">${contractHistory(L,col,contractVersions.results,approvals,op,revision,names)}</div>
+${commercialPanel(L,col,u,op,revision,delivs.length,payments,cr.handle,shop?.name||'')}
 ${
   fieldsEditable
     ? `<form method="post" action="/kol/c/${col.id}/fields" style="margin-top:14px">${revisionField}<div class="grid">
@@ -1145,7 +1158,7 @@ ${prefill ? `<p class="flash" style="grid-column:1/-1">${k(L, 'ai_prefilled')}</
   .map((p) => `<option value="${p.id}" ${p.id === col.project_id ? 'selected' : ''}>${esc(p.name)}</option>`)
   .join('')}</select></label>
 <label>${k(L, 'gross')}<br><input name="gross" value="${col.gross_minor ? col.gross_minor / 100 : ''}" placeholder="5550000 / 5.55jt" inputmode="decimal"><span class="muted" style="font-size:12px">${k(L, 'gross_hint')}</span></label>
-<label>${k(L, 'delivery_date')}<br><input type="date" name="delivery_date" value="${esc(pv(col.delivery_date, rf?.delivery_date) ?? '')}"></label>
+<label>${k(L, 'delivery_date')}<br><input type="date" name="delivery_date" ${col.kind==='video'?'readonly':''} value="${esc(pv(col.delivery_date, rf?.delivery_date) ?? '')}"></label>
 <label>${k(L, 'script_rounds')}<br><input type="number" min="0" name="script_rounds" value="${pv(col.script_rounds, rf?.script_rounds) ?? ''}"></label>
 <label>${k(L, 'draft_rounds')}<br><input type="number" min="0" name="draft_rounds" value="${pv(col.draft_rounds, rf?.draft_rounds) ?? ''}"></label>
 ${col.kind === 'video' ? `<label>${k(L, 'video_count')}<br><input type="number" min="1" max="20" name="video_count" value="${delivs.length || 1}"></label>` : ''}
@@ -1157,11 +1170,12 @@ ${
 <label>${k(L, 'live_requirement')}<br><input name="live_requirement" value="${esc(pv(col.live_requirement, rf?.live_requirement) ?? '')}"></label>`
     : ''
 }</div>
+${editScope(L,col,delivs.length||1)}
 <label style="display:block;margin-top:10px">${k(L, 'products')}<br><textarea name="products" style="min-height:70px" placeholder="${esc(k(L, 'products_hint'))}">${esc(products.map((p) => `${p.product_id} ${p.commission_bp / 100}`).join('\n'))}</textarea></label>
-<div style="margin-top:12px"><div class="muted" style="margin-bottom:6px">${k(L, 'payments')}</div><div style="overflow-x:auto"><table><thead><tr><th>${k(L, 'pay_name')}</th><th>${k(L, 'pay_pct')}</th><th>${k(L, 'pay_trigger')}</th><th>${k(L, 'pay_due')}</th><th>${k(L, 'due_value')}</th></tr></thead><tbody>${payRows()}</tbody></table></div>
+<div style="margin-top:12px"><div class="muted" style="margin-bottom:6px">${k(L, 'payments')}</div>${col.kind==='video'?`<p class="muted">${boostWord(L,'rule')}</p>`:''}<div style="overflow-x:auto"><table><thead><tr><th>${k(L, 'pay_name')}</th><th>${k(L, 'pay_pct')}</th><th>${k(L, 'pay_trigger')}</th><th>${k(L, 'pay_due')}</th><th>${k(L, 'due_value')}</th></tr></thead><tbody>${payRows()}</tbody></table></div>
 <span class="muted" style="font-size:12px">${k(L, 'pay_rows_hint')}</span></div>
 <p><button>${k(L, 'save_fields')}</button></p></form>
-${col.stage === 'negotiating' ? `<form id="send-contract" method="post" action="/kol/c/${col.id}/submit-contract">${revisionField}<button>${k(L, 'submit_contract')}</button></form>` : ''}`
+${col.stage === 'negotiating'&&!termsMissing(col) ? `<form id="send-contract" method="post" action="/kol/c/${col.id}/submit-contract">${revisionField}<button>${k(L, 'submit_contract')}</button></form>` : ''}`
     : `<table style="margin-top:10px"><tr><th>${k(L, 'quote')}</th><td>${money(col.quote_minor, col.currency)}${col.quote_note ? ` · ${esc(col.quote_note)}` : ''}</td></tr>
 <tr><th>${k(L, 'delivery_date')}</th><td>${esc(col.delivery_date ?? '—')}</td></tr>
 <tr><th>${k(L, 'script_rounds')} / ${k(L, 'draft_rounds')}</th><td>${col.script_rounds ?? '—'} / ${col.draft_rounds ?? '—'}</td></tr>
@@ -1197,7 +1211,7 @@ ${col.kind === 'live' ? `<tr><th>${k(L, 'live_sessions')}</th><td>${col.live_ses
 ${payments
   .map(
     (p) => `<tr id="pay-${p.id}"><td>${p.seq}</td><td>${esc(p.label)} <span class="muted">${k(L, `trig_${p.trigger}` as any)}</span></td><td>${p.percent_bp / 100}%</td><td>${money(p.amount_minor, col.currency)}</td><td>${dueCell(p)}</td>
-<td>${esc(k(L, p.status))}${resubmit(p)}${proofHistory(p)}${p.status==='paid'&&p.transfer_ref?`<div>${esc(p.transfer_ref)}</div>`:''}${p.paid_at ? `<div class="muted">${ts(p.paid_at)} ${esc(p.paid_note ?? '')}</div>` : ''}</td>
+<td>${esc(k(L, p.status))}${p.final_hold&&['waiting','pending_approval'].includes(p.status)?`<div class="muted">${esc(hold(p))}</div>`:''}${resubmit(p)}${proofHistory(p)}${p.status==='paid'&&p.transfer_ref?`<div>${esc(p.transfer_ref)}</div>`:''}${p.paid_at ? `<div class="muted">${ts(p.paid_at)} ${esc(p.paid_note ?? '')}</div>` : ''}</td>
 <td>${
       p.status === 'paid'
         ? `${p.proof_key ? `<a href="/kol/payments/${p.id}/proof" target="_blank">${k(L, 'proof')}</a> · ` : ''}${esc(p.paid_date ?? '')} ${esc(p.payee_name ?? '')}${p.paid_by ? ` <span class="muted">(${esc(names.get(p.paid_by) ?? '')})</span>` : ''}`
@@ -1268,8 +1282,8 @@ ${
   (col as any)._plans = plans.length;
   const samplePlanCard = (await samplePlansCard(c.env, L, col, plans, op)) + await parcelHistory(c.env,L,col,op,canActAs(u,'supervisor'));
   if (['invited', 'content', 'published', 'accepted', 'closed'].includes(col.stage)) {
-    const headUnpaid = payments.some((p) => p.trigger === 'signing' && p.status !== 'paid');
-    const canSubmit = op && ['invited', 'content'].includes(col.stage);
+    const headUnpaid = payments.some((p) => p.trigger === 'signing' && p.status !== 'paid' && !p.final_hold);
+    const canSubmit = op && ['invited', 'content'].includes(col.stage) && !pendingExecution(col,payments);
     const checks = new Map<number, any>();
     if (seesPrecheck(u) && versions.some(v=>v.kind==='script')) {
       const latest=await DB.prepare(`SELECT * FROM kol_ai_checks WHERE id IN
@@ -1311,9 +1325,9 @@ ${list.length ? `<table>${list.map((v) => `<tr><td style="width:60px">v${v.versi
 ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}</div>`;
     };
     // KOC 不走 brief / 脚本 / 初稿审批
-    if (!isKoc) contentCard = `<div id="content" class="card"><h2>${k(L, 'content')}</h2>${section('brief')}${col.script_rounds === 0 ? '' : section('script')}${col.draft_rounds === 0 ? '' : section('draft')}</div>`;
+    if (!isKoc) contentCard = `<div id="content" class="card"><h2>${k(L, 'content')}</h2>${pendingExecution(col,payments)?`<p class="muted">${contractWord(L,'wait')}</p>`:''}${section('brief')}${col.script_rounds === 0 ? '' : section('script')}${col.draft_rounds === 0 ? '' : section('draft')}</div>`;
     const ds = contentSlots;
-    contentCard += archivedPost?previousPost(L,col):await deliverablesCard(c.env, L, col, ds, approvals, op, versions, c.req.query('claim'));
+    contentCard += archivedPost?previousPost(L,col):await deliverablesCard(c.env, L, col, ds, approvals, op&&!pendingExecution(col,payments), versions, c.req.query('claim'));
     if (col.kind === 'live') contentCard = (await liveCard(c.env, L, col, op)) + contentCard;
     if ((archivedPost&&col.publish_url&&col.accepted_at) || ds.some((d:any) => d.status !== 'pending')) {
       const data=await buildRecoverCard(c.env, L, u, col, ds, op);
@@ -1334,6 +1348,8 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
     <label>${k(L,'target_collab')}<input name="target_collab_id" pattern="[0-9]{6,30}"></label>
     <button name="decision" value="sent">${k(L,'record_invite')}</button>
     <button class="ghost" name="decision" value="release">${k(L,'ivRelease')}</button></form>`:''}</div>`;
+  } else if (col.stage==='contracted' && op && pendingExecution(col,payments)) {
+    inviteCard=`<div class="card"><a href="#journey">${contractWord(L,'wait')}</a></div>`;
   } else if (col.stage === 'contracted' && op) {
     let quotaText: string = k(L, 'quota_unknown');
     try {
@@ -1398,7 +1414,7 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
   const changeList = changes.length
     ? `<table style="margin-bottom:10px">${changes
         .map(
-          (x) => `<tr><td>${esc(k(L, x.kind==='quote' && x.plan_json && JSON.parse(x.plan_json).repair ? 'repair_plan' : ('chg_' + x.kind) as any))}</td><td>${x.kind === 'quote' ? `${money(Number(x.old_value) || null, col.currency)} → ${money(x.new_quote_minor, col.currency)}${changePlan(x)}` : x.kind === 'delivery' ? `${esc(x.old_value ?? '—')} → ${esc(x.new_delivery_date)}` : ''}</td><td>${esc(x.reason)}</td><td>${esc(k(L, x.status))}</td><td class="muted">${esc(names.get(x.created_by) ?? '')} · ${ts(x.created_at)}</td></tr>`,
+          (x) => `<tr><td>${esc(k(L, x.kind==='quote' && x.plan_json && JSON.parse(x.plan_json).repair ? 'repair_plan' : ('chg_' + x.kind) as any))}</td><td>${x.kind === 'quote' ? `${money(Number(x.old_value) || null, col.currency)} → ${money(x.new_quote_minor, col.currency)}${changePlan(x)}` : x.kind === 'delivery' ? `${esc(x.old_value ?? '—')} → ${esc(x.new_delivery_date)}` : ''}</td><td>${esc(x.reason)}${changeHistory(x)}</td><td>${esc(k(L, x.status))}</td><td class="muted">${esc(names.get(x.created_by) ?? '')} · ${ts(x.created_at)}</td></tr>`,
         )
         .join('')}</table>`
     : '';
@@ -1416,13 +1432,13 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
       <input type="hidden" name="quote" value="${col.quote_minor}"><input type="hidden" name="gross" value="${col.gross_minor}">
       <label>${k(L,'reason')}<input name="reason" maxlength="500" required autocomplete="off"></label>
       <button class="ghost">${k(L,'submit_change')}</button></form></details>` : '';
-  const cancelBox = reopen + repair + (
+  const cancelBox = (await changeCheck(L,col,u,changes.find(x=>x.tz_wait))) + reopen + repair + (
     op && !ended && col.stage!=='contract_review'
       ? DIRECT_CANCEL_STAGES.includes(col.stage)
         ? `<details class="card"><summary>${k(L, 'cancel')}</summary><form method="post" action="/kol/c/${col.id}/cancel" class="inline" style="margin-top:8px"><input name="reason" required placeholder="${esc(k(L, 'reason'))}"><button class="ghost">${k(L, 'cancel')}</button></form></details>`
         : `<details class="card" ${changes.some((x) => x.status === 'pending') ? 'open' : ''}><summary>${k(L, 'change_or_cancel')}</summary><div style="margin-top:8px">${changeList}
 <form method="post" action="/kol/c/${col.id}/change" class="inline"><label>${k(L, 'change_kind')}<select name="kind">${col.stage === 'negotiating' ? '' : `<option value="quote">${k(L, 'chg_quote')}</option><option value="delivery">${k(L, 'chg_delivery')}</option>`}<option value="cancel">${k(L, 'chg_cancel')}</option></select></label>
-${col.stage === 'negotiating' ? '' : `<label>${k(L, 'new_quote')}<input name="quote" placeholder="5jt"></label><label>${k(L, 'change_gross')}<input name="gross"></label><label>${k(L, 'new_delivery')}<input type="date" name="delivery_date"></label>`}
+${col.stage === 'negotiating' ? '' : `<label>${k(L, 'new_quote')}<input name="quote" placeholder="5jt"></label><label>${k(L, 'change_gross')}<input name="gross"></label>${editSchedule(L,col,delivs)}`}
 <label>${k(L, 'reason')}<input name="reason" required style="min-width:220px"></label><button class="ghost">${k(L, 'submit_change')}</button></form>
 <p class="muted">${k(L, 'change_hint')}</p></div></details>`
       : changeList
@@ -1436,8 +1452,9 @@ ${col.stage === 'negotiating' ? '' : `<label>${k(L, 'new_quote')}<input name="qu
   const messageButton=canMessage ? `<form method="post" action="/kol/inbox/open" style="display:inline"><input type="hidden" name="shop_id" value="${col.shop_id}"><input type="hidden" name="open_id" value="${esc(cr.open_id)}"><button class="ghost">${k(L, 'message_creator')}</button></form>` : '';
   const head = `<p><a href="/kol/identities/${col.creator_id}?shop=${col.shop_id}">${k(L,'idTitle')} →</a> ${topicButton(L,{kind:'deal',shop_id:col.shop_id,ref:String(col.id)})}</p><div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 16px"><h1 style="margin:0"><a href="https://www.tiktok.com/@${encodeURIComponent(cr.handle)}" target="_blank" rel="noopener" style="color:inherit">${portrait(cr.handle,col.shop_id,{creator:col.creator_id,large:true})}@${esc(cr.handle)} ↗</a></h1><span class="pill">${esc(stageName(L, col.stage))}</span>${cr.open_id ? `<a href="/kol/market/creator/${encodeURIComponent(cr.open_id)}?shop=${col.shop_id}" style="font-size:14px">${k(L, 'creator_detail')}</a>${messageButton}` : ''}</div>`;
   const dl = (label: string, v: string) => `<div class="kv"><span class="muted">${label}</span><span>${v}</span></div>`;
+  const fx = await usdIdr(c.env);
   const lastList=col.is_koc?null:approvals.find(a=>a.step==='list')??null;
-  const summary = `<div class="card" id="proposal"><h3>${k(L, 'summary')}</h3>${col.stage!=='draft'?proposalBlock(L,lastList):''}${canFollow(u) && (!cr.owner_user_id || cr.owner_user_id===u.id || u.role!=='bd')?`<p><a href="/kol/follow/${col.shop_id}/${encodeURIComponent(cr.handle)}">${k(L,'fu_title')} →</a></p>`:''}${dl(k(L, 'shop'), esc(shop?.name ?? ''))}${dl(k(L, 'kind'), k(L, col.kind === 'live' ? 'kind_live' : 'kind_video'))}${dl(k(L, 'owner'), esc(names.get(col.bd_user_id ?? 0) ?? '—'))}${dl(k(L, 'followers'), cr.follower_count?.toLocaleString(numLocale()) ?? '—')}${dl(k(L, 'gmv30'), money(toIdrMinor(cr.gmv_minor, cr.gmv_currency, c.get('fx')), 'IDR'))}${dl(k(L, 'quote'), money(col.quote_minor, col.currency))}${col.delivery_date ? dl(k(L, 'delivery_date'), esc(col.delivery_date)) : ''}
+  const summary = `<div class="card" id="proposal"><h3>${k(L, 'summary')}</h3>${col.stage!=='draft'?proposalBlock(L,lastList):''}${canFollow(u) && (!cr.owner_user_id || cr.owner_user_id===u.id || u.role!=='bd')?`<p><a href="/kol/follow/${col.shop_id}/${encodeURIComponent(cr.handle)}">${k(L,'fu_title')} →</a></p>`:''}${dl(k(L, 'shop'), esc(shop?.name ?? ''))}${dl(k(L, 'kind'), k(L, col.kind === 'live' ? 'kind_live' : 'kind_video'))}${dl(k(L, 'owner'), esc(names.get(col.bd_user_id ?? 0) ?? '—'))}${dl(k(L, 'followers'), cr.follower_count?.toLocaleString(numLocale()) ?? '—')}${dl(k(L, 'gmv30'), money(toIdrMinor(cr.gmv_minor, cr.gmv_currency, fx), 'IDR'))}${dl(k(L, 'quote'), money(col.quote_minor, col.currency))}${col.delivery_date ? dl(k(L, 'delivery_date'), esc(col.delivery_date)) : ''}
 ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" style="margin-top:10px"><input type="hidden" name="ids" value="${col.id}">${col.is_koc?'':proposalEditor(L,lastList)}<button>${k(L, 'submit_list')}</button></form>` : ''}</div>`;
 
   const sc = (await latestScores(c.env, [col.creator_id])).get(col.creator_id);
@@ -1455,7 +1472,7 @@ ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" s
   });
   const notice=isKoc&&canFollow(u)?(await careMarks(c.env,u,col.shop_id,
     [{shop_id:col.shop_id,handle:cr.handle,creator_id:col.creator_id}])).marks.get(0):undefined;
-  const initial=isKoc&&canFollow(u)?(await planScores(c.env,u,[{shop_id:col.shop_id,handle:cr.handle,bd_user_id:col.bd_user_id}],c.get('fx'))).get(col.shop_id+':'+cr.handle):null;
+  const initial=isKoc&&canFollow(u)?(await planScores(c.env,u,[{shop_id:col.shop_id,handle:cr.handle,bd_user_id:col.bd_user_id}],fx)).get(col.shop_id+':'+cr.handle):null;
   const main = `${initial?`<style>${scoreStyles}</style><section class="card">${initialScore(L,initial)}${careBadge(L,notice,true)}</section>`:''}${isKoc?nextStepBanner(L, col, approvals, payments, versions):''}${approveBox}${fieldsEditable ? contractCard : ''}${reviewCard}${payCard}${settlement}${inviteCard?`<div id="invite">${inviteCard}</div>`:''}${samplePlanCard}${contentCard}${recoverCard}${cancelBox}`;
   const contactCard = contactBox(L, col.id, cr, names);
   const aside = `${summary}${contactCard}${fieldsEditable ? '' : contractCard}${scoreBox}<div id="decisions">${approvalHistory}</div><div id="timeline">${timeline}</div>`;
@@ -1551,11 +1568,12 @@ kol.get('/market/creator/:openId', async (c) => {
   const handle = String(x.username).toLowerCase();
   const inLib = await c.env.DB.prepare('SELECT id FROM creators WHERE handle = ?').bind(handle).first<{ id: number }>();
   // 金额：印尼盾取整；原币另附一小行（非印尼盾保留 2 位小数）；达人没公开的显示灰色小字
+  const fx = await usdIdr(c.env);
   const NA = Symbol('na');
   type V = string | typeof NA;
   const amt = (o: any): V => {
     if (o?.amount == null) return NA;
-    const idr = Math.round(amountIdr(o, c.get('fx')) ?? 0) * 100;
+    const idr = Math.round(amountIdr(o, fx) ?? 0) * 100;
     const curr = String(o.currency ?? '');
     return `${money(idr, 'IDR')}${curr && curr !== 'IDR' ? `<small>${esc(curr)} ${Number(o.amount).toLocaleString(numLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</small>` : ''}`;
   };
@@ -1776,7 +1794,8 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
   const days = (sec: number) => Math.floor((now() - sec) / 86400);
   const canWrite = !archive && u.role !== 'brand_manager';
   const notices=canFollow(u)&&rows.length?await careMarks(c.env,u,scopedShop??0,rows):null;
-  const grades=canWrite?await sampleScores(c.env,u,rows,c.get('fx')):null;
+  const fx = await usdIdr(c.env);
+  const grades=canWrite?await sampleScores(c.env,u,rows,fx):null;
   const reviewing=tab==='pending'&&canWrite,clock=now();
   const lateTab=tab==='late'||tab==='missing',lates=lateTab&&rows.length?await lateInfo(c.env,rows):null;
   const lateCell=(r:any)=>{
@@ -1827,7 +1846,7 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
             ${r.owner_user_id?`<div class="muted">${k(L,'owner')} · ${esc(names.get(r.owner_user_id)??'')}</div>`:''}
             <details class="ks-profile"><summary>${k(L,'creator_detail')}</summary>
               ${handleCell}<div>${k(L,'followers')} ${r.follower_count?.toLocaleString(numLocale())??'—'}
-              · ${k(L,'gmv30')} ${money(toIdrMinor(r.gmv_minor,r.gmv_currency,c.get('fx')),'IDR')}
+              · ${k(L,'gmv30')} ${money(toIdrMinor(r.gmv_minor,r.gmv_currency,fx),'IDR')}
               · ${k(L,'fulfil_rate')} ${r.fulfillment_pct!=null?esc(r.fulfillment_pct)+'%':'—'}</div>
               ${esc(r.shop_name)} · #${esc(r.id)}</details>
           </td>
@@ -1841,7 +1860,7 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
       const label=sampleLabels.get(r.status);
       return `<tr><td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ` · ${k(L, 'manual_tag')}` : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div>${grades?initialScore(L,grades.get(scoreKey(r))):''}${flag}${kocLink}</td>
 <td>${parcelPictures(r,42)}${esc(r.product_title ?? '')}${r.sku_name ? `<div class="muted">${esc(r.sku_name)}</div>` : ''}${r.tracking_number ? `<div class="muted">${esc(r.courier ?? '')} ${esc(r.tracking_number)}</div>` : ''}</td>
-<td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>
+<td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, fx), 'IDR')}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>
 <td><span class="pill long" title="${esc(r.status)}">${esc(label?k(L,label):r.status)}</span>${r.fulfillment_status ? `<div class="muted">${esc(r.fulfillment_status)}</div>` : ''}</td>
 <td>${tab === 'pending' ? ts(r.approve_deadline) : lateTab ? lateCell(r) : days(r.status_changed_at)}</td><td>${actions}</td></tr>`;
     })
@@ -2472,12 +2491,23 @@ kol.post('/c/:id/purpose', async (c) => {
   }
 });
 
+kol.post('/c/:id/boost-check',async c=>{
+  const path=`/kol/c/${c.req.param('id')}#codes`;
+  try{
+    const {u,col}=await loadForOp(c);
+    const f=await c.req.parseBody();
+    await verifyBoost(c.env,u,col,Number(f.deliverable_id),{until:String(f.until??''),scope:String(f.scope??''),
+      stamp:String(f.stamp??''),confirmed:f.confirm==='1'});
+    return back(c,path,boostWord(c.get('lang'),'active'));
+  }catch(e){return back(c,path,(e as Error).message,true)}
+});
+
 kol.post('/c/:id/adcode', async (c) => {
   const path = `/kol/c/${c.req.param('id')}#recover`;
   try {
     const { u, col } = await loadForOp(c);
     const f = await c.req.parseBody();
-    await setAdCode(c.env, u, col, String(f.ad_code ?? ''), Number(f.deliverable_id) || null);
+    await setAdCode(c.env, u, col, String(f.ad_code ?? ''), Number(f.deliverable_id) || null, String(f.stamp??''));
     return back(c, path, '已保存广告码');
   } catch (e) {
     return back(c, path, (e as Error).message, true);
@@ -2587,6 +2617,17 @@ kol.post('/c/:id/contact',async c=>{
   return editContact(c,op.col.creator_id,op.col.id);
 });
 
+kol.post('/c/:id/tz',async c=>{
+  const path=`/kol/c/${c.req.param('id')}#commercial`;
+  try{
+    const u=c.get('user')!,col=await getCollab(c.env,Number(c.req.param('id')));
+    if(!canView(u,col))throw new KolError('没有权限');
+    const f=await c.req.parseBody();
+    await confirmCommercial(c.env,u,col,String(f.step) as TzAction,String(f.choice),String(f.revision??''),String(f.note??''));
+    return back(c,f.step==='intent'&&f.choice==='return'?path.replace('#commercial','#proposal'):path,'已记录本次商务处理');
+  }catch(e){return back(c,path,(e as Error).message,true)}
+});
+
 kol.post('/c/:id/fields', async (c) => {
   const path = `/kol/c/${c.req.param('id')}`;
   try {
@@ -2596,7 +2637,10 @@ kol.post('/c/:id/fields', async (c) => {
     const quote = parseIdr(f.quote);
     if (!quote) throw new KolError('税前报价格式不对，例如 5000000 或 5jt');
     const int = (v: unknown) => (v === undefined || v === '' ? null : Math.max(0, Math.round(Number(v))));
+    const count=int(f.video_count)??1;
+    const times=Array.from({length:Number.isSafeInteger(count)&&count>0&&count<=20?count:0},(_,i)=>String(f['publish_'+(i+1)]??'').trim());
     await saveContractFields(c.env, u, col, {
+      sow:String(f.sow??''),slots:times.some(Boolean)?times:[],
       quote_minor: quote,
       quote_note: String(f.quote_note ?? '').trim() || null,
       script_rounds: int(f.script_rounds),
@@ -2625,6 +2669,7 @@ kol.post('/c/:id/upload', async (c) => {
   try {
     const { u, col } = await loadForOp(c);
     if (col.stage!=='negotiating' || col.is_koc) throw new KolError('只有谈判阶段可以上传合同和发票');
+    if(intentMissing(col))throw new KolError(confirmIntent);
     const f = await c.req.parseBody();
     if (f.revision!==await contractStamp(col)) throw new KolError(staleContract);
     const files: Array<['contract' | 'invoice', File]> = [];
@@ -2654,10 +2699,10 @@ kol.get('/c/:id/file/:which', async (c) => {
   const col = await getCollab(c.env, Number(c.req.param('id'))).catch(() => null);
   if (!col || !canView(u, col)) return c.text('forbidden', 403);
   const version = c.req.query('version');
-  const source = version ? await c.env.DB.prepare('SELECT contract_key,invoice_key FROM kol_reviews WHERE id=? AND collab_id=? AND terms_json IS NOT NULL')
+  const source = version ? await c.env.DB.prepare('SELECT contract_key,invoice_key,signed_key FROM kol_reviews WHERE id=? AND collab_id=? AND terms_json IS NOT NULL')
     .bind(Number(version)||0,col.id).first<{contract_key:string; invoice_key:string|null}>() : col;
   if (!source) return c.notFound();
-  const key = c.req.param('which') === 'invoice' ? source.invoice_key : source.contract_key;
+  const key = c.req.param('which')==='signed' ? (version?(source as {signed_key?:string}).signed_key:null) : c.req.param('which') === 'invoice' ? source.invoice_key : source.contract_key;
   if (!key) return c.notFound();
   const obj = await c.env.RAW.get(key);
   if (!obj) return c.notFound();
@@ -2679,7 +2724,7 @@ for (const action of ['withdraw-contract','sign-contract'] as const) {
       const f=await c.req.parseBody();
       if (f.revision!==await contractStamp(col)) throw new KolError(staleContract);
       if (action==='withdraw-contract') await withdrawContract(c.env,u,col,String(f.reason??'').trim().slice(0,500));
-      else await recordSigning(c.env,u,col,String(f.day??''));
+      else await recordSigning(c.env,u,col,String(f.day??''),{file:f.signed,matches:f.matches==='1'});
       return back(c,path,action==='withdraw-contract'?'已撤回合同审批':'已登记签署日期');
     } catch(e) { return back(c,path,(e as Error).message,true); }
   });
@@ -2729,7 +2774,17 @@ kol.post('/c/:id/cancel', async (c) => {
   }
 });
 
-import { reopenUnpaid } from '../kol/reprice';
+import { reopenUnpaid,checkChange } from '../kol/reprice';
+kol.post('/c/:id/change-check',async c=>{
+  const path=`/kol/c/${c.req.param('id')}#journey`;
+  try{
+    const u=c.get('user')!,col=await getCollab(c.env,Number(c.req.param('id')));
+    if(!canView(u,col))throw new KolError('没有权限');
+    const f=await c.req.parseBody();
+    await checkChange(c.env,u,col,Number(f.id),String(f.revision??''),String(f.choice??''),String(f.note??''));
+    return back(c,path,'已记录本次商务处理');
+  }catch(e){return back(c,path,(e as Error).message,true)}
+});
 kol.post('/c/:id/reopen/:payment',async c=>{
   const path=`/kol/c/${c.req.param('id')}`;
   try {
@@ -2749,7 +2804,7 @@ kol.post('/c/:id/change', async (c) => {
     if (f.kind==='repair') {
       await requestChange(c.env,u,col,{kind:'quote',quote_minor:Number(f.quote),gross_minor:Number(f.gross),
         repair_total:Number(f.total),reason:String(f.reason??'').slice(0,500)});
-    } else await requestChange(c.env, u, col, { kind, gross_minor: kind==='quote'?parseIdr(f.gross):null, quote_minor: kind === 'quote' ? parseIdr(f.quote) : null, delivery_date: kind === 'delivery' ? String(f.delivery_date ?? '') : null, reason: String(f.reason ?? '') });
+    } else await requestChange(c.env, u, col, { kind,slots:publishSlots(col.publish_plan).map((_,i)=>String(f['replan_'+i]??'')),gross_minor: kind==='quote'?parseIdr(f.gross):null, quote_minor: kind === 'quote' ? parseIdr(f.quote) : null, delivery_date: kind === 'delivery' ? String(f.delivery_date ?? '') : null, reason: String(f.reason ?? '') });
     return back(c, path, '变更申请已提交，等审核人审批');
   } catch (e) {
     return back(c, path, (e as Error).message, true);
@@ -3445,12 +3500,7 @@ async function buildRecoverCard(env: Env, L: Lang, u: SessionUser, col: any, ds:
   }
   if (vids.length)
     parts.push(
-      `<div id="codes"><h3 style="margin:0 0 8px">${k(L, 'ad_code')}</h3><table>${vids
-        .map(
-          (d) => `<tr><td>#${d.seq}</td><td>${d.ad_code ? esc(d.ad_code) : `<span class="${col.need_ad_code ? 'bad' : 'muted'}">${k(L, 'none')}</span>`}</td>
-<td>${op ? `<form method="post" action="/kol/c/${col.id}/adcode" class="inline"><input type="hidden" name="deliverable_id" value="${d.id}"><input name="ad_code" value="${esc(d.ad_code ?? '')}" required size="16"><button class="ghost">${k(L, 'save')}</button></form>` : ''}</td></tr>`,
-        )
-        .join('')}</table></div>`,
+      `<div id="codes"><h3 style="margin:0 0 8px">${k(L, 'ad_code')}</h3><table>${(await Promise.all(vids.map(d=>boostRow(L,col,u,d,op)))).join('')}</table></div>`,
     );
   // 每条视频的曲线
   const tracks = (await env.DB.prepare('SELECT * FROM video_tracks WHERE collab_id = ? ORDER BY id').bind(col.id).all<Track>()).results;

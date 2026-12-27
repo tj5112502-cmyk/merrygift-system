@@ -23,7 +23,7 @@ const rules: Rule[] = [
   { table: 'oauth_states', time: 'expires_at', days: 0 },
   { table: 'tts_usage', time: 'minute', days: 7, unit: 60, limit: 60 },
   { table: 'sync_runs', time: 'started_at', days: 90, eligible:
-    `finished_at IS NOT NULL AND status IN ('ok','error') AND EXISTS
+    `finished_at IS NOT NULL AND status IN ('ok','error','partial') AND EXISTS
      (SELECT 1 FROM sync_runs n WHERE n.shop_id IS sync_runs.shop_id AND n.resource=sync_runs.resource
        AND n.status='ok' AND n.id>sync_runs.id)` },
   { table: 'api_cache', time: 'at', days: 1, observe: true, eligible: "(key GLOB 'biz:*' OR key GLOB 'form:*')" },

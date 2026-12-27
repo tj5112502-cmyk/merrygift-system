@@ -13,7 +13,7 @@ import {parcelPictures} from './kol_shipments';
 import type {Lang} from './i18n';
 import {careWord} from './koc_care_i18n';
 
-type Router=Hono<{Bindings:Env;Variables:{user:SessionUser|null;lang:Lang;fx:number}}>;
+type Router=Hono<{Bindings:Env;Variables:{user:SessionUser|null;lang:Lang}}>;
 type Shops={id:number;name:string}[];
 const root='/kol/koc/care';
 const single=(shop:number,id:string)=>'/kol/koc/'+shop+'/'+encodeURIComponent(id);

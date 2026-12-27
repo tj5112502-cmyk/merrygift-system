@@ -4,6 +4,22 @@ import type { Lang } from './i18n';
 type Pair = [en: string, id: string];
 
 const EXACT: Record<string, Pair> = {
+  '改价或改期需要 TZ 本人先确认本版变更':['TZ must confirm this fee or schedule change first','TZ harus mengonfirmasi perubahan tarif atau jadwal ini dahulu'],
+  '仅限 TZ 本人使用已启用且有该店权限的账号确认':['Only TZ can confirm with an active account scoped to this shop','Hanya TZ dengan akun aktif dan akses toko ini yang dapat mengonfirmasi'],
+  '请先由 TZ 确认谈判意向':['TZ must confirm negotiation intent first','TZ perlu mengonfirmasi minat negosiasi dahulu'],
+  '请先由 TZ 确认当前价格、交付范围和发布时间':['TZ must confirm the latest fee, scope and posting times first','TZ perlu mengonfirmasi tarif, cakupan dan waktu tayang terbaru dahulu'],
+  '请补全报价、项目、税费、商品佣金、修改轮次、付款、SOW 和逐条发布时间':['Complete the quote, project, tax, products, commission, revisions, payments, SOW and posting times','Lengkapi harga, proyek, pajak, produk, komisi, revisi, pembayaran, SOW dan waktu tayang'],
+  '商务条件已变化或已处理，请刷新后核对':['Terms changed or already processed. Reload and check again','Ketentuan berubah atau sudah diproses. Muat ulang dan periksa lagi'],
+  '已记录本次商务处理':['Commercial decision recorded','Keputusan bisnis disimpan'],
+  '请逐项核对合同正文，补全风险处理或人工复核说明':['Check every clause and document risks or manual review','Periksa setiap butir dan catat penanganan risiko atau tinjauan manual'],
+  '审核结果已变化或正在审核，请刷新后核对':['Review changed or in progress. Refresh and check again','Tinjauan berubah atau sedang berlangsung. Muat ulang dan periksa kembali'],
+  '请上传双方已签署的 PDF 并确认与审批版一致（最多 10 MB）':['Upload a signed PDF up to 10 MB and confirm it matches the approved copy','Unggah PDF bertanda tangan maksimal 10 MB dan periksa dengan versi yang disetujui'],
+  '签署版保存失败，未触发签约款':['Signed file not saved. No deposit requested','Salinan belum tersimpan. Uang muka belum diajukan'],
+  '请先归档签署版，并复核约定的头款已付':['File the signed contract and verify any deposit first','Arsipkan kontrak bertanda tangan dan verifikasi uang muka terlebih dahulu'],
+  '请核实视频、授权对象和有效期，填写核验依据':['Verify the video, advertiser and expiry and record the evidence','Periksa video, pengiklan, dan masa berlaku lalu catat buktinya'],
+  '视频或授权码已变化，请刷新后重新核对':['Video or code changed. Reload and verify again','Video atau kode berubah. Muat ulang dan verifikasi lagi'],
+  '尾款需先签署、付清前款、全部验收并核实约定的广告码':['Sign, settle earlier payments, accept all videos and verify required codes first','Tandatangani, selesaikan pembayaran sebelumnya, setujui semua video dan verifikasi kode iklan dahulu'],
+  '短视频最后一笔必须在全部发布验收后审批，尾款不能提前':['Approve the last video payment only after all deliverables are accepted','Pelunasan video harus setelah semua hasil disetujui'],
   'TikTok 返回的邀约列表不完整，请稍后再读': ['TikTok returned an incomplete invite list. Read again later.', 'Daftar undangan dari TikTok tidak lengkap. Baca ulang nanti.'],
   '名单已更新或超过 24 小时，请重新读取后再确认': ['The list changed or is over 24 hours old. Read again first.', 'Daftar berubah atau lebih dari 24 jam. Baca ulang dulu.'],
   '名单已变化，请刷新后再确认': ['The list changed. Refresh and confirm again.', 'Daftar berubah. Muat ulang lalu konfirmasi.'],

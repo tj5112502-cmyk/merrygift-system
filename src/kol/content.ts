@@ -1,3 +1,4 @@
+import {assertExecution,workReady} from './contract_evidence';
 // 全局版号沿用旧链接/AI 初审；每条交付单独算修改轮次。每次提交和每次决定分别一次原子批写。
 import { now, jakartaDay, type Env, type SessionUser } from '../env';
 import { inShopScope } from '../lib/db';
@@ -18,13 +19,14 @@ async function batch(env:Env,sql:D1PreparedStatement[]) {
 export async function submitVersion(env:Env,u:SessionUser,c:Collab,kind:VersionKind,f:Form) {
   if (!inShopScope(u.shop_scope,c.shop_id) || !canOperate(u,c.bd_user_id)) throw new KolError('没有权限');
   if (!['content','invited'].includes(c.stage) || c.is_koc) throw new KolError('发出邀约后才能提交 brief、脚本和初稿');
+  await assertExecution(env,c);
   if (!f.body?.trim() && !f.link && !f.file_key) throw new KolError('请填写内容、链接或上传文件');
   if (f.link && !/^https?:\/\/[^/\s]/i.test(f.link)) throw new KolError('链接要以 http 开头');
   const db=env.DB;
   const [slots,all,unpaid]=await db.batch([
     db.prepare("SELECT seq FROM kol_deliverables WHERE collab_id=? AND status='pending' ORDER BY seq").bind(c.id),
     db.prepare('SELECT id,kind,version,round_no,status,delivery_seq FROM kol_versions WHERE collab_id=? ORDER BY version DESC,id DESC').bind(c.id),
-    db.prepare("SELECT id FROM kol_payments WHERE collab_id=? AND trigger='signing' AND status<>'paid' LIMIT 1").bind(c.id),
+    db.prepare("SELECT id FROM kol_payments WHERE collab_id=? AND trigger='signing' AND status<>'paid' AND NOT EXISTS(SELECT 1 FROM kol_video_final_gate g WHERE g.id=kol_payments.id) LIMIT 1").bind(c.id),
   ]);
   const pending=slots.results as {seq:number}[], versions=all.results as Version[];
   const seq=kind==='brief'?null:f.delivery_seq || (pending.length===1?pending[0].seq:null);
@@ -50,10 +52,10 @@ export async function submitVersion(env:Env,u:SessionUser,c:Collab,kind:VersionK
   const sql=[
     db.prepare(`INSERT INTO kol_versions(collab_id,kind,version,body,file_key,link,status,submitted_by,created_at,delivery_seq,round_no,parent_script)
       VALUES ((SELECT id FROM kol_collabs c WHERE id=? AND c.shop_id=? AND c.bd_user_id IS ? AND c.stage IN ('invited','content')
-        AND c.is_koc=0 AND c.quote_minor IS ? AND c.script_rounds IS ? AND c.draft_rounds IS ?
+        AND ${workReady.replaceAll('kol_collabs.','c.')} AND c.is_koc=0 AND c.quote_minor IS ? AND c.script_rounds IS ? AND c.draft_rounds IS ?
         AND COALESCE((SELECT MAX(version) FROM kol_versions WHERE collab_id=c.id AND kind=?),0)=?
         AND (?='brief' OR (EXISTS(SELECT 1 FROM kol_deliverables WHERE collab_id=c.id AND seq=? AND status='pending')
-          AND NOT EXISTS(SELECT 1 FROM kol_payments WHERE collab_id=c.id AND trigger='signing' AND status<>'paid')
+          AND NOT EXISTS(SELECT 1 FROM kol_payments WHERE collab_id=c.id AND trigger='signing' AND status<>'paid' AND NOT EXISTS(SELECT 1 FROM kol_video_final_gate g WHERE g.id=kol_payments.id))
           AND NOT EXISTS(SELECT 1 FROM kol_versions WHERE collab_id=c.id AND status='submitted' AND (delivery_seq=? OR delivery_seq IS NULL))
           AND (? IS NULL OR (SELECT id FROM kol_versions WHERE collab_id=c.id AND kind='script'
             AND (delivery_seq=? OR delivery_seq IS NULL) ORDER BY delivery_seq IS NOT NULL DESC,id DESC LIMIT 1)=?)))),

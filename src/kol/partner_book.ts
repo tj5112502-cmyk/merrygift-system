@@ -1,5 +1,5 @@
 import type {Env,SessionUser} from '../env';
-import {progress,sampleAccess,visibleProgress} from './koc_samples';
+import {progress,sampleAccess,progressFor} from './koc_samples';
 import {waJoin,waScope,waStates} from './sample_whatsapp';
 
 // 每次联盟同步后仅刷新本地计数。新账号首次达标才写；取消后跌回 5 单以下，保留首次达标时间，退出可见名单。
@@ -29,7 +29,7 @@ const positive=(v:string)=>/^[1-9]\d{0,9}$/.test(v)?Number(v):0;
 // 同店同账号展示一行。先筛当前用户可见的申请、正式合作与联系记录，再算全量人数及排序。
 // 出单按店铺账号取数，不能用于合作分账。只有业务单据或已验证的本店身份可给出档案 ID。
 export async function partners(env:Env,u:SessionUser,q:Record<string,string>) {
-  const store=Number(q.store??0),access=await sampleAccess(env,u,store),contact=waScope(u);
+  const store=Number(q.store??0),access=await sampleAccess(env,u,store),contact=waScope(u,access.assigned);
   const shops=store?[store]:u.shop_scope==='*'?null:u.shop_scope.split(',').map(Number).filter(n=>Number.isSafeInteger(n)&&n>0);
   const role=u.role==='bd';
   const search=(q.q??'').trim().toLowerCase().replace(/^@/,'').slice(0,100);
@@ -82,7 +82,7 @@ export async function partners(env:Env,u:SessionUser,q:Record<string,string>) {
         CASE WHEN ${contact.sql} THEN COALESCE(w.state,'missing') END wa,${matchSample} product_match
       FROM sent v
       CROSS JOIN kol_samples s ON s.shop_id=v.shop_id AND s.id=v.id
-      ${progress} AND p.videos>0 AND ${visibleProgress} ${waJoin}
+      ${progress} AND p.videos>0 ${role?`AND IFNULL(${progressFor(access.assigned)}=?,1)`:''} ${waJoin}
       WHERE ${access.conditions.join(' AND ')}
       UNION ALL
       SELECT d.shop_id,d.handle,d.creator_id,NULL,NULL,k.id,'d'||k.id,k.created_at,
@@ -114,7 +114,7 @@ export async function partners(env:Env,u:SessionUser,q:Record<string,string>) {
       MIN(?,(SELECT CAST(MAX(0,n-1)/? AS INTEGER)*? FROM totals)))
     SELECT totals.n,t.* FROM totals LEFT JOIN subset t ON 1=1 ORDER BY t.${order} DESC,t.shop_id,t.handle`)
     .bind(min,...(shops?[JSON.stringify(shops)]:[]),...contact.args,...(product?Array(4).fill(product):[]),
-      +!role,u.id,...access.args,...(product?[product,product]:[]),...(role?[u.id]:[]),...args,
+      ...(role?[u.id]:[]),...access.args,...(product?[product,product]:[]),...(role?[u.id]:[]),...args,
       partnerPageSize,offset,partnerPageSize,partnerPageSize).all<Partner & {n:number}>();
   return {total:result.results[0].n,rows:result.results.filter(r=>r.handle!=null),
     filter:{store,search,product,category,appearance,policy,wa,sort,min,followers,owner,days}};

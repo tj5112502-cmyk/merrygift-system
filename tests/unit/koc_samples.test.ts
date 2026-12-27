@@ -9,7 +9,7 @@ import { d1 } from './d1shim';
 import { encryptString } from '../../src/lib/crypto';
 import { Hono } from 'hono';
 import { kol } from '../../src/app/kol';
-import { kocList, kocDetail, sampleStamp, progressOwner } from '../../src/kol/koc_samples';
+import { kocList, kocDetail, sampleStamp, progressFor } from '../../src/kol/koc_samples';
 import { reviewSample } from '../../src/kol/sample_review';
 
 const boss = {id:1,role:'admin',shop_scope:'*',username:'boss',display_name:'Boss',lang:'zh'} as const;
@@ -464,6 +464,7 @@ function compareProgress(db:any) {
     v.videos,v.next_on,r.user_id schedule_user,v.owner_id
     FROM kol_sample_progress v JOIN kol_sample_records r ON r.id=COALESCE(v.schedule,v.first_record,v.revision)
     ORDER BY v.shop_id,v.sample_id`);
+  const progressOwner=progressFor(!!db.prepare("SELECT 1 FROM pragma_table_info('kol_samples') WHERE name='assigned_bd_id'").get());
   const cache=db.prepare(`SELECT p.*,${progressOwner} owner_id FROM kol_sample_progress_cache p
     JOIN kol_samples s ON s.shop_id=p.shop_id AND s.id=p.sample_id ORDER BY p.shop_id,p.sample_id`);
   return ()=>assert.deepEqual(cache.all(),view.all());
@@ -579,8 +580,8 @@ test('单笔和批量逐人标记，漏填、错号或重复行在首个外发�
   const app=new Hono<any>();
   app.use('*',async(c,next)=>{c.set('lang','zh');c.set('user',tz);await next();});
   app.route('/kol',kol);
-  const stamps={'stamp:1:test1':await batchStamp(row("SELECT * FROM kol_samples WHERE shop_id=1 AND id='test1'")),
-    'stamp:1:test2':await batchStamp(row("SELECT * FROM kol_samples WHERE shop_id=1 AND id='test2'"))};
+  const stamps={'stamp:1:test1':await batchStamp(row("SELECT *,2 follow_id FROM kol_samples WHERE shop_id=1 AND id='test1'")),
+    'stamp:1:test2':await batchStamp(row("SELECT *,5 follow_id FROM kol_samples WHERE shop_id=1 AND id='test2'"))};
   const batch=(data:Record<string,string>,ids=['1:test1','1:test2'])=>{
     const body=new URLSearchParams({confirm:'1',shop:'1','wa:1:test1':'reached','phone:1:test1':phone,...stamps,...data});
     for(const id of ids) body.append('ids',id);
@@ -844,4 +845,124 @@ test('批量审核逐店列出，同号跨店不串。混店、重复店铺参�
   assert.doesNotMatch(success.headers.get('location')!,/err=1/);
   assert.equal(calls,1);
   assert.equal(row('SELECT COUNT(*) n FROM kol_sample_whatsapp WHERE shop_id=2').n,0);
+});
+
+test('TZ 审批前须确认在职 BD，缺选、停用、跨店、伪造或身份冲突时不发请求。认领不改达人档案',async t=>{
+  const {db,env,row}=await start();
+  db.exec(`UPDATE kol_samples SET creator_id=NULL,creator_username='orphan',creator_open_id=NULL WHERE id='test1' AND shop_id=1`);
+  const spy=t.mock.method(globalThis,'fetch',async()=>Response.json({code:0,data:{}}));
+  const send=(handler?:number)=>reviewSample(env,tz,1,'test1',true,null,'',undefined,{state:'unreached'},handler);
+  await assert.rejects(send());
+  for(const id of [1,3,4,6,9999,-1])await assert.rejects(send(id));
+  db.exec("UPDATE users SET active=0 WHERE id=2");
+  await assert.rejects(send(2));
+  db.exec("UPDATE users SET active=1,shop_scope='2' WHERE id=2");
+  await assert.rejects(send(2));
+  db.exec("UPDATE users SET shop_scope='1' WHERE id=2;UPDATE kol_samples SET creator_open_id='id-b' WHERE shop_id=1 AND id='test1'");
+  await assert.rejects(send(2));
+  assert.equal(spy.mock.callCount(),0);
+  assert.equal(row('SELECT count(*) n FROM kol_sample_whatsapp').n,0);
+  db.exec("UPDATE kol_samples SET creator_open_id=NULL WHERE shop_id=1 AND id='test1'");
+  await send(2);
+  assert.equal(spy.mock.callCount(),1);
+  assert.equal(row("SELECT owner_user_id FROM creators WHERE handle='orphan'").owner_user_id,null);
+  assert.equal(row("SELECT assigned_bd_id FROM kol_samples WHERE shop_id=1 AND id='test1'").assigned_bd_id,2);
+  const other={...bd,id:5,username:'bd2',shop_scope:'*'};
+  const current=await kocDetail(env,bd,1,'test1');
+  assert.equal(current.follow_id,2);
+  assert.equal((await whatsAppStatus(env,bd,current))?.state,'unreached');
+  await assert.rejects(kocDetail(env,other,1,'test1'));
+  assert.equal((await desk(env,other,{shop:1,filter:'dispatch'})).total,0);
+  assert.equal((await desk(env,bd,{shop:1,filter:'dispatch'})).total,1);
+  db.exec("UPDATE creators SET owner_user_id=5 WHERE handle='orphan'");
+  await assert.rejects(kocDetail(env,bd,1,'test1'));
+  assert.equal((await kocDetail(env,other,1,'test1')).follow_id,5);
+  assert.equal((await desk(env,other,{shop:1,filter:'dispatch'})).total,1);
+});
+test('批量首笔审批前验证整批 BD，已在职的原负责人不能覆盖，未勾选行不受影响',async t=>{
+  const {env,db,row}=await start();
+  db.exec(`UPDATE kol_samples SET creator_username='new_name' WHERE id='test2'`);
+  const spy=t.mock.method(globalThis,'fetch',async()=>Response.json({code:0,data:{}}));
+  const app=new Hono<any>();
+  app.use('*',async(c,next)=>{c.set('lang','zh');c.set('user',tz);await next()});
+  app.route('/kol',kol);
+  const html=await (await app.request('/kol/work/batch?shop=1',{},env)).text();
+  assert.ok(html.includes('name="handler:1:test2"'));
+  const vote=(a:string,b:string)=>{
+    const body=new URLSearchParams({shop:'1',confirm:'1'});
+    for(const [id,user] of [['test1',a],['test2',b]]){
+      body.append('ids','1:'+id);
+      body.append('wa:1:'+id,'unreached');
+      body.append('handler:1:'+id,user);
+      body.append('stamp:1:'+id,html.split('name="stamp:1:'+id+'" value="')[1].split('"')[0]);
+    }
+    return app.request('/kol/samples/approve',{body,method:'POST'},env);
+  };
+  for(const [a,b] of [['2',''],['2','6'],['5','2'],['2','no']]){
+    assert.match((await vote(a,b)).headers.get('location')!,/err=1/);
+    assert.equal(spy.mock.callCount(),0);
+  }
+  assert.doesNotMatch((await vote('2','2')).headers.get('location')!,/err=1/);
+  assert.equal(spy.mock.callCount(),2);
+  assert.equal(row("SELECT assigned_bd_id n FROM kol_samples WHERE id='test2'").n,2);
+  assert.equal(row("SELECT assigned_bd_id n FROM kol_samples WHERE id='test1' AND shop_id=1").n,null);
+  assert.equal(row("SELECT status FROM kol_samples WHERE id='test3'").status,'PENDING');
+});
+test('主管仅能补派无正式归属的在途包裹，重放、改店和离职被拒，回访和签收跟进随单转交',async()=>{
+  const {env,db,row}=fixture(),second={...bd,id:5,username:'bd2',shop_scope:'*'};
+  db.exec(`INSERT INTO kol_samples(shop_id,id,status,creator_username,creator_open_id,received_at,first_seen_at,status_changed_at,updated_at)
+    VALUES (1,'unknown','CONTENT_PENDING','none','new-user',unixepoch()-700000,1,1,1),
+       (1,'closed','COMPLETED','none','new-user',1,1,1,1),(1,'protected','CONTENT_PENDING','alpha','id-a',1,1,1,1),
+       (2,'unknown','CONTENT_PENDING','none','new-user',1,1,1,1)`);
+  const call=client(env,sup),path='/1/unknown';
+  const free=async()=> (await kocList(env,sup,{store:'1',staff:'free'})).rows.map(r=>r.id);
+  assert.deepEqual(await free(),['unknown']);
+  const form={action:'assign',stamp:await formStamp(call,path),handler:'2',confirm:'1'};
+  const rejected=async(target:string,data:any,invoke=call)=>assert.match((await invoke(target,data)).headers.get('location')!,/err=1/);
+  for(const name of ['/1/closed','/1/protected','/2/unknown'])await rejected(name,{...form,stamp:await sampleStamp(await kocDetail(env,sup,+name[1],name.slice(3)))});
+  await rejected(path,form,client(env,bd));
+  await rejected(path,{...form,handler:'3'});
+  assert.doesNotMatch((await call(path,form)).headers.get('location')!,/err=1/);
+  assert.deepEqual(await free(),[]);
+  await rejected(path,{...form,handler:'5'});
+  assert.deepEqual((await desk(env,bd,{filter:'sampleCare'})).items.map(x=>x.ref).sort(),['protected','unknown']);
+  await assert.rejects(kocDetail(env,second,1,'unknown'));
+  await recordSampleEvent(env,bd,await kocDetail(env,bd,1,'unknown'),{kind:'remind',date:jakartaDay(now())!,summary:'今日回访'});
+  assert.equal((await desk(env,bd,{filter:'sampleVisit'})).total,1);
+  const move={...form,handler:'5',stamp:await formStamp(call,path)};
+  db.exec('UPDATE users SET active=0 WHERE id=5');
+  await rejected(path,move);
+  db.exec('UPDATE users SET active=1 WHERE id=5');
+  assert.doesNotMatch((await call(path,move)).headers.get('location')!,/err=1/);
+  assert.equal((await desk(env,bd,{filter:'sampleVisit'})).total,0);
+  assert.equal((await desk(env,second,{shop:1,filter:'sampleVisit'})).total,1);
+  assert.equal((await desk(env,second,{shop:1,filter:'sampleCare'})).total,1);
+  assert.equal(row("SELECT COUNT(*) n FROM audit_log WHERE action='kol.sample.assign'").n,2);
+  assert.equal(row("SELECT assigned_bd_id FROM kol_samples WHERE shop_id=2 AND id='unknown'").assigned_bd_id,null);
+});
+
+test('历史手工包裹补派后只有当前跟进人能签收，消息读取与工作台随交接移交',async()=>{
+  const {env,db,row}=fixture();
+  const {assignParcel}=await import('../../src/kol/sample_bd');
+  const {accessRoom}=await import('../../src/kol/team_access');
+  const {setManualStatus}=await import('../../src/kol/shipments');
+  db.exec(`INSERT INTO kol_samples(shop_id,id,source,status,creator_username,reviewed_by,first_seen_at,status_changed_at,updated_at)
+    VALUES(1,'manual','manual','SHIPPED','unowned',1,1,1,1)`);
+  const sample=()=>kocDetail(env,boss,1,'manual');
+  const original=await sample();
+  await assignParcel(env,sup,original,2);
+  const current=await sample(),other={...bd,username:'bd2',id:5,shop_scope:'*'};
+  const topic='sample:1:manual';
+  assert.ok(await accessRoom(env,bd,topic));
+  await assert.rejects(accessRoom(env,other,topic));
+  await assignParcel(env,boss,current,5);
+  await assert.rejects(accessRoom(env,bd,topic));
+  await assert.rejects(kocDetail(env,bd,1,'manual'));
+  await assert.rejects(setManualStatus(env,bd,1,'manual','CONTENT_PENDING',{revision:current.sample_revision,day:jakartaDay(now())!}));
+  assert.ok(await accessRoom(env,other,topic));
+  db.exec("UPDATE users SET active=0 WHERE id=5");
+  await assert.rejects(setManualStatus(env,other,1,'manual','CONTENT_PENDING',{revision:(await sample()).sample_revision,day:jakartaDay(now())!}));
+  db.exec("UPDATE users SET active=1 WHERE id=5");
+  await setManualStatus(env,other,1,'manual','CONTENT_PENDING',{revision:(await sample()).sample_revision,day:jakartaDay(now())!});
+  assert.equal(row("SELECT status FROM kol_samples WHERE id='manual'").status,'CONTENT_PENDING');
 });

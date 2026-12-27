@@ -2,7 +2,7 @@ import {now,type Env,type SessionUser} from '../env';
 import {encryptString,decryptString} from '../lib/crypto';
 import {normWa} from './contact';
 import {KolError} from './service';
-import {progressKey,progressOwner,sampleAccess,type Sample} from './koc_samples';
+import {progressKey,progressFor,sampleAccess,type Sample} from './koc_samples';
 
 export type WhatsAppInput={state:unknown;phone?:unknown};
 export type WhatsAppState='reached'|'unreached';
@@ -69,15 +69,15 @@ export const waStates=['missing','reached','unreached'] as const;
 export type ContactFilter=typeof waStates[number];
 
 // 叠加 sampleAccess。同名只用于限制，不用来开放号码。无明确归属的历史公海记录在首次登记后归登记人。
-export function waScope(u:SessionUser) {
+export function waScope(u:SessionUser,assigned=true) {
   if(u.role!=='bd') return {sql:waEligible,args:[]};
   return {sql:`${waEligible} AND NOT EXISTS(
-      SELECT 1 FROM kol_sample_progress_cache p WHERE ${progressKey} AND ${progressOwner}<>?)
+      SELECT 1 FROM kol_sample_progress_cache p WHERE ${progressKey} AND ${progressFor(assigned)}<>?)
     AND IFNULL(COALESCE(
       (SELECT k.bd_user_id FROM kol_collabs k WHERE k.id=s.collab_id AND k.shop_id=s.shop_id),
       (SELECT c.owner_user_id FROM creators c WHERE c.id=COALESCE(s.creator_id,
         (SELECT a.creator_id FROM kol_creator_accounts a WHERE a.shop_id=s.shop_id AND a.open_id=s.creator_open_id))),
-      w.updated_by,s.reviewed_by)=?,1)`,args:[u.id,u.id]};
+      ${assigned?'s.assigned_bd_id,':''}w.updated_by,s.reviewed_by)=?,1)`,args:[u.id,u.id]};
 }
 
 async function access(env:Env,u:SessionUser,s:Sample) {

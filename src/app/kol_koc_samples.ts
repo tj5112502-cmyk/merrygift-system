@@ -1,6 +1,8 @@
+import {bdField} from './koc_bd';
+import {assignParcel,bdChanged,openParcel,readBd,type BdChoice} from '../kol/sample_bd';
 import {isTZ} from '../kol/tz';
 import {availableTopic} from './kol_team_view';
-import {careMarks} from '../kol/koc_care';
+import {careMarks,careOwners} from '../kol/koc_care';
 import {careBadge,carePanel,registerCare} from './koc_care';
 import {careWord} from './koc_care_i18n';
 import {deskCSS} from './koc_desk_style';
@@ -43,7 +45,7 @@ const reviewReason=(x:unknown):x is RejectReason=>REJECT_REASONS.some(r=>r===x);
 // 只允许回到本站相同的筛选结果，不接受回跳 URL。
 function params(q:Record<string,string>) {
   const result=new URLSearchParams();
-  for(const key of ['stage','store','src','q','pg','visit','peer','wa']) if(q[key]) result.set(key,q[key].slice(0,100));
+  for(const key of ['stage','store','src','q','pg','visit','peer','wa','staff']) if(q[key]) result.set(key,q[key].slice(0,100));
   return result.size?'?'+result.toString():'';
 }
 
@@ -63,9 +65,9 @@ function manual(L:Lang,shops:Shops,store:number,retry:boolean) {
 }
 
 function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionUser,grades:Map<string,KocScore>,care:Awaited<ReturnType<typeof careMarks>>) {
-  const {store,stage,src,search,counts,total,rows,peer,visit,due,future,wa}=result,l=text(L);
+  const {store,stage,src,search,counts,total,rows,peer,visit,due,future,wa,unassigned}=result,l=text(L);
   const p=pageOf(q,total,samplePageSize);
-  const url=(key:Stage,n=1,v=visit)=>params({stage:key,store:String(store),src,q:search,pg:String(n),visit:v,peer,wa});
+  const url=(key:Stage,n=1,v=visit)=>params({stage:key,store:String(store),src,q:search,pg:String(n),visit:v,peer,wa,staff:unassigned?'free':''});
   const group=Object.entries(groups).find(([,lanes])=>lanes.some(f=>f===stage))?.[0]??stage;
   const tabs=(['review','delivery','posting','archive'] as const).map((f,i)=>{
     const labels=['stageReview','stageDelivery','stagePosting','stageArchive'] as const;
@@ -74,9 +76,10 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionU
   }).join('');
   const careLink=`<a href="${root}/care?store=${store||shops[0].id}">${careWord(L,'title')}${store||shops.length===1?' · '+num(care.todo):' →'}</a>`;
   const tools=`${care.todo?'':careLink}${partnerLink(u,L,store)}<a href="${root}?store=${store}&amp;stage=all&amp;wa=missing">WhatsApp · ${l('missing')}</a>
+    ${['admin','supervisor'].includes(u.role)?`<a href="${root}?store=${store}&amp;stage=all&amp;staff=free">${l('bdFree')}</a>`:''}
     <a href="${root}/plans?store=${store}">${l('plan')}</a><a href="/kol/work/samples?tab=all${store?'&amp;shop='+store:''}">${k(L,'wd_archive')}</a>`;
   const extra=[stage!==group?l(stage):'',src==='manual'?k(L,'manual_tag'):src==='tiktok'?'TikTok':'',
-    wa?'WhatsApp · '+l(wa):''].filter(Boolean).join(' · ');
+    wa?'WhatsApp · '+l(wa):'',unassigned?l('bdFree'):''].filter(Boolean).join(' · ');
   const reset=`${root}?store=${store}&amp;stage=${group}`;
   return `<style>${scoreStyles}${deskCSS}</style><section class="card koc-panel ks-board">
     <div class="ks-head"><h2>${l('title')}</h2>
@@ -100,6 +103,7 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionU
           <a href="${reset}">${l('clearFilters')}</a>
         </div>
       </details>
+      ${unassigned?'<input type="hidden" name="staff" value="free">':''}
       ${peer?`<input type="hidden" name="peer" value="${esc(peer)}">`:''}
       ${visit?`<input type="hidden" name="visit" value="${visit}">`:''}
     </form>
@@ -118,6 +122,7 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionU
       return `<a class="ks-row" href="${esc(path(r)+url(stage,p.pg))}">
         <span class="ks-who">
           <span class="ks-handle">${r.creator_username?portrait(r.creator_username,r.shop_id,{sample:r.id})+'<b>@'+esc(r.creator_username)+'</b>':'—'}</span>
+          ${r.follow_name?`<small>${l('handler')} · ${esc(r.follow_name)}</small>`:''}
           ${scoreBadge(L,grades.get(scoreKey(r)))}${careBadge(L,care.marks.get(i))}
           <small>${esc(r.shop_name)} · ${r.source==='manual'?k(L,'manual_tag'):'TikTok'}${r.is_koc?' · KOC':''} · #${esc(r.id)}</small>
         </span>
@@ -134,7 +139,7 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionU
     ${pager(L,total,p,n=>root+url(stage,n))}</section>`;
 }
 
-function actions(L:Lang,s:Sample,stamp:string,query:string,u:SessionUser) {
+function actions(L:Lang,s:Sample,stamp:string,query:string,u:SessionUser,choices:BdChoice[]) {
   const l=text(L),hidden=`<input type="hidden" name="stamp" value="${esc(stamp)}">`;
   const form=(action:string,body:string,label:string,check:string,ghost=false)=>
     `<form method="post" action="${esc(path(s)+query)}">${hidden}<input type="hidden" name="action" value="${action}">
@@ -143,7 +148,7 @@ function actions(L:Lang,s:Sample,stamp:string,query:string,u:SessionUser) {
     if(!isTZ(u))return `<p class="muted">${k(L,'tzSample')}</p>`;
     const reasons=REJECT_REASONS.map(r=>option(r,k(L,`rr_${r}`))).join('');
     return `<h3>${l('decision')}</h3>
-      ${form('approve',waFields(L)+`<p class="muted">${l('waGuide')} ${l('waNote')}</p>`,l('approve'),k(L,'confirm_tiktok'))}
+      ${form('approve',bdField(L,choices,s.follow_id)+waFields(L)+`<p class="muted">${l('waGuide')} ${l('waNote')}</p>`,l('approve'),k(L,'confirm_tiktok'))}
       <details class="more"><summary>${l('reject')}</summary>
       ${form('reject',`<label>${k(L,'reject_reason')}<select name="reason" required>${option('','—')+reasons}</select></label>`,l('reject'),k(L,'confirm_tiktok'),true)}</details>`;
   }
@@ -175,6 +180,7 @@ function summary(L:Lang,s:Sample,fx:number,query:string) {
     <details class="more"><summary>${l('logInfo')}</summary>
       <p class="muted">${esc(s.status)} · ${l('observed')} ${ts(s.first_seen_at)} · ${l('since')} ${ts(s.status_changed_at)}</p>
     </details>
+    ${s.follow_name?`<p>${l('handler')} · ${esc(s.follow_name)}</p>`:''}
     ${s.operator?`<p>${l('operated')} ${esc(s.operator)} · ${ts(s.reviewed_at)}</p>`:''}
     ${reviewReason(s.reject_reason)?`<p>${k(L,'reject_reason')} · ${esc(k(L,`rr_${s.reject_reason}`))}</p>`:''}
     ${s.tracking_number?`<p>${k(L,'tracking')} · ${esc(s.courier??'')} ${esc(s.tracking_number)}
@@ -278,12 +284,20 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
       const fx=await usdIdr(c.env);
       const score=(await sampleScores(c.env,u,[s],fx)).get(scoreKey(s));
       const mark=(await careMarks(c.env,u,s.shop_id,[s])).marks.get(0);
-      const decision=actions(L,s,stamp,query,u);
+      const editable=['admin','supervisor'].includes(u.role)&&!s.primary_bd_id&&!s.collab_id
+        &&openParcel.includes(s.status)&&!s.review_started;
+      const choices=editable||(reviewable(s)&&isTZ(u))?(u.role==='bd'?[{id:u.id,name:u.display_name}]:await careOwners(c.env,u,s.shop_id)):[];
+      const l=text(L);
+      const decision=actions(L,s,stamp,query,u,choices)+(editable?`<details class="more"${s.assigned_bd_id?'':' open'}>
+        <summary>${l('bdAssign')}</summary><form method="post" action="${esc(path(s)+query)}">
+        <input type="hidden" name="stamp" value="${esc(stamp)}"><input type="hidden" name="action" value="assign">
+        ${bdField(L,choices,null,'',s.assigned_bd_id)}<p class="muted">${l('bdScope')}</p>
+        ${confirm(l('bdCheck'))}<button>${l('bdAssign')}</button></form></details>`:'');
       const html=`<style>${scoreStyles}${deskCSS}</style><section class="card koc-panel ks-detail">
         <div class="${decision?'ks-main':''}"><div>${summary(L,s,fx,query)}${scoreCard(L,score)}${careBadge(L,mark,reviewable(s))}
           ${await availableTopic(c.env,u,L,{kind:'sample',shop_id:s.shop_id,ref:s.id})}</div>
           ${decision?`<div class="ks-decision">${decision}</div>`:''}
-        </div></section>`+
+        </div>${!editable&&['admin','supervisor'].includes(u.role)&&openParcel.includes(s.status)&&s.collab_id&&!s.follow_id?`<p><a href="/kol/c/${s.collab_id}">${l('bdFree')} · #${s.collab_id} →</a></p>`:''}</section>`+
         await carePanel(c.env,u,L,s)+
         (contact?waCard(L,contact,path(s)+'/whatsapp'+query,stamp):'')+
         (s.can_track?await trackingCard(c.env,u,L,s,stamp,path(s),query,c.req.query('log')):'')+waControls;
@@ -338,14 +352,17 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
     const action=f('action'),reason=f('reason'),invalid=(key:KocKey)=>back(c,url,kocText(L,key),true);
     if(f('confirm')!=='1') return invalid('invalid');
     if(f('stamp')!==await sampleStamp(s)) return invalid('changed');
-    if(action==='approve'||action==='reject') {
+    if(action==='assign') {
+      try {await assignParcel(c.env,u,s,readBd(f('handler')));}
+      catch(e) {if(e instanceof KolError)return invalid('bdStale');throw e;}
+    } else if(action==='approve'||action==='reject') {
       if(!isTZ(u))return back(c,url,k(L,'tzSample'),true);
       if(!reviewable(s)||(action==='reject'&&!reviewReason(reason))) return invalid('invalid');
       const contact={state:f('wa'),phone:f('phone')};
       if(action==='approve') try {checkWhatsApp(contact);} catch {return invalid('waInvalid');}
       try {
-        await reviewSample(c.env,u,s.shop_id,s.id,action==='approve',reviewReason(reason)&&action==='reject'?reason:null,s.review_token??'',s,contact);
-      } catch {return invalid('failed');}
+        await reviewSample(c.env,u,s.shop_id,s.id,action==='approve',reviewReason(reason)&&action==='reject'?reason:null,s.review_token??'',s,contact,readBd(f('handler')));
+      } catch(e) {return invalid(e instanceof KolError&&e.message===bdChanged?'bdStale':'failed');}
     } else if(s.source==='manual'&&(action==='receive'||action==='posted')) {
       if(action==='receive'&&(!f('received')||f('receipt').length>300)) return invalid('invalid');
       try {

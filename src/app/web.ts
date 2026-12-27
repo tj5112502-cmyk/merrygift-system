@@ -30,7 +30,7 @@ import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import { DEFAULT_RULES, fileToText, trialReview } from '../kol/review';
 import { getWeights } from '../kol/scoring';
 import { buildAuthorizeUrl } from '../hub/oauth';
-import { syncAffiliateOrders, syncOrders, syncTracking } from '../hub/sync';
+import { syncOrders, syncTracking } from '../hub/sync';
 import { syncFinance } from '../hub/finance';
 import { syncAfterSales } from '../hub/aftersales';
 import { syncProducts } from '../hub/products';
@@ -44,7 +44,7 @@ import { videos } from './video_monitor';
 import { translatePending } from '../brain/translate';
 import { readUsdIdr, validUsdSetting } from '../lib/fx';
 import { fxLabel, fxNote } from './fx_note';
-import { addSlot, claimVideo, deleteSlot, hostsPage, livesPage, ownSubnav, schedulePage, teamPage, videosPage } from './own';
+import { addSlot, claimVideo, deleteSlot, hostsPage, livesPage, ownSubnav, schedulePage, teamPage } from './own';
 import { loadShopCtx, stripBuyerPii, ttsCall } from '../lib/tts';
 import { productsPage } from './products';
 import { cancelChange, changePage, changesPage, confirmChange, createChange, editPage, pc } from './product_changes';
@@ -66,7 +66,7 @@ import { registerCollabPurge, registerEnrichMissing, registerKolImport, register
 import { rankingPage, bizPage, bizSubnav, bt, canSeeBiz, costsPage, insightsCard, profitSection, dailyReportPage, financeCheckPage, insightsPage, deleteAdSpend, saveAdSpend, saveCosts, saveUsdRate } from './biz';
 import { funnelPage, it } from './biz_insights';
 import { productTrendPage } from './product_detail';
-import { esc, money, page, ts } from './layout';
+import { esc, page, ts } from './layout';
 
 type Vars = { user: SessionUser | null; lang: Lang };
 import { newTiming, serverTiming, timedDb } from '../lib/dbtiming';

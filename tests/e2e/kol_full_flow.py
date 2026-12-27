@@ -1,12 +1,11 @@
 # 达人联盟全流程交互测试（本地）：BD 提报 → 主管/品牌经理审批 → 合同 → 付款凭证 → 邀约 → 寄样 → 脚本初稿 → 2 条发布 → 核对 → 尾款 → 回收评价 → 完成
 # 用法：npx wrangler dev --port 8787 --var TTS_API_BASE:http://127.0.0.1:8788 --var TTS_AUTH_BASE:http://127.0.0.1:8788（另开 node scripts/mock-tts.mjs），然后 python3 tests/e2e/kol_full_flow.py
 # 只连本地，账号密码是本地测试用的
-import re, sys, time
+import time
 H = f'flow_{int(time.time())%100000}'
 from playwright.sync_api import sync_playwright
 B = 'http://localhost:8787'
-import time as _t
-RUN = str(int(_t.time()))[-7:]  # 每次运行的视频 ID 不同（同一视频只登记一条追踪）
+RUN = str(int(time.time()))[-7:]  # 每次运行的视频 ID 不同（同一视频只登记一条追踪）
 PW = {'boss':'pass123456','sup':'pass123456','bm':'pass123456','maria':'Maria-test-2026','nasshiwa':'Nass-test-2026','rere':'Rere-test-2026'}
 ok, bad = [], []
 def check(name, cond, extra=''):

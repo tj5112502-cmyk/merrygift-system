@@ -8,7 +8,7 @@ import { audit, inShopScope } from '../lib/db';
 import { videoProjects } from '../hub/video_watch';
 import { FATE_SQL } from './fulfillment';
 import type { Lang } from './i18n';
-import { esc, money, page } from './layout';
+import { esc, page } from './layout';
 import { coverOf, imgTag } from './products';
 import { videoHead } from './video_nav';
 

@@ -3,6 +3,7 @@ import type {Env} from '../env';
 import type {Lang} from './i18n';
 import {now} from '../env';
 import {sampleKey} from '../kol/sample_status';
+import {sampleStateKey} from '../kol/sample_sync';
 import {esc,ts} from './layout';
 
 const words={
@@ -14,13 +15,15 @@ const words={
 };
 export async function sampleSyncNote(env:Env,L:Lang,shop:number){
   const w=(k:keyof typeof words)=>words[k][L==='en'?1:L==='id'?2:0];
-  const {results}=await env.DB.prepare('SELECT key,value FROM settings WHERE key IN (?,?) AND encrypted=0')
-    .bind(sampleKey(shop,'active'),sampleKey(shop,'full')).all<{key:string;value:string}>();
+  const {results}=await env.DB.prepare('SELECT key,value FROM settings WHERE key IN (?,?,?) AND encrypted=0')
+    .bind(sampleKey(shop,'active'),sampleKey(shop,'full'),sampleStateKey(shop)).all<{key:string;value:string}>();
   const get=(mode:'active'|'full')=>{
     try{return JSON.parse(results.find(r=>r.key===sampleKey(shop,mode))?.value??'null') as {state:string;ok:number}|null}
     catch{return null}
   };
   const a=get('active'),f=get('full');
+  let err='';
+  try{err=String(JSON.parse(results.find(r=>r.key===sampleStateKey(shop))?.value??'{}').err??'')}catch{}
   const good=!!f?.ok&&f.state==='ok'&&f.ok>now()-30*3600;
-  return `<p class="f12 ${good?'muted':'bad'}" role="status">${a?.ok?w('updated')+' '+esc(ts(a.ok)):w('none')} · ${good?w('checked')+' '+esc(ts(f!.ok)):w('running')}</p>`;
+  return `<p class="f12 ${good?'muted':'bad'}" role="status">${a?.ok?w('updated')+' '+esc(ts(a.ok)):w('none')} · ${good?w('checked')+' '+esc(ts(f!.ok)):w('running')+(err?` (${esc(err)})`:'')}</p>`;
 }

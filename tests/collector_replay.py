@@ -76,3 +76,26 @@ with tempfile.TemporaryDirectory(dir='.') as directory:
     clock[0] = start+6*900
     run()
     assert calls and first.isdisjoint(calls), 'deadline must not keep sampling only the head'
+    # 完整历史约每小时重写一次，工作台同步的 recent.csv 每轮都更新
+    fetch = base
+    full = root/'public/history.csv'
+    targets = urls[:3]
+    clock[0] += 900
+    os.utime(full,(clock[0]-600,)*2)
+    before = full.read_bytes()
+    run()
+    assert calls and full.read_bytes() == before
+    assert (root/'public/recent.csv').read_bytes() != before
+    clock[0] += 900
+    os.utime(full,(clock[0]-3400,)*2)
+    run()
+    assert full.read_bytes() != before
+    # docker 起不来：记失败、照常发布，不中断整轮
+    def broken(cmd, **kwargs):
+        calls.append(cmd[-1])
+        raise FileNotFoundError('docker')
+    fetch = broken
+    clock[0] += 900
+    run()
+    with (root/'public/recent.csv').open(encoding='utf-8-sig') as result:
+        assert [r['status'] for r in csv.DictReader(result)][-3:] == ['fetch_failed']*3

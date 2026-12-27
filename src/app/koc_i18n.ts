@@ -1,6 +1,14 @@
 import type {Lang} from './i18n';
 
 const words={
+  handler:['跟进 BD','Follow-up BD','BD penanggung jawab'],
+  bdChoose:['选择本店在职 BD','Select an active shop BD','Pilih BD aktif toko ini'],
+  bdUnavailable:['请先交接原负责人','Transfer the current owner first','Alihkan penanggung jawab dahulu'],
+  bdFree:['待分配 BD','Needs a BD','Perlu BD'],
+  bdAssign:['分配本单','Assign this sample','Tugaskan sampel ini'],
+  bdScope:['仅限这笔寄样。正式交接后跟随合作或达人负责人。','This sample only. Formal handovers take priority.','Hanya sampel ini. Pengalihan resmi diutamakan.'],
+  bdCheck:['已核对本单的跟进人','I checked the follow-up owner','Saya sudah memeriksa BD penanggung jawab'],
+  bdStale:['请核对申请是否已变化，并为每笔寄样选择本店在职 BD。已有负责人失效时请先交接。','Check for changes and select an active shop BD for each sample. Transfer inactive owners first.','Periksa perubahan dan pilih BD aktif toko untuk setiap sampel. Alihkan pemilik nonaktif dahulu.'],
   stageReview:['申样','Review','Ajuan'],
   stageDelivery:['物流','Delivery','Kirim'],
   stagePosting:['出片','Videos','Video'],

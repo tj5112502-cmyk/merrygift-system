@@ -4,9 +4,9 @@ import {workReady} from './contract_evidence';
 import type {Env,SessionUser} from '../env';
 import {canActAs,canSeeKol,JT} from './rules';
 import {importedSql} from './imported_deals';
-import {sampleCreatorIds,sampleScope} from './sample_review';
+import {sampleScope} from './sample_review';
 import {careQueue} from './care_query';
-import {progressKey,progressOwner} from './koc_samples';
+import {progressKey,progressFor} from './koc_samples';
 
 export type Work={
   area:string;task:string;shop_id:number;owner_id:number|null;deal:number|null;handle:string|null;
@@ -189,18 +189,19 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
         AND p.id=(SELECT MAX(x.id) FROM kol_sample_plans x WHERE x.collab_id=k.id))`,
     'p.id',has('kol_sample_plans','ship_by')?`CASE WHEN p.status='approved' THEN ${end('p.ship_by')} END`:'NULL','NULL',
     `(SELECT a.comment FROM kol_approvals a WHERE a.collab_id=k.id AND a.step='sample' AND a.ref_id=p.id AND a.status='rejected' ORDER BY a.id DESC LIMIT 1)`);
+  const assigned=has('kol_samples','assigned_bd_id'),progressOwner=progressFor(assigned);
   // 仅经办 BD 和管理者有本单催办。未分配由主管处理。普通备注或阅读不会消掉这项任务。
   if(!escalation&&!brand&&has('kol_care_receipts')&&has('kol_sample_care_events')) {
     const allowed='r.shop_id IN (SELECT id FROM allowed)';
-    const scoped=manager?allowed:allowed+' AND '+sampleScope(true).replaceAll('?','(SELECT uid FROM who)');
-    add('samples','sampleCare',`(${careQueue(scoped)}) t CROSS JOIN who w
+    const scoped=manager?allowed:allowed+' AND '+sampleScope(true,assigned).replaceAll('?','(SELECT uid FROM who)');
+    add('samples','sampleCare',`(${careQueue(scoped,assigned)}) t CROSS JOIN who w
       WHERE NOT t.reported AND (w.manager OR w.uid=t.owner_id)`,'t.id','t.received_at+604800',
       't.product_title','NULL','t.shop_id,t.owner_id,t.collab_id,t.creator_username');
   }
   const held=has('kol_samples','review_started')?'(s.review_started IS NOT NULL OR s.reviewed_at IS NOT NULL)':'0';
   // 只展示经办人明确安排且已到日期的回访。跟随合作或达人交接，无负责人时归安排人，不进入升级通知。
   if(has('kol_sample_progress_cache')||has('kol_sample_assignment')) {
-    const scope=sampleScope(has('kol_contact_rules')).replaceAll('?','w.uid');
+    const scope=sampleScope(has('kol_contact_rules'),assigned).replaceAll('?','w.uid');
     // 0090 起只查当前到期的回访，旧日期和已清除的安排不会再按历史记录逐笔排除。
     // 负责人和可见范围仍随合作、达人及账号交接实时判断。
     if(has('kol_sample_progress_cache')) {
@@ -208,7 +209,7 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
         CROSS JOIN kol_sample_progress_cache p INDEXED BY kol_sample_progress_visit ON p.shop_id=b.id
         CROSS JOIN kol_samples s ON ${progressKey} CROSS JOIN who w
         WHERE p.next_on IS NOT NULL AND p.next_on<=date('now','+7 hours')
-          AND (w.manager OR (${progressOwner}=w.uid AND ${scope}))`,
+          ${manager?'':`AND ${progressOwner}=w.uid AND ${scope}`}`,
         's.id',end('p.next_on'),'s.product_title','NULL',`s.shop_id,${progressOwner},s.collab_id,s.creator_username`);
     } else add('samples','sampleVisit',`kol_sample_assignment p JOIN allowed b ON b.id=p.shop_id
       JOIN kol_samples s ON s.shop_id=p.shop_id AND s.id=p.sample_id
@@ -220,14 +221,12 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
   }
   add('samples',`CASE WHEN s.status<>'PENDING' THEN 'dispatch' WHEN ${held} THEN 'verifySample' ELSE 'application' END`,`kol_samples s
     JOIN allowed b ON b.id=s.shop_id LEFT JOIN deals k ON k.id=s.collab_id AND k.shop_id=s.shop_id
-    LEFT JOIN creators c ON c.id=COALESCE(s.creator_id,(SELECT id FROM creators WHERE handle=s.creator_username)) CROSS JOIN who w
+    LEFT JOIN creators c ON c.id=COALESCE(s.creator_id,${assigned?'(SELECT creator_id FROM kol_creator_accounts WHERE shop_id=s.shop_id AND open_id=s.creator_open_id),':''}(SELECT id FROM creators WHERE handle=s.creator_username)) CROSS JOIN who w
     WHERE s.source='tiktok' AND s.status IN ('PENDING','AWAITING_SHIPMENT')
     ${isTZ(u)?'':`AND (s.status<>'PENDING' OR (w.manager AND ${held}))`}
-    AND (w.manager OR (k.bd_user_id=w.uid AND (s.creator_id IS NULL OR s.creator_id=k.creator_id))
-      OR (s.collab_id IS NULL AND NOT EXISTS(SELECT 1 FROM creators r WHERE r.owner_user_id<>w.uid AND r.id IN (
-         ${sampleCreatorIds(has('kol_contact_rules'))}))))`,'s.id',
+    ${manager?'':'AND '+sampleScope(has('kol_contact_rules'),assigned).replaceAll('?','w.uid')}`,'s.id',
     "CASE WHEN s.status='PENDING' THEN s.approve_deadline ELSE s.ship_deadline END",'s.product_title','NULL',
-    's.shop_id,COALESCE(k.bd_user_id,c.owner_user_id),k.id,COALESCE(c.handle,s.creator_username)');
+    `s.shop_id,COALESCE(k.bd_user_id,c.owner_user_id${assigned?',s.assigned_bd_id':''}),k.id,COALESCE(c.handle,s.creator_username)`);
   // 无负责人、没登记跟进、没有实际入站回复的自动信号待核实。未读同步时间不能充当回复时间。
   const lead='f.owner_id IS NULL AND f.followup_id IS NULL AND f.reply_key IS NULL';
   if(has('kol_follow_queue')) add('follow',`CASE WHEN ${lead} THEN
@@ -311,8 +310,8 @@ export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;today?:boo
   const pageRows=requested?`SELECT q.*,ROW_NUMBER() OVER (ORDER BY ${order}) AS pos FROM scoped q WHERE ${match}`:
     `SELECT * FROM scoped q WHERE ${match} ORDER BY ${order} LIMIT ${deskSize}`;
   const within=requested?`(q.pos-1)/${deskSize}=MIN(?,(t.total-1)/${deskSize})`:'1';
-  // 常用总览复用已筛选的可见队列。单项筛选交给 SQLite 提前过滤，避免为少量 KOL 任务展开所有申样。
-  const share=!opts.count&&(filter==='priority'||filter==='all');
+  // totals 与当前页共用已授权队列，避免筛选时重复展开每个来源的权限子查询。
+  const share=!opts.count;
   const pictures=has('kol_samples','shipment_lines')&&filter!=='escalate';
   const query=`WITH who AS (SELECT ? uid,? role,? manager),allowed AS (
       SELECT id,name FROM shops WHERE status='active' AND (? OR id IN (SELECT value FROM json_each(?))) AND (?=0 OR id=?)),

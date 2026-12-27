@@ -146,3 +146,26 @@ test('申样只有本人能决定，停用、冒名、变更范围和领取前�
   assert.equal(hit.mock.callCount(),0);
   assert.equal(row('SELECT COUNT(*) n FROM kol_sample_whatsapp').n,0);
 });
+
+test('审批在途保留逐单 BD，确认未执行再解锁则清除暂存，旧页面和改权后领取都不能重发',async t=>{
+  const {env,db,one}=await start();
+  db.exec("UPDATE kol_samples SET creator_username='unlisted',creator_open_id=NULL WHERE shop_id=1 AND id='test1'");
+  const hits=t.mock.method(globalThis,'fetch',async()=>{throw new Error('offline');});
+  const approve=(token='')=>reviewSample(env,tz,1,'test1',true,null,token,undefined,{state:'unreached'},2);
+  await assert.rejects(approve(),/核实/);
+  assert.equal(one().assigned_bd_id,2);
+  await assert.rejects(approve(),/核实/);
+  db.prepare("UPDATE kol_samples SET review_started=? WHERE shop_id=1 AND id='test1'").run(now()-sampleQuiet-5);
+  await releaseReview(env,sup,1,'test1',one().review_token,'核对过仍待审');
+  assert.equal(one().assigned_bd_id,null);
+  await assert.rejects(approve(),/刷新/);
+  const original=env.DB.batch.bind(env.DB);
+  env.DB.batch=(...args:any[])=>{
+    db.exec("UPDATE users SET active=0 WHERE id=2");
+    return original(...args);
+  };
+  await assert.rejects(approve(one().review_token),/刷新/);
+  assert.equal(one().assigned_bd_id,null);
+  assert.equal(one().review_started,null);
+  assert.equal(hits.mock.callCount(),1);
+});

@@ -150,6 +150,7 @@ test('KOC 管理员、BD 的寄样列表、到期回访、详情和同达人档�
       const page = await kocList(env,u,{stage});
       assert.equal(page.total,(stage==='all'?800:400)*(role==='bd'?.8:1));
     }
+    if(u.role==='admin') await kocList(env,u,{staff:'free'});
     const due = await kocList(env,u,{visit:'due'});
     assert.ok(due.total>0 && due.total===due.due);
     for(const wa of ['missing','reached','unreached']) await kocList(env,u,{wa,store:'1'});

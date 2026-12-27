@@ -83,6 +83,8 @@ test('0092 隔离回填，单店满 5 笔有效订单才新入库，KOL 和已�
   assert.equal((await refreshPartnerBook(env)).meta.changes,0);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
   assert.equal((await partners(env,boss,{})).total,4);
+  const beforeAccess=await partners(env,bd,{});
+  assert.ok(beforeAccess.rows.every(r=>r.shop_id===1));
   const first=row("SELECT qualified_at FROM kol_partner_book WHERE handle='alpha'").qualified_at;
   db.exec("UPDATE orders SET status='CANCELLED' WHERE order_id='@ALPHA1'");
   await refreshPartnerBook(env);

@@ -1,5 +1,6 @@
-import test from 'node:test';
+import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import {schemaDb} from './schema';
 import {d1} from './d1shim';
 import {now} from '../../src/env';
@@ -196,6 +197,119 @@ test('缺少分类路由时明确失败，不返回虚构分类；帧不接受�
   await assert.rejects(classifyAnalysisTask(env,boss,job.id,claim.attemptToken,{...input,frames:[{atMs:0,image:'https://external.invalid/frame.jpg'}]}),/invalid_frames/);
   db.exec("DELETE FROM ai_routes WHERE task='footage_classify'");
   await assert.rejects(classifyAnalysisTask(env,boss,job.id,claim.attemptToken,input),/model_unavailable/);
+});
+
+async function modelFixture(t:TestContext){
+  const {env,db,row}=fixture();
+  t.after(()=>db.close());
+  db.prepare("UPDATE ai_routes SET provider='deepseek',model='deepseek-flash',fallback_provider=NULL,fallback_model=NULL,allowed_data='general,sensitive' WHERE task='footage_classify'").run();
+  db.prepare("INSERT OR REPLACE INTO settings(key,value,encrypted,updated_at) VALUES('ai_key.deepseek',?,0,0)").run(randomUUID());
+  const job=await queued(env),claim=(await claimAnalysisJob(env,boss,{jobId:job.id}))!;
+  const {segments,...source}=result();
+  const input={...source,media:{hasAudio:true,hasVideo:true},transcript:[
+    {id:'t0',startMs:1000,endMs:2000,text:'Wangi bunga.'},
+    {id:'t1',startMs:2100,endMs:2800,text:'Tetapi bukan untuk semua orang.'},
+    {id:'t2',startMs:2900,endMs:3800,text:'Lakukan tes dulu.'},
+  ],frames:[{atMs:1500,image:'data:image/jpeg;base64,YWJj'},{atMs:4500,image:'data:image/jpeg;base64,YWJj'}]};
+  let selections:unknown=[];
+  const requests:any[]=[];
+  const mock=t.mock.method(globalThis,'fetch',async(_url:any,init:any)=>{
+    requests.push(JSON.parse(init.body));
+    return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({segments:selections})}}]});
+  });
+  return {env,db,row,job,claim,input,requests,mock,
+    select:(value:unknown)=>{selections=value;},
+    classify:(override:typeof input=input)=>classifyAnalysisTask(env,boss,job.id,claim.attemptToken,override)};
+}
+
+test('模型只选连续口播引用；服务端生成完整原句和同期区间，图片与合法纯画面原声仍保留',async t=>{
+  const f=await modelFixture(t),before=JSON.stringify(f.input);
+  f.select([{kind:'av',purpose:'scent',transcriptIds:['t0','t1','t2'],description:'花香及限制说明',translation:'花香，但并不适合所有人，请先试用。'},
+    {kind:'video',purpose:'highlight',videoStartMs:4000,videoEndMs:5000,description:'瓶身特写'},
+    {kind:'audio',purpose:'sound',audioStartMs:6000,audioEndMs:7000,description:'原片环境声'}]);
+  const classified=await f.classify(),speech=classified.segments[0];
+  assert.equal(classified.provider,'deepseek');assert.equal(classified.model,'deepseek-flash');
+  assert.equal(speech.quote,'Wangi bunga. Tetapi bukan untuk semua orang. Lakukan tes dulu.');
+  assert.deepEqual(speech.transcriptIds,['t0','t1','t2']);
+  assert.deepEqual([speech.audioStartMs,speech.audioEndMs,speech.videoStartMs,speech.videoEndMs],[1000,3800,1000,3800]);
+  assert.equal(classified.segments[1].quote,undefined);assert.equal(classified.segments[1].audioStartMs,undefined);
+  assert.equal(classified.segments[2].audioStartMs,6000);assert.equal(classified.segments[2].audioEndMs,7000);
+  assert.equal(JSON.stringify(f.input),before);
+  const content=f.requests[0].messages[1].content;
+  assert.deepEqual(JSON.parse(content[0].text).transcript,f.input.transcript);
+  assert.deepEqual(content.slice(1).map((part:any)=>part.image_url.url),f.input.frames.map(frame=>frame.image));
+  assert.equal(f.row('SELECT COUNT(*) n FROM footage_analysis_segments').n,0);
+  // 规范化只发生在模型边界；complete 不接受缺失切点或伪造原话的回传。
+  await assert.rejects(completeAnalysisJob(f.env,boss,f.job.id,f.claim.attemptToken,{...f.input,segments:[{kind:'av',purpose:'scent',transcriptIds:['t0','t1','t2']}]}),/invalid_range/);
+  await assert.rejects(completeAnalysisJob(f.env,boss,f.job.id,f.claim.attemptToken,{...f.input,segments:[{...speech,quote:'Wangi bunga.'}]}),/invalid_evidence/);
+  await completeAnalysisJob(f.env,boss,f.job.id,f.claim.attemptToken,{...f.input,segments:classified.segments});
+  const saved=f.row("SELECT quote,audio_start_ms,audio_end_ms,video_start_ms,video_end_ms,review_state FROM footage_analysis_segments WHERE purpose='scent'");
+  assert.equal(saved.quote,speech.quote);assert.equal(saved.review_state,'proposed');
+  assert.deepEqual([saved.audio_start_ms,saved.audio_end_ms,saved.video_start_ms,saved.video_end_ms],[1000,3800,1000,3800]);
+});
+
+test('模型额外填写原话或切点必须与源引用派生值完全一致，冲突不静默覆盖',async t=>{
+  const f=await modelFixture(t),speech={kind:'av',purpose:'scent',transcriptIds:['t0','t1','t2']};
+  const quote=f.input.transcript.map(line=>line.text).join(' ');
+  f.select([{...speech,quote,audioStartMs:1000,audioEndMs:3800,videoStartMs:1000,videoEndMs:3800}]);
+  assert.equal((await f.classify()).segments[0].quote,quote);
+  for(const extra of [{quote:'Wangi bunga.'},{quote:quote+' '},{quote:null},{quote:4}]){
+    f.select([{...speech,...extra}]);await assert.rejects(f.classify(),/invalid_evidence/);
+  }
+  for(const extra of [{audioStartMs:0},{audioEndMs:3799},{videoStartMs:999},{videoEndMs:4000},{audioStartMs:'1000'},{audioEndMs:null}]){
+    f.select([{...speech,...extra}]);await assert.rejects(f.classify(),/invalid_range/);
+  }
+  f.select([{kind:'audio',purpose:'scent',transcriptIds:['t0'],videoStartMs:1000,videoEndMs:2000}]);
+  await assert.rejects(f.classify(),/invalid_range/);
+  assert.equal(f.row('SELECT COUNT(*) n FROM footage_analysis_segments').n,0);
+  assert.equal((await getAnalysisJob(f.env,boss,f.job.id))?.state,'running');
+});
+
+test('模型引用必须存在唯一且连续，顺序按原转写规范化，不跳过中间否定句',async t=>{
+  const f=await modelFixture(t),base={kind:'audio',purpose:'selling_point'};
+  for(const refs of ['t0',[0],['unknown'],['t0','t0'],['t0','t2']]){
+    f.select([{...base,transcriptIds:refs}]);await assert.rejects(f.classify(),/invalid_evidence/);
+  }
+  f.select([{...base,transcriptIds:['t2','t0','t1']}]);
+  const normalized=(await f.classify()).segments[0];
+  assert.deepEqual(normalized.transcriptIds,['t0','t1','t2']);
+  assert.equal(normalized.quote,f.input.transcript.map(line=>line.text).join(' '));
+  assert.equal(normalized.videoStartMs,undefined);assert.equal(normalized.videoEndMs,undefined);
+  assert.deepEqual([normalized.audioStartMs,normalized.audioEndMs],[1000,3800]);
+  const many={...f.input,transcript:Array.from({length:51},(_,i)=>({id:'line_'+i,startMs:i*100,endMs:(i+1)*100,text:'Synthetic line '+i+'.'}))};
+  f.select([{...base,transcriptIds:many.transcript.slice(0,50).map(line=>line.id)}]);
+  assert.equal((await f.classify(many)).segments[0].transcriptIds.length,50);
+  f.select([{...base,transcriptIds:many.transcript.map(line=>line.id)}]);
+  await assert.rejects(f.classify(many),/invalid_evidence/);
+});
+
+test('模型纯画面不能伪造口播证据，无引用原声仍必须提交合法区间',async t=>{
+  const f=await modelFixture(t),visual={kind:'video',purpose:'highlight',videoStartMs:4000,videoEndMs:5000};
+  for(const extra of [{transcriptIds:['t0']},{quote:'Wangi bunga.'}]){
+    f.select([{...visual,...extra}]);await assert.rejects(f.classify(),/invalid_evidence/);
+  }
+  f.select([{kind:'video',purpose:'highlight'}]);await assert.rejects(f.classify(),/invalid_range/);
+  f.select([{...visual,audioStartMs:4000,audioEndMs:5000}]);await assert.rejects(f.classify(),/invalid_range/);
+  f.select([{kind:'audio',purpose:'sound'}]);await assert.rejects(f.classify(),/invalid_range/);
+  f.select([{kind:'audio',purpose:'sound',audioStartMs:6000,audioEndMs:11000}]);await assert.rejects(f.classify(),/invalid_range/);
+  f.select([{kind:'audio',purpose:'scent',audioStartMs:1000,audioEndMs:3800}]);await assert.rejects(f.classify(),/missing_evidence/);
+  f.select([{kind:'av',purpose:'sound',audioStartMs:6000,audioEndMs:7000,videoStartMs:5000,videoEndMs:7000}]);
+  await assert.rejects(f.classify(),/unsynced_av/);
+  f.select([visual]);
+  assert.equal((await f.classify({...f.input,media:{hasVideo:true,hasAudio:false},transcript:[]})).segments[0].kind,'video');
+});
+
+test('派生边界后仍拒绝漏掉重叠原句、虚构媒体轨道、未知标签和重复片段',async t=>{
+  const f=await modelFixture(t),speech={kind:'av',purpose:'scent',transcriptIds:['t1']};
+  const overlapping={...f.input,transcript:f.input.transcript.map((line,i)=>i===0?{...line,endMs:2200}:line)};
+  f.select([speech]);await assert.rejects(f.classify(overlapping),/incomplete_sentence/);
+  await assert.rejects(f.classify({...f.input,media:{hasVideo:false,hasAudio:true}}),/invalid_segments/);
+  f.select([{...speech,tags:['made_up']}]);await assert.rejects(f.classify(),/invalid_tags/);
+  f.select([speech,{...speech}]);await assert.rejects(f.classify(),/duplicate_segment/);
+  for(const value of [null,{},[null],['invalid']]){
+    f.select(value);await assert.rejects(f.classify(),/invalid_segments/);
+  }
+  assert.equal(f.row('SELECT COUNT(*) n FROM footage_analysis_segments').n,0);
 });
 
 test('100条批量任务与原片分页完整保留，超过100条拒绝',async()=>{

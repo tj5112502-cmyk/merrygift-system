@@ -6,6 +6,7 @@ import { esc } from './escape';
 import { navIcon, sections } from './navigation';
 import { canSeeBiz, seesOwn } from './section_access';
 import { canSeeHot, hotTitle } from './hot_rank';
+import { unsettledTitle } from './unsettled_page';
 
 const labels={
   search:['搜索','Search','Cari'],
@@ -74,6 +75,7 @@ export function commandPages(u:SessionUser,L:Lang){
     add('/orders?report=weekly',word('weekly'));
     add('/orders#profit',word('profit'));
     add('/orders/insights',word('insights'));
+    add('/orders/unsettled',unsettledTitle(L));
     add('/products/trends',word('trends'));
     add('/products/funnel',word('funnel'));
     add('/products/costs',word('costs'));

@@ -45,6 +45,7 @@ import { kolDailyReminders } from './kol/reminders';
 import { refreshAvatars } from './kol/avatars';
 import { syncAllSamples } from './kol/sample_sync';
 import { runCleanup } from './kol/invite_cleanup';
+import { syncAllUnsettled } from './hub/unsettled';
 import { refreshUnread } from './kol/messages';
 import { checkBackup, dailyBackup } from './ops/backup';
 import {runDaily,refreshChanged} from './hub/daily';
@@ -153,6 +154,7 @@ export default {
             if (jh % 2 === 1) await refreshPartnerBook(env).catch(()=>console.warn('[kol-partners] refresh failed'));
             if (jh % 2 === 1) await refreshNatural(env).catch(()=>console.warn('[kol-natural] refresh failed'));
             if (every12) await syncAllFinance(env, 7); // 结算单（印尼按天出）
+            await syncAllUnsettled(env).catch(() => console.warn('[unsettled] failed')); // 未结算预估：约 6 小时读一遍，没读完的每小时接着读
             await syncAllAfterSales(env); // 退货退款、取消申请（增量）
             await refreshChanged(env).catch(()=>console.warn('[summary] queued'));
             await cycleMaintenance(env); // 视频监测：到期停采写快照、补自营账号

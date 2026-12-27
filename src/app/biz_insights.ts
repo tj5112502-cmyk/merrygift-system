@@ -3,6 +3,7 @@
 import type { Env } from '../env';
 import { numLocale } from '../lib/fmt';
 import { FATE_SQL, normProv } from './fulfillment';
+import { feeLabel, leaf } from './fee_labels';
 import type { Lang } from './i18n';
 import { COUNTUP_JS, esc, MF_JS, money, pageOf, pager, panelHead, rateBar } from './layout';
 import { coverOf, imgTag } from './products';
@@ -146,64 +147,14 @@ const REFUND_DONE = `(a.kind = 'return' AND (a.status LIKE '%COMPLETE%' OR a.sta
 
 // ================= 收入与扣费构成 =================
 // 已知字段的中文名；没列到的显示字段名（去掉 _amount）
-const FEE_LABEL: Record<string, [string, string, string]> = {
-  subtotal_before_discount_amount: ['商品原价小计', 'Subtotal before discounts', 'Subtotal sebelum diskon'],
-  subtotal_after_seller_discounts_amount: ['商家优惠后小计', 'Subtotal after seller discounts', 'Subtotal setelah diskon penjual'],
-  seller_discount_amount: ['商家优惠', 'Seller discounts', 'Diskon penjual'],
-  seller_discount_refund_amount: ['商家优惠退回', 'Seller discount refund', 'Pengembalian diskon penjual'],
-  refund_subtotal_before_discount_amount: ['退款（原价）', 'Refunds (before discounts)', 'Refund (sebelum diskon)'],
-  refund_subtotal_after_seller_discounts_amount: ['退款（商家优惠后）', 'Refunds (after seller discounts)', 'Refund (setelah diskon)'],
-  cod_service_fee_amount: ['货到付款服务费', 'COD service fee', 'Biaya layanan COD'],
-  platform_commission_amount: ['平台佣金', 'Platform commission', 'Komisi platform'],
-  referral_fee_amount: ['推荐费', 'Referral fee', 'Biaya referral'],
-  transaction_fee_amount: ['交易手续费', 'Transaction fee', 'Biaya transaksi'],
-  affiliate_commission_amount: ['达人佣金', 'Creator commission', 'Komisi kreator'],
-  affiliate_partner_commission_amount: ['联盟机构佣金', 'Affiliate partner commission', 'Komisi mitra afiliasi'],
-  affiliate_ads_commission_amount: ['达人广告佣金', 'Creator ads commission', 'Komisi iklan kreator'],
-  sfp_service_fee_amount: ['包邮计划服务费', 'Free-shipping program fee', 'Biaya program gratis ongkir'],
-  voucher_xtra_service_fee_amount: ['Voucher Xtra 服务费', 'Voucher Xtra service fee', 'Biaya layanan Voucher Xtra'],
-  flash_sales_service_fee_amount: ['秒杀服务费', 'Flash sale service fee', 'Biaya flash sale'],
-  live_specials_fee_amount: ['直播特惠服务费', 'LIVE Specials fee', 'Biaya LIVE Specials'],
-  bonus_cashback_service_fee_amount: ['返现服务费', 'Cashback service fee', 'Biaya layanan cashback'],
-  dynamic_commission_amount: ['动态佣金', 'Dynamic commission', 'Komisi dinamis'],
-  mall_service_fee_amount: ['商城服务费', 'Mall service fee', 'Biaya layanan Mall'],
-  vat_amount: ['增值税', 'VAT', 'PPN'],
-  actual_shipping_fee_amount: ['实际运费', 'Actual shipping fee', 'Ongkir aktual'],
-  customer_paid_shipping_fee_amount: ['买家付的运费', 'Shipping paid by buyer', 'Ongkir dibayar pembeli'],
-  platform_shipping_fee_discount_amount: ['平台运费补贴', 'Platform shipping discount', 'Subsidi ongkir platform'],
-  shipping_fee_subsidy_amount: ['运费补贴', 'Shipping subsidy', 'Subsidi ongkir'],
-  return_shipping_fee_amount: ['退货运费', 'Return shipping fee', 'Ongkir retur'],
-  replacement_shipping_fee_amount: ['补发运费', 'Replacement shipping fee', 'Ongkir pengganti'],
-  shipping_insurance_fee_amount: ['运费险', 'Shipping insurance', 'Asuransi pengiriman'],
-  failed_delivery_subsidy_amount: ['派送失败补贴', 'Failed delivery subsidy', 'Subsidi gagal kirim'],
-  gross_sales_refund_amount: ['销售额退款', 'Gross sales refund', 'Refund penjualan kotor'],
-  after_seller_discounts_subtotal_amount: ['商家优惠后小计', 'Subtotal after seller discounts', 'Subtotal setelah diskon penjual'],
-  customer_payment_amount: ['买家实付', 'Customer payment', 'Pembayaran pembeli'],
-  customer_order_refund_amount: ['买家订单退款', 'Customer order refund', 'Refund pesanan pembeli'],
-  customer_refund_amount: ['退给买家', 'Customer refund', 'Refund ke pembeli'],
-  platform_discount_amount: ['平台优惠', 'Platform discount', 'Diskon platform'],
-  platform_discount_refund_amount: ['平台优惠退回', 'Platform discount refund', 'Pengembalian diskon platform'],
-  isr_income_tax_amount: ['ISR 所得税', 'ISR income tax', 'Pajak penghasilan ISR'],
-  pph_amount: ['PPh 税', 'PPh tax', 'PPh'],
-  customer_shipping_fee_amount: ['买家运费', 'Customer shipping fee', 'Ongkir pembeli'],
-  customer_paid_shipping_fee_refund_amount: ['买家运费退回', 'Buyer shipping fee refund', 'Pengembalian ongkir pembeli'],
-  actual_return_shipping_fee_amount: ['实际退货运费', 'Actual return shipping fee', 'Ongkir retur aktual'],
-  seller_shipping_fee_discount_amount: ['商家运费补贴', 'Seller shipping discount', 'Subsidi ongkir penjual'],
-};
 // 合计类字段：不当作单独项目（避免和明细重复算）
 const TOTAL_KEYS = new Set(['settlement_amount', 'revenue_amount', 'fee_amount', 'fee_tax_amount', 'shipping_cost_amount', 'shipping_fee_amount', 'adjustment_amount', 'total_amount', 'net_sales_amount', 'gross_sales_amount']);
-const leaf = (k: string) => k.slice(k.lastIndexOf('.') + 1);
 function groupOf(k: string): 'revenue' | 'fee' | 'ship' | 'adj' {
   const l = k.toLowerCase();
   if (/shipping/.test(l)) return 'ship';
   if (/adjust/.test(l)) return 'adj';
   if (/commission|_fee|fee_|tax|vat|pph/.test(l)) return 'fee';
   return 'revenue';
-}
-function feeLabel(L: Lang, k: string) {
-  const f = FEE_LABEL[leaf(k)];
-  if (f) return f[L === 'en' ? 1 : L === 'id' ? 2 : 0];
-  return leaf(k).replace(/_amount$/, '').replace(/_/g, ' ');
 }
 
 export async function feeCard(env: Env, L: Lang, shopIds: number[], from: string, to: string, cur: string) {

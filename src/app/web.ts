@@ -41,7 +41,8 @@ import { tickets } from './tickets';
 import { DEFAULT_SCRIPT_RULES } from '../kol/precheck';
 import { videos } from './video_monitor';
 import { translatePending } from '../brain/translate';
-import { usdIdr } from '../lib/fx';
+import { readUsdIdr, validUsdSetting } from '../lib/fx';
+import { fxLabel, fxNote } from './fx_note';
 import { addSlot, claimVideo, deleteSlot, hostsPage, livesPage, ownSubnav, schedulePage, teamPage, videosPage } from './own';
 import { loadShopCtx, stripBuyerPii, ttsCall } from '../lib/tts';
 import { productsPage } from './products';
@@ -820,6 +821,7 @@ const AI_PROVIDERS = ['anthropic', 'google-ai-studio', 'deepseek', 'openai'];
 // 系统设置目录分组（按区块标题）
 const sysGroup = (title: string) => (/AI 模型|AI 任务|AI 用量/.test(title) ? 'AI' : /Lark/.test(title) ? 'Lark' : /合同|脚本|打分|私信|触达|邀约|达人/.test(title) ? '达人联盟' : '系统');
 web.get('/admin/system', requireAdmin, async (c) => {
+  const fx = await readUsdIdr(c.env);
   const scoreTarget = (await getSetting(c.env, 'kol_target_profile')) || '印尼女性为主，18–34 岁，香水 / 美妆个护品类';
   const scoreWeights = await getWeights(c.env);
   const sensitiveProviders = (await getSetting(c.env, 'sensitive_providers')) ?? 'anthropic';
@@ -859,7 +861,8 @@ ${await ttsUsageCard(c.env)}
 <div class="card"><h2>批量触达</h2>
 <form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="outreach_dm_daily_cap"><label>私信每店每天最多（TikTok 私信接口每天 10,000 次，一条私信用 2 次，最多 4,800）<input name="value" type="number" min="1" max="4800" value="${esc((await getSetting(c.env, 'outreach_dm_daily_cap')) ?? '4000')}" style="width:100px"></label><button>${t(L, 'save')}</button></form>
 <form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="outreach_recent_days"><label>多少天内触达过的不再重复发<input name="value" type="number" min="1" max="90" value="${esc((await getSetting(c.env, 'outreach_recent_days')) ?? '14')}" style="width:80px"></label><button>${t(L, 'save')}</button></form>
-<form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="usd_idr_rate"><label>美元兑印尼盾（达人广场金额换算用；填 0 = 每天自动取）当前 ${esc(Math.round(await usdIdr(c.env)).toLocaleString(numLocale()))}<input name="value" type="number" min="0" max="100000" value="${esc((await getSetting(c.env, 'usd_idr_rate')) ?? '0')}" style="width:100px"></label><button>${t(L, 'save')}</button></form></div>
+<form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="usd_idr_rate"><label>${esc(fxLabel(L, 'field'))}<input name="value" type="number" min="0" max="99999" step="1" required value="${fx.source==='manual'?fx.rate:0}" style="width:100px"></label><button>${t(L, 'save')}</button></form>
+${fxNote(L,fx)}</div>
 <div class="card"><h2>达人邀约联系方式</h2><form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="kol_contact">
 <label>定向邀约里给达人看的 WhatsApp 号码或邮箱 ${set.has('kol_contact') ? '<span class="pill ok">已设置</span>' : ''}<input name="value" size="30" placeholder="62812xxxx 或 bd@merrygift.id"></label><button>${t(L, 'save')}</button></form></div>
 <div class="card"><h2>Lark 告警</h2><form method="post" action="/admin/system/setting" class="inline"><input type="hidden" name="key" value="lark_webhook">
@@ -892,12 +895,13 @@ web.post('/admin/system/setting', requireAdmin, async (c) => {
   const f = await c.req.parseBody();
   const key = String(f.key);
   const value = String(f.value ?? '').trim();
-  const numeric: Record<string, [number, number]> = { outreach_dm_daily_cap: [1, 4800], outreach_recent_days: [1, 90], usd_idr_rate: [0, 100000] };
-  if (numeric[key]) {
+  const numeric: Record<string, [number, number]> = { outreach_dm_daily_cap: [1, 4800], outreach_recent_days: [1, 90], usd_idr_rate: [0, 99999] };
+  if (Object.hasOwn(numeric,key)) {
+    if (key === 'usd_idr_rate' && !validUsdSetting(value))
+      return c.redirect('/admin/system?m=' + encodeURIComponent(fxLabel(c.get('lang'),'invalid')) + '&err=1');
     const n = Number(value);
     if (!Number.isFinite(n) || n < numeric[key][0] || n > numeric[key][1]) return c.redirect('/admin/system?m=' + encodeURIComponent(`数值要在 ${numeric[key][0]}–${numeric[key][1]} 之间`) + '&err=1');
     await setSetting(c.env, key, String(Math.round(n)), false);
-    if (key === 'usd_idr_rate') await c.env.DB.prepare(`DELETE FROM api_cache WHERE key = 'fx:usd_idr'`).run();
     await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'setting.update', target: key, after: { value: Math.round(n) }, ip: ip(c) });
     return c.redirect('/admin/system?m=' + encodeURIComponent('已保存'));
   }

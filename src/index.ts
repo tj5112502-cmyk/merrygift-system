@@ -4,6 +4,7 @@
 import { reportNewKolVideos, runCreatorVideos } from './hub/creator_videos';
 import { handleLarkEvent } from './lark/bot';
 import { ttsCooling } from './lib/tts';
+import { refreshUsdIdr } from './lib/fx';
 import { recoverVideos } from './hub/video_recovery';
 import { refreshFulfillmentAuthors } from './hub/shop_video_fulfillment';
 import { refreshShopAuthors } from './hub/shop_author_list';
@@ -97,6 +98,10 @@ export default {
     const jm = jak.getUTCMinutes();
     switch (event.cron) {
       case '*/10 * * * *': // 每 10 分钟：token 续期、补处理推送（订单增量改到每小时，机主 2026-11-29 定；推送来的订单变动仍即时拉）
+        // 不占用 TikTok 的请求额度。即使汇率源超时，也不阻塞令牌续期和订单同步。
+        ctx.waitUntil(refreshUsdIdr(env).then(status => {
+          if (status === 'failed') console.warn('[fx] refresh unavailable');
+        }).catch(() => console.warn('[fx] cache unavailable')));
         ctx.waitUntil(
           (async () => {
             await refreshExpiringTokens(env);

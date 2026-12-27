@@ -10,7 +10,7 @@ import { portrait } from './portraits';
 import type {Hono} from 'hono';
 import {jakartaDay,type Env,type SessionUser} from '../env';
 import {numLocale} from '../lib/fmt';
-import {toIdrMinor} from '../lib/fx';
+import {toIdrMinor,usdIdr} from '../lib/fx';
 import {canFollow} from '../kol/followups';
 import {groups,stages,kocDetail,kocList,reviewable,samplePageSize,sampleStamp,type Sample,type Stage} from '../kol/koc_samples';
 import {REJECT_REASONS,reviewSample,type RejectReason} from '../kol/sample_review';
@@ -27,7 +27,7 @@ import {waCard,waControls,waFields} from './kol_sample_whatsapp';
 import {partnerLink} from './kol_partner_book';
 import {esc,money,page,pageOf,pager,panelHead,ts} from './layout';
 
-type Router=Hono<{Bindings:Env;Variables:{user:SessionUser|null;lang:Lang;fx:number}}>;
+type Router=Hono<{Bindings:Env;Variables:{user:SessionUser|null;lang:Lang}}>;
 type Shops={id:number;name:string}[];
 type List=Awaited<ReturnType<typeof kocList>>;
 const root='/kol/koc';
@@ -230,7 +230,7 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
     if(!shops.length||Number(q.store??0)!==0&&!shops.some(s=>s.id===Number(q.store))) return c.notFound();
     try {
       const result=await kocList(c.env,u,q);
-      const scores=await sampleScores(c.env,u,result.rows,c.get('fx'));
+      const scores=await sampleScores(c.env,u,result.rows,await usdIdr(c.env));
       const signals=await careMarks(c.env,u,result.store,result.rows);
       return c.html(page(u,L,'/kol',kocText(L,'title'),await nav(c)+board(L,result,shops,q,u,scores,signals),flash(c)));
     } catch(e) {if(e instanceof KolError) return c.notFound();throw e;}
@@ -240,7 +240,7 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
     const store=Number(c.req.query('store')),handle=c.req.query('handle')??'';
     if(!Number.isSafeInteger(store)||store<=0||handle.length>41)return c.notFound();
     try {
-      const score=await previewScore(c.env,c.get('user')!,store,handle,c.get('fx'));
+      const score=await previewScore(c.env,c.get('user')!,store,handle,await usdIdr(c.env));
       const signals=await careMarks(c.env,c.get('user')!,store,[{shop_id:store,handle}]);
       return c.json({card:scoreCard(c.get('lang'),score)+careBadge(c.get('lang'),signals.marks.get(0),true)});
     } catch(e) {if(e instanceof KolError)return c.notFound();throw e;}
@@ -249,7 +249,7 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
     const u=c.get('user')!,L=c.get('lang');
     if(!canFollow(u)) return c.notFound();
     try {
-      const html=await plans(c.env,u,L,await shopsFor(c.env,u),c.req.query(),c.get('fx'));
+      const html=await plans(c.env,u,L,await shopsFor(c.env,u),c.req.query(),await usdIdr(c.env));
       return c.html(page(u,L,'/kol',kocText(L,'plan'),await nav(c)+html,flash(c)));
     } catch(e) {if(e instanceof KolError) return c.notFound();throw e;}
   });
@@ -274,11 +274,12 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
       const s=await kocDetail(c.env,u,Number(c.req.param('shop')),c.req.param('id'));
       const stamp=await sampleStamp(s);
       const contact=s.can_track&&!reviewable(s)?await whatsAppStatus(c.env,u,s):null;
-      const score=(await sampleScores(c.env,u,[s],c.get('fx'))).get(scoreKey(s));
+      const fx=await usdIdr(c.env);
+      const score=(await sampleScores(c.env,u,[s],fx)).get(scoreKey(s));
       const mark=(await careMarks(c.env,u,s.shop_id,[s])).marks.get(0);
       const decision=actions(L,s,stamp,query);
       const html=`<style>${scoreStyles}${deskCSS}</style><section class="card koc-panel ks-detail">
-        <div class="${decision?'ks-main':''}"><div>${summary(L,s,c.get('fx'),query)}${scoreCard(L,score)}${careBadge(L,mark,reviewable(s))}
+        <div class="${decision?'ks-main':''}"><div>${summary(L,s,fx,query)}${scoreCard(L,score)}${careBadge(L,mark,reviewable(s))}
           ${await availableTopic(c.env,u,L,{kind:'sample',shop_id:s.shop_id,ref:s.id})}</div>
           ${decision?`<div class="ks-decision">${decision}</div>`:''}
         </div></section>`+

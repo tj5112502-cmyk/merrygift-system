@@ -48,6 +48,7 @@ import { addSlot, claimVideo, deleteSlot, hostsPage, livesPage, ownSubnav, sched
 import { loadShopCtx, stripBuyerPii, ttsCall } from '../lib/tts';
 import { productsPage } from './products';
 import { cancelChange, changePage, changesPage, confirmChange, createChange, editPage, pc } from './product_changes';
+import {backupStatus} from './backup_status';
 import {parseLimits,storageLimits,type StorageLimits} from '../ops/storage_limits';
 import { roleNames, t, type Lang } from './i18n';
 import { kol } from './kol';
@@ -571,12 +572,14 @@ web.get('/admin/checks', requireAdmin, async c=>{
 
 web.get('/admin', requireAdmin, async (c) => {
   const L = c.get('lang');
-  const [r2,limits,stats]=await Promise.all([
+  const [r2,limits,stats,inspection]=await Promise.all([
     readR2Usage(c.env),storageLimits(c.env),c.env.DB.batch<{day:string;bytes:number;sent_at:number}>([
       c.env.DB.prepare("SELECT day,json_extract(snapshot,'$.size') AS bytes FROM storage_snapshots ORDER BY day DESC LIMIT 1"),
       c.env.DB.prepare('SELECT sent_at FROM storage_snapshots WHERE sent_at IS NOT NULL ORDER BY day DESC LIMIT 1')
-    ])
+    ]),
+    c.get('user')!.shop_scope==='*'?backupStatus(c.env,L):''
   ]);
+  c.header('Cache-Control','private, no-store');
   const size=stats[0].results[0],sent=stats[1].results[0]?.sent_at;
   const fields=(Object.keys(limits) as (keyof StorageLimits)[]).map(k=>{
     const days=k==='failures'||k==='lag';
@@ -587,7 +590,7 @@ web.get('/admin', requireAdmin, async (c) => {
     <p class="muted">${esc(t(L,'storage_desc'))}${sent?` · ${esc(t(L,'storage_last'))} ${ts(Number(sent))}`:''}</p>
     <form method="post" action="/admin/storage"><div class="grid">${fields}</div><p><button>${t(L,'save')}</button></p></form></section>`;
   const flash=c.req.query('m')?{msg:String(c.req.query('m')),err:c.req.query('err')==='1'}:undefined;
-  return c.html(page(c.get('user'), L, '/admin', t(L, 'settings'), `<h1>${t(L, 'settings')}</h1>${adminNav(L, 'home')}${card}${usageCard(r2,L)}`,flash));
+  return c.html(page(c.get('user'), L, '/admin', t(L, 'settings'), `<h1>${t(L, 'settings')}</h1>${adminNav(L, 'home')}${inspection?'<section class="card">'+inspection+'</section>':''}${card}${usageCard(r2,L)}`,flash));
 });
 
 web.post('/admin/storage',requireAdmin,async c=>{

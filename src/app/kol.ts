@@ -15,6 +15,7 @@ import {scoreCard as initialScore,scorePreview,scoreStyles} from './koc_score';
 import { productPicture, withProductPictures } from './product_photos';
 import {reportTheme} from './appearance';
 import {assetTools,canDeleteAsset} from './asset_library';
+import {analysisText} from './asset_analysis';
 import {findTabs,findForm,filterCreators,searchUrl} from './creator_search';
 import {t as archiveT} from './i18n';
 import {t as actionText} from './i18n';
@@ -3344,9 +3345,15 @@ kol.post('/assets/:aid{[0-9]+}/delete', async (c) => {
   const deleted=await c.env.DB.prepare(`DELETE FROM kol_assets WHERE id=? AND collab_id=?
     AND NOT EXISTS(SELECT 1 FROM cut_assets WHERE source='kol' AND asset_id=?)
     AND NOT EXISTS(SELECT 1 FROM audit_log WHERE action='media.rights.grant' AND target=?)
-    AND NOT EXISTS(SELECT 1 FROM kol_events WHERE collab_id=? AND kind='archive_file' AND json_extract(text,'$.asset')=?)`)
-    .bind(x.a.id,x.col.id,x.a.id,'kol:'+x.a.id,x.col.id,x.a.id).run();
-  if (!deleted.meta.changes) return back(c,`/kol/c/${x.col.id}`,'授权或已使用的素材需保留存档',true);
+    AND NOT EXISTS(SELECT 1 FROM kol_events WHERE collab_id=? AND kind='archive_file' AND json_extract(text,'$.asset')=?)
+    AND NOT EXISTS(SELECT 1 FROM footage_analysis_jobs WHERE source='kol' AND asset_id=?)
+    AND NOT EXISTS(SELECT 1 FROM footage_analysis_segments WHERE source='kol' AND asset_id=?)`)
+    .bind(x.a.id,x.col.id,x.a.id,'kol:'+x.a.id,x.col.id,x.a.id,x.a.id,x.a.id).run();
+  if (!deleted.meta.changes) {
+    const analysed=await c.env.DB.prepare(`SELECT 1 FROM footage_analysis_jobs WHERE source='kol' AND asset_id=?
+      UNION ALL SELECT 1 FROM footage_analysis_segments WHERE source='kol' AND asset_id=? LIMIT 1`).bind(x.a.id,x.a.id).first();
+    return back(c,`/kol/c/${x.col.id}`,analysed?analysisText(c.get('lang'),'sourceProtected'):'授权或已使用的素材需保留存档',true);
+  }
   if (x.a.r2_key) await c.env.RAW.delete(x.a.r2_key);
   await event(c.env, x.col.id, x.u.id, 'file', `删除素材：${x.a.name}`);
   await audit(c.env, { actor_type: 'user', actor_id: x.u.id, action: 'kol.asset.delete', target: String(x.col.id), shop_id: x.col.shop_id, before: { name: x.a.name, key: x.a.r2_key, url: x.a.url } });

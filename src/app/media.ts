@@ -19,6 +19,7 @@ import { readR2Usage, usageCard } from '../ops/r2usage';
 import { esc, money, page, ts, subnav } from './layout';
 import { assetsNav, videoHead } from './video_nav';
 import { postsCard, registerPosts, upsertPost, pt } from './footage_posts';
+import { analysisText, registerAnalysis } from './asset_analysis';
 import { rightsBatch, rightsGuard, RightsError } from '../kol/rights';
 import { bindClips, clipPicker, cutClipsHtml, ensureFootage, footageTodos, ft, registerFootage, saveCutClips, scentList, tagChecks, tagDict, tagGroups, thumbImg, validClips } from './footage';
 import { t } from './i18n';
@@ -102,6 +103,7 @@ const MAX_AUDIO_SEC = 10;
 type Vars = { user: SessionUser | null; lang: Lang };
 export const media = new Hono<{ Bindings: Env; Variables: Vars }>();
 media.use('*', async (c, next) => {
+  if (!c.get('user') && c.req.path.startsWith('/own/analysis/api/')) return c.json({ok:false,error:'unauthorized'},401);
   if (!c.get('user')) return c.redirect('/login');
   await next();
 });
@@ -306,9 +308,20 @@ media.post('/assets/own/:id{[0-9]+}/delete', async (c) => {
   if (await c.env.DB.prepare(`SELECT 1 FROM footage_meta m WHERE m.source='own' AND m.asset_id=? AND m.origin='creator'
     AND (m.grant_version IS NOT NULL OR EXISTS(SELECT 1 FROM cut_assets x WHERE x.asset_id=m.asset_id AND x.source='own'))`).bind(a.id).first())
     return back(c,'/own/assets',ft(L,'grantKeep'),true);
-  // 被成片引用过的只做软删除，统计还在；文件删掉省空间
+  // 同一语句复核拆解依赖和原有授权保护。先关闭原片入口，避免检查后又被新任务引用。
+  const deleted=await c.env.DB.prepare(`UPDATE media_assets SET deleted_at=? WHERE id=? AND deleted_at IS NULL
+    AND NOT EXISTS(SELECT 1 FROM footage_analysis_jobs WHERE source='own' AND asset_id=?)
+    AND NOT EXISTS(SELECT 1 FROM footage_analysis_segments WHERE source='own' AND asset_id=?)
+    AND NOT EXISTS(SELECT 1 FROM footage_meta m WHERE m.source='own' AND m.asset_id=? AND m.origin='creator'
+      AND (m.grant_version IS NOT NULL OR EXISTS(SELECT 1 FROM cut_assets x WHERE x.asset_id=m.asset_id AND x.source='own')))`)
+    .bind(now(),a.id,a.id,a.id,a.id).run();
+  if(!deleted.meta.changes){
+    const analysed=await c.env.DB.prepare(`SELECT 1 FROM footage_analysis_jobs WHERE source='own' AND asset_id=?
+      UNION ALL SELECT 1 FROM footage_analysis_segments WHERE source='own' AND asset_id=? LIMIT 1`).bind(a.id,a.id).first();
+    return back(c,'/own/assets',analysed?analysisText(L,'sourceProtected'):ft(L,'grantKeep'),true);
+  }
+  // 其他既有素材仍沿用软删除统计、删除对象的流程。
   await c.env.RAW.delete(a.r2_key);
-  await c.env.DB.prepare('UPDATE media_assets SET deleted_at = ? WHERE id = ?').bind(now(), a.id).run();
   await audit(c.env, { actor_type: 'user', actor_id: u.id, action: 'media.asset.delete', target: String(a.id), shop_id: a.shop_id, before: { name: a.name } });
   return back(c, '/own/assets', mt(L, 'saved'));
 });
@@ -643,4 +656,5 @@ media.post('/cuts/:id{[0-9]+}/clips', async (c) => {
 });
 
 registerFootage(media, { render, canEdit: canUploadMedia });
+registerAnalysis(media, { render, canEdit: canUploadMedia });
 registerPosts(media, { render, canEdit: canUploadMedia, isLead: canReviewCut, onFirstPost: async (env, u, cut, url, videoId) => void (await afterPost(env, u, cut, url, videoId)) });

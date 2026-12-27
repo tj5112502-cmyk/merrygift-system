@@ -26,5 +26,14 @@ jobs:
         run: npx tsc --noEmit -p .
       - name: 单元测试
         run: npm test
+      - name: 素材处理器测试
+        run: |
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+          python3 -m unittest discover -s processor/footage -p 'test_*.py' -v
+      - name: 素材库 HTTP 联调
+        run: NODE_OPTIONS='--experimental-sqlite --no-warnings --import tsx' node tests/e2e/footage_smoke.ts
       - name: 迁移检查（编号不重复、只新增不修改）
         run: node scripts/check-migrations.mjs origin/${{ github.base_ref }}

@@ -15,6 +15,7 @@ export const BACKUP_TABLES = [
   'kol_ratings', 'kol_scores', 'kol_sample_plans', 'kol_samples', 'kol_conversations', 'kol_messages',
   'outreach_templates', 'outreach_batches', 'outreach_items',
   'live_slots', 'own_lives', 'own_videos', 'own_video_days', 'media_assets', 'footage_meta', 'clips',
+  'footage_analysis_batches', 'footage_analysis_jobs', 'footage_analysis_segments',
   'cuts', 'cut_versions', 'cut_assets', 'cut_clips', 'cut_posts', 'post_metrics',
   'video_tracks', 'video_project_products', 'creator_videos', 'video_hot', 'video_samples', 'video_stats', 'video_stat_days',
   'kb_items', 'kb_versions', 'kb_files', 'kb_drafts',
@@ -82,6 +83,7 @@ const pageSizes: Record<string, number> = {
   kol_collabs: 250, kol_versions: 250, kol_reviews: 250, kol_ai_checks: 250, kol_messages: 250, audit_log: 250,
   kol_creator_accounts: 250, kol_followups: 500, kol_touchpoints: 250, kol_intake: 250,
   kol_team_messages: 200, kol_sample_progress_cache: 1000, kol_sample_records: 500, video_samples: 10000,
+  footage_analysis_batches: 50, footage_analysis_jobs: 10, footage_analysis_segments: 100,
 };
 
 const fileFields: Record<string, string[]> = {

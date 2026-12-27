@@ -1,8 +1,9 @@
 // 界面三语：中文 / English / Bahasa Indonesia
+import { systemName } from '../lib/system_name';
 export type Lang = 'zh' | 'en' | 'id';
 
 const dict = {
-  app_name: { zh: 'MerryGift 工作台', en: 'MerryGift Workbench', id: 'MerryGift Workbench' },
+  app_name: systemName,
   login: { zh: '登录', en: 'Sign in', id: 'Masuk' },
   logout: { zh: '退出', en: 'Sign out', id: 'Keluar' },
   flow_busy: { zh:'处理中…', en:'Working…', id:'Memproses…' },

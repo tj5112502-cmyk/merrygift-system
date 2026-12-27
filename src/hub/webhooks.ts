@@ -1,5 +1,6 @@
 // 接收 TikTok 推送：先验签、先落库（同一 tts_notification_id 只处理一次），再异步处理
 // 签名：Authorization 头 = hex(HMAC-SHA256(app_secret, app_key + 原始 body))
+import { systemName } from '../lib/system_name';
 import type { Env } from '../env';
 import { now } from '../env';
 import { hmacSha256Hex, timingSafeEqual } from '../lib/crypto';
@@ -83,10 +84,10 @@ export async function processEvent(env: Env, nid: string) {
       case 6: // 卖家取消授权
         await env.DB.prepare(`UPDATE shops SET status = 'deauthorized', updated_at = ? WHERE id = ?`).bind(now(), ev.shop_id).run();
         await audit(env, { actor_type: 'system', action: 'shop.deauthorized', shop_id: ev.shop_id });
-        await alert(env, `deauth-${ev.shop_id}`, `【MerryGift 中台】店铺 ${ev.shop_id} 已在 TikTok 取消授权，同步已停止。`);
+        await alert(env, `deauth-${ev.shop_id}`, `【${systemName.zh} 中台】店铺 ${ev.shop_id} 已在 TikTok 取消授权，同步已停止。`);
         break;
       case 7: // 授权即将到期
-        await alert(env, `auth-expiry-${ev.shop_id}`, `【MerryGift 中台】店铺 ${ev.shop_id} 的授权即将到期，请在工作台「店铺授权」重新授权。`);
+        await alert(env, `auth-expiry-${ev.shop_id}`, `【${systemName.zh} 中台】店铺 ${ev.shop_id} 的授权即将到期，请在工作台「店铺授权」重新授权。`);
         break;
       case 56: // 样品申请状态变化
         if (holdSamples()) return; // 备份时段先保持待处理，由 retryPendingEvents 补上

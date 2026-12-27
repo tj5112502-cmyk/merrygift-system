@@ -1,6 +1,6 @@
-# merrygift-system
+# 跨境电商系统
 
-MerryGift 电商系统：AI 大脑 + 工作台 + TikTok 数据中台。需求以《需求规格书 v1》为准，架构见《系统架构 v2》。
+AI 大脑 + 工作台 + TikTok 数据中台。需求以《需求规格书 v1》为准，架构见《系统架构 v2》。
 
 ## 结构
 
@@ -40,7 +40,7 @@ scripts/mock-tts.mjs  本地测试用的 TikTok 模拟服务
 ```bash
 npm install
 echo "MASTER_KEY=$(python3 -c 'import base64,os;print(base64.b64encode(os.urandom(32)).decode())')" > .dev.vars
-npx wrangler d1 migrations apply merrygift-hub --local
+npx wrangler d1 migrations apply DB --local
 node scripts/mock-tts.mjs &
 npx wrangler dev --local --test-scheduled --var TTS_API_BASE:http://127.0.0.1:8788 --var TTS_AUTH_BASE:http://127.0.0.1:8788
 ```

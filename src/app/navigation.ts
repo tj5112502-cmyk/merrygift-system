@@ -89,7 +89,7 @@ export function workspaceNav(u:SessionUser,L:Lang,active:string,title:string,lan
   const first=(id:Area)=>groups.find(g=>g.id===id)!.links[0].href;
   const label=say('pages');
   const here=active==='/own'?'/own/lives':active==='/orders'?first('business'):active;
-  const brand=`<a class="rail-brand" href="/" aria-label="${esc(t(L,'app_name'))}"><span aria-hidden="true">M</span>MerryGift</a>`;
+  const brand=`<a class="rail-brand" href="/" aria-label="${esc(t(L,'app_name'))}"><span aria-hidden="true">M</span>${esc(t(L,'app_name'))}</a>`;
   const rail=groups.map(g=>{
     const heading=`${navIcon(g.id)}${esc(g.name)}`;
     const list=g.links.map(({href,label})=>`<a href="${esc(href)}"${here===href?' aria-current="page"':''}>${g.id==='today'?heading:esc(label)}</a>`).join('');
@@ -121,7 +121,8 @@ body.workspace[data-slim]{padding-inline-start:0}
 .rail-pages{padding:2px 12px 24px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .rail-head,.rail-brand,.rail-heading,.rail-group a{display:flex;align-items:center;gap:10px}
 .rail-head{padding:4px 20px;min-height:60px;justify-content:space-between}
-.rail-brand{font-weight:680;font-size:18px;letter-spacing:-.025em;color:var(--text)}
+.rail-brand{min-height:44px;line-height:1.2;font-weight:680;font-size:18px;letter-spacing:-.025em;color:var(--text)}
+.rail-brand span{flex:none}
 .rail-brand span,.profile summary b{display:grid;place-items:center;border-radius:9px;width:28px;height:28px;background:var(--text);color:var(--surface);font-size:16px}
 .rail-heading{font-size:13px;color:var(--text-2);font-weight:600;padding:0 10px;margin:14px 0 3px}
 .rail-group a{border-radius:10px;font-weight:500;min-height:34px;padding:5px 10px 5px 40px;color:var(--text-body);line-height:1.35;overflow-wrap:anywhere}

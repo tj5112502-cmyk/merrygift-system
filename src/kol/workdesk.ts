@@ -18,6 +18,7 @@ export type Work={
 };
 const end=(day:string)=>`unixepoch((${day})||'T23:59:59+07:00')`;
 const roleDue='a.created_at+172800';
+const openDeal="k.stage NOT IN ('closed','cancelled','rejected')";
 const returned=`(SELECT a.comment FROM kol_approvals a WHERE a.collab_id=k.id AND a.status='rejected'
   AND a.step IN ('list','contract') AND a.id=(SELECT MAX(x.id) FROM kol_approvals x WHERE x.collab_id=k.id AND x.step=a.step
     AND (k.is_koc=1 OR x.status<>'void'))
@@ -41,7 +42,7 @@ async function features(env:Env) {
 }
 
 // 所有分组先限定店铺、负责人或审批角色，再统计及分页。
-function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priorityOnly:boolean,escalation:boolean) {
+function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priorityOnly:boolean,escalation:boolean,shared:boolean) {
   const manager=canActAs(u,'supervisor'),brand=u.role==='brand_manager';
   const arms:string[]=[];
   const add=(area:string,key:string,from:string,ref='NULL',due='NULL',detail='NULL',note='NULL',
@@ -90,6 +91,13 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
         SELECT 1 FROM kol_deliverables d WHERE d.collab_id=k.id))) AND (${rater})`:'';
   if(rating)add('rating','rate',`deals k CROSS JOIN who w WHERE ${rating}`,'k.id','NULL',
     u.role==='supervisor'?`CASE WHEN ${needsSupervisor} THEN 'supervisor' ELSE 'bd' END`:'w.role');
+  const artwork=has('kol_deliverables','post_pack');
+  if(artwork&&(manager||brand))add('approval','checkArt',`deals k JOIN kol_deliverables d ON d.collab_id=k.id
+    CROSS JOIN who w WHERE d.status='pending' AND k.stage='content' AND k.content_flow=1
+      AND d.post_pack->>'state'='pending' AND d.post_pack->>'by'<>w.uid
+      AND EXISTS(SELECT 1 FROM json_each(d.post_pack,'$.roles') x WHERE w.role='admin' OR x.value=w.role)
+      AND NOT EXISTS(SELECT 1 FROM json_each(d.post_pack,'$.votes') x
+        WHERE x.value->>'by'=w.uid OR x.value->>'role'=w.role)`,'d.id',"(d.post_pack->>'at')+172800",'CAST(d.seq AS TEXT)');
   if(brand) return arms;
   const signing=has('kol_collabs','contract_nonce')?`CASE WHEN k.contract_nonce IS NOT NULL THEN k.contract_signed_at ELSE
     (SELECT MAX(a.decided_at) FROM kol_approvals a WHERE a.collab_id=k.id AND a.step='contract' AND a.status='approved') END`:
@@ -169,16 +177,23 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
         ELSE d.live_start IS NULL OR d.live_start<unixepoch() OR d.sample_ok_at IS NULL OR d.cart_ok_at IS NULL END`,
       'd.id','CASE WHEN d.actual_minutes IS NULL THEN d.live_start END','CAST(d.seq AS TEXT)',fix);
   }
-  add('delivery',`CASE WHEN ${fix} IS NOT NULL THEN 'fixDelivery'
+  const prepared=artwork?`k.content_flow=1 AND v.kind='draft' AND v.status='approved'
+    AND v.brief_ref=(SELECT MAX(b.id) FROM kol_versions b WHERE b.collab_id=k.id AND b.kind='brief')`:'0';
+  const editArt=artwork?"d.post_pack->>'state'='returned'":'0';
+  add('delivery',`CASE
+    ${artwork?`WHEN ${editArt} THEN 'redoArt' WHEN ${prepared} AND d.post_pack IS NULL THEN 'submitArt'
+      WHEN d.post_pack->>'state'='approved' THEN 'registerPost'`:''}
+    WHEN ${fix} IS NOT NULL THEN 'fixDelivery'
     ${has('kol_versions','exchange')?"WHEN v.status='rejected' AND v.exchange IS NOT NULL AND v.feedback IS NULL THEN 'relayContent'":''}
     WHEN v.status='rejected' THEN 'fixContent'
     WHEN d.kind='live' THEN 'live' WHEN k.is_koc=1 THEN 'koc'
     WHEN (v.id IS NULL OR v.kind<>'draft') AND ${receipt} THEN 'received' ELSE 'content' END`,
     `work k JOIN kol_deliverables d ON d.collab_id=k.id LEFT JOIN kol_versions v ON ${version}
       WHERE d.status='pending' AND k.stage IN ('invited','content') ${live?'AND NOT ('+formalLive+')':''} AND (v.id IS NULL OR v.status<>'submitted' OR ${fix} IS NOT NULL)
+      ${artwork?"AND d.post_pack->>'state' IS NOT 'pending'":''}
       ${kocFilter}`,'d.id',
-    `COALESCE(${kocDue},d.live_start,${end(dueDay)})`,'CAST(d.seq AS TEXT)',
-    `COALESCE(${fix},CASE WHEN v.status='rejected' THEN (SELECT a.comment FROM kol_approvals a WHERE a.collab_id=k.id AND a.step=v.kind
+    `COALESCE(${artwork?end("d.post_pack->>'due'")+',':''}${kocDue},d.live_start,${end(dueDay)})`,'CAST(d.seq AS TEXT)',
+    `COALESCE(${artwork?`CASE WHEN ${editArt} THEN d.post_pack->>'$.votes[#-1].note' END,`:''}${fix},CASE WHEN v.status='rejected' THEN (SELECT a.comment FROM kol_approvals a WHERE a.collab_id=k.id AND a.step=v.kind
       AND a.ref_id=v.id AND a.status='rejected' ORDER BY a.id DESC LIMIT 1) END)`);
   add('delivery','content',`work k WHERE k.stage IN ('invited','content')
     AND NOT EXISTS(SELECT 1 FROM kol_deliverables d WHERE d.collab_id=k.id) ${kocFilter}`,'NULL',`COALESCE(${kocDue},${end('k.delivery_date')})`);
@@ -200,26 +215,29 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
   if(!escalation&&!brand&&has('kol_care_receipts')&&has('kol_sample_care_events')) {
     const allowed='r.shop_id IN (SELECT id FROM allowed)';
     const scoped=manager?allowed:allowed+' AND '+sampleScope(true,assigned).replaceAll('?','(SELECT uid FROM who)');
-    add('samples','sampleCare',`(${careQueue(scoped,assigned,has('kol_samples','video_step'))}) t CROSS JOIN who w
+    const care=careQueue(shared?'1':scoped,assigned,has('kol_samples','video_step'),shared);
+    add('samples','sampleCare',`(${care}) t CROSS JOIN who w
       WHERE NOT t.reported AND (w.manager OR w.uid=t.owner_id)`,'t.id','t.received_at+604800',
       't.product_title','NULL','t.shop_id,t.owner_id,t.collab_id,t.creator_username');
   }
   // 普通寄样验收留在站内。待审交给主管，退回按 WIB 复交日回到本单 BD。正式合作仍只走发布核对。
   if(!escalation&&!brand&&has('kol_samples','video_step')) {
     const mine=manager?'1':`${sampleBd}=w.uid AND ${sampleScope(true).replaceAll('?','w.uid')}`;
-    add('samples','sampleReady',`allowed sh CROSS JOIN kol_care_receipts r ON r.shop_id=sh.id
+    const readyFrom=shared?'receipts r':'allowed sh CROSS JOIN kol_care_receipts r ON r.shop_id=sh.id';
+    const readyOwner=shared&&!manager?sampleBd+'=w.uid':mine;
+    add('samples','sampleReady',`${readyFrom}
         CROSS JOIN kol_samples s ON s.shop_id=r.shop_id AND s.id=r.sample_id CROSS JOIN who w
         WHERE s.status IN ('SHIPPED','CONTENT_PENDING') AND s.video_step IS NULL AND s.collab_id IS NULL
           AND (s.status='CONTENT_PENDING' OR r.received_at BETWEEN 1 AND unixepoch())
-          AND ${hasFootage} AND ${mine}`,'s.id','NULL','s.product_title','NULL',`s.shop_id,${sampleBd},NULL,s.creator_username`);
+          AND ${hasFootage} AND ${readyOwner}`,'s.id','NULL','s.product_title','NULL',`s.shop_id,${sampleBd},NULL,s.creator_username`);
     add('samples',`CASE WHEN s.video_step='requested' THEN 'sampleWaive' WHEN s.video_step='submitted'
       THEN 'sampleVerify' ELSE 'sampleRedo' END`,
       `allowed sh CROSS JOIN kol_samples s INDEXED BY kol_sample_check_queue ON s.shop_id=sh.id AND s.video_step IS NOT NULL
-        JOIN kol_sample_records r ON r.id=s.video_check_id AND r.shop_id=s.shop_id AND r.sample_id=s.id
+        JOIN kol_sample_records check_event ON check_event.id=s.video_check_id AND check_event.shop_id=s.shop_id AND check_event.sample_id=s.id
         CROSS JOIN who w WHERE s.collab_id IS NULL AND s.incident IS NULL
-        AND (s.video_step='returned' AND ${mine}${manager?" OR s.video_step IN ('submitted','requested') AND r.user_id<>w.uid":''})`,
-      's.id',`CASE WHEN s.video_step='returned' THEN ${end("r.acceptance->>'due'")} END`,'s.product_title',
-      "CASE WHEN s.video_step='returned' THEN r.summary END",`s.shop_id,${sampleBd},NULL,s.creator_username`);
+        AND (s.video_step='returned' AND ${mine}${manager?" OR s.video_step IN ('submitted','requested') AND check_event.user_id<>w.uid":''})`,
+      's.id',`CASE WHEN s.video_step='returned' THEN ${end("check_event.acceptance->>'due'")} END`,'s.product_title',
+      "CASE WHEN s.video_step='returned' THEN check_event.summary END",`s.shop_id,${sampleBd},NULL,s.creator_username`);
   }
   const held=has('kol_samples','review_started')?'(s.review_started IS NOT NULL OR s.reviewed_at IS NOT NULL)':'0';
   // 只展示经办人明确安排且已到日期的回访。跟随合作或达人交接，无负责人时归安排人，不进入升级通知。
@@ -242,8 +260,10 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
         AND (w.manager OR (p.owner_id=w.uid AND ${scope}))`,
       's.id',end('p.next_on'),'s.product_title','NULL','s.shop_id,p.owner_id,s.collab_id,s.creator_username');
   }
+  // 申请已限定活动店铺。按合作主键核对 deals 的相同条件，避免为每笔未关联申请扫描活动合作。
   add('samples',`CASE WHEN s.status<>'PENDING' THEN 'dispatch' WHEN ${held} THEN 'verifySample' ELSE 'application' END`,`kol_samples s
-    JOIN allowed b ON b.id=s.shop_id LEFT JOIN deals k ON k.id=s.collab_id AND k.shop_id=s.shop_id
+    JOIN allowed b ON b.id=s.shop_id LEFT JOIN kol_collabs k ON k.id=s.collab_id AND k.shop_id=s.shop_id
+       AND ${openDeal} AND EXISTS(SELECT 1 FROM creators rel WHERE rel.id=k.creator_id)
     LEFT JOIN creators c ON c.id=COALESCE(s.creator_id,${assigned?'(SELECT creator_id FROM kol_creator_accounts WHERE shop_id=s.shop_id AND open_id=s.creator_open_id),':''}(SELECT id FROM creators WHERE handle=s.creator_username)) CROSS JOIN who w
     WHERE s.source='tiktok' AND s.status IN ('PENDING','AWAITING_SHIPMENT')
     ${isTZ(u)?'':`AND (s.status<>'PENDING' OR (w.manager AND ${held}))`}
@@ -296,7 +316,7 @@ const filters:Record<string,string>={
   follow:"q.area='follow' AND q.bucket<>'signals'",
   duePay:"q.area='payment' AND q.task IN ('pay','fixProof') AND q.due<=unixepoch()+172800",
   soon:'q.due BETWEEN unixepoch() AND unixepoch()+172800',
-  returned:"q.task IN ('fixProof','resubmit','fixSample','relayContent','fixContent','fixDelivery','sampleRedo') OR (q.task IN ('list','terms') AND q.note IS NOT NULL)",
+  returned:"q.task IN ('fixProof','resubmit','fixSample','relayContent','fixContent','fixDelivery','sampleRedo','redoArt') OR (q.task IN ('list','terms') AND q.note IS NOT NULL)",
 };
 export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;today?:boolean;filter?:string;shop?:number;page?:number}={}) {
   const types=blankTypes();
@@ -308,16 +328,33 @@ export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;today?:boo
   const breakdown=deskTypes.map(f=>`COUNT(*) FILTER(WHERE ${where(f)}) OVER () AS ${f}`).join(',');
   const has=await features(env);
   // 只有导航的独立计数可以预先排除线索，页面仍需对全部分类计数。
-  const arms=sources(has,u,!!opts.count && filter==='priority',filter==='escalate');
+  const priorityOnly=!!opts.count && filter==='priority';
+  // 签收视图涉及订单、档案和合作。催片与候选送审只展开一次，先按活动店铺、BD 可见范围过滤。
+  // 负责人仍由各任务按照当前归属判断。升级提醒、品牌账号和旧库不增加这次查询。
+  const shared=filter!=='escalate'&&u.role!=='brand_manager'&&has('kol_care_receipts')&&has('kol_sample_care_events')
+    &&has('kol_samples','video_step')&&has('kol_samples','assigned_bd_id');
+  const receipts=shared?`receipts AS MATERIALIZED (
+    SELECT r.* FROM allowed sh CROSS JOIN kol_care_receipts r ON r.shop_id=sh.id
+      ${canActAs(u,'supervisor')?'':`CROSS JOIN kol_samples s ON s.shop_id=r.shop_id AND s.id=r.sample_id
+      CROSS JOIN who w WHERE ${sampleScope(true).replaceAll('?','w.uid')}`}),`:'';
+  const arms=sources(has,u,priorityOnly,filter==='escalate',shared);
   const links={follow:has('kol_follow_queue'),handover:has('kol_collabs','assignment_revision')};
-  // D1 一条复合查询最多五个 SELECT。每层分组，新增来源超过 25 项也不会溢出。
+  const fields='area,task,shop_id,owner_id,deal,handle,ref,due,detail,note';
+  const bucket=`CASE WHEN q.task IN ('leadChat','leadSample','leadBoth') THEN 'signals'
+        WHEN q.task='application' AND q.due>unixepoch()+172800 THEN 'later' ELSE 'priority' END`;
+  const digest=opts.today&&priorityOnly?
+    `,COUNT(*) FILTER(WHERE ${where('approval')}) approvals,COUNT(*) FILTER(WHERE ${where('duePay')}) duePay`:'';
+  // 导航及今日摘要先在每个权限来源内计数，避免复制全部行及备注后才统计。
+  // D1 每层复合查询最多五个 SELECT。分组不强制物化，普通列表也免去中间复制。
   const groups:string[]=[];
-  let level=arms;
+  let level=priorityOnly?arms.map(arm=>`SELECT COUNT(*) n${digest}
+    FROM (WITH ready(${fields}) AS (${arm}) SELECT * FROM ready) q
+    CROSS JOIN allowed sh ON sh.id=q.shop_id WHERE (${bucket})='priority'`):arms;
   do {
     const next:string[]=[];
     for(let i=0;i<level.length;i+=5) {
       const name='part'+groups.length;
-      groups.push(`${name} AS MATERIALIZED (${level.slice(i,i+5).join(' UNION ALL ')})`);
+      groups.push(`${name} AS (${level.slice(i,i+5).join(' UNION ALL ')})`);
       next.push('SELECT * FROM '+name);
     }
     level=next;
@@ -326,8 +363,6 @@ export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;today?:boo
   // 先按权限分组。每个申请独立审核，只有未进入人工处理的远期申样推迟展示。
   // 统计和当前页共用一次查询，空筛选也保留三个分组的数量。
   const order='q.due IS NULL,q.due,q.area,q.shop_id,q.deal,q.task,q.ref,q.handle';
-  const digest=opts.today&&filter==='priority'?
-    `,COUNT(*) FILTER(WHERE ${where('approval')}) approvals,COUNT(*) FILTER(WHERE ${where('duePay')}) duePay`:'';
   // 带权限的队列只在语法树里展开一次。窗口同时给出当前筛选和各分类总数，
   // 首屏用 LIMIT，空筛选保留统计，深页按实际匹配数回到末页。
   const requested=Math.max(0,Number.isSafeInteger(opts.page)?opts.page!-1:0);
@@ -337,19 +372,19 @@ export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;today?:boo
         WHERE (pos-1)/${deskSize}=MIN(?,MAX(0,total-1)/${deskSize}) AND (matched OR total=0 AND pos=1)`
     :`SELECT * FROM scored q ORDER BY ${ranking} LIMIT ${deskSize}`;
   const pictures=has('kol_samples','shipment_lines')&&filter!=='escalate';
+  const totals=`counts AS (${union})
+    SELECT SUM(n) total${digest?',SUM(approvals) approvals,SUM(duePay) duePay':''} FROM counts`;
   const query=`WITH who AS (SELECT ? uid,? role,? manager),allowed AS (
       SELECT id,name FROM shops WHERE status='active' AND (? OR id IN (SELECT value FROM json_each(?))) AND (?=0 OR id=?)),
     all_deals AS (SELECT k.*,c.handle FROM kol_collabs k JOIN creators c ON c.id=k.creator_id JOIN allowed sh ON sh.id=k.shop_id),
-    deals AS (SELECT * FROM all_deals k WHERE k.stage NOT IN ('closed','cancelled','rejected')),
+    deals AS (SELECT * FROM all_deals k WHERE ${openDeal}),
     work AS (SELECT k.* FROM deals k CROSS JOIN who w WHERE w.manager OR k.bd_user_id=w.uid),
-    ${groups.join(',')},
-    queue(area,task,shop_id,owner_id,deal,handle,ref,due,detail,note) AS (${union}),
+    ${receipts}${groups.join(',')},
+    ${priorityOnly?totals:`queue(${fields}) AS (${union}),
     scoped AS (
-      SELECT q.*,COALESCE(k.is_koc,0) koc,
-        CASE WHEN q.task IN ('leadChat','leadSample','leadBoth') THEN 'signals'
-        WHEN q.task='application' AND q.due>unixepoch()+172800 THEN 'later' ELSE 'priority' END bucket
+      SELECT q.*,COALESCE(k.is_koc,0) koc,${bucket} bucket
       FROM queue q CROSS JOIN allowed sh ON sh.id=q.shop_id LEFT JOIN kol_collabs k ON k.id=q.deal AND k.shop_id=q.shop_id)
-    ${opts.count?`SELECT COUNT(*) total${digest} FROM scoped q WHERE ${match}`:`,
+    ${opts.count?`SELECT COUNT(*) total FROM scoped q WHERE ${match}`:`,
     scored AS (SELECT q.*,CASE WHEN ${match} THEN 1 ELSE 0 END matched,
       COUNT(*) FILTER(WHERE ${match}) OVER () total,COUNT(*) FILTER(WHERE bucket='priority') OVER () priority,
       COUNT(*) FILTER(WHERE bucket='later') OVER () later,COUNT(*) FILTER(WHERE bucket='signals') OVER () signals,
@@ -360,7 +395,7 @@ export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;today?:boo
       FROM current_page q
       ${pictures?`LEFT JOIN kol_samples pic ON q.task IN ('application','dispatch','sampleVisit','sampleCare','verifySample','sampleVerify','sampleWaive','sampleRedo','sampleReady')
         AND pic.shop_id=q.shop_id AND pic.id=q.ref`:''}
-      LEFT JOIN allowed sh ON sh.id=q.shop_id LEFT JOIN users us ON us.id=q.owner_id WHERE q.matched OR q.total=0 ORDER BY ${order}`}`;
+      LEFT JOIN allowed sh ON sh.id=q.shop_id LEFT JOIN users us ON us.id=q.owner_id WHERE q.matched OR q.total=0 ORDER BY ${order}`}`}`;
   const rows=await env.DB.prepare(query).bind(u.id,u.role,Number(canActAs(u,'supervisor')),Number(u.shop_scope==='*'),
     JSON.stringify(u.shop_scope.split(',').map(Number).filter(Number.isSafeInteger)),opts.shop||0,opts.shop||0,
     ...(opts.count||!requested?[]:[requested])).all<Work & DeskSummary & Totals & {matched?:number;approvals?:number;duePay?:number}>();
@@ -376,6 +411,8 @@ export function deskActionUrl(t:Work) {
   if(!t.deal||t.koc!==0)return taskUrl(t);
   const deal='/kol/c/'+t.deal+'#',ref=Number(t.ref);
   if(t.task==='vote')return deal+'vote-'+ref;
+  if(['checkArt','submitArt','redoArt'].includes(t.task))return deal+'art-'+ref;
+  if(t.task==='registerPost')return deal+'delivery-'+ref;
   if(t.task==='rate')return deal+'ratings';
   if(t.task==='liveBrief')return deal+'brief-form';
   if(t.task==='postLive')return deal+'delivery-'+ref;

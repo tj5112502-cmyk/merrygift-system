@@ -51,6 +51,15 @@ function watchPlans(db: any) {
             '出片候选应按店铺、账号、签收时间定向读取');
           assert.ok(plan.some(r=>/SEARCH seen USING INDEX kol_sample_records_history \(shop_id=\? AND sample_id=\?/.test(r.detail)),
             '误记排除只能读取本包裹档案');
+          for(const key of ['handle','creator_id','open_id']) {
+            assert.ok(plan.some(r=>/SEARCH b USING INDEX \w*kol_creator_accounts\w*/.test(r.detail)
+              &&r.detail.endsWith('(shop_id=? AND '+key+'=?)')),'候选身份须用店铺及 '+key+' 查唯一索引');
+          }
+          assert.equal(plan.filter(r=>/SEARCH s USING INDEX kol_care_samples \(shop_id=\? AND status=/.test(r.detail)).length,1,
+            '催片与出片候选共用一份按店铺及状态读取的签收记录');
+          assert.ok(plan.some(r=>/SEARCH check_event USING INTEGER PRIMARY KEY/.test(r.detail)),
+            '验收只读取当前事件');
+          assert.ok(!plan.some(r=>/^SCAN k LEFT-JOIN/.test(r.detail)),'申请关联的合作不应逐笔扫描');
         }
         if (sql.includes("SELECT 'samples','sampleVisit'") &&
           (/FROM kol_sample_records\b|\bkol_sample_assignment\b/.test(sql) ||
@@ -210,6 +219,26 @@ function seedDesk(){
     UPDATE kol_samples SET creator_id=NULL WHERE id='s3'`);
   return db;
 }
+
+test('无统计信息也按三个同店唯一索引核对候选账号，顶部计数和列表都只展开一次签收',async()=>{
+  const db=seedDesk();
+  db.exec(`INSERT INTO kol_creator_accounts(shop_id,creator_id,open_id,handle,verified_at,source)
+    SELECT sh.id,c.id,c.open_id,c.handle,1,'market' FROM shops sh CROSS JOIN creators c;
+    UPDATE kol_samples SET received_at=unixepoch()-700000,product_id='9876' WHERE status='SHIPPED';
+    INSERT INTO creator_videos(shop_id,video_id,kind,source,creator_id,username,post_time,products_json,first_seen,updated_at)
+      SELECT shop_id,printf('781%d%014d',shop_id,creator_id),'kol','analytics',creator_id,creator_username,
+        unixepoch()-2300,'[{"id":"9876"}]',1,1 FROM kol_samples WHERE creator_id%4=0;`);
+  const finish=watchPlans(db),env={DB:d1(db)} as any;
+  for(const actor of [{id:1,username:'tobiah',role:'admin',shop_scope:'*'},{id:2,username:'bd1',role:'bd',shop_scope:'1'}] as const){
+    const page=await desk(env,{...actor,display_name:'A',lang:'zh'},{filter:'sampleChecks'});
+    const nav=await desk(env,{...actor,display_name:'A',lang:'zh'},{count:true,today:true});
+    assert.equal(page.total,actor.role==='bd'?80:200);
+    assert.ok(page.items.every(t=>t.task==='sampleReady'&&(actor.id===1||t.shop_id===1)));
+    assert.equal(nav.total,page.summary.priority);
+  }
+  assert.ok(finish().checked>=8);
+  db.close();
+});
 
 test('真实达人列表、待办、视频汇总和采集器入口均经过计划检查，监测时间走专用索引', async()=>{
   const db=seedDesk();

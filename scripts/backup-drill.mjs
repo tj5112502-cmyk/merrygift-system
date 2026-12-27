@@ -214,6 +214,7 @@ async function restore(source,day,expected,out,planOnly=false) {
     await pipeline(stream,createWriteStream(dest(key),{flags:'wx',mode:0o600}));
     const sha256=h.digest('hex');
     if(signed.has(key))check(signed.get(key)===sha256);
+    if(info.sha256)check(info.sha256===sha256);
     record('objects/'+key,size,sha256);
   }
   stage='索引与复读';

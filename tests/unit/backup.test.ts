@@ -433,7 +433,8 @@ test('合同、发票、凭证、初稿或原片缺失或大小不符，不把�
   const fixture = setup();
   seed(fixture, false);
   const { env, files, db } = fixture;
-  db.exec("UPDATE kol_reviews SET contract_key='kol/1/old'");
+  db.exec("UPDATE kol_reviews SET contract_key='kol/1/old',signed_key='kol/1/signed-demo.pdf'");
+  files.set('kol/1/signed-demo.pdf',Buffer.from('demo'));
   files.set('kol/1/old', Buffer.from('demo'));
   t.mock.method(console, 'error', () => {});
   const names = [...files.keys()];

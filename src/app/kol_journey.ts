@@ -1,3 +1,7 @@
+import {intentMissing,termsMissing,scopeReady} from '../kol/commercial';
+import {isTZ} from '../kol/tz';
+import {tzWord} from './kol_commercial';
+import {pendingExecution} from '../kol/contract_evidence';
 import {boostWord} from './kol_boost';
 import {boostOk} from '../kol/boost';
 // 只根据当前用户已经可见的业务记录生成入口。没有流程副本，表单和最终判断仍由原路由负责。
@@ -108,7 +112,7 @@ export function shortLive(s:JourneySlot){
 export type JourneyData={
   summary?:boolean;
   approvals:Approval[];payments:Payment[];versions:Version[];delivs:JourneySlot[];
-  plans:Plan[];changes:{status:string;kind:string}[];recovery?:Recovery;owner?:string;
+  plans:Plan[];changes:{status:string;kind:string;tz_wait?:number|null}[];recovery?:Recovery;owner?:string;
   activeProject?:boolean;noProjects?:boolean;contactHold?:boolean;hasAccount?:boolean;
   settlement?:boolean;archive?:boolean;repair?:boolean;verifyAdjustment?:boolean;
 };
@@ -163,7 +167,10 @@ export function actionsFor(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData):Acti
     return last?.status==='rejected'?last.comment||tr('update'):'';
   };
   if(c.is_koc||phaseOf(c.stage)==='end')return [];
+  const waitTZ=d.changes.some(x=>x.tz_wait);
+  if(waitTZ)add(k(L,'wd_tzChange'),'TZ','change-check',isTZ(u));
   for(const a of pending){
+    if(waitTZ&&a.step==='change')continue;
     if(a.step==='contract'&&!a.ref_id)continue;
     const version=['draft','script'].includes(a.step)?versions.find(v=>v.id===a.ref_id):null;
     const seq=version?.delivery_seq??(a.step==='publish'?delivs.find(v=>v.id===a.ref_id)?.seq:null);
@@ -176,11 +183,14 @@ export function actionsFor(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData):Acti
       [ref,hold||(!mine&&canActAs(u,a.role)?tr('another'):'')].filter(Boolean).join(' · '));
   }
   if(c.stage==='draft'){
-    const note=reason('list');
+    const note=c.tz_note||reason('list');
     next(note?tr('again'):k(L,'ns_submit_list'),'proposal',note);
   }
   if(c.stage==='list_review'&&!pending.some(a=>a.step==='list'))add(tr('lateReview'),sup,'decisions',false);
-  if(c.stage==='negotiating'){
+  if(c.stage==='negotiating'&&(intentMissing(c)||c.tz_state==='pending')){
+    add(tzWord(L,intentMissing(c)?'intent':'terms'),'TZ','commercial',isTZ(u),c.project_id&&d.activeProject===false?tr('selectProject'):'');
+    if(d.noProjects)add(tr('projectHelp'),sup,manager?'new-project':'terms',manager);
+  }else if(c.stage==='negotiating'){
     const label=(g:ContractGap)=>g==='project'||g==='gross'?k(L,g):tr(g);
     const missing=contractGaps(c,payments);
     const gaps=missing.map(label);
@@ -190,7 +200,12 @@ export function actionsFor(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData):Acti
     const changing=d.changes.some(x=>x.status==='pending');
     const why=[reason('contract'),changing?tr('changing'):'',gaps.length?tr('missing')+' · '+gaps.join(' / '):''].filter(Boolean);
     const ready=!gaps.length&&!changing;
-    next(k(L,ready?'ns_submit_contract':'wd_terms'),op&&ready?'send-contract':'terms',why.join(' · '));
+    if(termsMissing(c)){
+      const scope=scopeReady(c,delivs.length);
+      const ask=scope&&!changing&&missing.every(x=>x==='file')&&d.activeProject!==false;
+      next(ask?tzWord(L,'ask'):k(L,'wd_terms'),ask?'commercial':'terms',
+        [c.tz_note,scope?'':tzWord(L,'incomplete'),...(!ask?why:[])].filter(Boolean).join(' · '));
+    }else next(k(L,ready?'ns_submit_contract':'wd_terms'),op&&ready?'send-contract':'terms',why.join(' · '));
   }
   if(c.stage==='contract_review'&&!pending.some(a=>a.step==='contract'&&a.ref_id)){
     next(k(L,'contract_withdraw'),'signature',k(L,'contract_legacy'));
@@ -213,7 +228,7 @@ export function actionsFor(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData):Acti
   if(c.stage==='contracted'){
     const uncertain=['sending','unknown'].includes(c.invite_state??'');
     if(uncertain)add(k(L,'wd_checkInvite'),sup,op?'invite':'timeline',manager&&canReconcile(c),tr('inviteSent'));
-    else {
+    else if(!pendingExecution(c,payments)) {
       const info=[d.contactHold?tr('contactHold'):d.hasAccount===false?tr('account'):'',
         d.changes.some(x=>x.status==='pending')?tr('changing'):'',
         !c.products||c.products==='[]'?tr('inviteMissing'):''].filter(Boolean);
@@ -250,7 +265,7 @@ export function actionsFor(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData):Acti
       }
     }
   }
-  const canSubmit=['invited','content'].includes(c.stage);
+  const canSubmit=['invited','content'].includes(c.stage)&&!pendingExecution(c,payments);
   if(canSubmit){
     const head=payments.some(p=>p.trigger==='signing'&&p.status!=='paid'&&!p.final_hold);
     const brief=versions.some(v=>v.kind==='brief');

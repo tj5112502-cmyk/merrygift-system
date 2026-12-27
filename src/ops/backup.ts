@@ -89,7 +89,7 @@ const fileFields: Record<string, string[]> = {
   kol_collabs: ['contract_key', 'invoice_key'],
   kol_reviews: ['contract_key', 'invoice_key', 'signed_key'],
   kol_payments: ['proof_key'],
-  kol_events: ['proof_key', 'settlement_key'], // 换凭证后旧版仍应能追溯，未加此列的版本也可备份。
+  kol_events: ['proof_key', 'settlement_key','cover_key'], // 换凭证后旧版仍应能追溯，未加此列的版本也可备份。
   kol_versions: ['file_key'],
   kol_assets: ['r2_key'],
   kol_team_messages: ['image_key'],
@@ -132,6 +132,15 @@ export function collectFiles(files: Files, table: string, row: Record<string, un
   for (const field of fileFields[table] ?? []) {
     const required = field === 'r2_key' && !(table === 'kol_assets' && row.kind === 'link');
     if (required || row[field]) recordFile(files, table, row[field], row.size);
+  }
+  if (table === 'kol_events' && (row.cover_key != null || row.kind === 'post_submit')) {
+    const pack = JSON.parse(String(row.post_snapshot));
+    const key = `kol/${row.collab_id}/cover-${pack.cover}.jpg`;
+    const ref = files.get(key);
+    if (row.kind !== 'post_submit' || key !== row.cover_key || !ref ||
+        !/^[0-9a-f-]{36}$/.test(pack.cover) || !/^[0-9a-f]{64}$/.test(pack.digest) ||
+        (ref.sha256 != null && ref.sha256 !== pack.digest)) throw new Error('发布封面引用异常');
+    ref.sha256 = pack.digest;
   }
   // 商品与 SKU 只存原图标识。同步端不保证生成 _t 缩略图。
   if (table === 'products' && row.images_json != null) {

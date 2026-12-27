@@ -48,7 +48,9 @@ export async function pageSteps(env:Env,u:SessionUser,L:Lang,rows:Row[]){
     query(`SELECT collab_id,id,kind,seq,status,substr(return_note,1,240) return_note,revision_due,actual_minutes,
       live_start,sample_ok_at,cart_ok_at,CASE WHEN length(live_revision)>0 THEN 'present' END live_revision,live_recorded_by,live_checked_by,
       boost_by,boost_at,boost_until,CASE WHEN length(trim(boost_scope))>0 THEN 'present' END boost_scope,
-      live_required,live_remedy,makeup_for,delivery_key,draft_ref,CASE WHEN length(trim(ad_code))>0 THEN 'present' END ad_code
+      live_required,live_remedy,makeup_for,delivery_key,draft_ref,
+      CASE WHEN post_pack IS NOT NULL THEN json_object('state',post_pack->>'state','by',post_pack->>'by',
+        'roles',post_pack->'roles','votes',post_pack->'votes','due',post_pack->>'due') END post_pack,CASE WHEN length(trim(ad_code))>0 THEN 'present' END ad_code
       FROM kol_deliverables WHERE collab_id`,'ORDER BY seq'),
     query(`SELECT collab_id,id,status,ship_by FROM kol_sample_plans WHERE collab_id`,'ORDER BY id DESC'),
     query(`SELECT collab_id,status,kind,(SELECT tz_wait FROM kol_change_tz WHERE id=kol_changes.id) tz_wait FROM kol_changes WHERE status='pending' AND collab_id`),

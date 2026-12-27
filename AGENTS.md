@@ -207,6 +207,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 本地假 TikTok 接口 | scripts/mock-tts.mjs |
 | 视频曲线 Chrome 插件（独立） | extensions/video-curve/ |
 | 暂缓的未来待办（官号 / 矩阵号系统内发视频等） | docs/BACKLOG.md |
+| KOL 视频发布前确认（0119）。仅对 0118 新流程，每条终稿绑定封面预览、标题、标签和合同商品。提交人与各审核人分离，按初稿金额档位核对，退回附理由和期限，换稿或改版重审。登记发布时再核版本、商品与封面摘要，按原流程验收。封面原件以 kol_events 逐次引用和备份，按原单权限读取，历史版本随详情批量查询并分页。 | src/kol/post_pack.ts、publication.ts、src/app/kol_post_pack.ts、kol_image_client.ts、src/ops/backup.ts、scripts/backup-drill.mjs |
 
 ## 硬规则（用户要求，不能破）
 - 不存买家个人信息：只存 `buyer_hash`；R2 原始数据去掉 user_id。

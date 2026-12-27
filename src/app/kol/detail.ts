@@ -1,4 +1,5 @@
 // 单个合作详情。页面组合审批、商务、付款、寄样、交付和回收区块。
+import { artwork, postHistory } from '../kol_post_pack';
 import { external } from '../../kol/content_exchange';
 import { exchangeHistory, exchangeFields, contentWord } from '../kol_exchange';
 import { intentMissing, termsMissing } from '../../kol/commercial';
@@ -82,6 +83,7 @@ export function registerCollaborationDetail(kol: KolRouter) {
         DB.prepare('SELECT * FROM kol_deliverables WHERE collab_id = ? ORDER BY seq').bind(col.id),
         DB.prepare('SELECT * FROM kol_sample_plans WHERE collab_id = ? ORDER BY id DESC').bind(col.id),
         DB.prepare('SELECT ch.*,g.basis,g.tz_wait FROM kol_changes ch LEFT JOIN kol_change_tz g ON ch.id=g.id WHERE ch.collab_id = ? ORDER BY ch.id DESC').bind(col.id),
+        ...(external(col)?[postHistory(DB,col.id,c.req.query('pg'))]:[]),
       ]),
       userNames(c.env),
     ]);
@@ -90,7 +92,7 @@ export function registerCollaborationDetail(kol: KolRouter) {
     cr.open_id=cr.scoped_id;
     const shop = rows[1][0] as { name: string } | undefined;
     cr.showContactLink=contactLinkAllowed(u,cr.owner_user_id,col);
-    const [approvals, payments, events, versions, delivs, plans, changes] = rows.slice(2);
+    const [approvals, payments, events, versions, delivs, plans, changes, artEvents] = rows.slice(2);
 
     const vShow = (v: any) =>
       `${v.body ? `<div style="white-space:pre-wrap;max-height:180px;overflow:auto">${esc(v.body)}</div>` : ''}${v.link ? `<div><a href="${esc(v.link)}" target="_blank" rel="noopener">${esc(v.link)}</a></div>` : ''}${v.file_key ? `<div><a href="/kol/c/${col.id}/vfile/${v.id}">${esc(String(v.file_key).split('/').pop())}</a></div>` : ''}`;
@@ -385,6 +387,7 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
       // KOC 不走 brief / 脚本 / 初稿审批
       if (!isKoc) contentCard = `<div id="content" class="card"><h2>${k(L, 'content')}</h2>${pendingExecution(col,payments)?`<p class="muted">${contractWord(L,'wait')}</p>`:''}${strict?`<p class="muted">${contentWord(L,'first')}</p>`:''}${section('brief')}${!strict&&col.script_rounds === 0 ? '' : section('script')}${!strict&&col.draft_rounds === 0 ? '' : section('draft')}</div>`;
       const ds = contentSlots;
+      if(external(col))contentCard+=artwork(u,L,col,contentSlots,versions,names,canSubmit,artEvents,c.req.query('pg'));
       contentCard += archivedPost?previousPost(L,col):await deliverablesCard(c.env, L, col, ds, approvals, op&&!pendingExecution(col,payments), versions, c.req.query('claim'));
       if (col.kind === 'live') contentCard = (await liveCard(c.env, L, col, op)) + contentCard;
       if ((archivedPost&&col.publish_url&&col.accepted_at) || ds.some((d:any) => d.status !== 'pending')) {

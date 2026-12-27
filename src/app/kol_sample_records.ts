@@ -1,3 +1,5 @@
+import {checkTitle} from './koc_acceptance';
+import type {CheckData} from '../kol/sample_acceptance';
 import {jakartaDay,now,type Env,type SessionUser} from '../env';
 import {numLocale} from '../lib/fmt';
 import {canActAs} from '../kol/rules';
@@ -29,21 +31,25 @@ export async function trackingCard(env:Env,u:SessionUser,L:Lang,s:Sample,stamp:s
       <label>${k(L,'parcel_received')}<input name="date" type="date" required max="${today}"></label>
       <label>${k(L,'parcel_receipt')}<input name="summary" maxlength="300" required></label></div>
     ${save('receipt','evidence')}</details>`:'';
-  const video=canRecordVideo(s)?`<details class="more"><summary>${l('video')}</summary>
+  const video=canRecordVideo(s)?`<details id="video-evidence" class="more"><summary>${l('video')}</summary>
     ${open}<input type="hidden" name="kind" value="video"><div class="fgrid">
       <label>${l('videoField')}<input name="video" maxlength="500" required></label>
       <label>${l('videoDay')}<input name="date" type="date" required max="${today}"></label>
       <label>${k(L,'notes')}<input name="summary" maxlength="500"></label></div>
       <p class="muted">${l('videoQueue')}</p>${save('video','confirmVideo')}</details>`:'';
   const entry=(r:TimelineItem)=>{
-    const title=r.kind==='review'?l('reviewLog'):r.kind==='status'?l('statusLog'):r.kind==='manual'?k(L,'manual_sample'):l(r.kind);
-    const correction=canActAs(u,'supervisor')&&!r.voided&&['receipt','note','video'].includes(r.kind)?
+    const review=r.acceptance?JSON.parse(r.acceptance) as CheckData:null;
+    const title=review?l(checkTitle[review.step]):r.kind==='review'?l('reviewLog'):r.kind==='status'?l('statusLog'):r.kind==='manual'?k(L,'manual_sample'):l(r.kind);
+    const protectedEntry=!!s.video_step&&['submitted','approved'].includes(s.video_step)&&
+      (r.kind==='receipt'||r.id===s.review_video_record);
+    const correction=canActAs(u,'supervisor')&&!protectedEntry&&!review&&!r.voided&&['receipt','note','video'].includes(r.kind)?
       `<details class="more"><summary>${l('retract')} #${r.id}</summary>
         ${open}<input type="hidden" name="kind" value="retract"><input type="hidden" name="target" value="${r.id}">
         <label>${k(L,'reason')}<input name="summary" required maxlength="500"></label>${save('retract','retractCheck')}</details>`:'';
     const href=r.video_id&&s.creator_username&&/^[\w.]{2,40}$/.test(s.creator_username)&&/^\d+$/.test(r.video_id)?
       `https://www.tiktok.com/@${encodeURIComponent(s.creator_username)}/video/${r.video_id}`:'';
     return `<div class="li"><div><b>${title}</b> ${r.id>0?'#'+r.id:''}${r.target_id?' → #'+r.target_id:''}
+      ${review?.record?` · ${l('video')} #${review.record}`:''}${review?.due?` · ${l('reviseBy')} ${esc(review.due)}`:''}
       ${r.voided?`<span class="pill bad">${l('voided')}</span>`:''}
       <div class="muted">${esc(r.operator??l('system'))} · ${ts(r.at)}</div>
       ${r.from_status?`<div>${esc(r.from_status)} → ${esc(r.status)}</div>`:''}

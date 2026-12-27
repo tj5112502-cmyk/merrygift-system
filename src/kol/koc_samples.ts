@@ -1,3 +1,4 @@
+import type {CheckStep} from './sample_acceptance';
 import {eligibleBd,openParcel,sampleBd,primaryBd} from './sample_bd';
 import {type Env,type SessionUser} from '../env';
 import {sha256Hex} from '../lib/crypto';
@@ -11,8 +12,8 @@ import {waJoin,waScope,waStates,type ContactFilter} from './sample_whatsapp';
 export const groups={
   review:['soon','later','undated','verify','expired','blocked'],
   delivery:['dispatch','transit','delayed','incident'],
-  posting:['signed','content','overdue','reported'],
-  archive:['done','rejected','closed','other'],
+  posting:['signed','content','overdue','reported','toCheck','redoVideo'],
+  archive:['verified','excused','done','rejected','closed','other'],
 } as const;
 export type Lane=(typeof groups)[keyof typeof groups][number];
 const lanes=Object.values(groups).flat();
@@ -31,6 +32,10 @@ const lane=`CASE
     WHEN s.approve_deadline<=unixepoch()+172800 THEN 'soon' ELSE 'later' END
   WHEN s.incident IS NOT NULL THEN 'incident'
   WHEN s.status='AWAITING_SHIPMENT' THEN 'dispatch'
+  WHEN s.collab_id IS NULL AND s.video_step IN ('submitted','requested') THEN 'toCheck'
+  WHEN s.collab_id IS NULL AND s.video_step='returned' THEN 'redoVideo'
+  WHEN s.collab_id IS NULL AND s.video_step='approved' THEN 'verified'
+  WHEN s.collab_id IS NULL AND s.video_step='waived' THEN 'excused'
   WHEN s.status IN ('SHIPPED','CONTENT_PENDING') AND p.videos>0 THEN 'reported'
   WHEN s.status='SHIPPED' AND p.signed_on IS NOT NULL THEN CASE
     WHEN unixepoch(p.signed_on||'T00:00:00+07:00')<unixepoch()-14*86400 THEN 'overdue' ELSE 'signed' END
@@ -53,13 +58,14 @@ export type Row={
   follow_name?:string|null;wa?:ContactFilter|null;shipment_lines?:string|null;
 };
 export type Sample=Row & {
+  video_step:CheckStep|null;video_check_id:number|null;formal_ok:number;
   primary_bd_id:number|null;assigned_bd_id:number|null;follow_id:number|null;
   creator_id:number|null;creator_open_id:string|null;
   is_approvable:number|null;disapprovable:string|null;reviewed_at:number|null;review_started:number|null;
   review_token:string|null;review_intent:string|null;reject_reason:string|null;sample_revision:string|null;
   first_seen_at:number;incident:string|null;freight_minor:number|null;shipment_lines:string|null;
   fulfillment_pct:string|null;gmv_minor:number|null;gmv_currency:string|null;follower_count:number|null;
-  verified_receipt?:number|null;receipt_note:string|null;note:string|null;operator:string|null;record_id:number;can_track:number;
+  review_video_record?:number|null;verified_receipt?:number|null;receipt_note:string|null;note:string|null;operator:string|null;record_id:number;can_track:number;
 };
 
 export async function sampleAccess(env:Env,u:SessionUser,store:number) {
@@ -176,9 +182,12 @@ export async function kocDetail(env:Env,u:SessionUser,shop:number,id:string) {
   if(!shop||!/^[\w-]{1,64}$/.test(id)) throw new KolError(stale);
   const {conditions,args}=await sampleAccess(env,u,shop);
   const s=await env.DB.prepare(`SELECT s.*,${lane} lane,sh.name shop_name,c.is_koc,op.display_name operator,
+    (c.accepted_at IS NOT NULL AND EXISTS(SELECT 1 FROM kol_deliverables d WHERE d.collab_id=c.id AND d.status='accepted')) formal_ok,
     ${primaryBd} primary_bd_id,${sampleBd} follow_id,(SELECT b.display_name FROM users b WHERE b.id=${sampleBd}) follow_name,
     (p.revision IS NOT NULL OR NOT EXISTS(SELECT 1 FROM kol_sample_progress_cache x
       WHERE x.shop_id=s.shop_id AND x.sample_id=s.id)) can_track,
+    (SELECT v.acceptance->>'record' FROM kol_sample_records v
+      WHERE v.id=s.video_check_id AND v.shop_id=s.shop_id AND v.sample_id=s.id) review_video_record,
     (SELECT r.received_at FROM kol_care_receipts r WHERE r.shop_id=s.shop_id AND r.sample_id=s.id
       AND r.received_at BETWEEN 1 AND unixepoch()) verified_receipt,
     p.next_on,p.signed_on,COALESCE(p.revision,0) record_id,COALESCE(p.videos,0) videos
@@ -195,5 +204,5 @@ export async function kocDetail(env:Env,u:SessionUser,shop:number,id:string) {
 export function sampleStamp(s:Sample) {
   return sha256Hex(JSON.stringify([s.shop_id,s.id,s.source,s.status,s.creator_id,s.creator_open_id,s.creator_username,
     s.collab_id,s.product_id,s.product_title,s.sku_id,s.sku_name,s.is_approvable,s.approve_deadline,s.review_started,
-    s.reviewed_at,s.review_token,s.sample_revision,s.follow_id,s.assigned_bd_id,s.tracking_number,s.dispatched_at,s.received_at,s.incident,s.record_id,s.can_track,s.verified_receipt]));
+    s.reviewed_at,s.review_token,s.sample_revision,s.video_step,s.video_check_id,s.follow_id,s.assigned_bd_id,s.tracking_number,s.dispatched_at,s.received_at,s.incident,s.record_id,s.can_track,s.verified_receipt]));
 }

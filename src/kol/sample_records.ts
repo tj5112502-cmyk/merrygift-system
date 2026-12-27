@@ -107,7 +107,7 @@ function creatorStats(env:Env,u:SessionUser,anchor:Sample,{conditions,args}:Awai
 }
 
 type LogKind=RecordKind|'state'|'review'|'approve'|'reject'|'release'|'manual'|'status'|'adjust';
-export type TimelineItem={id:number;kind:LogKind;at:number;operator:string|null;status:string|null;from_status:string|null;tracked:number;
+export type TimelineItem={acceptance:string|null;id:number;kind:LogKind;at:number;operator:string|null;status:string|null;from_status:string|null;tracked:number;
   summary:string|null;actual_on:string|null;next_on:string|null;video_id:string|null;target_id:number|null;voided:number|null};
 export const historySize=30;
 export async function sampleArchive(env:Env,u:SessionUser,s:Sample,q:Record<string,string>) {
@@ -119,11 +119,11 @@ export async function sampleArchive(env:Env,u:SessionUser,s:Sample,q:Record<stri
     SELECT s.shop_id,s.id FROM kol_samples s ${progress}
     WHERE s.shop_id=? AND s.id=? AND (p.revision IS NULL OR ${visibleProgress}) AND ${conditions.join(' AND ')}
   ), history AS MATERIALIZED (
-    SELECT r.id,r.at,r.kind,r.user_id,r.status,r.from_status,r.summary,r.actual_on,r.next_on,r.video_id,r.target_id,x.id voided
+    SELECT r.id,r.at,r.kind,r.user_id,r.status,r.from_status,r.summary,r.actual_on,r.next_on,r.video_id,r.target_id,x.id voided,r.acceptance
       FROM visible v CROSS JOIN kol_sample_records r ON v.shop_id=r.shop_id AND v.id=r.sample_id
       LEFT JOIN kol_sample_records x ON x.target_id=r.id
     UNION ALL SELECT -a.id,a.at,substr(a.action,12),CASE WHEN a.actor_type='user' THEN a.actor_id END,
-      NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM visible v CROSS JOIN audit_log a ON a.shop_id=v.shop_id AND a.target=v.id
+      NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM visible v CROSS JOIN audit_log a ON a.shop_id=v.shop_id AND a.target=v.id
       WHERE a.action IN ('kol.sample.review','kol.sample.approve','kol.sample.reject','kol.sample.release',
         'kol.sample.manual','kol.sample.status','kol.sample.adjust')
   ), total AS (SELECT COUNT(*) n FROM history),

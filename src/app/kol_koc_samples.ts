@@ -1,3 +1,5 @@
+import {acceptancePanel} from './koc_acceptance';
+import {reviewVideo} from '../kol/sample_acceptance';
 import {bdField} from './koc_bd';
 import {assignParcel,bdChanged,openParcel,readBd,type BdChoice} from '../kol/sample_bd';
 import {isTZ} from '../kol/tz';
@@ -75,7 +77,7 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionU
       <span>${l(labels[i])}</span><b>${num(counts[f])}</b></a>`;
   }).join('');
   const careLink=`<a href="${root}/care?store=${store||shops[0].id}">${careWord(L,'title')}${store||shops.length===1?' · '+num(care.todo):' →'}</a>`;
-  const tools=`${care.todo?'':careLink}${partnerLink(u,L,store)}<a href="${root}?store=${store}&amp;stage=all&amp;wa=missing">WhatsApp · ${l('missing')}</a>
+  const tools=`<a href="/kol/approvals?task=sampleChecks&amp;store=${store}">${l('acceptance')}</a>${care.todo?'':careLink}${partnerLink(u,L,store)}<a href="${root}?store=${store}&amp;stage=all&amp;wa=missing">WhatsApp · ${l('missing')}</a>
     ${['admin','supervisor'].includes(u.role)?`<a href="${root}?store=${store}&amp;stage=all&amp;staff=free">${l('bdFree')}</a>`:''}
     <a href="${root}/plans?store=${store}">${l('plan')}</a><a href="/kol/work/samples?tab=all${store?'&amp;shop='+store:''}">${k(L,'wd_archive')}</a>`;
   const extra=[stage!==group?l(stage):'',src==='manual'?k(L,'manual_tag'):src==='tiktok'?'TikTok':'',
@@ -157,7 +159,7 @@ function actions(L:Lang,s:Sample,stamp:string,query:string,u:SessionUser,choices
   if(s.source==='tiktok') return ['dispatch','transit','delayed'].includes(s.lane)?`<p class="muted">${l('logistics')}</p>`:'';
   if(s.incident) return '';
   if(s.status==='SHIPPED') return form('receive',`<div class="fgrid">${receiveFields(L)}</div><p class="muted">${l('privacy')}</p>`,k(L,'mark_received'),l('checked'));
-  return s.status==='CONTENT_PENDING'?form('posted','',k(L,'mark_completed'),l('posted')):'';
+  return s.status==='CONTENT_PENDING'&&s.collab_id&&s.formal_ok?form('posted','',k(L,'mark_completed'),l('posted')):'';
 }
 
 function summary(L:Lang,s:Sample,fx:number,query:string) {
@@ -298,6 +300,7 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
           ${await availableTopic(c.env,u,L,{kind:'sample',shop_id:s.shop_id,ref:s.id})}</div>
           ${decision?`<div class="ks-decision">${decision}</div>`:''}
         </div>${!editable&&['admin','supervisor'].includes(u.role)&&openParcel.includes(s.status)&&s.collab_id&&!s.follow_id?`<p><a href="/kol/c/${s.collab_id}">${l('bdFree')} · #${s.collab_id} →</a></p>`:''}</section>`+
+        await acceptancePanel(c.env,u,L,s,stamp,path(s)+'/acceptance'+query)+
         await carePanel(c.env,u,L,s)+
         (contact?waCard(L,contact,path(s)+'/whatsapp'+query,stamp):'')+
         (s.can_track?await trackingCard(c.env,u,L,s,stamp,path(s),query,c.req.query('log')):'')+waControls;
@@ -327,6 +330,18 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
       await saveWhatsApp(c.env,u,s,f('revision'),contact);
       return back(c,url,kocText(L,'saved'));
     } catch {return back(c,url,kocText(L,'changed'),true);}
+  });
+  app.post('/koc/:shop/:id/acceptance',async c=>{
+    const u=c.get('user')!,L=c.get('lang');
+    let s:Sample;
+    try {s=await kocDetail(c.env,u,Number(c.req.param('shop')),c.req.param('id'));}
+    catch(e) {if(e instanceof KolError)return c.notFound();throw e;}
+    const f=await c.req.parseBody({all:true}),url=path(s)+params(c.req.query())+'#acceptance';
+    if(f.stamp!==await sampleStamp(s))return back(c,url,kocText(L,'changed'),true);
+    try {
+      await reviewVideo(c.env,u,s,f);
+      return back(c,url,kocText(L,'saved'));
+    } catch(e) {if(e instanceof KolError)return back(c,url,kocText(L,'checkError'),true);throw e;}
   });
   app.post('/koc/:shop/:id/record',async c=>{
     const u=c.get('user')!,L=c.get('lang');
@@ -363,7 +378,7 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
       try {
         await reviewSample(c.env,u,s.shop_id,s.id,action==='approve',reviewReason(reason)&&action==='reject'?reason:null,s.review_token??'',s,contact,readBd(f('handler')));
       } catch(e) {return invalid(e instanceof KolError&&e.message===bdChanged?'bdStale':'failed');}
-    } else if(s.source==='manual'&&(action==='receive'||action==='posted')) {
+    } else if(s.source==='manual'&&(action==='receive'||(action==='posted'&&s.collab_id&&s.formal_ok))) {
       if(action==='receive'&&(!f('received')||f('receipt').length>300)) return invalid('invalid');
       try {
         await setManualStatus(c.env,u,s.shop_id,s.id,action==='receive'?'CONTENT_PENDING':'COMPLETED',

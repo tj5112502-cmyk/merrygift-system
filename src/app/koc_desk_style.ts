@@ -11,6 +11,12 @@ export const deskCSS=`
 .ks-head,.ks-more>div,.ks-tools{display:flex;align-items:center;gap:0 18px;flex-wrap:wrap}
 .ks-head{margin:-6px 0 8px}
 .ks-head h2{flex:auto;margin:0}
+.ks-flow{padding:0 0 0 22px;margin:4px 0 10px;display:grid;gap:6px 38px;grid-template-columns:repeat(2,minmax(0,1fr));border-bottom:1px solid var(--hairline)}
+@media(max-width:740px){.ks-flow{grid-template-columns:minmax(0,1fr)}}
+.ks-flow li{padding:6px 0;min-width:0;overflow-wrap:anywhere}
+.ks-flow li::marker{font-variant-numeric:tabular-nums;font-weight:600}
+.ks-flow .muted{margin-top:4px;font-size:13px;line-height:1.5}
+.ks-flow .ks-tools a{min-height:44px;display:inline-flex;align-items:center;max-width:100%}
 .ks-head .ks-batch{font-weight:650}
 .ks-board .ks-head #manual{margin:0}
 .ks-head>details[open]{flex:1 0 100%;min-width:0;order:2}

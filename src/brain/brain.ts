@@ -17,10 +17,10 @@ interface Route {
 
 // 数据分级规则：合同报价、销售数据、达人资料 = sensitive，只能发给「数据分析 AI」。
 // 数据分析 AI 由设置 sensitive_providers 决定（默认 Claude；2026-11-25 机主决定 Claude Key 到位前暂用 OpenAI）。
-// 特例：合同审核可发 DeepSeek。
+// 机主授权的定向例外：合同审核和达人素材分类可发 DeepSeek，不扩大其他敏感任务。
 async function providerMayReceive(env: Env, task: string, provider: string, dataClass: DataClass): Promise<boolean> {
   if (dataClass === 'general') return true;
-  if (task === 'contract_review' && provider === 'deepseek') return true;
+  if ((task === 'contract_review' || task === 'footage_classify') && provider === 'deepseek') return true;
   const allowed = ((await getSetting(env, 'sensitive_providers')) ?? 'anthropic').split(',').map((x) => x.trim());
   return allowed.includes(provider);
 }
@@ -33,6 +33,10 @@ export interface BrainResult {
   error?: string;
 }
 
+class ClassificationOutputError extends Error {
+  constructor(readonly code: 'classification_output_truncated' | 'classification_output_empty') { super(code); }
+}
+
 export async function runTask(
   env: Env,
   opts: { userId: number | null; task: string; dataClass: DataClass; system?: string; prompt: string; json?: boolean; maxTokens?: number; images?: string[] },
@@ -41,7 +45,9 @@ export async function runTask(
   if (!route) return { ok: false, error: `未知任务：${opts.task}` };
 
   const candidates: Array<[string, string]> = [[route.provider, route.model]];
-  if (route.fallback_provider && route.fallback_model) candidates.push([route.fallback_provider, route.fallback_model]);
+  // 机主指定用 DeepSeek 测试素材，不在缺密钥或失败时悄悄转发给其他模型。
+  const deepseekFootage = opts.task === 'footage_classify' && route.provider === 'deepseek';
+  if (!deepseekFootage && route.fallback_provider && route.fallback_model) candidates.push([route.fallback_provider, route.fallback_model]);
 
   const gatewayId = await getSetting(env, 'ai_gateway_id');
   const gatewayToken = await getSetting(env, 'ai_gateway_token');
@@ -63,18 +69,17 @@ export async function runTask(
     }
     const started = Date.now();
     try {
-      if (opts.images?.length && provider === 'deepseek') {
-        lastErr = 'DeepSeek 不能看图片';
-        errs.push(`${provider}：${lastErr}`);
-        continue;
+      if (opts.images?.length && provider === 'deepseek' && model !== 'deepseek-flash') {
+        throw new Error('当前 DeepSeek 模型未启用图片输入');
       }
-      const r = await callModel({ provider, model, key, gatewayId, gatewayToken, accountId: env.CF_ACCOUNT_ID, mockBase: (env as any).AI_API_BASE as string | undefined, system: opts.system, prompt: opts.prompt, json: opts.json, maxTokens: opts.maxTokens, images: opts.images });
+      const r = await callModel({ provider, model, key, gatewayId, gatewayToken, accountId: env.CF_ACCOUNT_ID, mockBase: (env as any).AI_API_BASE as string | undefined, system: opts.system, prompt: opts.prompt, json: opts.json, maxTokens: opts.maxTokens, images: opts.images,
+        disableThinking: opts.task === 'footage_classify' && provider === 'deepseek' && model === 'deepseek-flash' });
       const text = r.text;
       await logCall(env, opts, provider, model, 'ok', r.inTok, r.outTok, Date.now() - started);
       return { ok: true, text, provider, model };
     } catch (e) {
       // 上游异常可能引用合同片段。审核任务只记失败类型，保留服务商、模型和耗时便于定位。
-      lastErr = opts.task==='contract_review' ? '合同审核服务调用失败' : opts.task==='footage_classify' ? '素材分类服务调用失败' : String(e);
+      lastErr = e instanceof ClassificationOutputError ? e.code : opts.task==='contract_review' ? '合同审核服务调用失败' : opts.task==='footage_classify' ? '素材分类服务调用失败' : String(e);
       errs.push(`${provider}：${lastErr.replace(/^Error: /, '')}`);
       await logCall(env, opts, provider, model, 'error', null, null, Date.now() - started, lastErr);
     }
@@ -121,6 +126,7 @@ async function callModel(o: {
   json?: boolean;
   maxTokens?: number;
   images?: string[]; // 公开图片网址，或由已鉴权素材任务提交的有限大小内联图片
+  disableThinking?: boolean; // 仅已授权的 DeepSeek Flash 素材分类，给结构化结果保留输出预算
   mockBase?: string; // 只在本地测试用：--var AI_API_BASE 指到假模型
 }): Promise<{ text: string; inTok: number | null; outTok: number | null }> {
   const imgs = o.images ?? [];
@@ -150,10 +156,16 @@ async function callModel(o: {
   };
   if (o.json) body.response_format = { type: 'json_object' };
   if (o.maxTokens) body.max_tokens = o.maxTokens;
+  if (o.disableThinking) body.thinking = { type: 'disabled' };
   const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${o.key}`, ...gwHeaders }, body: JSON.stringify(body) });
   const j: any = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(errText(j, res.status));
-  return { text: j.choices?.[0]?.message?.content ?? '', inTok: j.usage?.prompt_tokens ?? null, outTok: j.usage?.completion_tokens ?? null };
+  const text = j.choices?.[0]?.message?.content ?? '';
+  if (o.disableThinking) {
+    if (j.choices?.[0]?.finish_reason === 'length') throw new ClassificationOutputError('classification_output_truncated');
+    if (typeof text !== 'string' || !text.trim()) throw new ClassificationOutputError('classification_output_empty');
+  }
+  return { text, inTok: j.usage?.prompt_tokens ?? null, outTok: j.usage?.completion_tokens ?? null };
 }
 
 export function modelImageSource(url: string) {

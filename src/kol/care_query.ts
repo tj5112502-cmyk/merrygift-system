@@ -3,7 +3,8 @@
 export const careShop=(a:string,shop:string)=>
   `(${a}.shop_scope='*' OR instr(','||replace(${a}.shop_scope,' ','')||',',','||CAST(${shop} AS INTEGER)||',')>0)`;
 
-export const careQueue=(filter:string,assigned=true,checks=true)=>`WITH eligible AS MATERIALIZED (
+// 工作台把有权查看的签收单算一次，后续只取催办字段。独立催办页仍需完整的黑名单、身份和出片证据。
+export const careQueue=(filter:string,assigned=true,checks=true,useDeskReceipts=false)=>`WITH eligible AS MATERIALIZED (
   SELECT r.shop_id,r.sample_id id,s.creator_username,s.creator_open_id,s.creator_id,s.collab_id,
     lower(ltrim(s.creator_username,'@')) handle,s.product_id,s.sku_id,s.product_title,s.sku_name,s.source,
     CASE WHEN s.source='manual' THEN s.shipment_lines END shipment_lines,
@@ -18,7 +19,7 @@ export const careQueue=(filter:string,assigned=true,checks=true)=>`WITH eligible
       OR EXISTS(SELECT 1 FROM kol_creator_accounts z WHERE z.shop_id=s.shop_id
         AND z.handle=lower(ltrim(s.creator_username,'@'))
         AND (z.open_id<>NULLIF(s.creator_open_id,'') OR z.creator_id<>s.creator_id))) conflict
-  FROM kol_care_receipts r CROSS JOIN kol_samples s ON s.shop_id=r.shop_id AND s.id=r.sample_id
+  FROM ${useDeskReceipts?'receipts':'kol_care_receipts'} r CROSS JOIN kol_samples s ON s.shop_id=r.shop_id AND s.id=r.sample_id
   LEFT JOIN kol_creator_accounts a ON a.shop_id=s.shop_id AND a.open_id=s.creator_open_id
   LEFT JOIN creators c ON c.id=COALESCE(s.creator_id,a.creator_id,(SELECT id FROM creators WHERE handle=s.creator_username))
   LEFT JOIN kol_sample_care_events h ON h.id=(SELECT MAX(x.id) FROM kol_sample_care_events x
@@ -27,7 +28,7 @@ export const careQueue=(filter:string,assigned=true,checks=true)=>`WITH eligible
     AND (s.dispatched_at IS NULL OR date(s.dispatched_at,'unixepoch','+7 hours')<=date(r.received_at,'unixepoch','+7 hours'))
     AND (s.collab_id IS NULL OR NOT EXISTS(SELECT 1 FROM kol_deliverables d WHERE d.collab_id=s.collab_id
       AND (d.accepted_at IS NOT NULL OR d.published_at IS NOT NULL OR d.status IN ('published','accepted'))))
-), candidates AS MATERIALIZED (
+), candidates AS ${useDeskReceipts?'':'MATERIALIZED'} (
   SELECT e.*,
     CASE WHEN e.permanent IS NOT NULL THEN e.permanent
       WHEN e.delegate IS NOT NULL THEN e.delegate

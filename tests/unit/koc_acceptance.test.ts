@@ -257,3 +257,25 @@ test('撤回过的误记不重新推荐。历史完成、关联正式合作和�
     VALUES(1,1,1,2,'content',1,1,1); UPDATE kol_samples SET status='CONTENT_PENDING',collab_id=1 WHERE shop_id=1`);
   assert.equal((await jobs(bd)).length,0);
 });
+
+test('候选账号单独命中名称、达人编号或平台编号但互相矛盾时均不推荐。跨店相同账号不影响本单',async()=>{
+  const {env,db,get,jobs}=setup();
+  db.exec(`INSERT INTO creators(id,handle,open_id,owner_user_id,created_at,updated_at) VALUES(2,'beta','id-b',2,0,0);
+    INSERT INTO creator_videos(shop_id,video_id,username,creator_id,post_time,products_json,source,first_seen,updated_at)
+      VALUES(1,'${video}','alpha',1,unixepoch()-86400,'[{"id":"345"}]','analytics',1,1);
+    INSERT INTO kol_creator_accounts VALUES(2,2,'id-a','alpha',1,1,'manual');`);
+  const original=await get();
+  assert.equal((await discovered(env,bd,original)).length,1);
+  for(const [id,open,handle] of [[2,'id-b','alpha'],[1,'id-b','beta'],[2,'id-a','beta']] as const){
+    db.exec('SAVEPOINT attempt');
+    db.prepare("INSERT INTO kol_creator_accounts VALUES(1,?,?,?,1,1,'manual')").run(id,open,handle);
+    assert.equal((await discovered(env,bd,original)).length,0,handle);
+    assert.equal((await jobs(bd)).length,0);
+    await assert.rejects(recordSampleEvent(env,bd,original,{kind:'video',date:day,video,candidate:'1'}));
+    db.exec('ROLLBACK TO attempt;RELEASE attempt');
+  }
+  db.exec("INSERT INTO kol_creator_accounts VALUES(1,1,'id-a','alpha',1,1,'manual')");
+  assert.equal((await discovered(env,bd,original)).length,1);
+  assert.equal((await jobs(bd)).length,1);
+  db.close();
+});

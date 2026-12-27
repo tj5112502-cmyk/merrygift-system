@@ -3,7 +3,7 @@ import type { Env, SessionUser } from '../env';
 import { now, toMinor } from '../env';
 import { inShopScope } from '../lib/db';
 import { approverRoles,canOperate } from './rules';
-import { type Collab, event, KolError, normHandle } from './service';
+import { type Collab, KolError, normHandle } from './service';
 
 export { reviewSample, REJECT_REASONS, type RejectReason } from './sample_review';
 import { scopedSamples } from './sample_review';

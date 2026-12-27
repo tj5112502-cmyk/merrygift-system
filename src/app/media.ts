@@ -137,25 +137,6 @@ async function usage(env: Env) {
   return new Map(rows.map((r) => [`${r.source}:${r.asset_id}`, r.n]));
 }
 
-interface Asset {
-  source: 'own' | 'kol';
-  id: number;
-  name: string;
-  shop_id: number | null;
-  shop_name: string | null;
-  duration: number | null;
-  size: number | null;
-  mime: string | null;
-  kind: string; // file / link
-  url: string | null;
-  products: string[];
-  creator: string | null;
-  note: string | null;
-  uploader: string | null;
-  uploaded_by: number | null;
-  created_at: number;
-}
-
 // ---------- 素材库 ----------
 media.get('/assets', async (c,next)=>{
   const u=c.get('user')!;
@@ -367,13 +348,7 @@ async function perfOf(env: Env, shopId: number, videoId: string | null) {
     .first<{ views: number | null; gmv: number | null; orders: number | null }>();
 }
 
-function cutUploader(L: Lang, o: { shops: Array<{ id: number; name: string }>; shopId: number; prods: Awaited<ReturnType<typeof productList>>; assets: Asset[]; use: Map<string, number>; warn: number; cutId?: number; picker?: string }) {
-  const assetBoxes = o.assets
-    .map((a) => {
-      const n = o.use.get(`${a.source}:${a.id}`) ?? 0;
-      return `<label class="ca" style="display:block;font-size:13px"><input type="checkbox" name="asset" value="${a.source}:${a.id}"> ${esc(a.source === 'kol' ? `@${a.creator} · ` : '')}${esc(a.name.slice(0, 60))} <span class="muted">${esc(mt(L, 'times', { n }))}</span>${n >= o.warn ? ` <span class="pill bad">${esc(mt(L, 'homog'))}</span>` : ''}</label>`;
-    })
-    .join('');
+function cutUploader(L: Lang, o: { shops: Array<{ id: number; name: string }>; shopId: number; prods: Awaited<ReturnType<typeof productList>>; cutId?: number; picker?: string }) {
   return `<form id="upC"><div class="inline" style="display:flex;flex-wrap:wrap;gap:10px">
 ${o.cutId ? '' : `<label>${esc(mt(L, 'shop'))}<select name="shop">${o.shops.map((s) => opt(String(s.id), String(o.shopId), s.name)).join('')}</select></label>
 <label>${esc(mt(L, 'title'))}<input name="title" required style="width:220px"></label>
@@ -383,8 +358,7 @@ ${o.cutId ? '' : `<label>${esc(mt(L, 'shop'))}<select name="shop">${o.shops.map(
 <label>${esc(mt(L, 'audio'))}<input name="audio" type="number" min="0" max="${MAX_AUDIO_SEC}" step="0.5" value="0" style="width:80px"></label></div>
 ${o.cutId ? '' : `<div class="muted" style="font-size:12px;margin-top:8px">${esc(ft(L, 'reg_clips'))}</div>${o.picker ?? ''}`}
 <p class="muted" style="font-size:12px">${esc(mt(L, 'rule'))}</p><button>${esc(o.cutId ? mt(L, 'new_version') : mt(L, 'new_cut'))}</button></form><p id="upCMsg" class="muted" role="status" aria-live="polite"></p>
-${BIG_UPLOAD_JS}<script>(function(){var f=document.getElementById('upC'),m=document.getElementById('upCMsg'),flt=document.getElementById('caf');
-if(flt)flt.addEventListener('input',function(){var q=flt.value.toLowerCase();document.querySelectorAll('.ca').forEach(function(x){x.style.display=x.textContent.toLowerCase().indexOf(q)>=0?'block':'none'})});
+${BIG_UPLOAD_JS}<script>(function(){var f=document.getElementById('upC'),m=document.getElementById('upCMsg');
 f.addEventListener('submit',function(e){e.preventDefault();var file=f.file.files[0];if(!file)return;
 if(Number(f.audio.value)>${MAX_AUDIO_SEC}){m.textContent='${esc(mt(L, 'audio_long'))}';return}
 var v=document.createElement('video');v.preload='metadata';v.onerror=function(){m.textContent='${esc(mt(L, 'no_dur'))}'};
@@ -445,7 +419,7 @@ media.get('/cuts', async (c) => {
     : `<div class="card empty-hint">${esc(mt(L, 'none'))}</div>`;
   let up = '';
   if (canUploadMedia(u) && shops.length) {
-    up = `<div class="card"><h3>${esc(mt(L, 'new_cut'))}</h3>${cutUploader(L, { shops, shopId: shops[0].id, prods: await productList(c.env, ids), assets: [], use: new Map(), warn: 0, picker: await clipPicker(c.env, u, L, [], 'upC') })}</div>`;
+    up = `<div class="card"><h3>${esc(mt(L, 'new_cut'))}</h3>${cutUploader(L, { shops, shopId: shops[0].id, prods: await productList(c.env, ids), picker: await clipPicker(c.env, u, L, [], 'upC') })}</div>`;
   }
   return render(c, 'cuts', mt(L, 'cuts'), `${await footageTodos(c.env, u, L)}${tabs}${up}${list}`);
 });
@@ -562,7 +536,7 @@ ${cut.video_id ? `<p><a href="https://www.tiktok.com/video/${encodeURIComponent(
 <p><button name="decision" value="approve">${esc(mt(L, 'approve'))}</button> <button name="decision" value="reject" class="ghost">${esc(mt(L, 'reject'))}</button></p></form></div>`;
   if (cut.status === 'rejected' && cut.editor_id === u.id) {
     const shops = await scopeShops(c.env, u);
-    actions = `<div class="card"><h3>${esc(mt(L, 'new_version'))}</h3>${cutUploader(L, { shops, shopId: cut.shop_id, prods: [], assets: [], use, warn, cutId: cut.id })}</div>`;
+    actions = `<div class="card"><h3>${esc(mt(L, 'new_version'))}</h3>${cutUploader(L, { shops, shopId: cut.shop_id, prods: [], cutId: cut.id })}</div>`;
   }
   if (cut.status === 'approved' || cut.status === 'published') actions = await postsCard(c.env, L, u, cut, canUploadMedia(u) && (cut.editor_id === u.id || canReviewCut(u)));
   const hist = versions.length > 1 ? `<div class="card"><h3>${esc(mt(L, 'versions'))}</h3>${versions.map((v) => `<div>v${v.version} · ${sec(v.duration)} · ${ts(v.created_at)}${v.review_note ? ` · <span class="muted">${esc(v.review_note)}</span>` : ''}</div>`).join('')}</div>` : '';

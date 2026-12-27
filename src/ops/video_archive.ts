@@ -1,7 +1,6 @@
 // 已结束超过 30 天的曲线。按视频逐月归档，在同一 D1 事务里核对版本、压缩或恢复。
 // 保留原始采集时间，小时代表点带统计权重，额外的精确边界点权重为零。
 import type { Env } from '../env';
-import { now } from '../env';
 import { partRows, readPart, savePart, type Archive } from './archive';
 import type { Totals } from './retention';
 

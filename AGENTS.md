@@ -1,4 +1,4 @@
-# MerryGift 系统 · 项目说明（所有 AI 编程助手共用）
+# 跨境电商系统 · 项目说明（所有 AI 编程助手共用）
 
 这份文件给所有改这个仓库的 AI 看（OpenAI Codex 直接读 AGENTS.md；Claude 通过 CLAUDE.md 引用这里）。规则对每个 AI 都一样。
 
@@ -50,6 +50,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 深浅外观默认跟随系统，头像菜单可手动选择，浏览器仅记录显示设置。打印保留浅色。 | src/app/appearance.ts、src/app/layout.ts、src/app/navigation.ts、src/app/kol.ts |
 | 大表页按内容放宽至 1600，长表固定表头，头像菜单选紧凑或舒适。 | src/app/data_grid.ts、src/app/appearance.ts、src/app/layout.ts |
 | 窄屏将商品、合作、名单审核和批量寄样转为可展开卡片，操作与 WhatsApp 保持可见；报表仍横滑。 | src/app/list_cards.ts、src/app/products.ts、src/app/kol.ts、src/app/layout.ts |
+| 系统显示名。网页、主屏幕安装和系统通知共用名称，保留两店名称及第三方应用注册名。 | src/lib/system_name.ts、src/app/i18n.ts、src/app/navigation.ts、src/app/install.ts |
 | 主屏幕安装清单和图标，独立窗口打开工作台，登录与权限不变，无离线业务缓存。 | src/app/install.ts、src/app/home_icons.ts、scripts/app-icon.svg、scripts/build-icons.mjs |
 | 首页未认领对应视频清单 posted=1，按滚动发布时间找本店自营视频，尚无日报仍可认领；默认视频筛选口径不变。 | src/app/biz.ts、src/app/video_hub.ts、src/app/video_sales.ts |
 | 批量名单与申样操作复核已选记录数，付款及调整复核币种金额，历史导入共用确认框。 | src/app/actions.ts、src/app/kol.ts、src/app/kol_settlements.ts、src/app/history_import.ts |

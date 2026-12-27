@@ -54,7 +54,8 @@ test('雅加达周一发周报，未送达的告警重试，成功不重发',asy
   assert.match(messages[0],/raw_objects 连续 3 天失败/);
   assert.match(messages[0],/sessions 积压/);
   assert.doesNotMatch(messages[0],/ai_calls/);
-  assert.match(messages[1],/存储周报/);
+  assert.match(messages[0],/^【跨境电商系统】存储监控/);
+  assert.match(messages[1],/^【跨境电商系统】存储周报/);
   assert.doesNotMatch(messages.join(' '),/example.invalid|lark_webhook/);
   await Promise.all([storageReport(env,at+3600),storageReport(env,at+3600)]);
   assert.ok(snapshot().warn_sent);

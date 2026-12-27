@@ -1,5 +1,6 @@
 // 每日逻辑备份。依赖表先导出，恢复时按清单顺序导入已应用迁移的空库。
 // 只允许静态表名。第一组保留原来的 11 张表、UTC 日期和 NDJSON 格式。
+import { systemName } from '../lib/system_name';
 import type { Env } from '../env';
 import { now } from '../env';
 import { toHex } from '../lib/crypto';
@@ -299,7 +300,7 @@ async function verifyTables(bucket: R2Bucket, day: string, tables: BackupTable[]
 
 async function report(env: Env, day: string, stage: string) {
   // 不转发原始异常、对象名、人员信息或 webhook 地址。
-  const text = `【MerryGift】备份异常（UTC ${day}）${stage}。请核查 Worker 日志和私有 R2 当日清单。`;
+  const text = `【${systemName.zh}】备份异常（UTC ${day}）${stage}。请核查 Worker 日志和私有 R2 当日清单。`;
   console.error('[backup:error]', text);
   // 只记录机器人接口接受了请求，不代表群成员已读。
   const accepted=await sendLark(env, text).catch(()=>false);

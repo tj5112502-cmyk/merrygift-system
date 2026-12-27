@@ -74,7 +74,7 @@ const ROLES: Role[] = ['admin', 'supervisor', 'brand_manager', 'bd', 'editor', '
 // 仓库角色存成 role='ops' + role_ext='warehouse'（users.role 的 CHECK 改不了，见迁移 0029）
 const storedRole = (r: Role) => (r === 'warehouse' ? { role: 'ops', ext: 'warehouse' } : { role: r, ext: null });
 
-web.get('/app.webmanifest',()=>manifest());
+web.get('/app.webmanifest',c=>manifest(c.req.query('lang')));
 web.get('/icon-192.png',()=>homeIcon(192));
 web.get('/icon-512.png',()=>homeIcon(512));
 
@@ -795,7 +795,7 @@ web.post('/admin/shops/:shopId/own', requireAdmin, async (c) => {
 });
 web.post('/admin/system/lark-test', requireAdmin, async (c) => {
   const t0 = Math.floor(Date.now() / 1000);
-  await alert(c.env, `lark_test:${t0}`, '✅ MerryGift 工作台：Lark 告警已接通。以后商品起量 / 掉量（每天 10 点）、爆款视频、达人雷达、新发视频（09 点）、MerryGift 新达人视频（11 点、17 点）都会发到这个群。');
+  await alert(c.env, `lark_test:${t0}`, `✅ ${t('zh','app_name')}：Lark 告警已接通。以后商品起量 / 掉量（每天 10 点）、爆款视频、达人雷达、新发视频（09 点）、MerryGift 新达人视频（11 点、17 点）都会发到这个群。`);
   await reportNewKolVideos(c.env, 1, t0 - 86400);
   await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'lark.test', ip: ip(c) });
   return c.redirect('/admin/system?m=' + encodeURIComponent('已发送，去 Lark 群里看看'));

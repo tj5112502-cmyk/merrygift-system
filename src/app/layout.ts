@@ -352,7 +352,7 @@ export function page(user: SessionUser | null, lang: Lang, active: string, title
     .map((l) => (l === lang ? `<b>${l.toUpperCase()}</b>` : `<a href="/lang/${l}">${l.toUpperCase()}</a>`))
     .join(' · ');
   return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#f5f5f7">
-<title>${esc(title)} · ${esc(t(lang, 'app_name'))}</title>${homeResources}${themeInit}<style>${css}${user?navCSS+commandCSS+todayCSS+tableCSS+cardsCSS+emptyCSS:''}${themeCSS}${team?teamStyle:''}</style></head><body${user?' class="workspace"':''}>
+<title>${esc(title)} · ${esc(t(lang, 'app_name'))}</title>${homeResources(lang)}${themeInit}<style>${css}${user?navCSS+commandCSS+todayCSS+tableCSS+cardsCSS+emptyCSS:''}${themeCSS}${team?teamStyle:''}</style></head><body${user?' class="workspace"':''}>
 <a class="skip" href="#main">${esc(t(lang, 'skip_main'))}</a>
 ${user?workspaceNav(user,lang,active,title,langs,(team?teamButton(lang):'')+commandButton(lang)):`<header><span class="brand">${esc(t(lang,'app_name'))}</span><span class="right">${langs}</span></header>`}
 <main id="main" tabindex="-1"${user&&dataSection(active)?' data-grid':''}>${flash ? `<div class="flash ${flash.err ? 'err' : ''}" role="${flash.err?'alert':'status'}" aria-live="${flash.err?'assertive':'polite'}">${esc(trMsg(lang, flash.msg))}</div>` : ''}${body}</main>

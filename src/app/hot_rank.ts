@@ -76,7 +76,7 @@ ${kind==='creators'?'':`<div class="page-tools">${(['perfume','gift'] as const).
   };
   const invite=(r:HotRow)=>r.handle&&canOutreach(u)&&shops.length?`<div class="f12">${shops.map(s=>`<a href="/kol/outreach/search?${esc(new URLSearchParams({keyword:r.handle!,shop:String(s.id)}).toString())}">${esc(w(L,'invite'))} · ${esc(s.name)}</a>`).join(' ')}</div>`:'';
   const cols:Record<HotKind,[string,(r:HotRow)=>string][]>={
-    products:[[w(L,'products'),r=>`<div class="pr-name">${r.img?`<img src="${esc(r.img)}" alt="" loading="lazy" referrerpolicy="no-referrer" width="44" height="44" class="thumb" onerror="this.removeAttribute('src')">`:'<span class="thumb" style="width:44px;height:44px"></span>'}<div>${esc(r.name)}${mine.has(r.shopId??'')?pill('ours'):''}<div class="muted f12">${esc(r.id)}</div></div></div>`],
+    products:[[w(L,'products'),r=>`<div class="pr-name">${r.img?`<img src="${esc(r.img)}" alt="" loading="lazy" referrerpolicy="no-referrer" width="44" height="44" class="thumb" onerror="this.removeAttribute('src')">`:'<span class="thumb" style="width:44px;height:44px"></span>'}<div style="min-width:180px">${esc(r.name)}${mine.has(r.shopId??'')?pill('ours'):''}<div class="muted f12">${esc(r.id)}</div></div></div>`],
       [w(L,'shop'),r=>esc(r.shop||'—')],[w(L,'rating'),r=>esc(r.rating??'—')]],
     videos:[[w(L,'videos'),r=>`<b>${esc(r.name||'—')}</b><div class="f12">${/^\d+$/.test(r.id)?out(`https://www.tiktok.com/@/video/${r.id}`,esc(w(L,'watch'))+' ↗'):''}</div>`],
       [w(L,'hung'),r=>(r.items??[]).map(i=>`<div class="f12">${esc(i.name)}${ownItems.has(i.id)?pill('ours'):''}</div>`).join('')||'—'],

@@ -30,7 +30,7 @@ async function setup(t:any,apps:App[]){
     const hit=apps.filter(a=>(!b.status||a.status===b.status)&&(!b.application_ids||b.application_ids.includes(a.id))
       &&(mode.ignoreTime||((!b.update_time_ge||a.at>=b.update_time_ge)&&(!b.update_time_lt||a.at<b.update_time_lt))));
     const list=hit.slice(from,from+size).map(a=>({id:a.id,status:a.status,creator:{username:'u'+a.id},product:{id:'P1',title:'x'}}));
-    return Response.json({code:0,data:{sample_applications:list,total_count:hit.length,next_page_token:from+size<hit.length?String(from+size):''}});
+    return Response.json({code:0,data:{...(list.length?{sample_applications:list}:{}),...(hit.length?{total_count:hit.length}:{}),next_page_token:from+size<hit.length?String(from+size):''}});
   });
   const local=(id:string,status:string)=>db.prepare(`INSERT INTO kol_samples(shop_id,id,status,creator_username,product_id,first_seen_at,status_changed_at,updated_at)
     VALUES(1,?,?,?,'P1',1,1,1)`).run(id,status,'u'+id);
@@ -159,4 +159,17 @@ test('逾期发布和逾期未发布互不重叠，按同店同账号同商品�
   const info=await lateInfo(env,[{shop_id:1,id:'a'},{shop_id:1,id:'c'}]);
   assert.equal(info.get('1:a')!.posted!-info.get('1:a')!.due!,2*day);
   assert.equal(info.get('1:c')!.posted,null);
+});
+
+test('某个状态查总数报错时，其他状态照常补齐，记下错误码且不显示已核对，恢复后自动补查',async t=>{
+  const {env,mode,counts,state,fresh}=await setup(t,make(40,0,'COMPLETED'));
+  mode.fail=b=>b.status==='OPS_FAILED'?{code:36009004,message:'secret detail'}:null;
+  await syncSamples(env,1,true,30_000);
+  assert.equal(counts().COMPLETED,40);
+  assert.equal(fresh('full').state,'partial');
+  assert.equal(state().err,'total OPS_FAILED 36009004');
+  mode.fail=()=>null;
+  await syncSamples(env,1,false,30_000);
+  assert.equal(fresh('full').state,'ok');
+  assert.equal(state().err,undefined);
 });

@@ -20,10 +20,13 @@ type Todo={status:string;remote:number;token:string;seen:string[];listed:boolean
 type State={
   since:number|null; win:{ge:number;lt:number;token:string}|null;
   todo:Todo[]; tried:Record<string,string>; audited:number; byTime?:boolean;
+  bad?:string[]; err?:string; // bad = 上次没查到总数的状态；err = 出错步骤和错误码，不存平台原文
 };
 type Page={sample_applications?:any[];next_page_token?:string;total_count?:number|string};
 const stateKey=(shop:number)=>'kol_sample_sync:'+shop;
 const lockKey=(shop:number)=>'kol_sample_lock:'+shop;
+const codeOf=(e:unknown)=>e instanceof TtsError?String(e.code||e.httpStatus||''):e instanceof Error&&/^sample /.test(e.message)?e.message:'internal';
+export const sampleStateKey=stateKey;
 const blank=():State=>({since:null,win:null,todo:[],tried:{},audited:0});
 
 async function readState(env:Env,shop:number):Promise<State>{
@@ -107,17 +110,25 @@ export async function syncSamples(env:Env,shop:number,check:boolean,budgetMs:num
     const count=async(status:string)=>await env.DB.prepare("SELECT COUNT(*) n FROM kol_samples WHERE shop_id=? AND source='tiktok' AND status=?")
       .bind(shop,status).first<number>('n')??0;
     const audit=async()=>{
-      const todo:Todo[]=[];
+      const todo:Todo[]=[],bad:string[]=[];
       for(const status of STATUSES){
         if(Date.now()>=until)return false;
-        const total=(await search({status},'',1)).total_count;
-        if(total===undefined||!Number.isFinite(Number(total)))throw new Error('sample total missing');
-        const remote=Number(total),local=await count(status);
+        let remote:number;
+        try{
+          const d=await search({status},'',1);
+          // 平台会省略值为 0 的字段：没有总数、没有记录、也没有下一页 = 0 条
+          remote=d.total_count===undefined&&!d.sample_applications?.length&&!d.next_page_token?0:Number(d.total_count);
+          if(!Number.isFinite(remote))throw new Error('sample total missing');
+        }catch(e){
+          if(e instanceof TtsError&&e.isRateLimited)throw e;
+          bad.push(status);st.err='total '+status+' '+codeOf(e);continue; // 一个状态查不到，不影响其他状态
+        }
+        const local=await count(status);
         if(remote===local)delete st.tried[status];
         else if(remote<CAP&&st.tried[status]!==remote+':'+local&&!(remote>1000&&Math.abs(remote-local)<=5))
           todo.push({status,remote,token:'',seen:[],listed:false});
       }
-      st.todo=todo;st.audited=now();await save();
+      st.todo=todo;st.bad=bad;st.audited=now();await save();
       return true;
     };
     const repair=async()=>{
@@ -158,12 +169,15 @@ export async function syncSamples(env:Env,shop:number,check:boolean,budgetMs:num
 
     let fresh=false;
     await observeSamples(env,shop,'active',1,async done=>{fresh=await changed();if(fresh)done()});
-    const due=check||!st.audited;
+    const due=check||!st.audited||!!st.bad?.length;
     if(fresh&&(due||st.todo.length))await observeSamples(env,shop,'full',1,async done=>{
       if(due&&!st.todo.length&&!await audit())return;
-      if(await repair())done();
+      if(await repair()&&!st.bad?.length){done();if(st.err){delete st.err;await save()}}
     });
     return true;
+  }catch(e){
+    st.err='sync '+codeOf(e);await save().catch(()=>{});
+    throw e;
   }finally{
     await env.DB.prepare('UPDATE settings SET updated_at=0 WHERE key=?').bind(lockKey(shop)).run().catch(()=>{});
   }

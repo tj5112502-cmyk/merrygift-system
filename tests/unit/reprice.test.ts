@@ -21,12 +21,20 @@ function fixture() {
   const row = (sql:string,...args:unknown[]) => db.prepare(sql).get(...args);
   return { db,env,row };
 }
+import {checkChange,changeStamp} from '../../src/kol/reprice';
+const tz={...sup,id:6,username:'tobiah'} as const;
+async function signChange(env:any,u:Parameters<typeof checkChange>[1]=tz,choice='approve',note=''){
+  const c=await getCollab(env,1);
+  const g=await env.DB.prepare("SELECT * FROM kol_change_tz WHERE collab_id=1").first();
+  return checkChange(env,u,c,g.id,await changeStamp(g.basis),choice,note);
+}
 import { getCollab,requestChange,decide } from '../../src/kol/service';
 import { reopenUnpaid } from '../../src/kol/reprice';
 
 function deal() {
   const f=fixture();
-  f.db.exec(`INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,stage,quote_minor,gross_minor,created_at,updated_at)
+  f.db.exec(`INSERT INTO users(id,username,display_name,role,shop_scope,pw_hash,active,created_at,updated_at) VALUES(6,'tobiah','TZ','supervisor','*','test',1,0,0);
+    INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,stage,quote_minor,gross_minor,created_at,updated_at)
     VALUES(1,1,1,2,'content',80000000,80000000,0,0);
     INSERT INTO kol_payments(id,collab_id,seq,label,percent_bp,amount_minor,trigger,status,created_at,updated_at)
     VALUES(1,1,1,'头款',5000,40000000,'signing','paid',1,1),(2,1,2,'尾款',5000,40000000,'published','waiting',1,1);`);
@@ -40,6 +48,7 @@ test('改价锁定已付 40 万，含税 100 万余款 60 万，同一审批只�
   const {env,row,id,submit}=deal();
   const settled=row('SELECT * FROM kol_payments WHERE id=1');
   await submit();
+  await signChange(env);
   const a=id();
   const votes=await Promise.allSettled([decide(env,sup,a,true,''),decide(env,sup,a,true,'')]);
   assert.equal(votes.filter(v=>v.status==='fulfilled').length,1);
@@ -58,6 +67,7 @@ test('并发只留一个变更，跨档需两人，不可越店或重复代审�
   assert.equal(out.filter(r=>r.status==='fulfilled').length,1);
   await assert.rejects(decide(env,{...sup,shop_scope:'2'},id(),true,''),/权限/);
   await assert.rejects(decide(env,boss,id(),true,''),/原因/);
+  await signChange(env);
   await decide(env,boss,id(),true,'主管请假');
   assert.equal(row('SELECT gross_minor FROM kol_collabs').gross_minor,80000000);
   await assert.rejects(decide(env,boss,id('brand_manager'),true,'主管请假'),/变更/);
@@ -82,6 +92,7 @@ test('有在途审批或凭证时不改价；无凭证已批未付要主管确�
   await reopenUnpaid(env,sup,c,2,40000000,true,'银行未执行');
   assert.equal(row("SELECT status FROM kol_approvals WHERE step='payment'").status,'rejected');
   await submit();
+  await signChange(env);
   await decide(env,sup,id(),true,'');
   assert.equal(row('SELECT status FROM kol_payments WHERE id=2').status,'waiting');
 });
@@ -91,6 +102,7 @@ test('已超付或过期的计划不写回，可退回重算；取消保留历�
   await assert.rejects(submit(1000),/退款/);
   await assert.rejects(submit(60000000,50000000),/含税/);
   await submit();
+  await signChange(env);
   db.exec('UPDATE kol_payments SET amount_minor=42000000 WHERE id=1');
   await assert.rejects(decide(env,sup,id(),true,''),/变更/);
   assert.equal(row("SELECT COUNT(*) n FROM kol_events WHERE kind='approval'").n,0);
@@ -111,6 +123,7 @@ test('旧申请只退回，交期按真实日历校验，保持原金额',async(
   const set=async(day:string)=>requestChange(env,bd,await getCollab(env,1),{kind:'delivery',delivery_date:day,reason:'改期'});
   await assert.rejects(set('2026-02-29'),/日期/);
   await set('2027-01-01');
+  await signChange(env);
   await decide(env,sup,id(),true,'');
   assert.equal(row('SELECT delivery_date FROM kol_collabs').delivery_date,'2027-01-01');
   assert.equal(row('SELECT SUM(amount_minor) n FROM kol_payments').n,80000000);
@@ -187,4 +200,46 @@ test('另一家店同编号的孤立旧审批不影响本单核正，退回也�
     assert.equal(row('SELECT status FROM kol_changes WHERE id=1').status,ok?'approved':'rejected');
     assert.equal(row('SELECT amount_minor FROM kol_payments WHERE id=2').amount_minor,ok?60000000:40000000);
   }
+});
+
+test('改价需 TZ 核定本版和正式分档审批，越权、篡改和旧页不生效，允许退回',async()=>{
+  const {env,db,id,submit,row}=deal();await submit();
+  await assert.rejects(decide(env,sup,id(),true,''),/TZ/);
+  await assert.rejects(signChange(env,boss),/TZ/);
+  await assert.rejects(signChange(env,{...tz,shop_scope:'2'}),/TZ/);
+  await assert.rejects(signChange(env,tz,'return'),/意见/);
+  const {desk}=await import('../../src/kol/workdesk');
+  assert.ok((await desk(env,tz)).items.some(x=>x.task==='tzChange'));
+  assert.ok(!(await desk(env,sup)).items.some(x=>x.task==='tzChange'||x.task==='vote'));
+  const c=await getCollab(env,1),g=row('SELECT * FROM kol_change_tz'),s=await changeStamp(g.basis);
+  const ok=()=>checkChange(env,tz,c,g.id,s,'approve','');
+  assert.equal((await Promise.allSettled([ok(),ok()])).filter(x=>x.status==='fulfilled').length,1);
+  assert.equal((await getCollab(env,1)).gross_minor,80000000);
+  db.exec("UPDATE kol_changes SET new_gross_minor=120000000");
+  await assert.rejects(decide(env,sup,id(),true,''),/TZ/);
+  await assert.rejects(ok(),/变更/);
+  await assert.rejects(signChange(env),/变更/);
+  await signChange(env,tz,'return','重算');
+  assert.equal(row("SELECT status FROM kol_changes").status,'rejected');
+  assert.equal(row("SELECT status FROM kol_approvals WHERE step='change'").status,'void');
+  assert.equal((await getCollab(env,1)).gross_minor,80000000);
+});
+test('多条视频改期只允许调整未发布条目，TZ 先复核再按原金额层级生效',async()=>{
+  const {db,env,id}=deal();
+  const first='2098-01-01T13:00',last='2098-01-02T14:00';
+  db.prepare("UPDATE kol_collabs SET delivery_date='2098-01-02',publish_plan=?").run(JSON.stringify([first,last]));
+  db.exec(`INSERT INTO kol_deliverables(collab_id,seq,kind,status,created_at,updated_at) VALUES
+    (1,1,'video','published',1,1),(1,2,'video','pending',1,1)`);
+  const ask=async(slots:string[])=>requestChange(env,bd,await getCollab(env,1),{kind:'delivery',slots,reason:'修改时间'});
+  await assert.rejects(ask([last,last]));
+  await assert.rejects(ask([first,'2098-02-30T15:30']));
+  const revised='2098-02-20T15:30';
+  await ask([first,revised]);
+  await assert.rejects(decide(env,sup,id(),true,''),/TZ/);
+  await signChange(env);
+  assert.equal((await getCollab(env,1)).delivery_date,'2098-01-02');
+  await decide(env,sup,id(),true,'');
+  const c=await getCollab(env,1);
+  assert.equal(c.publish_plan,JSON.stringify([first,revised]));
+  assert.equal(c.delivery_date,'2098-02-20');
 });

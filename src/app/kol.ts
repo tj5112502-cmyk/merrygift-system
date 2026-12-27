@@ -1,4 +1,5 @@
-import {confirmCommercial,confirmIntent,intentMissing,termsMissing,type TzAction} from '../kol/commercial';
+import {editSchedule,changeHistory,changeCheck} from './kol_change_check';
+import {publishSlots,confirmCommercial,confirmIntent,intentMissing,termsMissing,type TzAction} from '../kol/commercial';
 import {commercialPanel,editScope,tzWord} from './kol_commercial';
 import {inspection,contractWord} from './contract_inspection';
 import {pendingExecution} from '../kol/contract_evidence';
@@ -879,6 +880,7 @@ kol.get('/approvals', async (c) => {
          FROM kol_approvals a JOIN kol_collabs k ON k.id = a.collab_id JOIN creators cr ON cr.id = k.creator_id JOIN shops s ON s.id = k.shop_id
          LEFT JOIN kol_payments p ON a.step = 'payment' AND p.id = a.ref_id
         WHERE a.status = 'pending' AND a.role IN (${roles.map(() => '?').join(',')})
+          AND (a.step<>'change' OR NOT EXISTS(SELECT 1 FROM kol_change_tz g WHERE g.id=a.ref_id AND g.collab_id=k.id AND g.tz_wait=1))
           AND k.shop_id IN (SELECT value FROM json_each(?)) AND k.stage NOT IN ('closed','cancelled','rejected')
           AND NOT EXISTS(SELECT 1 FROM kol_approvals x WHERE x.collab_id=k.id AND x.step=a.step AND x.ref_id IS a.ref_id
             AND x.created_at=a.created_at AND x.status='approved' AND x.decided_by=?) ORDER BY a.created_at LIMIT 200`,
@@ -1040,7 +1042,7 @@ kol.get('/c/:id', async (c) => {
       DB.prepare('SELECT * FROM kol_versions WHERE collab_id = ? ORDER BY kind, version DESC').bind(col.id),
       DB.prepare('SELECT * FROM kol_deliverables WHERE collab_id = ? ORDER BY seq').bind(col.id),
       DB.prepare('SELECT * FROM kol_sample_plans WHERE collab_id = ? ORDER BY id DESC').bind(col.id),
-      DB.prepare('SELECT * FROM kol_changes WHERE collab_id = ? ORDER BY id DESC').bind(col.id),
+      DB.prepare('SELECT ch.*,g.basis,g.tz_wait FROM kol_changes ch LEFT JOIN kol_change_tz g ON ch.id=g.id WHERE ch.collab_id = ? ORDER BY ch.id DESC').bind(col.id),
     ]),
     userNames(c.env),
   ]);
@@ -1058,6 +1060,7 @@ kol.get('/c/:id', async (c) => {
   // 我能处理的待审批
   const hold=(p:any)=>paymentHold(L,col,p,payments,changes);
   const mine = approvals.filter(a => !col.is_koc?currentVote(col,a) && mayReview(u,a,approvals) &&
+    (a.step!=='change'||!changes.some(x=>x.id===a.ref_id&&x.tz_wait))&&
     (a.step!=='payment'||payments.some(p=>p.id===a.ref_id&&p.status==='pending_approval'&&!hold(p))):a.status==='pending' && canActAs(u,a.role) &&
     (a.step!=='contract' || (a.ref_id && !approvals.some(x=>x.step==='contract' && x.ref_id===a.ref_id && x.decided_by===u.id))));
   // 合同审批时给审批人看项目预算：已占用 + 本单 → 通过后剩余
@@ -1411,7 +1414,7 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
   const changeList = changes.length
     ? `<table style="margin-bottom:10px">${changes
         .map(
-          (x) => `<tr><td>${esc(k(L, x.kind==='quote' && x.plan_json && JSON.parse(x.plan_json).repair ? 'repair_plan' : ('chg_' + x.kind) as any))}</td><td>${x.kind === 'quote' ? `${money(Number(x.old_value) || null, col.currency)} → ${money(x.new_quote_minor, col.currency)}${changePlan(x)}` : x.kind === 'delivery' ? `${esc(x.old_value ?? '—')} → ${esc(x.new_delivery_date)}` : ''}</td><td>${esc(x.reason)}</td><td>${esc(k(L, x.status))}</td><td class="muted">${esc(names.get(x.created_by) ?? '')} · ${ts(x.created_at)}</td></tr>`,
+          (x) => `<tr><td>${esc(k(L, x.kind==='quote' && x.plan_json && JSON.parse(x.plan_json).repair ? 'repair_plan' : ('chg_' + x.kind) as any))}</td><td>${x.kind === 'quote' ? `${money(Number(x.old_value) || null, col.currency)} → ${money(x.new_quote_minor, col.currency)}${changePlan(x)}` : x.kind === 'delivery' ? `${esc(x.old_value ?? '—')} → ${esc(x.new_delivery_date)}` : ''}</td><td>${esc(x.reason)}${changeHistory(x)}</td><td>${esc(k(L, x.status))}</td><td class="muted">${esc(names.get(x.created_by) ?? '')} · ${ts(x.created_at)}</td></tr>`,
         )
         .join('')}</table>`
     : '';
@@ -1429,13 +1432,13 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
       <input type="hidden" name="quote" value="${col.quote_minor}"><input type="hidden" name="gross" value="${col.gross_minor}">
       <label>${k(L,'reason')}<input name="reason" maxlength="500" required autocomplete="off"></label>
       <button class="ghost">${k(L,'submit_change')}</button></form></details>` : '';
-  const cancelBox = reopen + repair + (
+  const cancelBox = (await changeCheck(L,col,u,changes.find(x=>x.tz_wait))) + reopen + repair + (
     op && !ended && col.stage!=='contract_review'
       ? DIRECT_CANCEL_STAGES.includes(col.stage)
         ? `<details class="card"><summary>${k(L, 'cancel')}</summary><form method="post" action="/kol/c/${col.id}/cancel" class="inline" style="margin-top:8px"><input name="reason" required placeholder="${esc(k(L, 'reason'))}"><button class="ghost">${k(L, 'cancel')}</button></form></details>`
         : `<details class="card" ${changes.some((x) => x.status === 'pending') ? 'open' : ''}><summary>${k(L, 'change_or_cancel')}</summary><div style="margin-top:8px">${changeList}
 <form method="post" action="/kol/c/${col.id}/change" class="inline"><label>${k(L, 'change_kind')}<select name="kind">${col.stage === 'negotiating' ? '' : `<option value="quote">${k(L, 'chg_quote')}</option><option value="delivery">${k(L, 'chg_delivery')}</option>`}<option value="cancel">${k(L, 'chg_cancel')}</option></select></label>
-${col.stage === 'negotiating' ? '' : `<label>${k(L, 'new_quote')}<input name="quote" placeholder="5jt"></label><label>${k(L, 'change_gross')}<input name="gross"></label><label>${k(L, 'new_delivery')}<input type="date" name="delivery_date"></label>`}
+${col.stage === 'negotiating' ? '' : `<label>${k(L, 'new_quote')}<input name="quote" placeholder="5jt"></label><label>${k(L, 'change_gross')}<input name="gross"></label>${editSchedule(L,col,delivs)}`}
 <label>${k(L, 'reason')}<input name="reason" required style="min-width:220px"></label><button class="ghost">${k(L, 'submit_change')}</button></form>
 <p class="muted">${k(L, 'change_hint')}</p></div></details>`
       : changeList
@@ -2771,7 +2774,17 @@ kol.post('/c/:id/cancel', async (c) => {
   }
 });
 
-import { reopenUnpaid } from '../kol/reprice';
+import { reopenUnpaid,checkChange } from '../kol/reprice';
+kol.post('/c/:id/change-check',async c=>{
+  const path=`/kol/c/${c.req.param('id')}#journey`;
+  try{
+    const u=c.get('user')!,col=await getCollab(c.env,Number(c.req.param('id')));
+    if(!canView(u,col))throw new KolError('没有权限');
+    const f=await c.req.parseBody();
+    await checkChange(c.env,u,col,Number(f.id),String(f.revision??''),String(f.choice??''),String(f.note??''));
+    return back(c,path,'已记录本次商务处理');
+  }catch(e){return back(c,path,(e as Error).message,true)}
+});
 kol.post('/c/:id/reopen/:payment',async c=>{
   const path=`/kol/c/${c.req.param('id')}`;
   try {
@@ -2791,7 +2804,7 @@ kol.post('/c/:id/change', async (c) => {
     if (f.kind==='repair') {
       await requestChange(c.env,u,col,{kind:'quote',quote_minor:Number(f.quote),gross_minor:Number(f.gross),
         repair_total:Number(f.total),reason:String(f.reason??'').slice(0,500)});
-    } else await requestChange(c.env, u, col, { kind, gross_minor: kind==='quote'?parseIdr(f.gross):null, quote_minor: kind === 'quote' ? parseIdr(f.quote) : null, delivery_date: kind === 'delivery' ? String(f.delivery_date ?? '') : null, reason: String(f.reason ?? '') });
+    } else await requestChange(c.env, u, col, { kind,slots:publishSlots(col.publish_plan).map((_,i)=>String(f['replan_'+i]??'')),gross_minor: kind==='quote'?parseIdr(f.gross):null, quote_minor: kind === 'quote' ? parseIdr(f.quote) : null, delivery_date: kind === 'delivery' ? String(f.delivery_date ?? '') : null, reason: String(f.reason ?? '') });
     return back(c, path, '变更申请已提交，等审核人审批');
   } catch (e) {
     return back(c, path, (e as Error).message, true);

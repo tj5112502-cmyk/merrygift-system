@@ -49,7 +49,7 @@ export async function pageSteps(env:Env,u:SessionUser,L:Lang,rows:Row[]){
       live_required,live_remedy,makeup_for,delivery_key,draft_ref,CASE WHEN length(trim(ad_code))>0 THEN 'present' END ad_code
       FROM kol_deliverables WHERE collab_id`,'ORDER BY seq'),
     query(`SELECT collab_id,id,status,ship_by FROM kol_sample_plans WHERE collab_id`,'ORDER BY id DESC'),
-    query(`SELECT collab_id,status,kind FROM kol_changes WHERE status='pending' AND collab_id`),
+    query(`SELECT collab_id,status,kind,(SELECT tz_wait FROM kol_change_tz WHERE id=kol_changes.id) tz_wait FROM kol_changes WHERE status='pending' AND collab_id`),
     query(`SELECT collab_id,role FROM kol_ratings WHERE collab_id`),
     ...(wrap.length?[env.DB.prepare(`SELECT v.*,
         (SELECT COUNT(*) FROM kol_assets a WHERE a.collab_id=v.id AND ${pendingOriginalSql}) pending_files,

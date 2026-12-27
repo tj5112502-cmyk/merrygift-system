@@ -1,3 +1,6 @@
+import {requireTZ,tzAccount,tzArgs} from './tz';
+import {publishSlots,validSlot} from './commercial';
+import {sha256Hex} from '../lib/crypto';
 import { now, type Env, type SessionUser } from '../env';
 import { inShopScope } from '../lib/db';
 import { approverRoles, canActAs, canOperate } from './rules';
@@ -9,6 +12,7 @@ export interface ChangeForm {
   gross_minor?:number|null;
   repair_total?:number; // 仅限已验收的原合同，传入操作者看到的节点合计
   delivery_date?:string|null;
+  slots?:string[];
   reason:string;
 }
 type Node = [id:number,status:string,amount:number,bp:number|null,proof:string|null,paidAt:number|null];
@@ -18,6 +22,7 @@ interface Plan {
   changes:{id:number;old:number;amount:number}[];
 }
 
+const pendingTZ='改价或改期需要 TZ 本人先确认本版变更';
 const clash = '变更依据已变化，请刷新核对或退回重提';
 const locked = '先处理审批、核对已批未付节点和凭证，再申请改价或解约';
 const mismatch = '无法分摊剩余款，请先核对退款、抵扣或付款计划';
@@ -89,6 +94,34 @@ async function commit(env:Env,stmts:D1PreparedStatement[]) {
   catch { throw new KolError(clash); }
 }
 
+// 已发布的视频保留原排期，待发布的可以逐条改。提交和最后审批都在写事务重查。
+const unposted=(value:string)=>`NOT EXISTS(SELECT 1 FROM kol_deliverables d WHERE d.collab_id=c.id AND d.status<>'pending'
+  AND json_extract(c.publish_plan,'$['||(d.seq-1)||']') IS NOT json_extract(${value},'$['||(d.seq-1)||']'))`;
+export const changeStamp=(basis:string)=>sha256Hex(basis);
+export async function checkChange(env:Env,u:SessionUser,c:Collab,id:number,stamp:string,choice:string,reason:string){
+  if(u.role==='bd'&&u.id!==c.bd_user_id)throw new KolError('没有权限');
+  await requireTZ(env,u,c.shop_id);
+  const approve=choice==='approve',note=reason.trim();
+  if(!['approve','return'].includes(choice)||note.length>500)throw new KolError(clash);
+  if(!approve&&!note)throw new KolError('退回必须填写意见');
+  const basis=await env.DB.prepare('SELECT basis FROM kol_change_tz WHERE collab_id=? AND id=? AND tz_wait=1').bind(c.id,id).first<string>('basis');
+  if(!basis||await changeStamp(basis)!==stamp)throw new KolError(clash);
+  const t=now();
+  await commit(env,[
+    env.DB.prepare(`INSERT INTO kol_events(collab_id,at,user_id,kind,text,tz_record)
+      VALUES((SELECT c.id FROM kol_collabs c JOIN kol_changes ch ON ch.collab_id=c.id JOIN kol_change_tz g ON g.id=ch.id
+        WHERE c.id=? AND c.shop_id=? AND c.bd_user_id IS ? AND ch.id=? AND g.tz_wait=1 AND g.basis=? AND ${tzAccount}
+          AND (?=0 OR (g.tz_by IS NULL AND json_extract(ch.plan_json,'$.before')=${fingerprint} AND
+            (ch.new_publish_plan IS NULL OR ${unposted('ch.new_publish_plan')})))),?,?,'tz_change',?,?)`)
+      .bind(c.id,c.shop_id,c.bd_user_id,id,basis,...tzArgs(u,c.shop_id),+approve,t,u.id,`TZ · #${id} · ${choice} · ${note}`,JSON.stringify({id,choice,basis})),
+    env.DB.prepare(`UPDATE kol_changes SET tz_by=?,tz_at=?,tz_note=?,tz_basis=?,status=?,decided_at=? WHERE id=? AND collab_id=?`)
+      .bind(u.id,t,note||null,basis,approve?'pending':'rejected',approve?null:t,id,c.id),
+    ...(!approve?[env.DB.prepare(`UPDATE kol_approvals SET status='void' WHERE collab_id=? AND ref_id=? AND step='change' AND status='pending'`)
+      .bind(c.id,id)]:[]),
+    audit(env,u,c,'kol.tz.change',{id,choice,stamp}),
+  ]);
+}
+
 export async function openChange(env:Env,u:SessionUser,c:Collab,f:ChangeForm) {
   if (!inShopScope(u.shop_scope,c.shop_id) || !canOperate(u,c.bd_user_id)) throw new KolError('没有权限');
   if (!['contracted','invited','content','published','negotiating','accepted'].includes(c.stage) ||
@@ -96,6 +129,13 @@ export async function openChange(env:Env,u:SessionUser,c:Collab,f:ChangeForm) {
   if (await env.DB.prepare("SELECT 1 FROM kol_changes WHERE collab_id=? AND status='pending'").bind(c.id).first())
     throw new KolError('已有一个变更在审批中，处理完再提');
   const {before,nodes}=await snapshot(env,c);
+  const slots=publishSlots(c.publish_plan);
+  let next:string|null=null;
+  if(f.kind==='delivery'&&slots.length){
+    if(f.slots?.length!==slots.length||!f.slots.every(validSlot)||f.slots.every((x,i)=>x===slots[i]))throw new KolError(clash);
+    next=JSON.stringify(f.slots);
+    f={...f,delivery_date:f.slots.slice().sort().at(-1)!.slice(0,10)};
+  }
   const plan=propose(c,f,before,nodes);
   const quote=f.kind==='quote'?f.quote_minor!:null;
   const day=f.kind==='delivery'?f.delivery_date!:null;
@@ -106,10 +146,10 @@ export async function openChange(env:Env,u:SessionUser,c:Collab,f:ChangeForm) {
   const key=crypto.randomUUID(), t=now();
   const [created]=await commit(env,[
     env.DB.prepare(`INSERT INTO kol_changes(collab_id,kind,new_quote_minor,new_delivery_date,old_value,reason,created_by,created_at,
-      new_gross_minor,plan_json,request_key)
-      VALUES((SELECT c.id FROM kol_collabs c WHERE c.id=? AND ${fingerprint}=? AND NOT EXISTS
-       (SELECT 1 FROM kol_changes WHERE collab_id=c.id AND status='pending')),?,?,?,?,?,?,?,?,?,?)`)
-      .bind(c.id,before,f.kind,quote,day,old,f.reason.trim(),u.id,t,plan.gross,JSON.stringify(plan),key),
+      new_gross_minor,plan_json,request_key,new_publish_plan)
+      VALUES((SELECT c.id FROM kol_collabs c WHERE c.id=? AND ${fingerprint}=? AND c.publish_plan IS ? AND (? IS NULL OR ${unposted('?')}) AND NOT EXISTS
+       (SELECT 1 FROM kol_changes WHERE collab_id=c.id AND status='pending')),?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(c.id,before,c.publish_plan??null,next,next,f.kind,quote,day,old,f.reason.trim(),u.id,t,plan.gross,JSON.stringify(plan),key,next),
     ...[...roles].map(role=>env.DB.prepare(`INSERT INTO kol_approvals(collab_id,step,ref_id,role,created_at)
       SELECT collab_id,'change',id,?,? FROM kol_changes WHERE request_key=?`).bind(role,t,key)),
     env.DB.prepare(`INSERT INTO kol_events(collab_id,at,user_id,kind,text) VALUES(?,?,?,'change',?)`)
@@ -124,9 +164,11 @@ export async function decideChange(env:Env,u:SessionUser,a:{id:number;status:str
   if (!inShopScope(u.shop_scope,c.shop_id) || !canActAs(u,a.role)) throw new KolError('没有权限');
   if (a.status!=='pending') throw new KolError('这条审批已处理或不存在');
   if ((!ok || u.role==='admin') && !note.trim()) throw new KolError('退回或代审请填写原因');
-  const ch=await env.DB.prepare("SELECT * FROM kol_changes WHERE id=? AND collab_id=? AND status='pending'")
-    .bind(a.ref_id,c.id).first<{id:number;plan_json:string|null;kind:string;created_by:number;reason:string;new_quote_minor:number|null;new_delivery_date:string|null;new_gross_minor:number|null}>();
+  const ch=await env.DB.prepare(`SELECT ch.*,g.tz_wait FROM kol_changes ch LEFT JOIN kol_change_tz g ON g.id=ch.id
+    WHERE ch.id=? AND ch.collab_id=? AND ch.status='pending'`)
+    .bind(a.ref_id,c.id).first<{id:number;tz_wait:number|null;new_publish_plan:string|null;plan_json:string|null;kind:string;created_by:number;reason:string;new_quote_minor:number|null;new_delivery_date:string|null;new_gross_minor:number|null}>();
   if (!ch || (ok && !ch.plan_json)) throw new KolError(clash);
+  if(ok&&ch.tz_wait)throw new KolError(pendingTZ);
   const plan:Plan|null=ch.plan_json?JSON.parse(ch.plan_json):null;
   if (ok && (c.stage==='accepted' || plan?.repair)) {
     if (!plan?.repair || ch.created_by===u.id || ch.kind!=='quote') throw new KolError(clash);
@@ -142,7 +184,8 @@ export async function decideChange(env:Env,u:SessionUser,a:{id:number;status:str
       VALUES((SELECT c.id FROM kol_collabs c JOIN kol_changes ch ON ch.collab_id=c.id JOIN kol_approvals a
         ON a.ref_id=ch.id AND a.step='change' AND a.collab_id=c.id WHERE c.id=? AND c.shop_id=? AND ch.id=?
         AND ch.status='pending' AND a.id=? AND a.status='pending' AND a.role=?
-        AND (?=0 OR (${fingerprint}=? AND ch.plan_json=?
+        AND (?=0 OR (${fingerprint}=? AND ch.plan_json=? AND (ch.new_publish_plan IS NULL OR ${unposted('ch.new_publish_plan')})
+          AND NOT EXISTS(SELECT 1 FROM kol_change_tz g WHERE g.id=ch.id AND g.tz_wait=1)
           AND (c.stage<>'accepted' OR (ch.created_by<>? AND ch.new_quote_minor=c.quote_minor AND ch.new_gross_minor=c.gross_minor))
           AND NOT EXISTS (SELECT 1 FROM kol_approvals b
           WHERE b.collab_id=ch.collab_id AND b.step='change' AND b.ref_id=ch.id AND b.status='approved' AND b.decided_by=?)))),
@@ -176,8 +219,8 @@ export async function decideChange(env:Env,u:SessionUser,a:{id:number;status:str
           WHERE ${due}`).bind(t,c.id,'pending_approval',ch.id));
     }
   } else if (ch.kind==='delivery') {
-    stmts.push(env.DB.prepare(`UPDATE kol_collabs SET delivery_date=?,updated_at=? WHERE id=? AND ${passed}`)
-      .bind(ch.new_delivery_date,t,c.id,ch.id));
+    stmts.push(env.DB.prepare(`UPDATE kol_collabs SET delivery_date=?,publish_plan=COALESCE(?,publish_plan),updated_at=? WHERE id=? AND ${passed}`)
+      .bind(ch.new_delivery_date,ch.new_publish_plan,t,c.id,ch.id));
   } else {
     stmts.push(env.DB.prepare(`UPDATE kol_collabs SET stage='cancelled',updated_at=? WHERE id=? AND ${passed}`).bind(t,c.id,ch.id),
       env.DB.prepare(`UPDATE kol_approvals SET status='void' WHERE collab_id=? AND status='pending' AND ${passed}`).bind(c.id,ch.id));

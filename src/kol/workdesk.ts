@@ -1,3 +1,4 @@
+import {sampleBd} from './sample_bd';
 import {isTZ} from './tz';
 import {workReady} from './contract_evidence';
 // 队列由当前业务状态推导，不复制一份能被手动误关的审批、应付、交付或跟进状态。
@@ -20,7 +21,7 @@ const returned=`(SELECT a.comment FROM kol_approvals a WHERE a.collab_id=k.id AN
   AND a.step IN ('list','contract') AND a.id=(SELECT MAX(x.id) FROM kol_approvals x WHERE x.collab_id=k.id AND x.step=a.step
     AND (k.is_koc=1 OR x.status<>'void'))
   ORDER BY a.id DESC LIMIT 1)`;
-export const deskFilters=['priority','later','signals','all','kolWork','rating','kocTasks','applications','expired','verifySample','dispatch','sampleVisit','sampleCare',
+export const deskFilters=['priority','later','signals','all','kolWork','rating','kocTasks','applications','expired','verifySample','dispatch','sampleVisit','sampleCare','sampleChecks',
   'leadChat','leadSample','leadBoth','approval','replies','visits','overdue','soon','duePay','free','returned','follow','delivery','samples','payment','risk','review'] as const;
 export type DeskSummary={priority:number;later:number;signals:number;koc:number};
 export const deskSize=50;
@@ -194,9 +195,21 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
   if(!escalation&&!brand&&has('kol_care_receipts')&&has('kol_sample_care_events')) {
     const allowed='r.shop_id IN (SELECT id FROM allowed)';
     const scoped=manager?allowed:allowed+' AND '+sampleScope(true,assigned).replaceAll('?','(SELECT uid FROM who)');
-    add('samples','sampleCare',`(${careQueue(scoped,assigned)}) t CROSS JOIN who w
+    add('samples','sampleCare',`(${careQueue(scoped,assigned,has('kol_samples','video_step'))}) t CROSS JOIN who w
       WHERE NOT t.reported AND (w.manager OR w.uid=t.owner_id)`,'t.id','t.received_at+604800',
       't.product_title','NULL','t.shop_id,t.owner_id,t.collab_id,t.creator_username');
+  }
+  // 普通寄样验收留在站内。待审交给主管，退回按 WIB 复交日回到本单 BD。正式合作仍只走发布核对。
+  if(!escalation&&!brand&&has('kol_samples','video_step')) {
+    const mine=manager?'1':`${sampleBd}=w.uid AND ${sampleScope(true).replaceAll('?','w.uid')}`;
+    add('samples',`CASE WHEN s.video_step='requested' THEN 'sampleWaive' WHEN s.video_step='submitted'
+      THEN 'sampleVerify' ELSE 'sampleRedo' END`,
+      `allowed sh CROSS JOIN kol_samples s INDEXED BY kol_sample_check_queue ON s.shop_id=sh.id AND s.video_step IS NOT NULL
+        JOIN kol_sample_records r ON r.id=s.video_check_id AND r.shop_id=s.shop_id AND r.sample_id=s.id
+        CROSS JOIN who w WHERE s.collab_id IS NULL AND s.incident IS NULL
+        AND (s.video_step='returned' AND ${mine}${manager?" OR s.video_step IN ('submitted','requested') AND r.user_id<>w.uid":''})`,
+      's.id',`CASE WHEN s.video_step='returned' THEN ${end("r.acceptance->>'due'")} END`,'s.product_title',
+      "CASE WHEN s.video_step='returned' THEN r.summary END",`s.shop_id,${sampleBd},NULL,s.creator_username`);
   }
   const held=has('kol_samples','review_started')?'(s.review_started IS NOT NULL OR s.reviewed_at IS NOT NULL)':'0';
   // 只展示经办人明确安排且已到日期的回访。跟随合作或达人交接，无负责人时归安排人，不进入升级通知。
@@ -264,7 +277,8 @@ const filters:Record<string,string>={
   kocTasks:'q.koc=1',applications:"q.task IN ('application','verifySample')",
   expired:"q.task='application' AND q.due<unixepoch()",verifySample:"q.task='verifySample'",dispatch:"q.task='dispatch'",
   replies:"q.task='reply'",visits:"q.task IN ('sampleVisit','sampleCare','revisit')",sampleCare:"q.task='sampleCare'",
-  sampleVisit:"q.task='sampleVisit'",
+  sampleVisit:"q.task='sampleVisit'",sampleChecks:"q.task IN ('sampleVerify','sampleWaive','sampleRedo')",
+  approval:"(q.area='approval' OR q.task IN ('sampleVerify','sampleWaive'))",
   escalate:`q.bucket='priority' AND q.task<>'sampleVisit' AND ((q.area IN ('follow','samples','review') OR q.task IN ('fixDelivery','fixContent','verify','adjustment','issue'))
       AND q.due<unixepoch() OR q.owner_id IS NULL AND q.area IN ('follow','samples','delivery')
       OR q.task IN ('resubmit','fixProof','fixSample','verifySample'))`,
@@ -272,7 +286,7 @@ const filters:Record<string,string>={
   follow:"q.area='follow' AND q.bucket<>'signals'",
   duePay:"q.area='payment' AND q.task IN ('pay','fixProof') AND q.due<=unixepoch()+172800",
   soon:'q.due BETWEEN unixepoch() AND unixepoch()+172800',
-  returned:"q.task IN ('fixProof','resubmit','fixSample','fixContent','fixDelivery') OR (q.task IN ('list','terms') AND q.note IS NOT NULL)",
+  returned:"q.task IN ('fixProof','resubmit','fixSample','fixContent','fixDelivery','sampleRedo') OR (q.task IN ('list','terms') AND q.note IS NOT NULL)",
 };
 export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;today?:boolean;filter?:string;shop?:number;page?:number}={}) {
   const types=blankTypes();
@@ -333,7 +347,7 @@ export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;today?:boo
     SELECT q.*,t.*,sh.name shop,us.display_name owner
         ${pictures?",pic.product_id,pic.sku_id,CASE WHEN pic.source='manual' THEN pic.shipment_lines END shipment_lines":''}
       FROM totals t LEFT JOIN current_page q ON ${within}
-      ${pictures?`LEFT JOIN kol_samples pic ON q.task IN ('application','dispatch','sampleVisit','sampleCare','verifySample')
+      ${pictures?`LEFT JOIN kol_samples pic ON q.task IN ('application','dispatch','sampleVisit','sampleCare','verifySample','sampleVerify','sampleWaive','sampleRedo')
         AND pic.shop_id=q.shop_id AND pic.id=q.ref`:''}
       LEFT JOIN allowed sh ON sh.id=q.shop_id LEFT JOIN users us ON us.id=q.owner_id ORDER BY ${order}`}`;
   const rows=await env.DB.prepare(query).bind(u.id,u.role,Number(canActAs(u,'supervisor')),Number(u.shop_scope==='*'),
@@ -368,6 +382,7 @@ export function deskActionUrl(t:Work) {
 export function taskUrl(t:Work){
   if(t.area==='follow') return `/kol/follow/${t.shop_id}/${encodeURIComponent(t.handle??'')}`;
   if(t.task==='intake') return `/kol/intake/${Number(t.ref)}`;
+  if(['sampleVerify','sampleWaive','sampleRedo'].includes(t.task))return `/kol/koc/${t.shop_id}/${encodeURIComponent(String(t.ref))}#acceptance`;
   if(t.task==='sampleCare') return `/kol/koc/${t.shop_id}/${encodeURIComponent(String(t.ref))}#care`;
   if(t.task==='sampleVisit') return `/kol/koc/${t.shop_id}/${encodeURIComponent(String(t.ref))}#tracking`;
   if(t.task==='batch') return `/kol/outreach/${Number(t.ref)}`;

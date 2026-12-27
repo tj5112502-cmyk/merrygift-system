@@ -6,7 +6,7 @@ import {activeShops} from '../hub/sync';
 import {listUnsettled,readUnsettled,syncUnsettled,type Totals,type Tx} from '../hub/unsettled';
 import {TtsError} from '../lib/tts';
 import {numLocale} from '../lib/fmt';
-import {feeLabel} from './biz_insights';
+import {feeLabel} from './fee_labels';
 import type {Lang} from './i18n';
 import {esc,money,ts} from './layout';
 

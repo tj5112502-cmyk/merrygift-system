@@ -135,6 +135,7 @@ export interface CallOpts {
   retries?: number;
 }
 
+const CALL_TIMEOUT = 60_000;
 export async function ttsCall<T = any>(env: Env, ctx: { app: AppCreds; accessToken: string; shopCipher?: string | null; shopId?: number }, path: string, opts: CallOpts = {}): Promise<T> {
   const method = opts.method ?? 'GET';
   const retries = opts.retries ?? 3;
@@ -151,6 +152,7 @@ export async function ttsCall<T = any>(env: Env, ctx: { app: AppCreds; accessTok
       method,
       headers: { 'content-type': 'application/json', 'x-tts-access-token': ctx.accessToken },
       body: bodyStr === '' ? undefined : bodyStr,
+      signal: AbortSignal.timeout(CALL_TIMEOUT), // 平台不回应时不拖住整轮同步；写操作超时按结果不明处理
     });
     const text = await res.text();
     let json: { code: number; message: string; request_id?: string; data: T };

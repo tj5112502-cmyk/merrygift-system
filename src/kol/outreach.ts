@@ -374,9 +374,14 @@ export async function runBatches(env: Env, budgetMs = 20_000) {
   for (const b of batches) {
     if (Date.now() > deadline) return;
     if (b.auto_tpl && (await getSetting(env,'outreach_auto_paused'))==='1') continue;
-    if (b.kind === 'invite') await runInvite(env, b, deadline);
-    else await runDm(env, b, deadline);
-    await finishBatch(env, b.id);
+    // 一家店授权出错时只停它自己的批次，另一家照常发；中断的收件人仍按原规则核实，不自动重发
+    try {
+      if (b.kind === 'invite') await runInvite(env, b, deadline);
+      else await runDm(env, b, deadline);
+      await finishBatch(env, b.id);
+    } catch (e) {
+      console.warn('[outreach]', b.id, b.shop_id, e instanceof TtsError ? e.code : 'failed');
+    }
   }
 }
 

@@ -1,3 +1,4 @@
+import {careShop} from './care_query';
 // KOL-05：从 Lark 报价表导入税前报价
 // 只写报价，不动合同字段；只写到还在谈判前后阶段的合作（合同送审后报价决定审批层级，不能再被表格覆盖）
 import type { Env, SessionUser } from '../env';
@@ -219,6 +220,8 @@ export async function applyImport(env: Env, u: SessionUser, preview: PreviewRow[
     const id = p.status==='ambiguous' ? targets.get(p.row) : p.collabId;
     const col = p.candidates.find(c => c.id===id);
     const koc = p.status==='new_koc';
+    // Lark 报价是业务来源，不能代替短视频名单审批或后续两次 TZ 确认。
+    const submitList=!col&&kind==='video';
     if (koc !== (mode==='koc') || (koc && kind!=='video') || p.key!==`${origin}:${p.handle}:${p.quote ?? 'koc'}`) throw new KolError(changed);
     const note = `${source} · #${p.row}`;
     if (p.status==='ambiguous' && !col) throw new KolError('请为多候选报价选择合作单');
@@ -232,13 +235,19 @@ export async function applyImport(env: Env, u: SessionUser, preview: PreviewRow[
       AND EXISTS(SELECT 1 FROM shops WHERE id=? AND status='active')
       AND (? IS NULL OR EXISTS(SELECT 1 FROM kol_projects WHERE id=? AND status='active' AND (shop_id IS NULL OR shop_id=?)))`;
     const args = [p.handle,p.creatorId??null,p.creatorId??null,p.openId,p.openId,p.openId,shopId,projectId,projectId,shopId];
+    const staff=submitList?`AND EXISTS(SELECT 1 FROM users actor WHERE actor.id=? AND actor.active=1
+        AND COALESCE(actor.role_ext,actor.role)=? AND actor.shop_scope=?)
+      AND (? IS NULL OR EXISTS(SELECT 1 FROM users bd WHERE bd.id=? AND bd.active=1
+        AND COALESCE(bd.role_ext,bd.role)='bd'
+        AND ${careShop('bd','?')}))`:'';
     if (!col) {
       if (!['new','new_collab','new_koc'].includes(p.status)) throw new KolError(changed);
       stmts.push(env.DB.prepare(`INSERT INTO kol_collabs(shop_id,creator_id,kind,project_id,stage,bd_user_id,is_koc,script_rounds,draft_rounds,
           quote_minor,quote_note,created_at,updated_at,koc_mode)
-        VALUES(?,(SELECT r.id FROM creators r WHERE ${identity} AND NOT EXISTS(
+        VALUES(?,(SELECT r.id FROM creators r WHERE ${identity} ${staff} AND NOT EXISTS(
           SELECT 1 FROM kol_collabs WHERE creator_id=r.id AND shop_id=? AND kind=? AND ${active})),?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .bind(shopId,...args,shopId,kind,kind,projectId,koc?'list_review':'negotiating',p.assignee,Number(koc),koc?0:null,koc?0:null,
+        .bind(shopId,...args,...(submitList?[u.id,u.role,u.shop_scope,p.assignee,p.assignee,shopId]:[]),
+          shopId,kind,kind,projectId,submitList?'list_review':'negotiating',p.assignee,Number(koc),koc?0:null,koc?0:null,
           p.quote,p.note,t,t,koc?'choose':null));
       created++;
     }
@@ -253,8 +262,15 @@ export async function applyImport(env: Env, u: SessionUser, preview: PreviewRow[
       .bind(...args,shopId,kind,Number(koc),projectId,...(col ? [col.id,col.stage,col.quote_minor,col.quote_note,col.updated_at,col.bd_user_id,p.candidates.length] : []),t,u.id,msg,p.key));
     if (col) stmts.push(env.DB.prepare(`UPDATE kol_collabs SET quote_minor=?,quote_note=COALESCE(?,quote_note),updated_at=? WHERE id=?`)
       .bind(p.quote,p.note,t,col.id));
-    if(koc)stmts.push(env.DB.prepare(`INSERT INTO kol_approvals(collab_id,step,role,created_at)
+    if(submitList)stmts.push(env.DB.prepare(`INSERT INTO kol_approvals(collab_id,step,role,created_at)
       SELECT collab_id,'list','supervisor',? FROM kol_events WHERE quote_import_key=?`).bind(t,p.key));
+    // 一页可能有多位达人。通过本行来源键核对刚建的唯一名单审批，未建成则整批回滚。
+    if(submitList&&!koc)stmts.push(env.DB.prepare(`INSERT INTO kol_events(collab_id,at,user_id,kind,text)
+      SELECT CASE WHEN changes()=1 AND COUNT(a.id)=1 THEN MAX(a.collab_id) END,?,?,'proposal_note',
+        json_object('approval_id',MAX(a.id),'note',?)
+      FROM kol_approvals a WHERE a.step='list' AND a.status='pending' AND a.role='supervisor'
+        AND a.collab_id=(SELECT collab_id FROM kol_events WHERE quote_import_key=?)`)
+      .bind(t,u.id,`Lark · ${source.slice(0,470)} · #${p.row}`,p.key));
     if (koc) stmts.push(env.DB.prepare(`INSERT INTO kol_deliverables(collab_id,seq,kind,created_at,updated_at)
       SELECT collab_id,1,'video',?,? FROM kol_events WHERE quote_import_key=?`).bind(t,t,p.key));
     if (p.wa || p.email) {

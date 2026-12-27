@@ -693,7 +693,7 @@ const d = {
   q_preview: { zh: '导入预览', en: 'Import preview', id: 'Pratinjau impor' },
   q_current: { zh: '系统现有报价', en: 'Current rate', id: 'Tarif saat ini' },
   q_import: { zh: '导入勾选的报价', en: 'Import selected rates', id: 'Impor tarif terpilih' },
-  q_import_hint: { zh:'报价仅写入草稿、名单审核或谈判中的合作。短视频商务条件仍需 TZ 确认，外部已同意的 KOC 进入 TZ 审核，已发布的行跳过。', en:'Update only drafts, lists or negotiations. TZ confirms video terms and reviews imported KOC names. Skip posted rows.', id:'Hanya draf, daftar atau negosiasi. TZ mengonfirmasi syarat video serta KOC impor. Lewati baris yang sudah tayang.' },
+  q_import_hint: { zh:'新建短视频 KOL 先交主管审名单，再由 TZ 确认意向和商务条件。外部同意的 KOC 仍须 TZ 审核。已有报价只更新草稿、名单审核或谈判中的合作，已发布的行跳过。', en:'New video KOLs go to supervisor review before TZ confirms intent and terms. TZ reviews imported KOC names. Only drafts, lists and negotiations can be updated. Posted rows are skipped.', id:'KOL video baru diajukan ke supervisor sebelum TZ mengonfirmasi minat dan syarat. TZ tetap meninjau KOC impor. Hanya draf, daftar dan negosiasi yang diperbarui. Baris yang sudah tayang dilewati.' },
   q_no_project: { zh: '未分项目', en: 'No project', id: 'Tanpa proyek' },
   q_fill: { zh: '仅补空白联系方式', en: 'Fill missing contacts only', id: 'Hanya lengkapi kontak kosong' },
   q_confirm_scope: { zh: '先核对店铺、形式与项目，再勾选本页要写入的行', en: 'Verify shop, type and project, then select rows on this page.', id: 'Periksa toko, jenis dan proyek, lalu pilih baris di halaman ini.' },

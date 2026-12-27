@@ -1,4 +1,7 @@
-import {decide} from '../../src/kol/service';
+import {decide,getCollab} from '../../src/kol/service';
+import {confirmCommercial} from '../../src/kol/commercial';
+import {contractStamp} from '../../src/kol/contract_rounds';
+import {desk} from '../../src/kol/workdesk';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { schemaDb } from './schema';
@@ -23,7 +26,7 @@ function fixture() {
   const row = (sql:string,...args:unknown[]) => db.prepare(sql).get(...args);
   return { db,env,row };
 }
-import { applyImport, guessMapping, importStamp, previewImport, parseQuote } from '../../src/kol/quotes';
+import { applyImport, guessMapping, importStamp, previewImport, parseQuote, IMPORT_PAGE } from '../../src/kol/quotes';
 
 const header = ['handle','price','WA','Email','Open ID','BD'];
 const rows = [header,['alpha','5jt','08123456789','a@example.invalid','id-a'],['beta','800k','08123232323','b@example.invalid','id-b']];
@@ -118,4 +121,76 @@ test('新建直播、KOC 名单和交付原子落库，重复提交只有一份�
   assert.equal(row('SELECT stage FROM kol_collabs WHERE id=?',ticket.collab_id).stage,'content');
   assert.equal(row('SELECT COUNT(*) n FROM kol_deliverables').n,1);
   assert.equal(row('SELECT COUNT(*) n FROM kol_collabs').n,2);
+});
+
+test('Lark 新短视频报价由主管审名单，再由 TZ 确认意向。重复导入、在办报价更新不重复提报',async()=>{
+  const {env,row}=fixture();
+  const pv=await previewImport(env,sup,rows,m,scope);
+  await applyImport(env,sup,pv,new Set([2]),'模拟表/报价',scope);
+  const ticket=row("SELECT id,collab_id FROM kol_approvals WHERE step='list' AND status='pending' AND role='supervisor'");
+  const c=await getCollab(env,ticket.collab_id);
+  assert.equal(c.stage,'list_review');
+  assert.equal(c.bd_user_id,2);
+  assert.equal(c.tz_intent_by,null);
+  const note=JSON.parse(row("SELECT text FROM kol_events WHERE kind='proposal_note'").text);
+  assert.equal(note.approval_id,ticket.id);
+  assert.match(note.note,/模拟表\/报价 · #2/);
+  await assert.rejects(applyImport(env,sup,pv,new Set([2]),'模拟表/报价',scope));
+  const more=await previewImport(env,boss,[header,['alpha','6jt']],m,scope);
+  await applyImport(env,boss,more,new Set([2]),'模拟表/报价',scope);
+  assert.equal(row("SELECT COUNT(*) n FROM kol_approvals").n,1);
+  assert.equal((await getCollab(env,c.id)).stage,'list_review');
+  await assert.rejects(confirmCommercial(env,tz,c,'intent','approve',await contractStamp(c),''));
+  await assert.rejects(decide(env,bd,ticket.id,true,''));
+  assert.equal((await desk(env,sup,{filter:'approval'})).items[0].task,'vote');
+  await decide(env,boss,ticket.id,true,'核过名单');
+  const next=await getCollab(env,c.id);
+  assert.equal(next.stage,'negotiating');
+  assert.equal(next.tz_intent_by,null);
+  assert.equal((await desk(env,tz,{filter:'approval'})).items[0].task,'tzIntent');
+  await assert.rejects(confirmCommercial(env,sup,next,'intent','approve',await contractStamp(next),''));
+  await confirmCommercial(env,tz,next,'intent','approve',await contractStamp(next),'');
+  assert.equal((await getCollab(env,c.id)).tz_intent_by,tz.id);
+});
+
+test('Lark 新人导入复核本店权限。名单建单、留痕和达人写入同批回滚，退回保留来源',async()=>{
+  const {env,row,db}=fixture();
+  const pv=await previewImport(env,boss,[header,['fresh','5jt','','','id-new','bd1']],m,scope);
+  const send=()=>applyImport(env,boss,pv,new Set([2]),'Q1',scope);
+  db.exec("UPDATE users SET shop_scope='2' WHERE id=2");
+  await assert.rejects(send());
+  db.exec("UPDATE users SET shop_scope='1' WHERE id=2;UPDATE users SET active=0 WHERE id=1");
+  await assert.rejects(send());
+  db.exec(`UPDATE users SET active=1 WHERE id=1;
+    CREATE TRIGGER fail_note BEFORE INSERT ON kol_events WHEN NEW.kind='proposal_note'
+    BEGIN SELECT RAISE(ABORT,'test'); END;`);
+  await assert.rejects(send());
+  for(const table of ['kol_approvals','kol_events','kol_collabs'])assert.equal(row('SELECT COUNT(*) n FROM '+table).n,0);
+  assert.equal(row("SELECT COUNT(*) n FROM creators WHERE handle='fresh'").n,0);
+  db.exec("DROP TRIGGER fail_note");
+  await send();
+  const ticket=row("SELECT id,collab_id FROM kol_approvals WHERE step='list'");
+  await decide(env,sup,ticket.id,false,'等达人资料补齐');
+  assert.equal((await getCollab(env,ticket.collab_id)).stage,'draft');
+  assert.equal(row("SELECT COUNT(*) n FROM kol_events WHERE kind='proposal_note'").n,1);
+});
+
+test('一整页短视频的来源、行号与各自名单审批逐条对应，漏建任一条不留半页',async()=>{
+  const {env,row,db}=fixture();
+  const sheet=[header,...Array.from({length:IMPORT_PAGE},(_,i)=>['creator_'+i,'1jt','','','open_'+i,'bd1'])];
+  const pv=await previewImport(env,sup,sheet,m,scope);
+  const send=()=>applyImport(env,sup,pv,new Set(pv.map(p=>p.row)),'模拟来源'.repeat(130),scope);
+  db.exec(`CREATE TRIGGER skip_one BEFORE INSERT ON kol_approvals WHEN NEW.collab_id=3
+    BEGIN SELECT RAISE(IGNORE); END;`);
+  await assert.rejects(send());
+  assert.equal(row('SELECT COUNT(*) n FROM kol_collabs').n,0);
+  assert.equal(row('SELECT COUNT(*) n FROM kol_approvals').n,0);
+  db.exec('DROP TRIGGER skip_one');
+  assert.equal((await send()).created,IMPORT_PAGE);
+  const pairs=db.prepare(`SELECT r.handle,e.text FROM kol_events e JOIN kol_collabs k ON k.id=e.collab_id
+    JOIN creators r ON r.id=k.creator_id JOIN kol_approvals a ON a.id=e.text->>'approval_id' AND a.collab_id=k.id
+    WHERE e.kind='proposal_note' AND a.step='list' AND a.status='pending' AND k.stage='list_review'`).all();
+  assert.equal(pairs.length,IMPORT_PAGE);
+  assert.equal(new Set(pairs.map(p=>p.handle)).size,IMPORT_PAGE);
+  for(const p of pairs)assert.ok(JSON.parse(p.text).note.endsWith(' · #'+(Number(p.handle.split('_')[1])+2)));
 });

@@ -147,15 +147,6 @@ export async function createCollab(env: Env, user: SessionUser, creatorId: numbe
   return row.id;
 }
 
-/** 从 Lark 报价表导入的合作：价格已在 Lark 里谈定，直接进入「谈判中」，留下来源记录 */
-export async function importAsNegotiating(env: Env, user: SessionUser, collabId: number, quoteMinor: number, note: string | null, bdUserId: number | null, source: string) {
-  const c = await getCollab(env, collabId);
-  await env.DB.prepare('UPDATE kol_collabs SET quote_minor = ?, quote_note = ?, bd_user_id = COALESCE(?, bd_user_id), updated_at = ? WHERE id = ?')
-    .bind(quoteMinor, note, bdUserId, now(), collabId)
-    .run();
-  await setStage(env, c, 'negotiating', user, `从 Lark 报价表导入（${source}），价格已在 Lark 确认，跳过名单审核`);
-}
-
 /** 外部已同意只作为来源，仍需 TZ 在系统内确认。 */
 export async function importKocApproved(env: Env, user: SessionUser, collabId: number, bdUserId: number | null, source: string, info: string) {
   const c = await getCollab(env, collabId);

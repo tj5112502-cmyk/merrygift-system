@@ -502,6 +502,8 @@ export async function saveWeekly(env: Env, u: SessionUser, L: Lang, f: Record<st
   const month = String(f.month ?? '');
   if (!canEdit(u)) return { msg: wt(L, 'readonly'), err: true, shop, month };
   if (!/^(\d+|all)$/.test(shop) || !/^\d{4}-\d{2}$/.test(month)) return { msg: 'bad request', err: true, shop, month };
+  const mine = (await env.DB.prepare(`SELECT id FROM shops WHERE status = 'active'`).all<{ id: number }>()).results.filter((s) => inShopScope(u.shop_scope, s.id));
+  if (shop === 'all' ? mine.length < 2 : !mine.some((s) => String(s.id) === shop)) return { msg: wt(L, 'readonly'), err: true, shop, month };
   const before = await loadSaved(env, shop, month);
   const after: Saved = { t: {}, m: {} };
   for (const m of ALL) {

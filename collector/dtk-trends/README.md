@@ -2,7 +2,7 @@
 
 24 小时监测达人视频的采集端，跑在 Vultr 服务器 `45.77.38.163` 上。每 15 分钟读一次监测清单里 TikTok 视频的播放、点赞、评论、分享，写成 `history.csv`。清单由工作台决定：自营成片、达人合作贴发布链接后自动加入，也可在 `/videos` 手动加入；每条采 7 天，爆款延长一次到 14 天，到期自动从清单里去掉。采集器每轮开始前从中台取最新清单，并行采集（`DTK_WORKERS`，默认 4），一轮限时 12 分钟。
 
-工作台不直接抓 TikTok，只同步这份 CSV：Worker 每 15 分钟通过 Cloudflare Tunnel + Access 读取 `https://dtk-feed.tobiahwork.com/history.csv`，入库后在 `/kol/videos/monitor` 画曲线。入库代码在 `src/hub/video_monitor.ts`。
+工作台不直接抓 TikTok，只同步这份 CSV：Worker 每 15 分钟通过 Cloudflare Tunnel + Access 读取 `https://dtk-feed.tobiahwork.com/recent.csv`，入库后在 `/kol/videos/monitor` 画曲线。入库代码在 `src/hub/video_monitor.ts`。
 
 ```
 Vultr（采集）                                   Cloudflare                    Worker（工作台）
@@ -19,7 +19,7 @@ dtk-trends-web（127.0.0.1:18082）← cloudflared ←  Tunnel dtk-feed ← Acce
 |---|---|---|
 | `collect.py` | `/opt/dtk-trends/collect.py` | 采集一轮：每条视频、每个 15 分钟时段采一次，写 sqlite，再原子发布 `history.csv` 和 `index.html` |
 | `targets.txt` | `/opt/dtk-trends/targets.txt` | 清单的本地备份：每轮从中台取到最新清单就覆盖它；中台取不到时用它继续采 |
-| （生成） | `/var/lib/dtk-trends/public/recent.csv` | 最近 3 天的记录，工作台每 15 分钟同步这个；`history.csv` 是完整历史，首次导入 / 补数用 |
+| （生成） | `/var/lib/dtk-trends/public/recent.csv` | 最近 3 天的记录，工作台每 15 分钟同步这个；`history.csv` 是完整历史，首次导入 / 补数用，和 `index.html` 一起约每小时重写一次（`--repair` 时立即重写） |
 | `dtk-trends.env.example` | `/etc/dtk-trends.env`（权限 600） | 中台清单地址和 monitor 权限密钥（真实密钥只放服务器，不进仓库） |
 | `chart.html` | `/opt/dtk-trends/chart.html` | 服务器本机的简易图表模板（近 7 天），只在本机看 |
 | `systemd/dtk-trends.service` + `.timer` | `/etc/systemd/system/` | 每刻钟 00/15/30/45 跑一次 `collect.py`；`Persistent=true`，重启后补跑 |

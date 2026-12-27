@@ -1,3 +1,4 @@
+import {external} from './content_exchange';
 import {assertExecution,workReady} from './contract_evidence';
 import {releaseFinal} from './boost';
 // 一条交付、一份审过的初稿、一个平台 ID。原监测周期和采样永远保留。
@@ -11,7 +12,7 @@ type Fields = { platform_video_id?:string|null; delivery_key?:string|null; regis
   product_id?:string|null; authorization_ref?:string|null; draft_ref?:number|null; script_ref?:number|null;
   return_note?:string|null; revision_due?:string|null; actual_start?:number|null; room_id?:string|null };
 export type Slot = Deliverable & Fields;
-type Version = {id:number;kind:string;status:string;version:number;delivery_seq?:number|null;parent_script?:number|null};
+type Version = {id:number;kind:string;status:string;version:number;delivery_seq?:number|null;parent_script?:number|null;brief_ref?:number|null;exchange?:string|null;feedback?:string|null;submitted_by?:number|null};
 export type PublicationForm = {
   deliverable_id?:number|null; url:string; ad_code?:string|null; matches_draft:boolean; product_ok:boolean;
   claim?:string; published_at?:string; product_id?:string; authorization_ref?:string;
@@ -44,7 +45,9 @@ export async function claimList(env:Env,c:Collab,selected?:string) {
 
 export function eligibleVersions(list:Version[],ds:Slot[],d:Slot,kind:'script'|'draft') {
   const latest=list.filter(v=>v.kind===kind && v.delivery_seq===d.seq).sort((a,b)=>b.id-a.id)[0];
+  const brief=list.filter(v=>v.kind==='brief').sort((a,b)=>b.id-a.id)[0];
   const available = list.filter(v=>v.status==='approved' && v.kind===kind
+    && (!v.brief_ref||v.brief_ref===brief?.id)
     && (latest ? v.id===latest.id : v.delivery_seq==null)
     && (kind!=='draft' || !ds.some(x=>x.id!==d.id && x.draft_ref===v.id)));
   // 旧版本没有逐条绑定，不能把已发视频原来使用的份额再次用掉。
@@ -119,9 +122,12 @@ export async function register(env:Env,user:SessionUser,c:Collab,ds:Slot[],d:Slo
   if (versions.results.some(v=>v.status==='submitted' && (v.delivery_seq==null || v.delivery_seq===d.seq))) {
     throw new KolError('上一版还在审批中');
   }
-  const draft=choose(eligibleVersions(versions.results,ds,d,'draft'),f.draft_id,paidVideo && c.draft_rounds!==0);
+  const strict=external(c);
+  const draft=choose(eligibleVersions(versions.results,ds,d,'draft'),f.draft_id,paidVideo && (strict||c.draft_rounds!==0));
   const script=choose(eligibleVersions(versions.results,ds,d,'script'),f.script_id || draft?.parent_script || undefined,
-    paidVideo && (c.script_rounds??0)>0);
+    paidVideo && (strict||(c.script_rounds??0)>0));
+  if(strict&&(!draft?.exchange||!script?.exchange||!draft.brief_ref||draft.brief_ref!==script.brief_ref||
+    draft.parent_script!==script.id||draft.delivery_seq!==d.seq||script.delivery_seq!==d.seq))throw new KolError(versionError);
   if (draft?.parent_script && draft.parent_script!==script?.id) throw new KolError(versionError);
   const agreed=products(c.products,'product_id'), seen=products(v?.products_json,'id');
   const matching=agreed.length ? agreed.filter(id=>!seen.length || seen.includes(id)) : seen;
@@ -136,7 +142,7 @@ export async function register(env:Env,user:SessionUser,c:Collab,ds:Slot[],d:Slo
   const sql=[db.prepare(`INSERT INTO kol_events(collab_id,at,user_id,kind,text,delivery_json)
     VALUES((SELECT c.id FROM kol_collabs c JOIN kol_deliverables d ON d.collab_id=c.id JOIN creators cr ON cr.id=c.creator_id
       WHERE c.id=? AND c.shop_id=? AND c.creator_id=? AND c.bd_user_id IS ? AND c.stage='content' AND c.kind=d.kind AND ${workReady.replaceAll('kol_collabs.','c.')}
-        AND c.quote_minor IS ? AND c.products IS ? AND cr.handle=? AND d.id=? AND d.status='pending' AND d.delivery_key IS ?
+        AND c.content_flow IS ? AND c.quote_minor IS ? AND c.products IS ? AND cr.handle=? AND d.id=? AND d.status='pending' AND d.delivery_key IS ?
         AND COALESCE((SELECT MAX(v.id) FROM kol_versions v WHERE v.collab_id=c.id),0)=?
         AND NOT EXISTS(SELECT 1 FROM kol_deliverables other WHERE other.id<>d.id AND (
           (other.publish_url=? AND (? IS NOT NULL OR ? IS NULL))
@@ -156,7 +162,7 @@ export async function register(env:Env,user:SessionUser,c:Collab,ds:Slot[],d:Slo
             LOWER(LTRIM(COALESCE(x.account,x.creator_handle,cr.handle),'@'))<>LOWER(cr.handle)))
           AND (? IS NULL OR EXISTS(SELECT 1 FROM video_tracks x WHERE x.id=? AND x.video_id=?))
         ))),?,?,'publish',?,?)`)
-    .bind(c.id,c.shop_id,c.creator_id,c.bd_user_id,c.quote_minor,c.products,creator!.handle,d.id,d.delivery_key??null,latest,
+    .bind(c.id,c.shop_id,c.creator_id,c.bd_user_id,c.content_flow??null,c.quote_minor,c.products,creator!.handle,d.id,d.delivery_key??null,latest,
       url,vid,d.room_id??null,vid,vid,vid,vid,Number(!!v),vid,vid,v?.products_json??null,v?.post_time??null,vid,url,vid,url,vid,v?.track_id??null,v?.track_id??null,vid,
       t,user.id,`#${d.seq} · ${url}`,snapshot)];
   if (vid) {

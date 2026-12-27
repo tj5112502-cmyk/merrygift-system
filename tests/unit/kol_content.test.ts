@@ -1,3 +1,7 @@
+import {now} from '../../src/env';
+import {sendFeedback} from '../../src/kol/content_exchange';
+import {decide,publish} from '../../src/kol/service';
+import {desk} from '../../src/kol/workdesk';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { schemaDb } from './schema';
@@ -114,4 +118,105 @@ test('审稿按合同唤起阶段付款审批，不因后续新稿重开已退�
   await send('draft',2);await vote(4);
   assert.equal(row('SELECT status FROM kol_payments WHERE seq=2').status,'pending_approval');
   assert.equal(row("SELECT COUNT(*) n FROM kol_approvals WHERE step='payment'").n,2);
+});
+
+const when=(seconds=0)=>new Date((now()+25200+seconds)*1000).toISOString().slice(0,16);
+async function managed() {
+  const {env,db,row}=await setup();
+  db.exec(`UPDATE kol_collabs SET stage='contracted',products='[{"product_id":"9911223344","commission_bp":1200}]',
+    script_rounds=0,draft_rounds=0,contract_nonce='signed',contract_signed_at=unixepoch()-86400 WHERE id=1;
+    UPDATE kol_collabs SET stage='invited',tz_state='confirmed',tz_terms_by=3 WHERE id=1`);
+  const c=await getCollab(env,1);
+  const exchange={via:'whatsapp',confirm:'1',sent_at:when(-3600),previous_id:0};
+  const version=(kind:'brief'|'script'|'draft',extra:Record<string,unknown>={},u:any=bd)=>submitVersion(env,u,c,kind,
+    {...exchange,body:'稿件',delivery_seq:1,...extra});
+  const feedback={via:'email',confirm:'1',sent_at:when(),response:'received',reply:'同意，今天给新版'};
+  const post=()=>publish(env,bd,c,{deliverable_id:1,product_id:'9911223344',product_ok:true,matches_draft:true,
+    url:'https://www.tiktok.com/@alpha/video/'+((BigInt(now()-3600)<<32n)+5n)});
+  return {env,db,row,c,version,feedback,post};
+}
+test('新签短视频即使合同为 0 次修改，也必须发 Brief、审脚本和对应初稿。新 Brief 不沿用原审批',async()=>{
+  const {db,env,c,row,version,post}=await managed();
+  assert.equal(c.content_flow,1);
+  await assert.rejects(version('script'),/Brief/);
+  for(const f of [{via:''},{sent_at:'2026-02-30T10:30'},{sent_at:when(600)},{sent_at:when(-172800)},{confirm:'0'}]){
+    await assert.rejects(version('brief',f),/渠道/);
+  }
+  assert.throws(()=>db.exec("UPDATE kol_deliverables SET status='published' WHERE seq=1"),/content review/);
+  const b=await version('brief');
+  assert.deepEqual(JSON.parse(row('SELECT exchange FROM kol_versions WHERE id=1').exchange).products,['9911223344']);
+  await assert.rejects(post(),/版本/);
+  await assert.rejects(version('script',{brief_id:999}),/Brief/);
+  await assert.rejects(version('draft',{brief_id:b.id}),/脚本/);
+  const s=await version('script',{brief_id:b.id});
+  await assert.rejects(version('brief',{previous_id:b.id}));
+  await assert.rejects(version('draft',{brief_id:b.id,script_id:s.id}),/审批中/);
+  await decide(env,sup,1,true,'');
+  await assert.rejects(post(),/版本/);
+  await assert.rejects(version('draft',{brief_id:b.id,script_id:s.id,delivery_seq:2}),/脚本/);
+  const d=await version('draft',{brief_id:b.id,script_id:s.id});
+  await reviewContent(env,sup,2,true,'');
+  assert.equal(row('SELECT parent_script FROM kol_versions WHERE id=?',d.id).parent_script,s.id);
+  assert.equal(row("SELECT count(*) n FROM kol_events WHERE kind='warn'").n,0);
+  const fresh=await version('brief',{previous_id:b.id});
+  assert.ok(fresh.id>b.id);
+  await assert.rejects(post(),/版本/);
+  await assert.rejects(version('draft',{brief_id:fresh.id,script_id:s.id,previous_id:d.id}),/脚本/);
+  assert.throws(()=>db.exec("UPDATE kol_versions SET brief_ref=2 WHERE id=3"),/immutable/);
+  assert.equal(row("SELECT COUNT(*) n FROM kol_versions WHERE kind IN ('script','draft') AND status='approved'").n,2);
+});
+test('逐版登记意见已转达，内部已读不能替代。复交核实版本、实际时间和处理说明，只发一次待审',async()=>{
+  const {env,c,version,feedback,row,db}=await managed();
+  const b=await version('brief');
+  const s=await version('script',{brief_id:b.id});
+  const revised={brief_id:b.id,previous_id:s.id,sent_at:when(),resolution:'补齐字幕，修正口播'};
+  await assert.rejects(decide(env,sup,1,false,'修改'),/日期/);
+  await reviewContent(env,sup,1,false,'补字幕','2099-01-01');
+  await assert.rejects(version('script',revised),/转达/);
+  const tasks=async()=> (await desk(env,bd,{filter:'returned'})).items.map(x=>x.task);
+  assert.deepEqual(await tasks(),['relayContent']);
+  for(const f of [{via:''},{confirm:'0'},{sent_at:when(-86400)},{reply:''},{response:'waiting'},{response:'bogus'}]){
+    await assert.rejects(sendFeedback(env,bd,c,s.id,{...feedback,...f}));
+  }
+  await assert.rejects(sendFeedback(env,{...bd,id:5},c,s.id,feedback));
+  await assert.rejects(sendFeedback(env,{...sup,shop_scope:'2'},c,s.id,feedback));
+  db.exec(`CREATE TRIGGER deny_feedback BEFORE INSERT ON audit_log WHEN NEW.action='kol.content.feedback'
+    BEGIN SELECT RAISE(ABORT,'audit'); END;`);
+  await assert.rejects(sendFeedback(env,bd,c,s.id,feedback));
+  assert.equal(row('SELECT feedback FROM kol_versions WHERE id=?',s.id).feedback,null);
+  db.exec('DROP TRIGGER deny_feedback');
+  const attempts=await Promise.allSettled([1,2].map(()=>sendFeedback(env,bd,c,s.id,feedback)));
+  assert.equal(attempts.filter(r=>r.status==='fulfilled').length,1);
+  assert.deepEqual(await tasks(),['fixContent']);
+  assert.throws(()=>db.exec(`UPDATE kol_versions SET feedback=NULL WHERE id=${s.id}`),/immutable/);
+  await assert.rejects(version('script',{...revised,resolution:' '}),/修改说明/);
+  await assert.rejects(version('script',{...revised,sent_at:when(-300)}));
+  const versions=await Promise.allSettled([1,2].map(()=>version('script',revised)));
+  assert.equal(versions.filter(r=>r.status==='fulfilled').length,1);
+  const record=row("SELECT revised_from,exchange FROM kol_versions WHERE kind='script' AND version=2");
+  assert.equal(record.revised_from,s.id);
+  assert.equal(JSON.parse(record.exchange).resolution,revised.resolution);
+  assert.equal(row("SELECT count(*) n FROM kol_events WHERE kind='warn'").n,1);
+  assert.equal(row("SELECT count(*) n FROM kol_approvals WHERE status='pending'").n,1);
+  assert.equal(row("SELECT count(*) n FROM audit_log WHERE action='kol.content.feedback'").n,1);
+});
+test('稿件由不同人审核。旧表单、停用账号或交接后不得操作，旧合同不改流程',async()=>{
+  const {env,c,version,db,row}=await managed();
+  const b=await version('brief');
+  const s=await version('script',{brief_id:b.id},sup);
+  await assert.rejects(reviewContent(env,sup,1,true,''),/权限/);
+  await assert.rejects(decide(env,sup,1,true,''),/权限/);
+  assert.equal((await desk(env,sup,{filter:'approval'})).items.some(x=>x.task==='vote'&&x.ref===1),false);
+  db.exec("UPDATE users SET active=0 WHERE id=1");
+  await assert.rejects(reviewContent(env,boss,1,true,'代审'));
+  db.exec("UPDATE users SET active=1 WHERE id=1");
+  await reviewContent(env,boss,1,true,'代审');
+  db.exec('UPDATE kol_collabs SET bd_user_id=5 WHERE id=1');
+  await assert.rejects(version('draft',{brief_id:b.id,script_id:s.id}));
+  assert.equal(row("SELECT COUNT(*) n FROM kol_versions").n,2);
+  const old=await setup();
+  await old.send('script',1);
+  old.db.exec("UPDATE kol_collabs SET tz_state='confirmed',tz_terms_by=3,contract_signed_at=unixepoch()");
+  assert.equal((await getCollab(old.env,1)).content_flow,null);
+  assert.equal(c.content_flow,1);
 });

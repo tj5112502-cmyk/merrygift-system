@@ -1,3 +1,4 @@
+import {assertExecution,workReady} from './contract_evidence';
 import {releaseFinal} from './boost';
 // 一条交付、一份审过的初稿、一个平台 ID。原监测周期和采样永远保留。
 import { now, jakartaDay, type Env, type SessionUser } from '../env';
@@ -102,6 +103,7 @@ async function transact(env:Env,sql:D1PreparedStatement[],message:string) {
 
 export async function register(env:Env,user:SessionUser,c:Collab,ds:Slot[],d:Slot,f:PublicationForm) {
   if (!canOperate(user,c.bd_user_id) || !inShopScope(user.shop_scope,c.shop_id)) throw new KolError('没有权限');
+  await assertExecution(env,c);
   if (!f.matches_draft || !f.product_ok) throw new KolError('请确认：按审过的初稿发布、挂车商品正确');
   if (d.kind!==c.kind || (f.revision!=null && f.revision!==(d.delivery_key??''))) throw new KolError(stale);
   const db=env.DB;
@@ -133,7 +135,7 @@ export async function register(env:Env,user:SessionUser,c:Collab,ds:Slot[],d:Slo
   // 若交付已变，标量子查询为空，事件的非空约束令整批回滚。重新检查操作者、审批档位和监测归属。
   const sql=[db.prepare(`INSERT INTO kol_events(collab_id,at,user_id,kind,text,delivery_json)
     VALUES((SELECT c.id FROM kol_collabs c JOIN kol_deliverables d ON d.collab_id=c.id JOIN creators cr ON cr.id=c.creator_id
-      WHERE c.id=? AND c.shop_id=? AND c.creator_id=? AND c.bd_user_id IS ? AND c.stage='content' AND c.kind=d.kind
+      WHERE c.id=? AND c.shop_id=? AND c.creator_id=? AND c.bd_user_id IS ? AND c.stage='content' AND c.kind=d.kind AND ${workReady.replaceAll('kol_collabs.','c.')}
         AND c.quote_minor IS ? AND c.products IS ? AND cr.handle=? AND d.id=? AND d.status='pending' AND d.delivery_key IS ?
         AND COALESCE((SELECT MAX(v.id) FROM kol_versions v WHERE v.collab_id=c.id),0)=?
         AND NOT EXISTS(SELECT 1 FROM kol_deliverables other WHERE other.id<>d.id AND (

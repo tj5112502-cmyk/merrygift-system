@@ -1,3 +1,5 @@
+import {isTZ} from './tz';
+import {workReady} from './contract_evidence';
 // 队列由当前业务状态推导，不复制一份能被手动误关的审批、应付、交付或跟进状态。
 import type {Env,SessionUser} from '../env';
 import {canActAs,canSeeKol,JT} from './rules';
@@ -50,6 +52,7 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
     :"prev.ref_id IS a.ref_id AND prev.created_at=a.created_at";
   const noChange="NOT EXISTS(SELECT 1 FROM kol_changes z WHERE z.collab_id=k.id AND z.status='pending' AND z.kind IN ('quote','cancel'))";
   const boost=has('kol_deliverables','boost_by');
+  const execution=boost?workReady.replaceAll('kol_collabs.','k.'):'1';
   const ready="(p.trigger<>'published' OR k.accepted_at IS NOT NULL)"+(boost?
     " AND NOT EXISTS(SELECT 1 FROM kol_video_final_gate g WHERE g.id=p.id AND g.reason IS NOT NULL)":"");
   if(manager||brand) add('approval','vote',`deals k JOIN kol_approvals a ON a.collab_id=k.id CROSS JOIN who w
@@ -104,11 +107,17 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
       `all_deals k JOIN kol_events e ON e.collab_id=k.id CROSS JOIN who w
         WHERE e.kind='settle_request' AND e.user_id IS NOT w.uid AND e.settlement_status='pending'`,'e.id','e.at+172800');
   }
+  const tz=has('kol_collabs','tz_revision');
+  const tzWait=tz?"k.kind='video' AND k.is_koc=0 AND k.stage='negotiating' AND (k.tz_intent_by IS NULL OR k.tz_state IS 'pending')":'0';
+  if(tz&&isTZ(u))add('approval',`CASE WHEN k.tz_intent_by IS NULL THEN 'tzIntent' ELSE 'tzTerms' END`,
+    `deals k CROSS JOIN who w WHERE ${tzWait} AND (w.role<>'bd' OR k.bd_user_id=w.uid)`,'k.id','k.updated_at+172800');
   const invitation=has('kol_collabs','invite_state')?"k.invite_state IN ('sending','unknown')":'0';
   const sign=has('kol_collabs','contract_nonce')?"k.contract_nonce IS NOT NULL AND k.contract_signed_at IS NULL":'0';
   add('delivery',`CASE WHEN k.stage='draft' THEN 'list' WHEN k.stage='negotiating' THEN 'terms'
       WHEN k.stage='accepted' THEN 'close' WHEN ${invitation} THEN 'checkInvite' WHEN ${sign} THEN 'sign' ELSE 'invite' END`,
     `work k CROSS JOIN who w WHERE k.stage IN ('draft','negotiating','accepted','contracted')
+      AND NOT (${tzWait})
+      AND (k.stage<>'contracted' OR ${sign} OR ${invitation} OR ${execution})
       AND (k.stage<>'accepted' OR (NOT ${past}${rating?' AND NOT ('+rating+')':''}))`,'k.id','NULL','NULL',returned);
   add('delivery','contractReturn',`work k WHERE k.is_koc=0 AND k.stage='contract_review'
     AND NOT EXISTS(SELECT 1 FROM kol_approvals a WHERE a.collab_id=k.id AND a.step='contract' AND a.status='pending'
@@ -345,7 +354,7 @@ export function deskActionUrl(t:Work) {
   if(t.area==='payment'&&t.task!=='adjustment')return deal+'pay-'+ref;
   if(t.task==='ship'||t.task==='receipt')return deal+'sample-'+ref;
   const section:Record<string,string>={
-    list:'proposal',terms:'terms',sign:'signature',contractReturn:'signature',invite:'invite',checkInvite:'invite',
+    tzIntent:'commercial',tzTerms:'commercial',list:'proposal',terms:'terms',sign:'signature',contractReturn:'signature',invite:'invite',checkInvite:'invite',
     close:'journey',accept:'deliverables',verifyPost:'deliverables',live:'lives',fixSample:'sample-plan',issue:'journey',
     content:'journey',received:'journey',fixDelivery:'journey',fixContent:'journey',
   };

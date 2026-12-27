@@ -2,7 +2,7 @@
 // 字段在不同接口版本里嵌套位置不同（202309 平铺，202501 放在 *_breakdown 里），所以按字段名在整个对象里找
 import type { Env } from '../env';
 import { jakartaDay, now, toMinor } from '../env';
-import { loadShopCtx, ttsCall } from '../lib/tts';
+import { loadShopCtx, ttsCall, TtsError } from '../lib/tts';
 import { activeShops, finishRun, releaseLease, startRun, takeLease } from './sync';
 
 const STATEMENTS_PATH = '/finance/202309/statements';
@@ -113,15 +113,27 @@ export async function syncFinance(env: Env, shopId: number, lookbackDays = 7, bu
     const todo = (
       await env.DB.prepare('SELECT statement_id FROM fin_statements WHERE shop_id = ? AND tx_synced = 0 ORDER BY statement_time LIMIT 60').bind(shopId).all<{ statement_id: string }>()
     ).results;
+    // 平台明确拒绝某一张时跳过它、记下错误，后面的照常拉；限流和平台故障仍然整轮停下
+    let refused = '';
+    const read = async (path: string, opts: Parameters<typeof ttsCall>[3]) => {
+      try {
+        return await ttsCall<any>(env, ctx, path, opts);
+      } catch (e) {
+        if (!(e instanceof TtsError) || e.isRateLimited || e.code <= 0 || (e.httpStatus ?? 0) >= 500) throw e;
+        refused = `statement refused ${e.code}`;
+        return null;
+      }
+    };
     for (const st of todo) {
       if (Date.now() > deadline) break;
       let tok: string | undefined;
       let done = false;
       while (Date.now() < deadline) {
-        const d = await ttsCall<any>(env, ctx, txPath(st.statement_id), {
+        const d = await read(txPath(st.statement_id), {
           query: { page_size: 100, sort_field: 'order_create_time', sort_order: 'ASC', page_token: tok },
           keepRaw: true,
         });
+        if (!d) break;
         pages++;
         const list: any[] = d?.statement_transactions ?? d?.transactions ?? [];
         const stmts = list.map(parseTransaction).filter((x) => x.id).map((x) =>
@@ -153,7 +165,7 @@ export async function syncFinance(env: Env, shopId: number, lookbackDays = 7, bu
       'SELECT 1 FROM fin_statements WHERE shop_id = ? AND tx_synced = 0 LIMIT 1',
     ).bind(shopId).first();
     await releaseLease(env, shopId, 'finance', complete ? to : null);
-    await finishRun(env, runId, pages, rows, undefined, complete);
+    await finishRun(env, runId, pages, rows, refused || undefined, complete);
   } catch (e) {
     // 常见：应用没开通 Finance 权限。只记在同步记录里，经营页会提示，不发告警刷屏
     await releaseLease(env, shopId, 'finance', null);

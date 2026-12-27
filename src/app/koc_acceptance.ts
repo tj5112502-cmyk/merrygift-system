@@ -1,3 +1,4 @@
+import {discovered} from '../kol/sample_discovery';
 import {jakartaDay,now,type Env,type SessionUser} from '../env';
 import {canActAs} from '../kol/rules';
 import {canCheck,checks,checkLink,type CheckStep} from '../kol/sample_acceptance';
@@ -10,7 +11,7 @@ export const checkTitle:Record<CheckStep,KocKey>={
   submitted:'toCheck',requested:'waivePending',approved:'verified',returned:'redoVideo',waived:'excused',
 };
 
-export async function acceptancePanel(env:Env,u:SessionUser,L:Lang,s:Sample,stamp:string,url:string){
+export async function acceptancePanel(env:Env,u:SessionUser,L:Lang,s:Sample,stamp:string,url:string,recordUrl:string){
   const l=(k:KocKey)=>esc(kocText(L,k));
   const title=`<h3>${l('acceptance')}</h3>`;
   if(s.collab_id)return `<section class="card" id="acceptance">${title}<a href="/kol/c/${s.collab_id}#deliverables">${l('useFormal')} · #${s.collab_id} →</a></section>`;
@@ -42,6 +43,14 @@ export async function acceptancePanel(env:Env,u:SessionUser,L:Lang,s:Sample,stam
         ${link(v.video_id)}</p>`).join('');
       body+=action('submit','submitVideo',selected+reason(latest?'resolved':'checkMemo',!!latest));
     } else {
+      const videos=await discovered(env,u,s);
+      if(videos.length) body+=`<p>${l('foundVideo')}</p>`+videos.map(v=>`<form method="post" action="${esc(recordUrl)}">
+        <p>${esc(v.day)} · ${link(v.video_id)}</p>
+        <input type="hidden" name="stamp" value="${stamp}"><input type="hidden" name="kind" value="video">
+        <input type="hidden" name="candidate" value="1"><input type="hidden" name="video" value="${esc(v.video_id)}">
+        <input type="hidden" name="date" value="${esc(v.day)}">
+        <p><label><input type="checkbox" name="confirm" value="1" required> ${l('matchVideo')}</label></p>
+        <button class="ghost">${l('addVideo')}</button></form>`).join('');
       body+=`<p><a href="#video-evidence">${l('logBefore')} →</a></p>
         <details class="more"><summary>${l('askWaive')}</summary>${action('request','askWaive',reason('whyWaive'))}</details>`;
     }

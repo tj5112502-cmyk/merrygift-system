@@ -202,6 +202,7 @@ const d = {
   wd_application: { zh: "审核样品申请", en: "Review sample application", id: "Tinjau permintaan sampel" },
   wd_dispatch: { zh: "跟进平台发货", en: "Follow up shipment", id: "Cek pengiriman platform" },
   wd_sampleChecks:{zh:'寄样验收与退回',en:'Sample video reviews and revisions',id:'Pemeriksaan dan revisi video sampel'},
+  wd_sampleReady:{zh:'BD 核对视频并送审',en:'BD · Check and submit video',id:'BD · Periksa dan ajukan video'},
   wd_sampleVerify:{zh:'主管验收寄样视频',en:'Review sample video',id:'Periksa video sampel'},
   wd_sampleWaive:{zh:'主管核对免交原因',en:'Review sample waiver',id:'Tinjau pembebasan sampel'},
   wd_sampleRedo:{zh:'BD 补交寄样视频',en:'BD · Resubmit sample video',id:'BD · Ajukan ulang video sampel'},

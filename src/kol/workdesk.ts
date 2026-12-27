@@ -1,3 +1,4 @@
+import {hasFootage} from './sample_discovery';
 import {sampleBd} from './sample_bd';
 import {isTZ} from './tz';
 import {workReady} from './contract_evidence';
@@ -202,6 +203,11 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
   // 普通寄样验收留在站内。待审交给主管，退回按 WIB 复交日回到本单 BD。正式合作仍只走发布核对。
   if(!escalation&&!brand&&has('kol_samples','video_step')) {
     const mine=manager?'1':`${sampleBd}=w.uid AND ${sampleScope(true).replaceAll('?','w.uid')}`;
+    add('samples','sampleReady',`allowed sh CROSS JOIN kol_care_receipts r ON r.shop_id=sh.id
+        CROSS JOIN kol_samples s ON s.shop_id=r.shop_id AND s.id=r.sample_id CROSS JOIN who w
+        WHERE s.status IN ('SHIPPED','CONTENT_PENDING') AND s.video_step IS NULL AND s.collab_id IS NULL
+          AND (s.status='CONTENT_PENDING' OR r.received_at BETWEEN 1 AND unixepoch())
+          AND ${hasFootage} AND ${mine}`,'s.id','NULL','s.product_title','NULL',`s.shop_id,${sampleBd},NULL,s.creator_username`);
     add('samples',`CASE WHEN s.video_step='requested' THEN 'sampleWaive' WHEN s.video_step='submitted'
       THEN 'sampleVerify' ELSE 'sampleRedo' END`,
       `allowed sh CROSS JOIN kol_samples s INDEXED BY kol_sample_check_queue ON s.shop_id=sh.id AND s.video_step IS NOT NULL
@@ -277,7 +283,7 @@ const filters:Record<string,string>={
   kocTasks:'q.koc=1',applications:"q.task IN ('application','verifySample')",
   expired:"q.task='application' AND q.due<unixepoch()",verifySample:"q.task='verifySample'",dispatch:"q.task='dispatch'",
   replies:"q.task='reply'",visits:"q.task IN ('sampleVisit','sampleCare','revisit')",sampleCare:"q.task='sampleCare'",
-  sampleVisit:"q.task='sampleVisit'",sampleChecks:"q.task IN ('sampleVerify','sampleWaive','sampleRedo')",
+  sampleVisit:"q.task='sampleVisit'",sampleChecks:"q.task IN ('sampleVerify','sampleWaive','sampleRedo','sampleReady')",
   approval:"(q.area='approval' OR q.task IN ('sampleVerify','sampleWaive'))",
   escalate:`q.bucket='priority' AND q.task<>'sampleVisit' AND ((q.area IN ('follow','samples','review') OR q.task IN ('fixDelivery','fixContent','verify','adjustment','issue'))
       AND q.due<unixepoch() OR q.owner_id IS NULL AND q.area IN ('follow','samples','delivery')
@@ -295,7 +301,7 @@ export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;today?:boo
   const filter=opts.filter==='escalate' && u.role==='admin'?'escalate':deskFilters.find(x=>x===opts.filter)??'priority';
   const where=(f:typeof deskFilters[number]|'escalate')=>filters[f]??`q.area='${f}'`;
   const match=where(filter);
-  const breakdown=deskTypes.map(f=>`COUNT(*) FILTER(WHERE ${where(f)}) AS ${f}`).join(',');
+  const breakdown=deskTypes.map(f=>`COUNT(*) FILTER(WHERE ${where(f)}) OVER () AS ${f}`).join(',');
   const has=await features(env);
   // 只有导航的独立计数可以预先排除线索，页面仍需对全部分类计数。
   const arms=sources(has,u,!!opts.count && filter==='priority',filter==='escalate');
@@ -318,14 +324,14 @@ export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;today?:boo
   const order='q.due IS NULL,q.due,q.area,q.shop_id,q.deal,q.task,q.ref,q.handle';
   const digest=opts.today&&filter==='priority'?
     `,COUNT(*) FILTER(WHERE ${where('approval')}) approvals,COUNT(*) FILTER(WHERE ${where('duePay')}) duePay`:'';
-  // 首屏只取 50 条。深页复用 totals 的真实条数定位末页，避免 OFFSET 子查询再次展开整套队列。
-  const page=opts.page??1;
-  const requested=Number.isSafeInteger(page)&&page>1?page-1:0;
-  const pageRows=requested?`SELECT q.*,ROW_NUMBER() OVER (ORDER BY ${order}) AS pos FROM scoped q WHERE ${match}`:
-    `SELECT * FROM scoped q WHERE ${match} ORDER BY ${order} LIMIT ${deskSize}`;
-  const within=requested?`(q.pos-1)/${deskSize}=MIN(?,(t.total-1)/${deskSize})`:'1';
-  // totals 与当前页共用已授权队列，避免筛选时重复展开每个来源的权限子查询。
-  const share=!opts.count;
+  // 带权限的队列只在语法树里展开一次。窗口同时给出当前筛选和各分类总数，
+  // 首屏用 LIMIT，空筛选保留统计，深页按实际匹配数回到末页。
+  const requested=Math.max(0,Number.isSafeInteger(opts.page)?opts.page!-1:0);
+  const ranking=`q.matched DESC,${order}`;
+  const pageRows=requested
+    ?`SELECT * FROM (SELECT q.*,ROW_NUMBER() OVER (ORDER BY ${ranking}) pos FROM scored q)
+        WHERE (pos-1)/${deskSize}=MIN(?,MAX(0,total-1)/${deskSize}) AND (matched OR total=0 AND pos=1)`
+    :`SELECT * FROM scored q ORDER BY ${ranking} LIMIT ${deskSize}`;
   const pictures=has('kol_samples','shipment_lines')&&filter!=='escalate';
   const query=`WITH who AS (SELECT ? uid,? role,? manager),allowed AS (
       SELECT id,name FROM shops WHERE status='active' AND (? OR id IN (SELECT value FROM json_each(?))) AND (?=0 OR id=?)),
@@ -334,30 +340,31 @@ export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;today?:boo
     work AS (SELECT k.* FROM deals k CROSS JOIN who w WHERE w.manager OR k.bd_user_id=w.uid),
     ${groups.join(',')},
     queue(area,task,shop_id,owner_id,deal,handle,ref,due,detail,note) AS (${union}),
-    scoped AS ${share?'MATERIALIZED ':''}(
+    scoped AS (
       SELECT q.*,COALESCE(k.is_koc,0) koc,
         CASE WHEN q.task IN ('leadChat','leadSample','leadBoth') THEN 'signals'
         WHEN q.task='application' AND q.due>unixepoch()+172800 THEN 'later' ELSE 'priority' END bucket
       FROM queue q CROSS JOIN allowed sh ON sh.id=q.shop_id LEFT JOIN kol_collabs k ON k.id=q.deal AND k.shop_id=q.shop_id)
     ${opts.count?`SELECT COUNT(*) total${digest} FROM scoped q WHERE ${match}`:`,
-    totals AS (SELECT COUNT(*) FILTER(WHERE ${match}) total,COUNT(*) FILTER(WHERE bucket='priority') priority,
-      COUNT(*) FILTER(WHERE bucket='later') later,COUNT(*) FILTER(WHERE bucket='signals') signals,
+    scored AS (SELECT q.*,CASE WHEN ${match} THEN 1 ELSE 0 END matched,
+      COUNT(*) FILTER(WHERE ${match}) OVER () total,COUNT(*) FILTER(WHERE bucket='priority') OVER () priority,
+      COUNT(*) FILTER(WHERE bucket='later') OVER () later,COUNT(*) FILTER(WHERE bucket='signals') OVER () signals,
       ${breakdown} FROM scoped q),
     current_page AS (${pageRows})
-    SELECT q.*,t.*,sh.name shop,us.display_name owner
+    SELECT q.*,sh.name shop,us.display_name owner
         ${pictures?",pic.product_id,pic.sku_id,CASE WHEN pic.source='manual' THEN pic.shipment_lines END shipment_lines":''}
-      FROM totals t LEFT JOIN current_page q ON ${within}
-      ${pictures?`LEFT JOIN kol_samples pic ON q.task IN ('application','dispatch','sampleVisit','sampleCare','verifySample','sampleVerify','sampleWaive','sampleRedo')
+      FROM current_page q
+      ${pictures?`LEFT JOIN kol_samples pic ON q.task IN ('application','dispatch','sampleVisit','sampleCare','verifySample','sampleVerify','sampleWaive','sampleRedo','sampleReady')
         AND pic.shop_id=q.shop_id AND pic.id=q.ref`:''}
-      LEFT JOIN allowed sh ON sh.id=q.shop_id LEFT JOIN users us ON us.id=q.owner_id ORDER BY ${order}`}`;
+      LEFT JOIN allowed sh ON sh.id=q.shop_id LEFT JOIN users us ON us.id=q.owner_id WHERE q.matched OR q.total=0 ORDER BY ${order}`}`;
   const rows=await env.DB.prepare(query).bind(u.id,u.role,Number(canActAs(u,'supervisor')),Number(u.shop_scope==='*'),
     JSON.stringify(u.shop_scope.split(',').map(Number).filter(Number.isSafeInteger)),opts.shop||0,opts.shop||0,
-    ...(opts.count||!requested?[]:[requested])).all<Work & DeskSummary & Totals & {approvals?:number;duePay?:number}>();
+    ...(opts.count||!requested?[]:[requested])).all<Work & DeskSummary & Totals & {matched?:number;approvals?:number;duePay?:number}>();
   const first=rows.results[0];
   const summary=opts.count||!first?empty:{priority:first.priority,later:first.later,signals:first.signals,koc:first.kocTasks};
   if(!opts.count&&first) for(const key of deskTypes)types[key]=first[key];
   const home=digest&&opts.count?{today:{approval:first?.approvals??0,duePay:first?.duePay??0}}:{};
-  return {...home,links,summary,types,total:first?.total??0,items:opts.count?[]:rows.results.filter(t=>t.area)};
+  return {...home,links,summary,types,total:first?.total??0,items:opts.count?[]:rows.results.filter(t=>t.matched)};
 }
 
 // 仅页面使用精确表单地址。提醒消息仍用原来的通用链接，KOC、跨业务入口不变。
@@ -382,7 +389,7 @@ export function deskActionUrl(t:Work) {
 export function taskUrl(t:Work){
   if(t.area==='follow') return `/kol/follow/${t.shop_id}/${encodeURIComponent(t.handle??'')}`;
   if(t.task==='intake') return `/kol/intake/${Number(t.ref)}`;
-  if(['sampleVerify','sampleWaive','sampleRedo'].includes(t.task))return `/kol/koc/${t.shop_id}/${encodeURIComponent(String(t.ref))}#acceptance`;
+  if(['sampleVerify','sampleWaive','sampleRedo','sampleReady'].includes(t.task))return `/kol/koc/${t.shop_id}/${encodeURIComponent(String(t.ref))}#acceptance`;
   if(t.task==='sampleCare') return `/kol/koc/${t.shop_id}/${encodeURIComponent(String(t.ref))}#care`;
   if(t.task==='sampleVisit') return `/kol/koc/${t.shop_id}/${encodeURIComponent(String(t.ref))}#tracking`;
   if(t.task==='batch') return `/kol/outreach/${Number(t.ref)}`;

@@ -1,3 +1,4 @@
+import {selectFootage} from './sample_discovery';
 import {jakartaDay,now,type Env,type SessionUser} from '../env';
 import {canActAs} from './rules';
 import {KolError} from './service';
@@ -10,7 +11,7 @@ const invalid='请核对日期、凭据和操作权限';
 const stale='记录已变化，请刷新核对';
 export const recordKinds=['note','remind','clear','receipt','video','retract'] as const;
 export type RecordKind=typeof recordKinds[number];
-type Input={kind:string;summary?:string;date?:string;video?:string;target?:string};
+type Input={kind:string;candidate?:string;summary?:string;date?:string;video?:string;target?:string};
 const received=(s:Sample)=>jakartaDay(s.received_at)??s.signed_on??jakartaDay(s.verified_receipt??null);
 export const canRecordReceipt=(s:Sample)=>s.source==='tiktok'&&!s.incident&&!received(s)&&
   ['SHIPPED','CONTENT_PENDING','COMPLETED','OPS_COMPLETED'].includes(s.status);
@@ -52,6 +53,11 @@ export async function recordSampleEvent(env:Env,u:SessionUser,s:Sample,f:Input) 
     } else {
       if(!canRecordVideo(s)||(signed&&day<signed)) throw new KolError(invalid);
       video=videoId((f.video??'').trim(),s.creator_username);
+      if(f.candidate) {
+        if(f.candidate!=='1'||u.role!=='bd'||s.follow_id!==u.id)throw new KolError(invalid);
+        conditions.push(selectFootage);
+        args.push(s.shop_id,s.id,u.id,u.id,video,day);
+      }
     }
     actual=day;
   } else if(kind==='retract') {
@@ -75,9 +81,9 @@ export async function recordSampleEvent(env:Env,u:SessionUser,s:Sample,f:Input) 
     const result=await env.DB.batch([
       env.DB.prepare(`INSERT INTO kol_sample_records(shop_id,sample_id,kind,at,user_id,status,summary,next_on,actual_on,video_id,target_id)
         SELECT s.shop_id,s.id,?,unixepoch(),?,s.status,?,?,?,?,? FROM kol_samples s
-        WHERE s.shop_id=? AND s.id=? AND s.status=? AND s.sample_revision IS ? AND s.creator_id IS ?
+        WHERE (s.shop_id=? AND s.id=? AND s.status=? AND s.sample_revision IS ? AND s.creator_id IS ?
           AND s.creator_open_id IS ? AND s.creator_username IS ? AND s.collab_id IS ? AND s.incident IS ?
-          AND s.dispatched_at IS ? AND s.received_at IS ? AND s.tracking_number IS ? AND ${conditions.join(' AND ')}
+          AND s.dispatched_at IS ? AND s.received_at IS ? AND s.tracking_number IS ?) AND (${conditions.join(' AND ')})
           AND COALESCE((SELECT MAX(id) FROM kol_sample_records r WHERE r.shop_id=s.shop_id AND r.sample_id=s.id),0)=?
           AND (? IS NULL OR NOT EXISTS(SELECT 1 FROM kol_sample_records r LEFT JOIN kol_sample_records x ON x.target_id=r.id
             WHERE r.shop_id=s.shop_id AND r.sample_id=s.id AND r.video_id=? AND x.id IS NULL))`)

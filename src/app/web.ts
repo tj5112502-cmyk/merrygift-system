@@ -53,6 +53,7 @@ import { roleNames, t, type Lang } from './i18n';
 import { kol } from './kol';
 import { runWithLang } from '../lib/fmt';
 import { bigUpload } from './bigupload';
+import { shopCheckPage } from './shop_check';
 import { adminNav, withToc } from './admin_nav';
 import { videoHub } from './video_hub';
 import { registerAds } from './ads_admin';
@@ -562,6 +563,12 @@ web.post('/brain', requireUser, async (c) => {
 });
 
 // ================= 管理员设置 =================
+web.get('/admin/checks', requireAdmin, async c=>{
+  const u=c.get('user')!,L=c.get('lang'),title=t(L,'shop_check');
+  c.header('Cache-Control','private, no-store');
+  return c.html(page(u,L,'/admin',title,`<h1>${title}</h1>${adminNav(L,'shop_check')}${await shopCheckPage(c.env,u,L,c.req.query('day'))}`));
+});
+
 web.get('/admin', requireAdmin, async (c) => {
   const L = c.get('lang');
   const [r2,limits,stats]=await Promise.all([

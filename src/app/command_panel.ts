@@ -5,6 +5,8 @@ import { k } from './kol_i18n';
 import { esc } from './escape';
 import { navIcon, sections } from './navigation';
 import { canSeeBiz, seesOwn } from './section_access';
+import { canSeeHot, hotTitle } from './hot_rank';
+import { unsettledTitle } from './unsettled_page';
 
 const labels={
   search:['搜索','Search','Cari'],
@@ -73,12 +75,14 @@ export function commandPages(u:SessionUser,L:Lang){
     add('/orders?report=weekly',word('weekly'));
     add('/orders#profit',word('profit'));
     add('/orders/insights',word('insights'));
+    add('/orders/unsettled',unsettledTitle(L));
     add('/products/trends',word('trends'));
     add('/products/funnel',word('funnel'));
     add('/products/costs',word('costs'));
     add('/products/ranking',word('rank'));
   }
   if(lead)add('/ads#import',word('import'),'','action');
+  if(canSeeHot(u))add('/products/hot',hotTitle(L));
   add('/products/changes',word('changes'));
   if(canSeeKol(u)){
     add('/kol/results/content',k(L,'by_content'));

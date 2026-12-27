@@ -4,5 +4,6 @@ node_modules/
 *.log
 .cf_token
 backup/
+__pycache__/
+*.pyc
 .venv-footage/
-processor/footage/__pycache__/

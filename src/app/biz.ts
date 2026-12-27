@@ -1,6 +1,7 @@
 import {unclaimedPosts} from './video_sales';
 import {fulfillmentTitle} from './fulfillment';
 import { canSeeBiz } from './section_access';
+import { unsettledTitle } from './unsettled_page';
 import {orderLink,refundDone as REFUND_DONE,orderSource} from './order_list';
 import {dailyBatch,saleTotals} from '../hub/daily';
 import { uploadSum } from '../hub/ads_upload';
@@ -9,18 +10,22 @@ import { uploadSum } from '../hub/ads_upload';
 // 取消 / 拒收 / 签收用 fulfillment.ts 的 FATE_SQL，和履约看板同一套。
 import type { Env, SessionUser } from '../env';
 import { numLocale } from '../lib/fmt';
+import { statementReadySql } from './statement_check';
 import { now } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import { parseQuote } from '../kol/quotes';
 import { FATE_SQL, normProv, sortScript } from './fulfillment';
 import { imgTag, thumbsOf } from './products';
-import { cached, creatorQualityCard, feeCard, funnelPage, islandCard, it, reorderCard, sampleCard } from './biz_insights';
+import { cached, creatorQualityCard, feeCard, islandCard, it, reorderCard, sampleCard } from './biz_insights';
 import type { Lang } from './i18n';
 import { weeklyTitle } from './weekly';
 import { chartBlock, compactIdr, lineChart } from './charts';
 import { chips, COUNTUP_JS, esc, FRAG_JS, MF_JS, money, pageOf, pager, panelHead, rateBar, SECNAV_JS, skeleton, ts, subnav } from './layout';
 
 const T = {
+  statement_pending: ['明细待核实', 'Details to check', 'Rincian perlu diperiksa'],
+  statement_note: ['下方另有拒收订单的实时只读查询，买家相关字段已过滤。','Refused orders below use read-only queries with buyer fields filtered.','Pesanan yang ditolak di bawah diperiksa secara baca-saja dengan kolom pembeli disaring.'],
+  statement_rule: ['明细已同步完成、金额齐全且币种相同时才显示差额。请逐张核对有差异的结算单。','Differences appear only for fully synced statements with complete amounts in the same currency. Review each difference.','Selisih hanya ditampilkan jika sinkronisasi selesai, nominal lengkap, dan mata uang sama. Periksa setiap selisih.'],
   biz: ['经营', 'Business', 'Bisnis'],
   list: ['订单明细', 'Order list', 'Daftar pesanan'],
   costs: ['SKU 成本', 'SKU costs', 'Biaya SKU'],
@@ -255,11 +260,12 @@ export const bt = (L: Lang, key: K) => T[key][L === 'en' ? 1 : L === 'id' ? 2 : 
 export { canSeeBiz } from './section_access';
 export const canEditCosts = (u: SessionUser) => ['admin', 'supervisor'].includes(u.role);
 
-export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'costs' | 'daily' | 'weekly' | 'funnel' | 'insights' | 'trends' | 'fulfillment') {
+export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'costs' | 'daily' | 'weekly' | 'funnel' | 'insights' | 'trends' | 'fulfillment' | 'unsettled') {
   const items: Array<[string, string, string]> = [];
   if (canSeeBiz(u)) items.push(['biz', '/orders', bt(L, 'biz')]);
   if (canSeeBiz(u)) items.push(['weekly', '/orders?report=weekly', weeklyTitle(L)]);
   if (canSeeBiz(u)) items.push(['insights', '/orders/insights', it(L, 'in_title')]);
+  if (canSeeBiz(u)) items.push(['unsettled', '/orders/unsettled', unsettledTitle(L)]);
   items.push(['list', '/orders/list', bt(L, 'list')]);
   items.push(['fulfillment','/orders/fulfillment',fulfillmentTitle(L)]);
   return subnav(items.map(([k, href, label]) => ({ href, label, on: k === (active==='daily'?'biz':active) })));
@@ -1432,7 +1438,7 @@ export async function homeDigest(env: Env, u: SessionUser, L: Lang, shops: Array
     const yd=period.filter(r=>r.day===y),wk=period.filter(r=>r.day<=wTo);
     const a = sumDays(yd);
     const w = sumDays(wk);
-    const avgGmv = w.gmv / 7, avgN = w.n / 7;
+    const avgGmv = w.gmv / 7;
     const cr = a.n ? a.cancel / a.n : 0, wcr = w.n ? w.cancel / w.n : 0;
     const rr = a.n ? a.rejected / a.n : 0, wrr = w.n ? w.rejected / w.n : 0;
     const pr = a.n ? a.post / a.n : 0, wpr = w.n ? w.post / w.n : 0;
@@ -1497,31 +1503,36 @@ export async function financeCheckPage(env: Env, u: SessionUser, L: Lang, q: Rec
   const DB = env.DB;
   const [stm, types, rej] = await DB.batch([
     DB.prepare(
-      `SELECT s.statement_id, s.day, s.payment_status, s.settlement_minor, s.revenue_minor, s.fee_minor, s.shipping_minor, s.adjustment_minor, s.tx_synced,
-              COUNT(t.tx_id) AS n, IFNULL(SUM(t.settlement_minor), 0) AS tx_sum
+      `SELECT s.statement_id, s.currency, s.day, s.payment_status, s.settlement_minor, s.revenue_minor, s.fee_minor, s.shipping_minor, s.adjustment_minor, s.tx_synced,
+              COUNT(t.tx_id) AS n, SUM(t.settlement_minor) AS tx_sum, ${statementReadySql} AS ready
          FROM fin_statements s LEFT JOIN fin_transactions t ON t.shop_id = s.shop_id AND t.statement_id = s.statement_id
-        WHERE s.shop_id = ? GROUP BY s.statement_id ORDER BY s.statement_time DESC LIMIT 45`,
+        WHERE s.shop_id = ? GROUP BY s.shop_id, s.statement_id ORDER BY s.statement_time DESC LIMIT 45`,
     ).bind(shopId),
     DB.prepare(
-      `SELECT IFNULL(type, '—') AS type, (order_id IS NOT NULL) AS has_order, COUNT(*) AS n, SUM(settlement_minor) AS s, SUM(revenue_minor) AS rev, SUM(fee_minor) AS fee,
+      `SELECT currency, IFNULL(type, '—') AS type, (order_id IS NOT NULL) AS has_order, COUNT(*) AS n, SUM(settlement_minor) AS s, SUM(revenue_minor) AS rev, SUM(fee_minor) AS fee,
               SUM(shipping_minor) AS ship, SUM(adjustment_minor) AS adj
-         FROM fin_transactions WHERE shop_id = ? GROUP BY 1, 2 ORDER BY n DESC`,
+         FROM fin_transactions WHERE shop_id = ? GROUP BY 1, 2, 3 ORDER BY n DESC`,
     ).bind(shopId),
     DB.prepare(
-      `SELECT o.order_id, o.day, o.cancel_reason, SUM(t.settlement_minor) AS s, SUM(t.shipping_minor) AS ship, SUM(t.fee_minor) AS fee, COUNT(t.tx_id) AS n
+      `SELECT o.order_id, o.day, o.cancel_reason,
+              CASE WHEN COUNT(DISTINCT t.currency)=1 AND COUNT(t.currency)=COUNT(*) THEN MIN(t.currency) END AS currency,
+              SUM(t.settlement_minor) AS s, SUM(t.shipping_minor) AS ship, SUM(t.fee_minor) AS fee, COUNT(t.tx_id) AS n
          FROM orders o JOIN fin_transactions t ON t.shop_id = o.shop_id AND t.order_id = o.order_id
         WHERE o.shop_id = ? AND ${FATE_SQL.rejected} GROUP BY o.order_id ORDER BY o.create_time DESC LIMIT 3`,
     ).bind(shopId),
   ]);
-  const m = (v: any) => money(Number(v ?? 0), 'IDR');
+  const m = (v: number | null, currency: string | null) =>
+    currency && /^[A-Z]{3}$/.test(currency) && Number.isSafeInteger(v) ? esc(money(v, currency)) : '—';
   const stmRows = (stm.results as any[])
     .map((r) => {
-      const diff = Number(r.settlement_minor ?? 0) - Number(r.tx_sum ?? 0);
-      return `<tr><td>${esc(r.day)}</td><td class="muted" style="font-size:12px">${esc(r.statement_id)}</td><td>${esc(r.payment_status ?? '')}</td><td>${m(r.settlement_minor)}</td><td>${m(r.revenue_minor)}</td><td>${m(r.fee_minor)}</td><td>${m(r.shipping_minor)}</td><td>${m(r.adjustment_minor)}</td><td>${r.n}${r.tx_synced ? '' : ' …'}</td><td>${m(r.tx_sum)}</td><td class="${Math.abs(diff) > 100 ? 'bad' : 'muted'}">${m(diff)}</td></tr>`;
+      const ready = r.ready === 1 && Number.isSafeInteger(r.settlement_minor) && Number.isSafeInteger(r.tx_sum)
+        && Number.isSafeInteger(r.settlement_minor - r.tx_sum);
+      const diff = ready ? r.settlement_minor - r.tx_sum : null;
+      return `<tr><td>${esc(r.day)}</td><td class="muted" style="font-size:12px">${esc(r.statement_id)}</td><td>${esc(r.payment_status ?? '')}</td><td>${m(r.settlement_minor, r.currency)}</td><td>${m(r.revenue_minor, r.currency)}</td><td>${m(r.fee_minor, r.currency)}</td><td>${m(r.shipping_minor, r.currency)}</td><td>${m(r.adjustment_minor, r.currency)}</td><td>${r.n}${r.tx_synced ? '' : ' …'}</td><td>${ready ? m(r.tx_sum, r.currency) : '—'}</td><td class="${diff === 0 ? 'muted' : 'bad'}">${diff === null ? esc(bt(L, 'statement_pending')) : m(diff, r.currency)}</td></tr>`;
     })
     .join('');
   const typeRows = (types.results as any[])
-    .map((r) => `<tr><td>${esc(r.type)}</td><td>${r.has_order ? '✓' : '—'}</td><td>${r.n}</td><td>${m(r.s)}</td><td>${m(r.rev)}</td><td>${m(r.fee)}</td><td>${m(r.ship)}</td><td>${m(r.adj)}</td></tr>`)
+    .map((r) => `<tr><td>${esc(r.type)}</td><td>${r.has_order ? '✓' : '—'}</td><td>${r.n}</td><td>${m(r.s, r.currency)}</td><td>${m(r.rev, r.currency)}</td><td>${m(r.fee, r.currency)}</td><td>${m(r.ship, r.currency)}</td><td>${m(r.adj, r.currency)}</td></tr>`)
     .join('');
   // 实时查几张拒收订单的结算明细（两个版本的接口都试）
   let live = '';
@@ -1537,13 +1548,13 @@ export async function financeCheckPage(env: Env, u: SessionUser, L: Lang, q: Rec
           parts.push(`<b>${ver}</b> <span class="bad">${esc(String(e).slice(0, 200))}</span>`);
         }
       }
-      live += `<h3>${esc(r.order_id)} · ${esc(r.day)} · ${esc(r.cancel_reason ?? '')}</h3><p class="muted">系统里：明细 ${r.n} 笔，到账合计 ${m(r.s)}，运费 ${m(r.ship)}，费用 ${m(r.fee)}</p>${parts.join('')}`;
+      live += `<h3>${esc(r.order_id)} · ${esc(r.day)} · ${esc(r.cancel_reason ?? '')}</h3><p class="muted">系统里：明细 ${r.n} 笔，到账合计 ${m(r.s, r.currency)}，运费 ${m(r.ship, r.currency)}，费用 ${m(r.fee, r.currency)}</p>${parts.join('')}`;
     }
   } catch (e) {
     live = `<p class="bad">${esc(String(e).slice(0, 200))}</p>`;
   }
   return `<div class="card"><form class="inline"><label>店铺<select name="shop">${shops.map((s) => `<option value="${s.id}" ${s.id === shopId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label><button class="ghost">OK</button></form>
-<p class="muted">核对平台扣款记在哪：结算单金额和它的明细合计对不上，说明有没挂在订单上的扣款；下面还实时查了几张已结算的拒收订单（只读接口，原样显示，已去掉买家相关字段）。</p></div>
+<p class="muted">${esc(bt(L, 'statement_rule'))} ${esc(bt(L, 'statement_note'))}</p></div>
 <div class="card"><h2>结算单 vs 明细合计（近 45 张）</h2><div style="overflow-x:auto"><table><tr><th>日期</th><th>结算单</th><th>状态</th><th>到账</th><th>收入</th><th>费用</th><th>运费</th><th>调整</th><th>明细数</th><th>明细合计</th><th>差额</th></tr>${stmRows}</table></div><p class="muted">明细数后面的「…」表示这张结算单的明细还没拉完。</p></div>
 <div class="card"><h2>明细按类型</h2><div style="overflow-x:auto"><table><tr><th>类型</th><th>挂订单</th><th>笔数</th><th>到账</th><th>收入</th><th>费用</th><th>运费</th><th>调整</th></tr>${typeRows}</table></div></div>
 <div class="card"><h2>拒收订单的结算明细（实时）</h2>${live || '<p class="muted">没有已结算的拒收订单</p>'}</div>`;

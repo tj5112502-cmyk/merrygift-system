@@ -76,6 +76,30 @@ test('窄屏卡片只在指定清单生效，三语展开按钮不提交表单�
   }
   assert.ok(cardsCSS.includes('max-width:679px'));
 });
+test('三语系统名称在登录页、工作台导航和手机安装清单中一致，店名保持原样',async()=>{
+  for(const [lang,name] of [['zh','跨境电商系统'],['en','Cross-Border E-commerce'],['id','E-Commerce Lintas Negara']] as const){
+    const manifestUrl='/app.webmanifest?lang='+lang;
+    const guest=page(null,lang,'','Login','');
+    assert.ok(guest.includes('<span class="brand">'+name+'</span>'));
+    const workspace=page(user('admin'),lang,'/','Home','<p>MerryGift / Maiden Anna</p>');
+    assert.ok(workspace.includes('<title>Home · '+name+'</title>'));
+    assert.ok(workspace.includes('aria-label="'+name+'"')&&workspace.includes('</span>'+name+'</a>'));
+    assert.ok(workspace.includes('<p>MerryGift / Maiden Anna</p>'));
+    for(const html of [guest,workspace]){
+      assert.ok(html.includes('rel="manifest" href="'+manifestUrl+'"'));
+      assert.ok(html.includes('name="apple-mobile-web-app-title" content="'+name+'"'));
+    }
+    const res=await web.request(manifestUrl);
+    const data=await res.json();
+    assert.equal(data.lang,lang);
+    assert.equal(data.name,name);
+    assert.equal(data.short_name,name);
+    assert.equal(data.id,'/');
+  }
+  for(const url of ['/app.webmanifest','/app.webmanifest?lang=other']){
+    assert.equal((await (await web.request(url)).json()).name,'跨境电商系统');
+  }
+});
 test('主屏幕安装资源无需登录或数据库，启动仍从工作台开始',async()=>{
   const icons=await web.request('/app.webmanifest');
   assert.equal(icons.status,200);

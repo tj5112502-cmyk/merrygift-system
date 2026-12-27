@@ -1,3 +1,4 @@
+import {assignmentGuard,eligibleBd} from './sample_bd';
 import { jakartaDay, now, type Env, type SessionUser } from '../env';
 import { inShopScope } from '../lib/db';
 import { canOperate } from './rules';
@@ -157,7 +158,7 @@ type Shipment={id:string;source:string;status:string;collected:number|null;colla
   incident:string|null;cost_decision:string|null;sample_revision:string|null;sku_id:string|null};
 async function load(env:Env,u:SessionUser,shop:number,id:string) {
   const s=await env.DB.prepare(`SELECT s.*,o.collection_time collected,
-    CASE WHEN s.collab_id IS NOT NULL THEN c.bd_user_id ELSE COALESCE(r.owner_user_id,s.reviewed_by) END owner
+    CASE WHEN s.collab_id IS NOT NULL THEN c.bd_user_id ELSE COALESCE(r.owner_user_id,s.assigned_bd_id,s.reviewed_by) END owner
     FROM kol_samples s LEFT JOIN creators r ON r.id=COALESCE(s.creator_id,(SELECT id FROM creators WHERE handle=s.creator_username))
     LEFT JOIN orders o ON o.shop_id=s.shop_id AND o.order_id=s.order_id LEFT JOIN kol_collabs c ON c.id=s.collab_id AND c.shop_id=s.shop_id
     WHERE s.shop_id=? AND s.id=? AND (s.collab_id IS NULL OR c.id IS NOT NULL)`).bind(shop,id).first<Shipment>();
@@ -175,14 +176,15 @@ export async function setManualStatus(env:Env,u:SessionUser,shop:number,id:strin
   if (signing && (at>t || at<=0 || (s.dispatched_at && jakartaDay(at)! < jakartaDay(s.dispatched_at)!))) throw new KolError(wrongDate);
   const note=receipt.note?.trim().slice(0,300)||null;
   const stmts=[
-    env.DB.prepare(`UPDATE kol_samples SET status=?,status_changed_at=?,updated_at=?,sample_revision=?,
+    env.DB.prepare(`UPDATE kol_samples AS s SET status=?,status_changed_at=?,updated_at=?,sample_revision=?,
       received_at=CASE WHEN ? THEN ? ELSE received_at END,receipt_note=CASE WHEN ? THEN ? ELSE receipt_note END
       WHERE shop_id=? AND id=? AND status=? AND sample_revision IS ? AND incident IS NULL
       AND collab_id IS ? AND CASE WHEN collab_id IS NOT NULL THEN
-          (SELECT bd_user_id FROM kol_collabs c WHERE c.id=kol_samples.collab_id AND c.shop_id=kol_samples.shop_id)
-        ELSE COALESCE((SELECT owner_user_id FROM creators r WHERE r.id=COALESCE(kol_samples.creator_id,
-          (SELECT id FROM creators WHERE handle=kol_samples.creator_username))),reviewed_by) END IS ?`)
-      .bind(status,t,t,crypto.randomUUID(),+signing,at,+signing,note,shop,id,s.status,s.sample_revision,s.collab_id,s.owner),
+          (SELECT bd_user_id FROM kol_collabs c WHERE c.id=s.collab_id AND c.shop_id=s.shop_id)
+        ELSE COALESCE((SELECT owner_user_id FROM creators r WHERE r.id=COALESCE(s.creator_id,
+          (SELECT id FROM creators WHERE handle=s.creator_username))),assigned_bd_id,reviewed_by) END IS ?
+      ${u.role==='bd'?`AND (s.assigned_bd_id IS NULL OR (${eligibleBd('?')} AND ${assignmentGuard()}))`:''}`)
+      .bind(status,t,t,crypto.randomUUID(),+signing,at,+signing,note,shop,id,s.status,s.sample_revision,s.collab_id,s.owner,...(u.role==='bd'?[u.id,u.id,u.id]:[])),
     changed(env,u,shop,id,'status',s.status,{status,at,note}),
   ];
   if (s.collab_id && signing) stmts.push(

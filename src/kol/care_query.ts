@@ -3,11 +3,11 @@
 export const careShop=(a:string,shop:string)=>
   `(${a}.shop_scope='*' OR instr(','||replace(${a}.shop_scope,' ','')||',',','||CAST(${shop} AS INTEGER)||',')>0)`;
 
-export const careQueue=(filter:string)=>`WITH eligible AS MATERIALIZED (
+export const careQueue=(filter:string,assigned=true,checks=true)=>`WITH eligible AS MATERIALIZED (
   SELECT r.shop_id,r.sample_id id,s.creator_username,s.creator_open_id,s.creator_id,s.collab_id,
     lower(ltrim(s.creator_username,'@')) handle,s.product_id,s.sku_id,s.product_title,s.sku_name,s.source,
     CASE WHEN s.source='manual' THEN s.shipment_lines END shipment_lines,
-    r.received_at,COALESCE(r.bd_user_id,c.owner_user_id) permanent,
+    r.received_at,COALESCE(r.bd_user_id,c.owner_user_id${assigned?',s.assigned_bd_id':''}) permanent,
     r.schedule_user,s.reviewed_by,COALESCE(h.id,0) revision,
     CASE WHEN h.received_at=r.received_at THEN h.owner_id END delegate,
     CASE WHEN h.received_at=r.received_at AND h.kind='follow' THEN h.owner_id END submitted,
@@ -23,7 +23,7 @@ export const careQueue=(filter:string)=>`WITH eligible AS MATERIALIZED (
   LEFT JOIN creators c ON c.id=COALESCE(s.creator_id,a.creator_id,(SELECT id FROM creators WHERE handle=s.creator_username))
   LEFT JOIN kol_sample_care_events h ON h.id=(SELECT MAX(x.id) FROM kol_sample_care_events x
     WHERE x.shop_id=s.shop_id AND x.sample_id=s.id)
-  WHERE ${filter} AND r.videos=0 AND r.received_at BETWEEN 1 AND unixepoch()-604800
+  WHERE ${filter} ${checks?"AND (s.collab_id IS NOT NULL OR s.video_step IS NOT 'waived')":''} AND r.videos=0 AND r.received_at BETWEEN 1 AND unixepoch()-604800
     AND (s.dispatched_at IS NULL OR date(s.dispatched_at,'unixepoch','+7 hours')<=date(r.received_at,'unixepoch','+7 hours'))
     AND (s.collab_id IS NULL OR NOT EXISTS(SELECT 1 FROM kol_deliverables d WHERE d.collab_id=s.collab_id
       AND (d.accepted_at IS NOT NULL OR d.published_at IS NOT NULL OR d.status IN ('published','accepted'))))

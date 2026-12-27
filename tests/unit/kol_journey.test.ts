@@ -28,7 +28,7 @@ function fixture() {
   return { db,env,row };
 }
 import {Hono} from 'hono';
-import {kol} from '../../src/app/kol';
+import {kol, parseIdr} from '../../src/app/kol';
 import {paymentStamp} from '../../src/kol/payment_ledger';
 import {contractStamp} from '../../src/kol/contract_rounds';
 import {jakartaDay,now,type SessionUser} from '../../src/env';
@@ -167,18 +167,42 @@ test('正式 KOL 实际页面走完提报、退回、合同双审、复核付款
   assert.equal(pay().status,'paid');
   await post(bd,'/c/1/invite-record',{target_collab_id:'7111222333555666'});
   assert.match((await view(bd)).guide,/href="#brief-form" data-mine/);
-  await post(bd,'/c/1/version',{kind:'brief',body:'DEMO ONLY'});
+  const exchange={via:'whatsapp',sent_at:new Date((now()+25200)*1000).toISOString().slice(0,16),confirm:'1',previous_id:'0'};
+  assert.equal((await c()).content_flow,1);
+  await post(bd,'/c/1/version',{kind:'brief',body:'DEMO ONLY',...exchange});
   for(const kind of ['script','draft']){
     assert.ok((await view(bd)).guide.includes('#'+kind+'-form-1'));
-    await post(bd,'/c/1/version',{kind,delivery_seq:'1',body:'LOCAL ONLY'});
+    await post(bd,'/c/1/version',{kind,delivery_seq:'1',body:'LOCAL ONLY',...exchange,
+      brief_id:String(row("SELECT id FROM kol_versions WHERE kind='brief'").id),
+      script_id:String(row("SELECT id FROM kol_versions WHERE kind='script'")?.id??'')});
     await vote(bm,kind);
     await vote(sup,kind);
   }
   const slot=row("SELECT id FROM kol_deliverables WHERE collab_id=1");
+  assert.ok((await view(bd)).guide.includes('#art-'+slot.id));
+  assert.doesNotMatch((await view(bd)).html,/id="delivery-/);
+  const jpg=()=>Uint8Array.from([255,216,255,225,0,5,97,98,99,255,219,0,67,...Array(65).fill(1),
+    255,192,0,11,8,0,2,0,3,1,1,17,0,255,196,0,19,...Array(17).fill(1),255,218,0,8,1,1,0,0,63,0,7,255,217]);
+  const art='/c/1/artwork/'+slot.id;
+  const pack=()=>JSON.parse(row('SELECT post_pack FROM kol_deliverables WHERE id=?',slot.id).post_pack);
+  const draftRef=String(row("SELECT id FROM kol_versions WHERE kind='draft'").id);
+  await post(bd,art,{action:'submit',cover:new File([jpg()],'cover.jpg',{type:'image/jpeg'}),
+    caption:'Demo <svg>',tags:'#Demo #新品',product:'99123456789',confirm:'1',revision:'',draft:draftRef});
+  assert.match((await view(bm)).html,/Demo &lt;svg&gt;/);
+  const img='/c/1/cover/'+pack().cover;
+  assert.equal((await send(bm,img)).headers.get('content-type'),'image/jpeg');
+  assert.ok((await send({...bd,shop_scope:'2'},img)).status>=400);
+  for(const reviewer of [sup,bm]){
+    assert.ok((await view(reviewer)).guide.includes('href="#art-'+slot.id+'" data-mine'));
+    assert.doesNotMatch((await view(bd)).html,/id="delivery-/);
+    await post(reviewer,art,{action:'approve',revision:pack().revision,draft:draftRef,confirm:'1',
+      checked_art:'1',checked_caption:'1',checked_tags:'1',checked_product:'1'});
+    assert.doesNotMatch((await view(reviewer)).guide,/href="#art-\d+" data-mine/);
+  }
   assert.ok((await view(bd)).guide.includes('#delivery-'+slot.id));
   const vid=String((BigInt(now())<<32n)+9112n);
   await post(bd,'/c/1/publish',{deliverable_id:String(slot.id),matches_draft:'1',product_ok:'1',
-    product_id:'99123456789',url:'https://www.tiktok.com/@alpha/video/'+vid});
+    product_id:'99123456789',matches_post:'1',post_revision:pack().revision,url:'https://www.tiktok.com/@alpha/video/'+vid});
   await vote(sup,'publish');
   await vote(bm,'publish');
   assert.equal((await c()).stage,'accepted');
@@ -823,5 +847,78 @@ test('提报遇到冷却、其他店铺排队或排队失败，仍能按实际�
   assert.doesNotMatch(failure.searchParams.get('m')!,/LOCAL_QUEUE_ERROR|local_one|local_two/);
   assert.equal(row("SELECT count(*) n FROM kol_approvals WHERE step='list' AND status='pending'").n,7);
   assert.equal(remote.mock.callCount(),0);
+  db.close();
+});
+
+test('达人模块保留原金额入口，报价和结算使用相同的印尼盾最小单位', () => {
+  for (const text of ['5000000', '5.000.000', '5jt']) assert.equal(parseIdr(text), 500_000_000);
+  assert.equal(parseIdr('1,5jt'), 150_000_000);
+  assert.equal(parseIdr('800k'), 80_000_000);
+  assert.equal(parseIdr('8,3rb'), 830_000);
+  for (const value of [null, '', '0', '-1', '未报价']) assert.equal(parseIdr(value), null);
+});
+
+test('批量审批和单笔审批分别匹配，主管只能处理自己店铺的名单', async t => {
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('network disabled'); });
+  const { db, post, send, row } = web();
+  t.after(() => db.close());
+  const otherBd = { ...bd, id: 5, username: 'bd2', shop_scope: '2' };
+  const reviewer = { ...sup, shop_scope: '1' };
+  db.exec("UPDATE users SET shop_scope='1' WHERE id=3; UPDATE users SET shop_scope='2' WHERE id=5");
+  await post(bd, '/propose', { shop_id: '1', handles: '@alpha', kind: 'video', flow: 'kol' });
+  await post(otherBd, '/propose', { shop_id: '2', handles: '@beta', kind: 'video', flow: 'kol' });
+  const approval = (shop: number) => row(
+    `SELECT a.id,a.status FROM kol_approvals a JOIN kol_collabs c ON c.id=a.collab_id
+     WHERE a.step='list' AND c.shop_id=?`, shop);
+  const own = approval(1), other = approval(2);
+  assert.equal(own.status, 'pending');
+  assert.equal(other.status, 'pending');
+
+  const denied = await send(reviewer, '/approvals/' + other.id, { decision: 'approve' });
+  assert.equal(denied.status, 404);
+  await post(reviewer, '/approvals/batch', { ids: String(other.id) });
+  assert.equal(approval(2).status, 'pending');
+  const accepted = await post(reviewer, '/approvals/batch', { ids: String(own.id) });
+  assert.equal(accepted.pathname, '/kol/approvals');
+  assert.equal(approval(1).status, 'approved');
+  assert.equal(approval(2).status, 'pending');
+});
+
+test('达人写操作和旧视频链接仍经过统一登录与角色校验', async t => {
+  const { db, send } = web();
+  t.after(() => db.close());
+  const editor = { ...bd, role: 'editor' } as const;
+  const actions = ['/propose', '/approvals/batch', '/samples/approve', '/inbox/1/1/send', '/payments/1/paid'];
+  for (const path of actions) {
+    const guest = await kol.request(path, { method: 'POST' });
+    assert.equal(guest.status, 302, path);
+    assert.equal(guest.headers.get('location'), '/login', path);
+    assert.equal((await send(editor, path, {})).status, 403, path);
+  }
+  for (const [path, target] of [['/videos', '/video?src=kol'], ['/videos/monitor', '/videos?kind=kol']]) {
+    assert.equal((await send(editor, path)).status, 403, path);
+    const res = await send(bd, path);
+    assert.equal(res.status, 302, path);
+    assert.equal(res.headers.get('location'), target, path);
+  }
+});
+
+test('发布前的版本与审批按本单分页，超过百条仍能查到第一版，越界回末页，不能跨店',async()=>{
+  const {db,send}=web();
+  db.exec(`INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,kind,stage,quote_minor,gross_minor,content_flow,created_at,updated_at)
+    VALUES(1,1,1,2,'video','accepted',30000000,30000000,1,1,1);
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<102)
+    INSERT INTO kol_events(collab_id,at,user_id,kind,post_snapshot)
+      SELECT 1,i,2,'post_submit',json_object('caption','Title-'||i||'-end','slot',1,'at',i,'by',2,
+        'tags',json_array('#demo'),'votes',json_array(),'cover',printf('%036d',i)) FROM n;`);
+  const head=await (await send(bd,'/c/1')).text();
+  assert.match(head,/Title-102-end/);
+  assert.doesNotMatch(head,/Title-1-end/);
+  assert.match(head,/pg=2#post-history/);
+  const last=await (await send(bd,'/c/1?pg=50000')).text();
+  assert.match(last,/第 101–102 行 \/ 共 102/);
+  assert.match(last,/Title-1-end/);
+  assert.doesNotMatch(last,/Title-3-end/);
+  assert.equal((await send({...bd,shop_scope:'2'},'/c/1?pg=2')).status,403);
   db.close();
 });

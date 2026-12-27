@@ -1,4 +1,6 @@
 import { pushCard, registerPush } from './push_card';
+import { canSeeHot, hotPage, hotTitle } from './hot_rank';
+import { refreshUnsettled, unsettledPage, unsettledTitle } from './unsettled_page';
 import {withProductPictures} from './product_photos';
 import {manifest,homeIcon} from './install';
 import {freshness} from './freshness';
@@ -29,7 +31,7 @@ import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import { DEFAULT_RULES, fileToText, trialReview } from '../kol/review';
 import { getWeights } from '../kol/scoring';
 import { buildAuthorizeUrl } from '../hub/oauth';
-import { syncAffiliateOrders, syncOrders, syncTracking } from '../hub/sync';
+import { syncOrders, syncTracking } from '../hub/sync';
 import { syncFinance } from '../hub/finance';
 import { syncAfterSales } from '../hub/aftersales';
 import { syncProducts } from '../hub/products';
@@ -43,7 +45,7 @@ import { videos } from './video_monitor';
 import { translatePending } from '../brain/translate';
 import { readUsdIdr, validUsdSetting } from '../lib/fx';
 import { fxLabel, fxNote } from './fx_note';
-import { addSlot, claimVideo, deleteSlot, hostsPage, livesPage, ownSubnav, schedulePage, teamPage, videosPage } from './own';
+import { addSlot, claimVideo, deleteSlot, hostsPage, livesPage, ownSubnav, schedulePage, teamPage } from './own';
 import { loadShopCtx, stripBuyerPii, ttsCall } from '../lib/tts';
 import { productsPage } from './products';
 import { cancelChange, changePage, changesPage, confirmChange, createChange, editPage, pc } from './product_changes';
@@ -65,7 +67,7 @@ import { registerCollabPurge, registerEnrichMissing, registerKolImport, register
 import { rankingPage, bizPage, bizSubnav, bt, canSeeBiz, costsPage, insightsCard, profitSection, dailyReportPage, financeCheckPage, insightsPage, deleteAdSpend, saveAdSpend, saveCosts, saveUsdRate } from './biz';
 import { funnelPage, it } from './biz_insights';
 import { productTrendPage } from './product_detail';
-import { esc, money, page, ts } from './layout';
+import { esc, page, ts } from './layout';
 
 type Vars = { user: SessionUser | null; lang: Lang };
 import { newTiming, serverTiming, timedDb } from '../lib/dbtiming';
@@ -77,7 +79,7 @@ const ROLES: Role[] = ['admin', 'supervisor', 'brand_manager', 'bd', 'editor', '
 // 仓库角色存成 role='ops' + role_ext='warehouse'（users.role 的 CHECK 改不了，见迁移 0029）
 const storedRole = (r: Role) => (r === 'warehouse' ? { role: 'ops', ext: 'warehouse' } : { role: r, ext: null });
 
-web.get('/app.webmanifest',()=>manifest());
+web.get('/app.webmanifest',c=>manifest(c.req.query('lang')));
 web.get('/icon-192.png',()=>homeIcon(192));
 web.get('/icon-512.png',()=>homeIcon(512));
 
@@ -385,11 +387,11 @@ web.get('/img/:f{[a-f0-9]{24}(_t)?\\.jpg}', requireUser, async (c) => {
   if (!obj) return c.notFound();
   return new Response(obj.body, { headers: { 'content-type': obj.httpMetadata?.contentType ?? 'image/jpeg', 'cache-control': 'private, max-age=604800, immutable', 'x-content-type-options': 'nosniff' } });
 });
-const productViews=['catalog','ranking','funnel','trends','costs'] as const;
+const productViews=['catalog','ranking','hot','funnel','trends','costs'] as const;
 type ProductView=typeof productViews[number];
 function catalogNav(u:SessionUser,L:Lang,active:ProductView,q:Record<string,string|undefined>){
-  const labels={catalog:t(L,'products'),ranking:bt(L,'products_h'),funnel:it(L,'fn_title'),trends:trendsTitle(L),costs:bt(L,'costs')};
-  return productTabs(productViews.filter(k=>k==='catalog'||canSeeBiz(u)).map(k=>{
+  const labels={catalog:t(L,'products'),ranking:bt(L,'products_h'),funnel:it(L,'fn_title'),trends:trendsTitle(L),costs:bt(L,'costs'),hot:hotTitle(L)};
+  return productTabs(productViews.filter(k=>k==='catalog'||(k==='hot'?canSeeHot(u):canSeeBiz(u))).map(k=>{
     const p=new URLSearchParams();
     if(q.shop&&inShopScope(u.shop_scope,Number(q.shop)))p.set('shop',q.shop);
     if((k==='funnel'||k==='ranking')&&q.from&&q.to){p.set('from',q.from);p.set('to',q.to)}
@@ -411,12 +413,13 @@ web.get('/orders/funnel/p/:shop/:pid',requireUser,c=>{
 });
 for(const view of productViews)web.get(view==='catalog'?'/products':'/products/'+view,requireUser,async c=>{
   const u=c.get('user')!,L=c.get('lang'),q=c.req.query();
-  if(view!=='catalog'&&!canSeeBiz(u)){
+  if(view!=='catalog'&&!(view==='hot'?canSeeHot(u):canSeeBiz(u))){
     return view==='costs'?c.html(costDenied(u,L),403):c.redirect('/orders/list');
   }
   let body:string;
   if(view==='catalog')body=await productsPage(c.env,u,L,q);
   else if(view==='costs')body=await costsPage(c.env,u,L,q);
+  else if(view==='hot')body=await hotPage(c.env,u,L,q);
   else {
     const shops=(await c.env.DB.prepare("SELECT id,name FROM shops WHERE status='active' ORDER BY id")
       .all<{id:number;name:string}>()).results.filter(s=>inShopScope(u.shop_scope,s.id));
@@ -522,6 +525,17 @@ web.post('/orders/weekly', requireUser, async (c) => {
   if (!canSeeBiz(u)) return c.redirect('/orders/list');
   const r = await saveWeekly(c.env, u, c.get('lang'), await c.req.parseBody());
   return c.redirect(`/orders?report=weekly&shop=${encodeURIComponent(r.shop)}&month=${encodeURIComponent(r.month)}&m=${encodeURIComponent(r.msg)}${r.err ? '&err=1' : ''}`);
+});
+web.get('/orders/unsettled', requireUser, async (c) => {
+  const u = c.get('user')!, L = c.get('lang');
+  if (!canSeeBiz(u)) return c.redirect('/orders/list');
+  return c.html(page(u, L, '/orders', unsettledTitle(L), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'unsettled')}${await unsettledPage(c.env, u, L, c.req.query())}`, flashQ(c)));
+});
+web.post('/orders/unsettled/refresh', requireUser, async (c) => {
+  const u = c.get('user')!;
+  if (!canSeeBiz(u)) return c.text('forbidden', 403);
+  const to = await refreshUnsettled(c.env, u, c.get('lang'), (await c.req.parseBody()).shop, (p) => c.executionCtx.waitUntil(p));
+  return to ? c.redirect(to) : c.text('forbidden', 403);
 });
 web.get('/orders/finance-check', requireAdmin, async (c) => {
   const u = c.get('user')!;
@@ -806,7 +820,7 @@ web.post('/admin/shops/:shopId/own', requireAdmin, async (c) => {
 });
 web.post('/admin/system/lark-test', requireAdmin, async (c) => {
   const t0 = Math.floor(Date.now() / 1000);
-  await alert(c.env, `lark_test:${t0}`, '✅ MerryGift 工作台：Lark 告警已接通。以后商品起量 / 掉量（每天 10 点）、爆款视频、达人雷达、新发视频（09 点）、MerryGift 新达人视频（11 点、17 点）都会发到这个群。');
+  await alert(c.env, `lark_test:${t0}`, `✅ ${t('zh','app_name')}：Lark 告警已接通。以后商品起量 / 掉量（每天 10 点）、爆款视频、达人雷达、新发视频（09 点）、MerryGift 新达人视频（11 点、17 点）都会发到这个群。`);
   await reportNewKolVideos(c.env, 1, t0 - 86400);
   await audit(c.env, { actor_type: 'user', actor_id: c.get('user')!.id, action: 'lark.test', ip: ip(c) });
   return c.redirect('/admin/system?m=' + encodeURIComponent('已发送，去 Lark 群里看看'));

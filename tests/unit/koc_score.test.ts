@@ -108,7 +108,7 @@ test('KOC 工作台、单笔、同店批量和主动寄样显示一致初评，�
   const count=changes();
   db.exec('PRAGMA query_only=ON');
   for(const path of ['/work/koc?q=r1&stage=review','/koc/1/r1','/work/batch?shop=1&sample=r1','/koc/1/manual']){
-    const res=await page(path),html=await res.text();
+    const res=await page(path,{...bd,username:'tobiah'}),html=await res.text();
     assert.equal(res.status,200);
     assert.match(html,/data-koc-score>初评分 <b>65<\/b>\/100/,path);
     if(path.includes('batch')||path.includes('/koc/1/'))assert.match(html,/本店 90 天有效订单 · 2/);
@@ -157,7 +157,7 @@ test('分店工作台保留筛选和审核入口，全选仅覆盖本店仍可�
   assert.ok(work.includes('class="ks-batch" href="/kol/work/batch?tab=pending&amp;shop=2"'));
   assert.ok(work.includes('id="manual"')&&work.includes('name="wa"'));
   assert.ok(work.includes('/kol/koc/2/r1')&&!work.includes('/kol/koc/1/r1'));
-  const bulk=await (await page('/work/batch?shop=1',boss)).text();
+  const bulk=await (await page('/work/batch?shop=1',{...boss,username:'tobiah'})).text();
   assert.ok(bulk.includes('data-sample-all')&&bulk.includes('data-picked>0</b>'));
   assert.ok(bulk.includes('name="wa:1:r1" form="sampleApproval"'));
   assert.equal(bulk.match(/name="ids" value="/g)?.length,1);

@@ -1,4 +1,5 @@
 // 按雅加达下单日重建。保留经营现有语义，销售件数按明细行，商品单数按订单去重。
+import { systemName } from '../lib/system_name';
 import {jakartaDay,now,type Env} from '../env';
 import {FATE_SQL as f} from '../app/fulfillment';
 import {notifyOnce} from '../ops/retention';
@@ -132,11 +133,11 @@ export async function runDaily(env:Env,at:number,night:boolean) {
   for(const {id} of shops) {
     try{
       const diff=night?await reconcile(env,id,at):undefined;
-      if(diff)await notifyOnce(env,'summary.'+id,`【MerryGift】店铺 ${id} 日汇总核对有差异，已按明细重建。页面使用明细，须重新连续核对七晚。`);
+      if(diff)await notifyOnce(env,'summary.'+id,`【${systemName.zh}】店铺 ${id} 日汇总核对有差异，已按明细重建。页面使用明细，须重新连续核对七晚。`);
       const work=await drainDays(env,id);
       if(night||work)console.log('[summary]',id,work,diff??'-');
     }catch{
-      await notifyOnce(env,'summary.'+id,`【MerryGift】店铺 ${id} 日汇总任务失败，未核对的日期继续使用明细。`);
+      await notifyOnce(env,'summary.'+id,`【${systemName.zh}】店铺 ${id} 日汇总任务失败，未核对的日期继续使用明细。`);
     }
   }
 }

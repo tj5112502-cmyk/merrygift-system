@@ -25,7 +25,7 @@ export async function taskPanel(env:Env,u:SessionUser,L:Lang,shops:{id:number;na
     const vote=t.task==='vote';
     const detail=vote?stepLabel(L,t.detail??''):t.area==='rating'?roleNames[t.detail??'']?.[L]:
       t.area==='review'?t.ref+' '+label('days'):t.detail;
-    const photo=['application','dispatch','sampleVisit','sampleCare','verifySample'].includes(t.task)?
+    const photo=['application','dispatch','sampleVisit','sampleCare','verifySample','sampleVerify','sampleWaive','sampleRedo','sampleReady'].includes(t.task)?
       parcelPictures({...t,product_title:t.detail},36):'';
     const formal=t.deal!=null&&t.koc===0;
     const role=vote?roleNames[t.note??'']?.[L]:

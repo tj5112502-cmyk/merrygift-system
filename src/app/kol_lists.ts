@@ -95,7 +95,7 @@ export async function dealPage(env:Env,u:SessionUser,L:Lang,q:Query) {
     stage==='all'?'':flow?`AND ${section} ${stage==='open'?'NOT IN':'IN'} (SELECT value FROM json_each(?))`:'AND k.stage=?';
   const stageArgs=stage==='active'||stage==='all'?[]:[flow?JSON.stringify(group?phases[group]:stage==='past'?['past']:[...phases.end,'past']):stage];
   const extra=flow?`,${importedSql} imported,k.creator_id,k.is_koc,k.contract_nonce,k.contract_signed_at,k.delivery_date,k.invite_state,
-    k.tz_intent_by,k.tz_state,substr(k.tz_note,1,240) tz_note,CASE WHEN length(trim(k.sow))>0 THEN 'present' END sow,k.publish_plan,
+    k.content_flow,k.tz_intent_by,k.tz_state,substr(k.tz_note,1,240) tz_note,CASE WHEN length(trim(k.sow))>0 THEN 'present' END sow,k.publish_plan,
     k.invite_started,k.script_rounds,k.draft_rounds,k.accepted_at,k.need_ad_code,k.project_id,k.gross_minor,
     CASE WHEN length(k.publish_url)>0 THEN 'present' END publish_url,
     CASE WHEN length(trim(k.ad_code))>0 THEN 'present' END ad_code,

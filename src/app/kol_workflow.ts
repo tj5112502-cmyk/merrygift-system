@@ -41,12 +41,16 @@ export async function pageSteps(env:Env,u:SessionUser,L:Lang,rows:Row[]){
       FROM kol_approvals WHERE collab_id`,'ORDER BY id DESC'),
     query(`SELECT collab_id,id,label,trigger,status,substr(reject_note,1,240) reject_note,paid_by,approved_minor,
       amount_minor,percent_bp,due_mode,due_date,due_days,(SELECT reason FROM kol_video_final_gate WHERE id=kol_payments.id) final_hold FROM kol_payments WHERE collab_id`,'ORDER BY seq'),
-    query(`SELECT collab_id,id,kind,status,version,delivery_seq,parent_script,revision_due FROM kol_versions WHERE collab_id`,
+    query(`SELECT collab_id,id,kind,status,version,delivery_seq,parent_script,revision_due,brief_ref,submitted_by,
+      CASE WHEN exchange IS NOT NULL THEN 'present' END exchange,
+      CASE WHEN feedback IS NOT NULL THEN 'sent' END feedback FROM kol_versions WHERE collab_id`,
       'ORDER BY kind,version DESC'),
     query(`SELECT collab_id,id,kind,seq,status,substr(return_note,1,240) return_note,revision_due,actual_minutes,
       live_start,sample_ok_at,cart_ok_at,CASE WHEN length(live_revision)>0 THEN 'present' END live_revision,live_recorded_by,live_checked_by,
       boost_by,boost_at,boost_until,CASE WHEN length(trim(boost_scope))>0 THEN 'present' END boost_scope,
-      live_required,live_remedy,makeup_for,delivery_key,draft_ref,CASE WHEN length(trim(ad_code))>0 THEN 'present' END ad_code
+      live_required,live_remedy,makeup_for,delivery_key,draft_ref,
+      CASE WHEN post_pack IS NOT NULL THEN json_object('state',post_pack->>'state','by',post_pack->>'by',
+        'roles',post_pack->'roles','votes',post_pack->'votes','due',post_pack->>'due') END post_pack,CASE WHEN length(trim(ad_code))>0 THEN 'present' END ad_code
       FROM kol_deliverables WHERE collab_id`,'ORDER BY seq'),
     query(`SELECT collab_id,id,status,ship_by FROM kol_sample_plans WHERE collab_id`,'ORDER BY id DESC'),
     query(`SELECT collab_id,status,kind,(SELECT tz_wait FROM kol_change_tz WHERE id=kol_changes.id) tz_wait FROM kol_changes WHERE status='pending' AND collab_id`),

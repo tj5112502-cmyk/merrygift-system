@@ -239,7 +239,8 @@ test('每张迁移表都有明确备份或排除策略，恢复顺序满足外�
   for (const [i, table] of names.entries()) {
     for (const fk of db.prepare(`PRAGMA foreign_key_list(${table})`).all()) {
       // 同表引用也必须按备份的 rowid 升序可恢复。只允许有向前约束的指定父记录。
-      if (fk.table===table && ['kol_versions.parent_script','kol_deliverables.makeup_for','kol_sample_records.target_id','kol_team_messages.reply_id'].includes(table+'.'+fk.from)) {
+      if (fk.table===table && ['kol_versions.parent_script','kol_versions.brief_ref','kol_versions.revised_from',
+        'kol_deliverables.makeup_for','kol_sample_records.target_id','kol_team_messages.reply_id'].includes(table+'.'+fk.from)) {
         assert.equal(fk.to,'id');
         const ddl=db.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?").get(table).sql.toLowerCase().replace(/\s/g,'');
         assert.ok(ddl.includes('idintegerprimarykey'));
@@ -262,6 +263,14 @@ test('原 11 张表及所有业务板块可按清单恢复到全新隔离库，�
   if (db.prepare("SELECT 1 FROM pragma_table_info('kol_versions') WHERE name='parent_script'").get()) {
     db.exec(`INSERT INTO kol_versions(id,collab_id,kind,version,status,created_at) VALUES(2,1,'script',1,'approved',2);
       INSERT INTO kol_versions(id,collab_id,kind,version,parent_script,created_at) VALUES(3,1,'draft',2,2,3)`);
+  }
+  if (db.prepare("SELECT 1 FROM pragma_table_info('kol_versions') WHERE name='brief_ref'").get()) {
+    db.exec(`INSERT INTO kol_versions(id,collab_id,kind,version,status,created_at,delivery_seq,round_no,
+       brief_ref,revised_from,parent_script,exchange,feedback) VALUES
+       (4,1,'brief',1,'approved',4,NULL,NULL,NULL,NULL,NULL,'{"products":["911111111"]}',NULL),
+       (5,1,'script',2,'approved',5,1,1,4,NULL,NULL,'{"via":"email"}',NULL),
+       (6,1,'draft',3,'rejected',6,1,1,4,NULL,5,'{"via":"other"}','{"reply":"已收到"}'),
+       (7,1,'draft',4,'approved',7,1,2,4,6,5,'{"resolution":"已修改"}',NULL)`);
   }
   if (db.prepare("SELECT 1 FROM pragma_table_info('kol_deliverables') WHERE name='makeup_for'").get()) {
     db.exec("INSERT INTO kol_deliverables(id,collab_id,seq,kind,makeup_for,created_at,updated_at) VALUES(2,1,2,'live',1,1,1)");
@@ -825,6 +834,11 @@ test('真实备份导出到独立目录并离线恢复，可信清单、所有�
   };
   const signed=Buffer.from('%PDF-1.7 signed demo %%EOF'),signedKey='kol/1/signed-copy.pdf';
   files.set(signedKey,signed);
+  const cover=Buffer.from('demo jpeg'),coverId=crypto.randomUUID(),coverKey='kol/1/cover-'+coverId+'.jpg';
+  const snapshot=JSON.stringify({cover:coverId,digest:digest(cover)});
+  files.set(coverKey,cover);
+  db.prepare("INSERT INTO kol_events(collab_id,at,kind,post_snapshot,cover_key) VALUES (1,0,'post_submit',?,?)")
+    .run(snapshot,coverKey);
   db.prepare('UPDATE kol_reviews SET signed_key=?,signed_digest=? WHERE collab_id=1').run(signedKey,digest(signed));
   const archive=await savePart(env,'webhook_events',0,[{received_at:at}],r=>r.received_at);
   const video=await savePart(env,'video_samples',1,[{track_id:1,at:1,views:120}],r=>r.at);
@@ -857,7 +871,7 @@ test('真实备份导出到独立目录并离线恢复，可信清单、所有�
   const report=JSON.parse(result.stdout.trim().split('\n').at(-1)!);
   assert.equal(report.tables,(await backupTables(env.DB)).length);
   assert.equal(report.archiveFiles,4);
-  assert.equal(report.attachments,6+otherFiles.length);
+  assert.equal(report.attachments,7+otherFiles.length);
   const sqlite=join(out,'restored.sqlite');
   assert.equal(statSync(sqlite).mode&0o077,0);
   const restored=new DatabaseSync(sqlite,{readOnly:true});
@@ -865,6 +879,8 @@ test('真实备份导出到独立目录并离线恢复，可信清单、所有�
     assert.deepEqual(restored.prepare('PRAGMA foreign_key_check').all(),[]);
     assert.equal(restored.prepare("SELECT SUM(amount_minor) n FROM kol_payments WHERE status='paid'").get().n,40000000);
     assert.equal(restored.prepare('SELECT SUM(settlement_minor) n FROM fin_transactions').get().n,-12345);
+    assert.equal(restored.prepare("SELECT post_snapshot FROM kol_events WHERE cover_key=?").get(coverKey).post_snapshot,snapshot);
+    assert.equal(digest(readFileSync(join(out,'objects',coverKey))),digest(cover));
     assert.equal(restored.prepare('SELECT COUNT(*) n FROM sessions').get().n,0);
     assert.equal(restored.prepare('SELECT COUNT(*) n FROM summary_checks').get().n,0);
   }finally{restored.close()}
@@ -904,6 +920,7 @@ test('真实备份导出到独立目录并离线恢复，可信清单、所有�
   save(gz,Buffer.alloc(files.get(gz)!.length));reject();save(gz,files.get(gz)!);
   // 即使原始导出已被同长度替换，也必须对照签约时产生的 SHA-256 拦截。
   save(signedKey,Buffer.alloc(signed.length));reject();save(signedKey,signed);
+  save(coverKey,Buffer.alloc(cover.length));reject();save(coverKey,cover);
   const file=join(source,'assets/big/demo');
   writeFileSync(file,'x');reject();
   renameSync(file,join(dir,'private'));reject();

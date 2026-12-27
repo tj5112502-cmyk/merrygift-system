@@ -2,6 +2,7 @@
 // 排期：直播合作的每一场交付填开播 / 下播时间、播的商品、价格机制；开播前确认样品到货、商品已加车。
 // 提醒（Lark）：开播前一天还没确认样品 / 加车；开播前 2 小时还没加车；下播 1 小时后还没登记实际时长。
 // 验收：接口拿不到直播时长（规格书：直播间明细待开发），由 BD 登记；系统给出联盟直播订单和定向合作里的直播场数作为佐证。
+import { systemName } from '../lib/system_name';
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { canOperate } from './rules';
@@ -241,7 +242,7 @@ export async function liveReminders(env: Env) {
       text = `直播已结束，请跟进：登记实际时长、贴直播链接 —— ${who}`;
     }
     if (!flag) continue;
-    await alert(env, `kol-live-${d.id}-${flag}`, `【MerryGift 达人直播】${text}`);
+    await alert(env, `kol-live-${d.id}-${flag}`, `【${systemName.zh} 达人直播】${text}`);
     await env.DB.prepare('UPDATE kol_deliverables SET reminded = reminded | ? WHERE id = ?').bind(flag, d.id).run();
   }
 }

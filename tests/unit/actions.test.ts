@@ -35,7 +35,7 @@ test('三语操作反馈保留无脚本提示和错误语义，未信任文本�
 });
 test('确认提示是带引号的 HTML 属性，三类删除在表单提交时确认具体对象',()=>{
   const root=new URL('../../src/app/',import.meta.url);
-  for(const name of readdirSync(root).filter(n=>n.endsWith('.ts'))){
+  for(const name of readdirSync(root,{recursive:true}).filter(n=>n.endsWith('.ts'))){
     const s=readFileSync(new URL(name,root),'utf8');
     assert.doesNotMatch(s,/\bdata-q=(?!["'])/,name);
   }
@@ -50,11 +50,15 @@ test('确认提示是带引号的 HTML 属性，三类删除在表单提交时�
 test('历史导入、批量申请与付款复核复用确认框，数量包含表单外关联的选择',()=>{
   const root=new URL('../../src/app/',import.meta.url);
   const read=(file:string)=>readFileSync(new URL(file+'.ts',root),'utf8');
-  const kol=read('kol');
   assert.match(read('history_import'),/window\.mgReview\(message,text\.submit/);
   assert.match(read('actions'),/Array\.from\(f\.elements\)/);
-  assert.equal((kol.match(/data-review-items/g)??[]).length,2);
-  assert.match(kol,/data-review="[^>]*esc\(money\(p\.amount_minor,currency\)/);
+  for(const [file,action] of [['kol/approvals','/kol/approvals/batch'],['kol/samples','/kol/samples/approve']]){
+    const source=read(file);
+    assert.equal((source.match(/data-review-items/g)??[]).length,1,file);
+    const form=source.split('action="'+action+'"')[1]?.split('>')[0];
+    assert.ok(form?.includes('data-review="') && form.includes('data-review-items'),action);
+  }
+  assert.match(read('kol/payments'),/data-review="[^>]*esc\(money\(p\.amount_minor,currency\)/);
   assert.match(read('kol_settlements'),/data-review="[^>]*esc\(m\(a\.amount\)\)/);
   for(const lang of ['zh','en','id'] as const)
     assert.ok(page(null,lang,'','','').includes('data-selected="'));

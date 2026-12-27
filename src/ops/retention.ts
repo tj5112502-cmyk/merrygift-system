@@ -1,3 +1,4 @@
+import { systemName } from '../lib/system_name';
 import {retainVideos} from './video_archive';
 // 只有这里定义的常量可以插入 SQL。各规则的查询、删除、告警互相隔离。
 import { now, type Env } from '../env';
@@ -138,7 +139,7 @@ export async function runRule(env:Env, at:number, task:Task, lag=defaultLimits.l
   }
   if (r.status==='error'||(r.status==='ok' && r.oldest!==null && r.oldest<at-(task.days+lag)*DAY)) {
     const reason=r.status==='error'?'执行失败，请检查运行记录':'积压超过 '+lag+' 天';
-    await notifyOnce(env,task.name,`【MerryGift】保留规则 ${task.name} ${reason}。本轮已清 ${r.removed} 条，待处理 ${r.pending??'待核对'} 条。`);
+    await notifyOnce(env,task.name,`【${systemName.zh}】保留规则 ${task.name} ${reason}。本轮已清 ${r.removed} 条，待处理 ${r.pending??'待核对'} 条。`);
   }
   return r;
 }
@@ -167,7 +168,7 @@ export async function retention(env: Env, at=now()) {
   }
   if (results.length) {
     await setSetting(env,'retention_last',JSON.stringify({at,results})).catch(async()=>{
-      await notifyOnce(env,'record','【MerryGift】清理汇总记录失败，请查看独立执行记录。');
+      await notifyOnce(env,'record',`【${systemName.zh}】清理汇总记录失败，请查看独立执行记录。`);
     });
     console.log('[retention]',at,results.map(r=>[r.rule,r.status,r.removed,r.pending]));
   }

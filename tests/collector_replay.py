@@ -98,4 +98,5 @@ with tempfile.TemporaryDirectory(dir='.') as directory:
     clock[0] += 900
     run()
     with (root/'public/recent.csv').open(encoding='utf-8-sig') as result:
-        assert [r['status'] for r in csv.DictReader(result)][-3:] == ['fetch_failed']*3
+        slot = str(int(clock[0])//900*900)
+        assert [r['status'] for r in csv.DictReader(result) if r['slot_unix']==slot] == ['fetch_failed']*3

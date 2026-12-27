@@ -63,7 +63,10 @@ import { DIMENSIONS, latestScores, scoreCreator, type ScoreDetail } from '../kol
 import { canReadInbox, readVersion, inboxJoin, unreadSync } from '../kol/inbox_sync';
 import { fetchMessages, listConversations, markRead, openConversation, sendMessage, type MsgType } from '../kol/messages';
 import { sampleQuiet, sampleScope, scopedSamples, releaseReview } from '../kol/sample_review';
-import { recordManualSample, REJECT_REASONS, reviewSample, setManualStatus, syncSamples, ACTIVE_STATUSES, type RejectReason, createSamplePlan, shipSamplePlan, receiveSamplePlan } from '../kol/samples';
+import { syncSamples } from '../kol/sample_sync';
+import { lateFilters, lateInfo, POST_DAYS } from '../kol/sample_late';
+import { sampleSyncNote } from './sample_note';
+import { recordManualSample, REJECT_REASONS, reviewSample, setManualStatus, type RejectReason, createSamplePlan, shipSamplePlan, receiveSamplePlan } from '../kol/samples';
 import { attachContract, contractStamp, recordSigning, staleContract, withdrawContract } from '../kol/contract_rounds';
 import { contractHistory, reviewProgress } from './contract_history';
 import { trMsg } from './msg_i18n';
@@ -1658,7 +1661,8 @@ const SAMPLE_TABS: Record<string, { statuses?: string[]; label: KKey }> = {
   to_ship: { statuses: ['AWAITING_SHIPMENT'], label: 'sm_to_ship' },
   shipped: { statuses: ['SHIPPED'], label: 'sm_shipped' },
   content: { statuses: ['CONTENT_PENDING'], label: 'sm_content' },
-  stuck: { label: 'sm_stuck' },
+  missing: { label: 'sm_missing' },
+  late: { label: 'sm_late' },
   done: { statuses: ['COMPLETED', 'OPS_COMPLETED'], label: 'sm_done' },
   closed: {
     statuses: ['REJECT_CANCELLED', 'OVERDUE_CANCELLED', 'UNFULFILL_CANCELLED', 'DEL_OPEN_COLLAB', 'SELLER_NOT_SHIP_CANCELLED', 'WITHDRAW_CANCELLED', 'UNFULFILLABLE_CANCELLED', 'OPS_CANCELLED', 'OPS_FAILED'],
@@ -1671,7 +1675,6 @@ const sampleLabels = new Map<string,KKey>();
 for(const {statuses,label} of Object.values(SAMPLE_TABS)){
   if(statuses?.length===1) sampleLabels.set(statuses[0],label);
 }
-const STUCK_DAYS = 14; // 收样后超过 14 天还没出内容，或 TikTok 判定未履约
 
 // 审核页只代表一家店。跳转地址只取已验证的数字和固定标签。
 function batchLink(shop:unknown,tab:'pending'|'shipped'='pending',page?:unknown){
@@ -1686,7 +1689,8 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
   const L = c.get('lang');
   const archive=c.req.path.endsWith('/work/samples');
   const listPath=archive?'/kol/work/samples':'/kol/work/batch';
-  const tab = Object.hasOwn(SAMPLE_TABS,c.req.query('tab') ?? '') ? c.req.query('tab')! : archive?'all':'pending';
+  const asked=c.req.query('tab')==='stuck'?'missing':c.req.query('tab') ?? ''; // 旧书签「寄了样没出内容」
+  const tab = Object.hasOwn(SAMPLE_TABS,asked) ? asked : archive?'all':'pending';
   const shops = await visibleShops(c.env, u);
   const rawShop=c.req.query('shop');
   const shop=Number(rawShop);
@@ -1701,13 +1705,10 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
     ${shops.map(s=>`<a class="pill${s.id===scopedShop?' on':''}" href="${listPath}?tab=${tab}&amp;shop=${s.id}"${s.id===scopedShop?' aria-current="page"':''}>${esc(s.name)}</a>`).join('')}
     <a href="/kol/work/koc?store=${scopedShop}">KOC →</a></nav>`;
   const statuses=SAMPLE_TABS[tab].statuses;
-  const cutoff=now()-STUCK_DAYS*86400;
+  const cutoff=now()-POST_DAYS*86400;
   // 互斥的状态组允许分别按索引范围取页，包括少数超期样品；标签总数仍覆盖所有可见状态。
-  const filters=tab==='stuck'?[
-    {sql:"s.status='CONTENT_PENDING' AND s.status_changed_at<?",args:[cutoff]},
-    {sql:"s.status IN ('UNFULFILL_CANCELLED','OVERDUE_CANCELLED')",args:[]},
-    {sql:"s.source='manual' AND s.status='SHIPPED' AND s.status_changed_at<?",args:[cutoff]},
-  ]:statuses?[{sql:`s.status IN (${statuses.map(()=>'?').join(',')})`,args:statuses}]:[{sql:'1',args:[]}];
+  const filters:{sql:string;args:(string|number)[]}[]=tab==='late'||tab==='missing'?lateFilters(tab,cutoff)
+    :statuses?[{sql:`s.status IN (${statuses.map(()=>'?').join(',')})`,args:statuses}]:[{sql:'1',args:[]}];
   const clauses=filters.map(f=>sample?{sql:'s.id=? AND '+f.sql,args:[sample,...f.args]}:f);
   const hit=clauses.map(f=>'('+f.sql+')').join(' OR ');
   const scope=seesAllCollabs(u)?'':' AND '+sampleScope(await scopedSamples(c.env));
@@ -1745,6 +1746,14 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
     .bind(...clauses.flatMap(f=>f.args),...allowed,...parts.flatMap(p=>p.args),
       requested.per,requested.offset,requested.per,requested.per).all<any>();
   const total:number=result.results[0].matched;
+  // 两类逾期分开计数。当前标签直接用列表总数，只补查另一类。
+  const overdue=new Map<string,number>();
+  if(!archive)await Promise.all((['missing','late'] as const).map(async key=>{
+    if(key===tab&&!sample){overdue.set(key,total);return}
+    const parts=lateFilters(key,cutoff);
+    overdue.set(key,await c.env.DB.prepare(`SELECT COUNT(*) n FROM kol_samples s WHERE ${access} AND (${parts.map(f=>'('+f.sql+')').join(' OR ')})`)
+      .bind(...allowed,...parts.flatMap(f=>f.args)).first<number>('n')??0);
+  }));
   const counts=new Map(Object.entries<number>(JSON.parse(result.results[0].status_totals)));
   const paging=listPage(c.req.query(),total,requested.per);
   const nav=listPager(L,total,paging,n=>listLink(listPath,{...c.req.query(),tab,...(!archive?{shop:String(scopedShop)}:{})},n,['tab','sample','shop']));
@@ -1752,9 +1761,9 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
   const tabCount = (key: string) => (SAMPLE_TABS[key].statuses ?? []).reduce((s, st) => s + (counts.get(st) ?? 0), 0);
   const tabTitle=(key:string)=>{
     const label=k(L,SAMPLE_TABS[key].label);
-    // 单笔跳转时标签仍统计本店整组。「寄了样没出内容」是跨状态的时限筛选。
+    // 单笔跳转时标签仍统计本店整组。两类逾期是跨状态的时限筛选，单独计数。
     if(!archive && key==='all')return label+' '+[...counts.values()].reduce((a,b)=>a+b,0);
-    if(!archive && key==='stuck' && key===tab && !sample)return label+' '+total;
+    if(overdue.has(key))return label+' '+overdue.get(key);
     const n=tabCount(key);
     return n || (!archive && key===tab && SAMPLE_TABS[key].statuses) ? label+' '+n : label;
   };
@@ -1769,7 +1778,14 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
   const notices=canFollow(u)&&rows.length?await careMarks(c.env,u,scopedShop??0,rows):null;
   const grades=canWrite?await sampleScores(c.env,u,rows,c.get('fx')):null;
   const reviewing=tab==='pending'&&canWrite,clock=now();
-  const head = `<tr><th>${k(L, 'handle')}</th><th>${k(L, 'product')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'fulfil_rate')}</th><th>${k(L, 'status')}</th><th>${tab === 'pending' ? k(L, 'deadline') : k(L, 'days_waiting')}</th><th></th></tr>`;
+  const lateTab=tab==='late'||tab==='missing',lates=lateTab&&rows.length?await lateInfo(c.env,rows):null;
+  const lateCell=(r:any)=>{
+    const x=lates?.get(r.shop_id+':'+r.id),d=(sec:number)=>Math.max(1,Math.ceil(sec/86400));
+    if(!x)return '—';
+    if(tab==='late')return `${x.due!=null&&x.posted!>x.due?k(L,'sm_late_days').replace('{n}',String(d(x.posted!-x.due))):k(L,'sm_late_check')}<div class="muted">${ts(x.posted)}</div>`;
+    return x.due!=null&&x.due<clock?`${k(L,'sm_over_days').replace('{n}',String(d(clock-x.due)))}<div class="muted">${k(L,'deadline')} ${ts(x.due)}</div>`:'—';
+  };
+  const head = `<tr><th>${k(L, 'handle')}</th><th>${k(L, 'product')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'fulfil_rate')}</th><th>${k(L, 'status')}</th><th>${tab === 'pending' ? k(L, 'deadline') : lateTab ? k(L, 'sm_overdue') : k(L, 'days_waiting')}</th><th></th></tr>`;
   const body = rows
     .map((r,i) => {
       const flag=careBadge(L,notices?.marks.get(i),reviewing);
@@ -1827,7 +1843,7 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
 <td>${parcelPictures(r,42)}${esc(r.product_title ?? '')}${r.sku_name ? `<div class="muted">${esc(r.sku_name)}</div>` : ''}${r.tracking_number ? `<div class="muted">${esc(r.courier ?? '')} ${esc(r.tracking_number)}</div>` : ''}</td>
 <td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>
 <td><span class="pill long" title="${esc(r.status)}">${esc(label?k(L,label):r.status)}</span>${r.fulfillment_status ? `<div class="muted">${esc(r.fulfillment_status)}</div>` : ''}</td>
-<td>${tab === 'pending' ? ts(r.approve_deadline) : days(r.status_changed_at)}</td><td>${actions}</td></tr>`;
+<td>${tab === 'pending' ? ts(r.approve_deadline) : lateTab ? lateCell(r) : days(r.status_changed_at)}</td><td>${actions}</td></tr>`;
     })
     .join('');
   const table = rows.length
@@ -1854,7 +1870,7 @@ ${parcelFields(L,'ship')}<label>${k(L, 'notes')}<input name="note"></label><butt
   const syncBtn = !archive && (u.role === 'admin' || u.role === 'supervisor') ? `<form method="post" action="/kol/samples/sync" style="display:inline"><input type="hidden" name="shop" value="${scopedShop}"><button class="ghost" aria-label="${k(L,'sync_samples')}"><span class="ks-sync-full">${k(L,'sync_samples')}</span><span class="ks-sync-short">${actionText(L,'sync_now')}</span></button></form>` : '';
   const links=archive?tabs:`<button type="button" class="ks-toggle" hidden aria-expanded="false" aria-controls="ks-stage-options"
       aria-label="${kocText(L,'stage')} · ${tabTitle(tab)}">${tabTitle(tab)}</button>
-    <nav class="ks-states" id="ks-stage-options" aria-label="${kocText(L,'stage')}">${tabs}</nav>${syncBtn}${stageControls}`;
+    <nav class="ks-states" id="ks-stage-options" aria-label="${kocText(L,'stage')}">${tabs}</nav>${syncBtn}${stageControls}${await sampleSyncNote(c.env,L,scopedShop!)}`;
   return c.html(
     page(u, L, '/kol', k(L, archive?'wd_archive':tab==='pending'?'wd_bulkSamples':'samples'), `${subnav(L,archive?'samples':'batch',menuFor(u),scopedShop??undefined)}
       <style>${scoreStyles}${archive?'':batchCSS}</style><div class="card${archive?'':' ks-bulk'}">${choose}
@@ -1948,7 +1964,7 @@ kol.post('/samples/sync', async (c) => {
   if(shops.length!==1)return c.notFound();
   c.executionCtx.waitUntil(
     (async () => {
-      for (const s of shops) await syncSamples(c.env, s.id, ACTIVE_STATUSES, 10, 12_000).catch(() => 0);
+      for (const s of shops) await syncSamples(c.env, s.id, true, 25_000).catch(() => false);
     })(),
   );
   return back(c,batchLink(f.shop),'已开始同步，稍后刷新');

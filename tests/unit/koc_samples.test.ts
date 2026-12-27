@@ -792,11 +792,11 @@ test('批量审核逐店列出，同号跨店不串。混店、重复店铺参�
   assert.match(all,/<span class="pill long" title="PENDING">待审核<\/span>/);
   assert.match(all,/aria-current="page">全部 [1-9]\d*<\/a>/);
   const empty=await (await app.request('/kol/work/batch?tab=stuck&shop=2',{},env)).text();
-  assert.match(empty,/aria-current="page">寄了样没出内容 0<\/a>/);
+  assert.match(empty,/aria-current="page">逾期未发布 0<\/a>/);
   // 手持设备和桌面共享一组状态链接，不复制确认表单，不依赖脚本才能切换阶段。
   const menu=second.match(/<nav class="ks-states" id="ks-stage-options"[^>]*>([^]*?)<\/nav>/)?.[1]??'';
-  assert.equal((menu.match(/<a href=/g)??[]).length,8);
-  assert.equal((menu.match(/&amp;shop=2"/g)??[]).length,8);
+  assert.equal((menu.match(/<a href=/g)??[]).length,9);
+  assert.equal((menu.match(/&amp;shop=2"/g)??[]).length,9);
   assert.equal((menu.match(/aria-current="page"/g)??[]).length,1);
   assert.match(menu,/tab=pending&amp;shop=2" class="pill on" aria-current="page"/);
   assert.match(second,/type="button" class="ks-toggle" hidden aria-expanded="false" aria-controls="ks-stage-options"/);

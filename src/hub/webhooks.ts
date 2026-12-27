@@ -3,6 +3,7 @@
 import type { Env } from '../env';
 import { now } from '../env';
 import { hmacSha256Hex, timingSafeEqual } from '../lib/crypto';
+import { applySampleEvent, holdSamples } from '../kol/sample_sync';
 import { audit } from '../lib/db';
 import { loadApp } from '../lib/tts';
 import { alert } from '../ops/alerts';
@@ -60,8 +61,12 @@ export async function processEvent(env: Env, nid: string) {
       case 7: // 授权即将到期
         await alert(env, `auth-expiry-${ev.shop_id}`, `【MerryGift 中台】店铺 ${ev.shop_id} 的授权即将到期，请在工作台「店铺授权」重新授权。`);
         break;
+      case 56: // 样品申请状态变化
+        if (holdSamples()) return; // 备份时段先保持待处理，由 retryPendingEvents 补上
+        await applySampleEvent(env, ev.shop_id, body.data, Number(body.timestamp));
+        break;
       default:
-        // 33 私信、56 样品状态、12 退货等：第 1、2 期再处理，先原样保存
+        // 33 私信、12 退货等：先原样保存
         status = 'ignored';
     }
     await env.DB.prepare('UPDATE webhook_events SET status = ?, processed_at = ? WHERE notification_id = ?').bind(status, now(), nid).run();

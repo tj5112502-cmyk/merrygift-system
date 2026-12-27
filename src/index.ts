@@ -41,7 +41,7 @@ import { liveReminders } from './kol/lives';
 import { scanTickets } from './hub/tickets';
 import { kolDailyReminders } from './kol/reminders';
 import { refreshAvatars } from './kol/avatars';
-import { syncAllSamples } from './kol/samples';
+import { syncAllSamples } from './kol/sample_sync';
 import { refreshUnread } from './kol/messages';
 import { checkBackup, dailyBackup } from './ops/backup';
 import {runDaily,refreshChanged} from './hub/daily';
@@ -117,7 +117,7 @@ export default {
         ctx.waitUntil(
           (async () => {
             const synced = await pullSource(env, 'cron');
-            // 寄样申请（机主 2026-12-08 定）：雅加达 9:00–18:00 每半小时，其余时间 00:00、06:00 各一次（每天 03:00 还有 45 天回看）
+            // 寄样申请（机主 2026-12-08 定）：雅加达 9:00–18:00 每半小时，其余时间 00:00、06:00 各一次。只取有更新的，每天 03:00 另按状态核对总数
             const sampleDue = jm % 30 === 0 && ((jh >= 9 && jh < 18) || (jh === 18 && jm === 0) || (jm === 0 && (jh === 0 || jh === 6)));
             if (sampleDue && !(await ttsCooling(env))) await syncAllSamples(env, false);
             if (synced && !synced.skipped) {

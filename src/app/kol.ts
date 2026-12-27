@@ -1831,7 +1831,9 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
             ? `<span class="bad">${k(L, 'not_approvable')}</span><div class="muted">${esc(r.disapprovable ?? '')}</div>`
             : `<form method="post" action="/kol/samples/${r.shop_id}/${encodeURIComponent(r.id)}/reject" class="inline"><input type="hidden" name="token" value="${esc(r.review_token??'')}"><input type="hidden" name="stamp" value="${esc(evidence[i])}"><select name="reason" required><option value="">${k(L, 'reject_reason')}</option>${REJECT_REASONS.map((x) => `<option value="${x}">${esc(k(L, ('rr_' + x) as any))}</option>`).join('')}</select><label><input type="checkbox" name="confirm" value="1" required> ${k(L,'confirm_tiktok')}</label><button class="ghost">${k(L, 'reject')}</button></form>`
           : r.source === 'manual' && ['SHIPPED', 'CONTENT_PENDING'].includes(r.status) && canWrite
-            ? `<form method="post" action="/kol/samples/${r.shop_id}/${encodeURIComponent(r.id)}/manual" class="inline">${r.status==='SHIPPED'?receiveFields(L):''}<button class="ghost" name="status" value="${r.status === 'SHIPPED' ? 'CONTENT_PENDING' : 'COMPLETED'}">${k(L, r.status === 'SHIPPED' ? 'mark_received' : 'mark_completed')}</button></form>`
+            ? r.status==='SHIPPED'
+              ? `<form method="post" action="/kol/samples/${r.shop_id}/${encodeURIComponent(r.id)}/manual" class="inline">${receiveFields(L)}<button class="ghost" name="status" value="CONTENT_PENDING">${k(L,'mark_received')}</button></form>`
+              : `<a href="/kol/koc/${r.shop_id}/${encodeURIComponent(r.id)}#acceptance">${kocText(L,'stagePosting')} →</a>`
             : r.reject_reason
               ? esc(k(L, ('rr_' + r.reject_reason) as any))
               : '';

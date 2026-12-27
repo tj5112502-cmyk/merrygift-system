@@ -62,6 +62,9 @@ def publish_recent():
     write_csv('recent.csv', db.execute('select * from samples where slot>=? order by observed,video',(int(time.time())-3*86400,)))
 def publish():
     publish_recent()
+    # 完整历史和本机图表越积越大，工作台只同步 recent.csv，所以这两份每小时重写一次
+    history=public/'history.csv'
+    if '--repair' not in sys.argv and history.exists() and 0<=time.time()-history.stat().st_mtime<3300: return
     write_csv('history.csv', db.execute('select * from samples order by observed,video'))
     cutoff=int(time.time())-7*86400
     data={u:list(db.execute('select observed,plays,likes,comments,shares,status from samples where video=? and slot>=? order by observed',(u,cutoff))) for u in urls}
@@ -100,6 +103,7 @@ def fetch(url):
             code=re.search(r'\b([A-Z][A-Z_]{3,}):',p.stderr+' '+p.stdout)
             if code:status=code[1]
     except subprocess.TimeoutExpired: status='timeout'
+    except OSError: status='fetch_failed'  # docker 起不来时记失败，不让整轮中断、已采到的照常发布
     except (ValueError,KeyError,TypeError,AttributeError,IndexError): values=[None]*4;status='invalid_response'
     return values,status
 

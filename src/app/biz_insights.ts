@@ -5,7 +5,7 @@ import { numLocale } from '../lib/fmt';
 import { FATE_SQL, normProv } from './fulfillment';
 import { feeLabel, leaf } from './fee_labels';
 import type { Lang } from './i18n';
-import { COUNTUP_JS, esc, FRAG_JS, MF_JS, money, pageOf, pager, panelHead, rateBar } from './layout';
+import { COUNTUP_JS, esc, MF_JS, money, pageOf, pager, panelHead, rateBar } from './layout';
 import { coverOf, imgTag } from './products';
 import { periodFilter, periodOf } from './biz';
 

@@ -16,7 +16,7 @@ import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import { parseQuote } from '../kol/quotes';
 import { FATE_SQL, normProv, sortScript } from './fulfillment';
 import { imgTag, thumbsOf } from './products';
-import { cached, creatorQualityCard, feeCard, funnelPage, islandCard, it, reorderCard, sampleCard } from './biz_insights';
+import { cached, creatorQualityCard, feeCard, islandCard, it, reorderCard, sampleCard } from './biz_insights';
 import type { Lang } from './i18n';
 import { weeklyTitle } from './weekly';
 import { chartBlock, compactIdr, lineChart } from './charts';
@@ -1438,7 +1438,7 @@ export async function homeDigest(env: Env, u: SessionUser, L: Lang, shops: Array
     const yd=period.filter(r=>r.day===y),wk=period.filter(r=>r.day<=wTo);
     const a = sumDays(yd);
     const w = sumDays(wk);
-    const avgGmv = w.gmv / 7, avgN = w.n / 7;
+    const avgGmv = w.gmv / 7;
     const cr = a.n ? a.cancel / a.n : 0, wcr = w.n ? w.cancel / w.n : 0;
     const rr = a.n ? a.rejected / a.n : 0, wrr = w.n ? w.rejected / w.n : 0;
     const pr = a.n ? a.post / a.n : 0, wpr = w.n ? w.post / w.n : 0;

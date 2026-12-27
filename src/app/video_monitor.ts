@@ -15,7 +15,7 @@ import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import { ingest, pullSource, type VerifyItem } from '../hub/video_monitor';
-import { BASE_DAYS, cycleEnd, dayOf, extendTrack, isActive, MAX_DAYS, resolveUrl, stopTrack, videoProjects, watchVideo, TrackConflict, type Kind, type WatchTrack } from '../hub/video_watch';
+import { BASE_DAYS, dayOf, isActive, MAX_DAYS, resolveUrl, stopTrack, videoProjects, watchVideo, TrackConflict, type Kind, type WatchTrack } from '../hub/video_watch';
 import { canSeeKol, seesAllCollabs } from '../kol/rules';
 import { chartBlock, lineChart } from './charts';
 import { registerVideoLark } from './video_lark';
@@ -329,7 +329,7 @@ export async function watchCard(env: Env, L: Lang, u: SessionUser, tr: WatchTrac
       }<th>${esc(wt(L, 'points'))}</th></tr>${days
         .map(
           (d) =>
-            `<tr><td>${esc(d.day)}</td>${METRICS.map((m, i) => `<td>${n(d[MLABEL[i] === 'plays' ? 'plays' : MLABEL[i]])} <span class="muted" style="font-size:12px">${plus(d['gain_' + (MLABEL[i] === 'plays' ? 'plays' : MLABEL[i])])}</span></td>`).join('')}${
+            `<tr><td>${esc(d.day)}</td>${MLABEL.map((key) => `<td>${n(d[key])} <span class="muted" style="font-size:12px">${plus(d['gain_' + key])}</span></td>`).join('')}${
               own ? `<td>${n(d.shop_views)}</td><td>${d.gmv_minor == null ? '—' : `Rp ${n(Math.round(d.gmv_minor / 100))}`}</td><td>${n(d.sku_orders)}</td>` : ''
             }<td>${d.samples}${d.failed ? ` <span class="bad" style="font-size:12px">(${d.failed})</span>` : ''}</td></tr>`,
         )

@@ -7,7 +7,7 @@ import { now } from '../env';
 import { register, voteDelivery, type PublicationForm } from './publication';
 import { sendProposal,reviewProposal,cancelProposal,type Proposal } from './list_review';
 import { audit } from '../lib/db';
-import { approverRoles, paymentAmount, type Stage, type Step, type Trigger } from './rules';
+import { approverRoles, type Stage, type Step, type Trigger } from './rules';
 
 export class KolError extends Error {}
 // 只在已有合作对当前经办人可见且为正式 KOL 时，才提供可返回的原单编号。

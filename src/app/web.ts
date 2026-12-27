@@ -1,4 +1,5 @@
 import { pushCard, registerPush } from './push_card';
+import { canSeeHot, hotPage, hotTitle } from './hot_rank';
 import {withProductPictures} from './product_photos';
 import {manifest,homeIcon} from './install';
 import {freshness} from './freshness';
@@ -382,11 +383,11 @@ web.get('/img/:f{[a-f0-9]{24}(_t)?\\.jpg}', requireUser, async (c) => {
   if (!obj) return c.notFound();
   return new Response(obj.body, { headers: { 'content-type': obj.httpMetadata?.contentType ?? 'image/jpeg', 'cache-control': 'private, max-age=604800, immutable', 'x-content-type-options': 'nosniff' } });
 });
-const productViews=['catalog','ranking','funnel','trends','costs'] as const;
+const productViews=['catalog','ranking','hot','funnel','trends','costs'] as const;
 type ProductView=typeof productViews[number];
 function catalogNav(u:SessionUser,L:Lang,active:ProductView,q:Record<string,string|undefined>){
-  const labels={catalog:t(L,'products'),ranking:bt(L,'products_h'),funnel:it(L,'fn_title'),trends:trendsTitle(L),costs:bt(L,'costs')};
-  return productTabs(productViews.filter(k=>k==='catalog'||canSeeBiz(u)).map(k=>{
+  const labels={catalog:t(L,'products'),ranking:bt(L,'products_h'),funnel:it(L,'fn_title'),trends:trendsTitle(L),costs:bt(L,'costs'),hot:hotTitle(L)};
+  return productTabs(productViews.filter(k=>k==='catalog'||(k==='hot'?canSeeHot(u):canSeeBiz(u))).map(k=>{
     const p=new URLSearchParams();
     if(q.shop&&inShopScope(u.shop_scope,Number(q.shop)))p.set('shop',q.shop);
     if((k==='funnel'||k==='ranking')&&q.from&&q.to){p.set('from',q.from);p.set('to',q.to)}
@@ -408,12 +409,13 @@ web.get('/orders/funnel/p/:shop/:pid',requireUser,c=>{
 });
 for(const view of productViews)web.get(view==='catalog'?'/products':'/products/'+view,requireUser,async c=>{
   const u=c.get('user')!,L=c.get('lang'),q=c.req.query();
-  if(view!=='catalog'&&!canSeeBiz(u)){
+  if(view!=='catalog'&&!(view==='hot'?canSeeHot(u):canSeeBiz(u))){
     return view==='costs'?c.html(costDenied(u,L),403):c.redirect('/orders/list');
   }
   let body:string;
   if(view==='catalog')body=await productsPage(c.env,u,L,q);
   else if(view==='costs')body=await costsPage(c.env,u,L,q);
+  else if(view==='hot')body=await hotPage(c.env,u,L,q);
   else {
     const shops=(await c.env.DB.prepare("SELECT id,name FROM shops WHERE status='active' ORDER BY id")
       .all<{id:number;name:string}>()).results.filter(s=>inShopScope(u.shop_scope,s.id));

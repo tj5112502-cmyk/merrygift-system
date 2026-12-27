@@ -70,7 +70,7 @@ const fill = (s: string, v: Record<string, string | number>) => s.replace(/\{(\w
 const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
 const jakToday = () => new Date((now() + 7 * 3600) * 1000).toISOString().slice(0, 10);
 const monday = (d: string) => addDays(d, -((new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7));
-const isDay = (s: unknown): s is string => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+const isDay = (s: unknown): s is string => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && new Date(`${s}T00:00:00Z`).getTime() > 0 && new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) === s;
 const MAX_BYTES = 2 * 1024 * 1024;
 
 /** 最小 CSV 解析：逗号或分号分隔、双引号转义 */

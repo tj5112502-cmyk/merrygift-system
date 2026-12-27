@@ -66,6 +66,22 @@ function manual(L:Lang,shops:Shops,store:number,retry:boolean) {
     <p class="muted">${l('privacy')}</p>${confirm(l('sent'))}<button>${k(L,'record_ship')}</button></form></details>`;
 }
 
+// 沿用已授权店铺列表。跨店汇总页为每家店列出独立入口，找人和审批不默选店铺。
+function workflow(L:Lang,shops:Shops,store:number) {
+  const l=text(L),scope=store?shops.filter(s=>s.id===store):shops;
+  const links=(base:string,label:KocKey)=>scope.map(s=>`<a href="${base}${s.id}">${l(label)} · ${esc(s.name)} →</a>`).join('');
+  const step=(title:KocKey,description:KocKey,actions:string)=>`<li><b>${l(title)}</b>
+    <div class="muted">${l(description)}</div><div class="ks-tools">${actions}</div></li>`;
+  return `<ol class="ks-flow">
+    ${step('inviteStep','inviteHow',links('/kol/outreach/search?shop=','openInvite')+`<a href="/kol/outreach/templates">${l('templates')}</a>`)}
+    ${step('reviewStep','reviewHow',links('/kol/work/batch?tab=pending&amp;shop=','openApps'))}
+    ${step('followStep','followHow',`<a href="${root}?stage=delivery&amp;store=${store}">${l('stageDelivery')}</a>
+      <a href="/kol/approvals?task=sampleCare&amp;store=${store}">${careWord(L,'title')}</a>`)}
+    ${step('checkStep','checkHow',`<a href="${root}?stage=posting&amp;store=${store}">${l('stagePosting')}</a>
+      <a href="/kol/approvals?task=sampleChecks&amp;store=${store}">${l('acceptance')}</a>`)}
+    </ol>`;
+}
+
 function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionUser,grades:Map<string,KocScore>,care:Awaited<ReturnType<typeof careMarks>>) {
   const {store,stage,src,search,counts,total,rows,peer,visit,due,future,wa,unassigned}=result,l=text(L);
   const p=pageOf(q,total,samplePageSize);
@@ -77,7 +93,7 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionU
       <span>${l(labels[i])}</span><b>${num(counts[f])}</b></a>`;
   }).join('');
   const careLink=`<a href="${root}/care?store=${store||shops[0].id}">${careWord(L,'title')}${store||shops.length===1?' · '+num(care.todo):' →'}</a>`;
-  const tools=`<a href="/kol/approvals?task=sampleChecks&amp;store=${store}">${l('acceptance')}</a>${care.todo?'':careLink}${partnerLink(u,L,store)}<a href="${root}?store=${store}&amp;stage=all&amp;wa=missing">WhatsApp · ${l('missing')}</a>
+  const tools=`${care.todo?'':careLink}${partnerLink(u,L,store)}<a href="${root}?store=${store}&amp;stage=all&amp;wa=missing">WhatsApp · ${l('missing')}</a>
     ${['admin','supervisor'].includes(u.role)?`<a href="${root}?store=${store}&amp;stage=all&amp;staff=free">${l('bdFree')}</a>`:''}
     <a href="${root}/plans?store=${store}">${l('plan')}</a><a href="/kol/work/samples?tab=all${store?'&amp;shop='+store:''}">${k(L,'wd_archive')}</a>`;
   const extra=[stage!==group?l(stage):'',src==='manual'?k(L,'manual_tag'):src==='tiktok'?'TikTok':'',
@@ -87,7 +103,7 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionU
     <div class="ks-head"><h2>${l('title')}</h2>
       <a class="ks-batch" href="/kol/work/batch?tab=pending${store?'&amp;shop='+store:''}">${l('batch')} →</a>
       ${manual(L,shops,store,q.err==='1')}
-      <details class="ks-more"><summary>${l('moreTools')}</summary><div>${tools}</div><p class="muted">${l('intro')}</p></details>
+      <details class="ks-more"><summary>${l('moreTools')}</summary>${workflow(L,shops,store)}<div>${tools}</div><p class="muted">${l('intro')}</p></details>
     </div>
     <nav class="ks-stages" aria-label="${l('stage')}">${tabs}</nav>
     <form data-live-filter action="${root}" class="ks-filters">
@@ -120,8 +136,15 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionU
     ${rows.map((r,i)=>{
       const due=r.status==='PENDING'?r.approve_deadline:r.status==='AWAITING_SHIPMENT'?r.ship_deadline:null;
       const alert=['verify','expired','incident','overdue','delayed'].includes(r.lane);
-      const action=isTZ(u)&&reviewable(r)?l('reviewNow'):['signed','content','overdue','delayed'].includes(r.lane)?l('followNow'):l('inspect');
-      return `<a class="ks-row" href="${esc(path(r)+url(stage,p.pg))}">
+      const waiver=r.lane==='toCheck'&&r.video_step==='requested';
+      const check=['toCheck','redoVideo'].includes(r.lane)
+        ||(r.lane==='reported'&&!r.collab_id&&r.status==='CONTENT_PENDING');
+      const owner=u.role==='bd'&&r.follow_id===u.id;
+      const action=reviewable(r)?l(isTZ(u)?'reviewNow':'tzWaiting'):
+        r.lane==='toCheck'&&['admin','supervisor'].includes(u.role)?l(waiver?'reviewWaiver':'openReview'):
+        check&&owner&&r.lane!=='toCheck'?l('submitNow'):
+        ['signed','content','overdue','delayed'].includes(r.lane)?l('followNow'):l('inspect');
+      return `<a class="ks-row" href="${esc(path(r)+url(stage,p.pg))}${check?'#acceptance':''}">
         <span class="ks-who">
           <span class="ks-handle">${r.creator_username?portrait(r.creator_username,r.shop_id,{sample:r.id})+'<b>@'+esc(r.creator_username)+'</b>':'—'}</span>
           ${r.follow_name?`<small>${l('handler')} · ${esc(r.follow_name)}</small>`:''}
@@ -133,7 +156,7 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionU
           ${r.sku_name?`<small>${esc(r.sku_name)}</small>`:''}
           ${r.tracking_number?`<small>${esc(r.courier??'')} ${esc(r.tracking_number)}</small>`:''}
         </span></span>
-        <span class="ks-state"><b class="${alert?'bad':''}">${l(r.lane)}</b>
+        <span class="ks-state"><b class="${alert?'bad':''}">${l(waiver?'waivePending':r.lane)}</b>
           <small>${due?k(L,'deadline')+' '+ts(due):l('since')+' '+ts(r.status_changed_at)}</small>
           ${r.wa?`<small>WhatsApp · ${l(r.wa)}</small>`:''}${r.next_on?`<small>${l('visit')} ${esc(r.next_on)}</small>`:''}
         </span><span class="ks-open">${action} →</span></a>`;

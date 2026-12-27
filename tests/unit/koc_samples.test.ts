@@ -1,3 +1,5 @@
+import type {SessionUser} from '../../src/env';
+import {reviewVideo} from '../../src/kol/sample_acceptance';
 import {batchStamp} from '../../src/kol/sample_review';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -965,4 +967,69 @@ test('历史手工包裹补派后只有当前跟进人能签收，消息读取�
   db.exec("UPDATE users SET active=1 WHERE id=5");
   await setManualStatus(env,other,1,'manual','CONTENT_PENDING',{revision:(await sample()).sample_revision,day:jakartaDay(now())!});
   assert.equal(row("SELECT status FROM kol_samples WHERE id='manual'").status,'CONTENT_PENDING');
+});
+
+test('KOC 流程按可见店铺导航，不替员工默认选另一店。审核动作只向 TZ 展示',async t=>{
+  const {env,db}=await start();
+  t.after(()=>db.close());
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async()=>{calls++;throw Error('导航不应访问平台')});
+  db.exec("UPDATE shops SET name='B<svg>' WHERE id=2");
+  const before=db.prepare("SELECT total_changes() n").get().n;
+  const board=async(u:SessionUser,store:number,L='zh')=>{
+    const page=await client(env,u,L)('?store='+store+'&stage=review');
+    assert.equal(page.status,200);
+    const html=await page.text();
+    const guide=html.match(/<ol class="ks-flow">([^]*?)<\/ol>/)?.[1]||'';
+    assert.equal((guide.match(/<li>/g)??[]).length,4);
+    assert.doesNotMatch(guide,/<form|<button|<svg>|javascript:|undefined/);
+    assert.ok(guide.includes('task=sampleChecks&amp;store='+store));
+    assert.ok(guide.includes('task=sampleCare&amp;store='+store));
+    return {guide,list:html.split('class="ks-results"')[1]};
+  };
+  const team=await board(sup,0);
+  assert.match(team.guide,/B&lt;svg&gt;/);
+  assert.match(team.guide,/search\?shop=1"/);
+  assert.match(team.guide,/search\?shop=2"/);
+  assert.match(team.list,/待 TZ 审核/);
+  for(const shop of [1,2])assert.ok(team.guide.includes('tab=pending&amp;shop='+shop));
+  const own=await board(tz,2);
+  assert.doesNotMatch(own.guide,/shop=1\b/);
+  assert.match(own.guide,/tab=pending&amp;shop=2/);
+  assert.match(own.list,/去审核/);
+  for(const L of ['zh','en','id']){
+    const staff=await board(bd,0,L);
+    assert.doesNotMatch(staff.guide,/B&lt;svg&gt;|shop=2\b/);
+    if(L!=='zh')assert.doesNotMatch(staff.guide,/\p{Script=Han}/u);
+  }
+  assert.equal(db.prepare("SELECT total_changes() n").get().n,before);
+  assert.equal(calls,0);
+});
+
+test('工作台根据经办人、退回和免交状态指向实际办理入口，导航不会代送审或验收',async()=>{
+  const {env,db}=historyFixture();
+  db.exec(`UPDATE kol_samples SET status='CONTENT_PENDING',received_at=unixepoch()-700000,
+    product_id='345',creator_id=1 WHERE shop_id=1 AND id IN ('parcel','loose')`);
+  const get=(id:string)=>kocDetail(env,bd,1,id);
+  await reviewVideo(env,bd,await get('loose'),{action:'request',reason:'取消出片',confirm:'1'});
+  await recordSampleEvent(env,bd,await get('parcel'),{kind:'video',date:jakartaDay(now()-86400)!,video:'7367234567891234567'});
+  const row=async(u:SessionUser,id:string)=>{
+    const html=await (await client(env,u)('?stage=posting&store=1')).text();
+    const card=html.split('<a class="ks-row"').find(x=>x.startsWith(' href="/kol/koc/1/'+id+'?'))?.split('</a>')[0];
+    assert.ok(card?.includes('#acceptance"'));
+    return card!;
+  };
+  assert.match(await row(sup,'loose'),/待主管批准免交[\s\S]*审核免交/);
+  assert.doesNotMatch(await row(bd,'loose'),/去送审|去验收|审核免交/);
+  assert.match(await row(bd,'parcel'),/去送审/);
+  const parcel=await get('parcel');
+  assert.equal(parcel.video_step,null);
+  await reviewVideo(env,bd,parcel,{action:'submit',record:String(parcel.record_id),confirm:'1'});
+  assert.match(await row(sup,'parcel'),/去验收/);
+  assert.doesNotMatch(await row(bd,'parcel'),/去验收|去送审/);
+  await reviewVideo(env,sup,await kocDetail(env,sup,1,'parcel'),{action:'return',reason:'重拍',due:'2099-03-24',confirm:'1'});
+  assert.match(await row(bd,'parcel'),/去送审/);
+  assert.doesNotMatch(await row(sup,'parcel'),/去验收|去送审/);
+  assert.equal((await get('parcel')).video_step,'returned');
+  db.close();
 });

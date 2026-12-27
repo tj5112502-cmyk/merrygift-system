@@ -1,5 +1,6 @@
 import { pushCard, registerPush } from './push_card';
 import { canSeeHot, hotPage, hotTitle } from './hot_rank';
+import { refreshUnsettled, unsettledPage, unsettledTitle } from './unsettled_page';
 import {withProductPictures} from './product_photos';
 import {manifest,homeIcon} from './install';
 import {freshness} from './freshness';
@@ -524,6 +525,17 @@ web.post('/orders/weekly', requireUser, async (c) => {
   if (!canSeeBiz(u)) return c.redirect('/orders/list');
   const r = await saveWeekly(c.env, u, c.get('lang'), await c.req.parseBody());
   return c.redirect(`/orders?report=weekly&shop=${encodeURIComponent(r.shop)}&month=${encodeURIComponent(r.month)}&m=${encodeURIComponent(r.msg)}${r.err ? '&err=1' : ''}`);
+});
+web.get('/orders/unsettled', requireUser, async (c) => {
+  const u = c.get('user')!, L = c.get('lang');
+  if (!canSeeBiz(u)) return c.redirect('/orders/list');
+  return c.html(page(u, L, '/orders', unsettledTitle(L), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'unsettled')}${await unsettledPage(c.env, u, L, c.req.query())}`, flashQ(c)));
+});
+web.post('/orders/unsettled/refresh', requireUser, async (c) => {
+  const u = c.get('user')!;
+  if (!canSeeBiz(u)) return c.text('forbidden', 403);
+  const to = await refreshUnsettled(c.env, u, c.get('lang'), (await c.req.parseBody()).shop, (p) => c.executionCtx.waitUntil(p));
+  return to ? c.redirect(to) : c.text('forbidden', 403);
 });
 web.get('/orders/finance-check', requireAdmin, async (c) => {
   const u = c.get('user')!;

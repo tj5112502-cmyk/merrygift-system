@@ -116,7 +116,7 @@ import { esc, money, page, portraitCss, subnav as segNav, ts, type NavItem } fro
 import { normEmail, normWa, waLink, waShow } from '../kol/contact';
 import { contactLinkAllowed,revealContact,updateContact } from '../kol/contact_access';
 
-type Vars = { user: SessionUser | null; lang: Lang; fx: number };
+type Vars = { user: SessionUser | null; lang: Lang };
 export const kol = new Hono<{ Bindings: Env; Variables: Vars }>();
 
 kol.route('/team',team);
@@ -124,11 +124,10 @@ kol.route('/team',team);
 // 图片请求不查询汇率、不重新访问平台。先校验登录者、角色、店铺与短期签名。
 kol.get('/avatars/:path/:signature',c=>portraitResponse(c.env,c.get('user'),c.req.param('path'),c.req.param('signature')));
 
-// 达人广场金额是美元，页面统一按当天汇率换成印尼盾（见 lib/fx.ts）
+// 只在需要换算美元金额的页面读取本地汇率，附件、无权请求和其他业务不查。
 kol.use('*', async (c, next) => {
   const u = c.get('user');
   if (!u) return c.redirect('/login');
-  c.set('fx', await usdIdr(c.env)); // 每个请求自己的汇率，不放模块变量（会在请求之间共享）
   if (!canSeeKol(u)) return c.html(page(u, c.get('lang'), '/kol', k(c.get('lang'), 'no_kol_access'), `<div class="card">${esc(k(c.get('lang'), 'no_kol_access'))}</div>`), 403);
   const path=c.req.path.replace(/^\/kol(?=\/)/,'');
   const file=/^\/(?:c\/\d+\/(?:vfile\/\d+|file\/(?:contract|invoice|signed)|review\/\d+\/print|settlement\/\d+\/proof)|payments\/\d+\/proof|assets\/\d+)$/.test(path);
@@ -720,6 +719,7 @@ kol.get('/creators', async (c) => {
   const shops = await visibleShops(c.env, u);
   const names = await userNames(c.env);
   const scores = await latestScores(c.env, rows.map((r) => r.id));
+  const fx = await usdIdr(c.env);
   const srcName = (s: string) => k(L, `src_${s}` as any);
   // 店铺 × 类型合成一个下拉，一行放下
   const skOpts = shops
@@ -737,7 +737,7 @@ kol.get('/creators', async (c) => {
 ${rows
   .map((r) => {
     const sc = scores.get(r.id);
-    const gmv = toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx'));
+    const gmv = toIdrMinor(r.gmv_minor, r.gmv_currency, fx);
     if (r.owner_user_id!==u.id && !(canActAs(u,'supervisor') && u.shop_scope==='*')) r.notes=null;
     const enrich = r.enrich_pending
       ? `<span class="meta">${k(L, 'enrich_pending')}</span>`
@@ -894,6 +894,7 @@ kol.get('/approvals', async (c) => {
   const crOf = new Map(crIds.map((x) => [x.id, x.creator_id]));
   const lscores = await latestScores(c.env, [...new Set(crIds.map((x) => x.creator_id))]);
   const otherRows = rows.filter((r) => r.step !== 'list');
+  const fx = await usdIdr(c.env);
   const listTable = listRows.length
     ? `<div class="card"><h2>${stepLabel(L, 'list')}（${listRows.length}）</h2><form method="post" action="/kol/approvals/batch" data-review="${esc(stepLabel(L,'list'))}" data-review-items><div class="tbl-scroll"><table style="min-width:760px" data-cards="review">
 <tr><th><input type="checkbox" aria-label="${k(L,'klSelect')}" onclick="document.querySelectorAll('.lb').forEach(x=>x.checked=this.checked)"></th><th>${k(L, 'handle')}</th><th>${k(L, 'followers')}</th><th>${k(L, 'gmv30')}</th><th>${k(L, 'avg_views')}</th><th>${k(L, 'units_sold')}</th><th>${k(L, 'level')}</th><th>${k(L, 'ai_score')}</th><th>${k(L, 'owner')}</th><th></th></tr>
@@ -904,7 +905,7 @@ ${listRows
 <div class="muted" style="font-size:12px">${esc(r.shop_name)} · ${k(L, r.kind === 'live' ? 'kind_live' : 'kind_video')}${r.has_collaborated ? ` · ${k(L, 'collab_before')}` : ''}${r.mcn_name ? ` · MCN ${esc(r.mcn_name)}` : ''}</div>
 ${r.profile_queued ? `<div class="muted">${k(L, 'enrich_pending')}</div>` : r.profile_synced_at ? '' : `<div class="bad" style="font-size:12px">${k(L, 'no_market_data')}</div>`}${r.cr_notes ? `<div class="muted" style="font-size:12px">${esc(String(r.cr_notes).slice(0, 80))}</div>` : ''}</td>
 <td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td>
-<td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}${r.video_gmv_minor != null ? `<div class="muted" style="font-size:12px">${k(L, 'kind_video')} ${money(toIdrMinor(r.video_gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}${r.live_gmv_minor ? ` · ${k(L, 'kind_live')} ${money(toIdrMinor(r.live_gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}` : ''}</div>` : ''}</td>
+<td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, fx), 'IDR')}${r.video_gmv_minor != null ? `<div class="muted" style="font-size:12px">${k(L, 'kind_video')} ${money(toIdrMinor(r.video_gmv_minor, r.gmv_currency, fx), 'IDR')}${r.live_gmv_minor ? ` · ${k(L, 'kind_live')} ${money(toIdrMinor(r.live_gmv_minor, r.gmv_currency, fx), 'IDR')}` : ''}</div>` : ''}</td>
 <td>${r.avg_video_views?.toLocaleString(numLocale()) ?? '—'}</td><td>${esc(r.units_sold_range ?? '—')}</td><td>${r.creator_level ?? '—'}</td>
 <td>${scorePill(L, lscores.get(crOf.get(r.collab_id) ?? 0))}</td><td>${esc(names.get(r.bd_user_id) ?? '—')}</td>
 <td><a href="/kol/c/${r.collab_id}#approve">${k(L, 'reject')}…</a></td></tr>`,
@@ -1451,8 +1452,9 @@ ${col.stage === 'negotiating' ? '' : `<label>${k(L, 'new_quote')}<input name="qu
   const messageButton=canMessage ? `<form method="post" action="/kol/inbox/open" style="display:inline"><input type="hidden" name="shop_id" value="${col.shop_id}"><input type="hidden" name="open_id" value="${esc(cr.open_id)}"><button class="ghost">${k(L, 'message_creator')}</button></form>` : '';
   const head = `<p><a href="/kol/identities/${col.creator_id}?shop=${col.shop_id}">${k(L,'idTitle')} →</a> ${topicButton(L,{kind:'deal',shop_id:col.shop_id,ref:String(col.id)})}</p><div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 16px"><h1 style="margin:0"><a href="https://www.tiktok.com/@${encodeURIComponent(cr.handle)}" target="_blank" rel="noopener" style="color:inherit">${portrait(cr.handle,col.shop_id,{creator:col.creator_id,large:true})}@${esc(cr.handle)} ↗</a></h1><span class="pill">${esc(stageName(L, col.stage))}</span>${cr.open_id ? `<a href="/kol/market/creator/${encodeURIComponent(cr.open_id)}?shop=${col.shop_id}" style="font-size:14px">${k(L, 'creator_detail')}</a>${messageButton}` : ''}</div>`;
   const dl = (label: string, v: string) => `<div class="kv"><span class="muted">${label}</span><span>${v}</span></div>`;
+  const fx = await usdIdr(c.env);
   const lastList=col.is_koc?null:approvals.find(a=>a.step==='list')??null;
-  const summary = `<div class="card" id="proposal"><h3>${k(L, 'summary')}</h3>${col.stage!=='draft'?proposalBlock(L,lastList):''}${canFollow(u) && (!cr.owner_user_id || cr.owner_user_id===u.id || u.role!=='bd')?`<p><a href="/kol/follow/${col.shop_id}/${encodeURIComponent(cr.handle)}">${k(L,'fu_title')} →</a></p>`:''}${dl(k(L, 'shop'), esc(shop?.name ?? ''))}${dl(k(L, 'kind'), k(L, col.kind === 'live' ? 'kind_live' : 'kind_video'))}${dl(k(L, 'owner'), esc(names.get(col.bd_user_id ?? 0) ?? '—'))}${dl(k(L, 'followers'), cr.follower_count?.toLocaleString(numLocale()) ?? '—')}${dl(k(L, 'gmv30'), money(toIdrMinor(cr.gmv_minor, cr.gmv_currency, c.get('fx')), 'IDR'))}${dl(k(L, 'quote'), money(col.quote_minor, col.currency))}${col.delivery_date ? dl(k(L, 'delivery_date'), esc(col.delivery_date)) : ''}
+  const summary = `<div class="card" id="proposal"><h3>${k(L, 'summary')}</h3>${col.stage!=='draft'?proposalBlock(L,lastList):''}${canFollow(u) && (!cr.owner_user_id || cr.owner_user_id===u.id || u.role!=='bd')?`<p><a href="/kol/follow/${col.shop_id}/${encodeURIComponent(cr.handle)}">${k(L,'fu_title')} →</a></p>`:''}${dl(k(L, 'shop'), esc(shop?.name ?? ''))}${dl(k(L, 'kind'), k(L, col.kind === 'live' ? 'kind_live' : 'kind_video'))}${dl(k(L, 'owner'), esc(names.get(col.bd_user_id ?? 0) ?? '—'))}${dl(k(L, 'followers'), cr.follower_count?.toLocaleString(numLocale()) ?? '—')}${dl(k(L, 'gmv30'), money(toIdrMinor(cr.gmv_minor, cr.gmv_currency, fx), 'IDR'))}${dl(k(L, 'quote'), money(col.quote_minor, col.currency))}${col.delivery_date ? dl(k(L, 'delivery_date'), esc(col.delivery_date)) : ''}
 ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" style="margin-top:10px"><input type="hidden" name="ids" value="${col.id}">${col.is_koc?'':proposalEditor(L,lastList)}<button>${k(L, 'submit_list')}</button></form>` : ''}</div>`;
 
   const sc = (await latestScores(c.env, [col.creator_id])).get(col.creator_id);
@@ -1470,7 +1472,7 @@ ${col.stage === 'draft' && op ? `<form method="post" action="/kol/submit-list" s
   });
   const notice=isKoc&&canFollow(u)?(await careMarks(c.env,u,col.shop_id,
     [{shop_id:col.shop_id,handle:cr.handle,creator_id:col.creator_id}])).marks.get(0):undefined;
-  const initial=isKoc&&canFollow(u)?(await planScores(c.env,u,[{shop_id:col.shop_id,handle:cr.handle,bd_user_id:col.bd_user_id}],c.get('fx'))).get(col.shop_id+':'+cr.handle):null;
+  const initial=isKoc&&canFollow(u)?(await planScores(c.env,u,[{shop_id:col.shop_id,handle:cr.handle,bd_user_id:col.bd_user_id}],fx)).get(col.shop_id+':'+cr.handle):null;
   const main = `${initial?`<style>${scoreStyles}</style><section class="card">${initialScore(L,initial)}${careBadge(L,notice,true)}</section>`:''}${isKoc?nextStepBanner(L, col, approvals, payments, versions):''}${approveBox}${fieldsEditable ? contractCard : ''}${reviewCard}${payCard}${settlement}${inviteCard?`<div id="invite">${inviteCard}</div>`:''}${samplePlanCard}${contentCard}${recoverCard}${cancelBox}`;
   const contactCard = contactBox(L, col.id, cr, names);
   const aside = `${summary}${contactCard}${fieldsEditable ? '' : contractCard}${scoreBox}<div id="decisions">${approvalHistory}</div><div id="timeline">${timeline}</div>`;
@@ -1566,11 +1568,12 @@ kol.get('/market/creator/:openId', async (c) => {
   const handle = String(x.username).toLowerCase();
   const inLib = await c.env.DB.prepare('SELECT id FROM creators WHERE handle = ?').bind(handle).first<{ id: number }>();
   // 金额：印尼盾取整；原币另附一小行（非印尼盾保留 2 位小数）；达人没公开的显示灰色小字
+  const fx = await usdIdr(c.env);
   const NA = Symbol('na');
   type V = string | typeof NA;
   const amt = (o: any): V => {
     if (o?.amount == null) return NA;
-    const idr = Math.round(amountIdr(o, c.get('fx')) ?? 0) * 100;
+    const idr = Math.round(amountIdr(o, fx) ?? 0) * 100;
     const curr = String(o.currency ?? '');
     return `${money(idr, 'IDR')}${curr && curr !== 'IDR' ? `<small>${esc(curr)} ${Number(o.amount).toLocaleString(numLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</small>` : ''}`;
   };
@@ -1791,7 +1794,8 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
   const days = (sec: number) => Math.floor((now() - sec) / 86400);
   const canWrite = !archive && u.role !== 'brand_manager';
   const notices=canFollow(u)&&rows.length?await careMarks(c.env,u,scopedShop??0,rows):null;
-  const grades=canWrite?await sampleScores(c.env,u,rows,c.get('fx')):null;
+  const fx = await usdIdr(c.env);
+  const grades=canWrite?await sampleScores(c.env,u,rows,fx):null;
   const reviewing=tab==='pending'&&canWrite,clock=now();
   const lateTab=tab==='late'||tab==='missing',lates=lateTab&&rows.length?await lateInfo(c.env,rows):null;
   const lateCell=(r:any)=>{
@@ -1842,7 +1846,7 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
             ${r.owner_user_id?`<div class="muted">${k(L,'owner')} · ${esc(names.get(r.owner_user_id)??'')}</div>`:''}
             <details class="ks-profile"><summary>${k(L,'creator_detail')}</summary>
               ${handleCell}<div>${k(L,'followers')} ${r.follower_count?.toLocaleString(numLocale())??'—'}
-              · ${k(L,'gmv30')} ${money(toIdrMinor(r.gmv_minor,r.gmv_currency,c.get('fx')),'IDR')}
+              · ${k(L,'gmv30')} ${money(toIdrMinor(r.gmv_minor,r.gmv_currency,fx),'IDR')}
               · ${k(L,'fulfil_rate')} ${r.fulfillment_pct!=null?esc(r.fulfillment_pct)+'%':'—'}</div>
               ${esc(r.shop_name)} · #${esc(r.id)}</details>
           </td>
@@ -1856,7 +1860,7 @@ kol.on('GET',['/samples','/work/samples','/work/batch'], async (c) => {
       const label=sampleLabels.get(r.status);
       return `<tr><td>${handleCell}<div class="muted">${esc(r.shop_name)}${r.source === 'manual' ? ` · ${k(L, 'manual_tag')}` : ''}${r.owner_user_id ? ` · ${esc(names.get(r.owner_user_id) ?? '')}` : ''}</div>${grades?initialScore(L,grades.get(scoreKey(r))):''}${flag}${kocLink}</td>
 <td>${parcelPictures(r,42)}${esc(r.product_title ?? '')}${r.sku_name ? `<div class="muted">${esc(r.sku_name)}</div>` : ''}${r.tracking_number ? `<div class="muted">${esc(r.courier ?? '')} ${esc(r.tracking_number)}</div>` : ''}</td>
-<td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, c.get('fx')), 'IDR')}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>
+<td>${r.follower_count?.toLocaleString(numLocale()) ?? '—'}</td><td>${money(toIdrMinor(r.gmv_minor, r.gmv_currency, fx), 'IDR')}</td><td>${r.fulfillment_pct ? `${esc(r.fulfillment_pct)}%` : '—'}</td>
 <td><span class="pill long" title="${esc(r.status)}">${esc(label?k(L,label):r.status)}</span>${r.fulfillment_status ? `<div class="muted">${esc(r.fulfillment_status)}</div>` : ''}</td>
 <td>${tab === 'pending' ? ts(r.approve_deadline) : lateTab ? lateCell(r) : days(r.status_changed_at)}</td><td>${actions}</td></tr>`;
     })

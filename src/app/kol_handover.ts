@@ -8,7 +8,7 @@ import {canActAs} from '../kol/rules';
 import {esc,page} from './layout';
 import {k} from './kol_i18n';
 
-type Router=Hono<{Bindings:Env;Variables:{user:SessionUser|null;lang:Lang;fx:number}}>;
+type Router=Hono<{Bindings:Env;Variables:{user:SessionUser|null;lang:Lang}}>;
 export function registerHandover(app:Router,back:(c:any,path:string,msg:string,err?:boolean)=>Response,flash:(c:any)=>any) {
   app.get('/handover',async c=>{
     const L=c.get('lang'),u=c.get('user')!;

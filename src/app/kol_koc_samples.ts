@@ -1,3 +1,4 @@
+import {isTZ} from '../kol/tz';
 import {availableTopic} from './kol_team_view';
 import {careMarks} from '../kol/koc_care';
 import {careBadge,carePanel,registerCare} from './koc_care';
@@ -114,7 +115,7 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionU
     ${rows.map((r,i)=>{
       const due=r.status==='PENDING'?r.approve_deadline:r.status==='AWAITING_SHIPMENT'?r.ship_deadline:null;
       const alert=['verify','expired','incident','overdue','delayed'].includes(r.lane);
-      const action=reviewable(r)?l('reviewNow'):['signed','content','overdue','delayed'].includes(r.lane)?l('followNow'):l('inspect');
+      const action=isTZ(u)&&reviewable(r)?l('reviewNow'):['signed','content','overdue','delayed'].includes(r.lane)?l('followNow'):l('inspect');
       return `<a class="ks-row" href="${esc(path(r)+url(stage,p.pg))}">
         <span class="ks-who">
           <span class="ks-handle">${r.creator_username?portrait(r.creator_username,r.shop_id,{sample:r.id})+'<b>@'+esc(r.creator_username)+'</b>':'—'}</span>
@@ -134,12 +135,13 @@ function board(L:Lang,result:List,shops:Shops,q:Record<string,string>,u:SessionU
     ${pager(L,total,p,n=>root+url(stage,n))}</section>`;
 }
 
-function actions(L:Lang,s:Sample,stamp:string,query:string) {
+function actions(L:Lang,s:Sample,stamp:string,query:string,u:SessionUser) {
   const l=text(L),hidden=`<input type="hidden" name="stamp" value="${esc(stamp)}">`;
   const form=(action:string,body:string,label:string,check:string,ghost=false)=>
     `<form method="post" action="${esc(path(s)+query)}">${hidden}<input type="hidden" name="action" value="${action}">
       ${body}${confirm(check)}<button${ghost?' class="ghost"':''}>${label}</button></form>`;
   if(reviewable(s)) {
+    if(!isTZ(u))return `<p class="muted">${k(L,'tzSample')}</p>`;
     const reasons=REJECT_REASONS.map(r=>option(r,k(L,`rr_${r}`))).join('');
     return `<h3>${l('decision')}</h3>
       ${form('approve',waFields(L)+`<p class="muted">${l('waGuide')} ${l('waNote')}</p>`,l('approve'),k(L,'confirm_tiktok'))}
@@ -277,7 +279,7 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
       const fx=await usdIdr(c.env);
       const score=(await sampleScores(c.env,u,[s],fx)).get(scoreKey(s));
       const mark=(await careMarks(c.env,u,s.shop_id,[s])).marks.get(0);
-      const decision=actions(L,s,stamp,query);
+      const decision=actions(L,s,stamp,query,u);
       const html=`<style>${scoreStyles}${deskCSS}</style><section class="card koc-panel ks-detail">
         <div class="${decision?'ks-main':''}"><div>${summary(L,s,fx,query)}${scoreCard(L,score)}${careBadge(L,mark,reviewable(s))}
           ${await availableTopic(c.env,u,L,{kind:'sample',shop_id:s.shop_id,ref:s.id})}</div>
@@ -338,6 +340,7 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
     if(f('confirm')!=='1') return invalid('invalid');
     if(f('stamp')!==await sampleStamp(s)) return invalid('changed');
     if(action==='approve'||action==='reject') {
+      if(!isTZ(u))return back(c,url,k(L,'tzSample'),true);
       if(!reviewable(s)||(action==='reject'&&!reviewReason(reason))) return invalid('invalid');
       const contact={state:f('wa'),phone:f('phone')};
       if(action==='approve') try {checkWhatsApp(contact);} catch {return invalid('waInvalid');}

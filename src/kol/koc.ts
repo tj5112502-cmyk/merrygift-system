@@ -1,3 +1,4 @@
+import {requireTZ,tzAccount,tzArgs} from './tz';
 import { jakartaDay,now,type Env,type SessionUser } from '../env';
 import { inShopScope } from '../lib/db';
 import { canActAs,canOperate } from './rules';
@@ -83,6 +84,7 @@ export async function setKocTerms(env:Env,u:SessionUser,c:Collab,f:{
       if (!canActAs(u,'supervisor')) throw new KolError(manager);
       if (f.action==='waive') {
         if (r.blocker==='wait') throw new KolError(stale);
+        await requireTZ(env,u,c.shop_id);
         mode='waived'; outcome='waive';
       } else outcome='stop';
       next=null; break;
@@ -93,8 +95,9 @@ export async function setKocTerms(env:Env,u:SessionUser,c:Collab,f:{
     await env.DB.batch([
       env.DB.prepare(`INSERT INTO kol_events(collab_id,at,user_id,kind,text)
         VALUES((SELECT g.id FROM kol_koc_gate g JOIN kol_collabs c ON c.id=g.id WHERE g.id=? AND g.shop_id=?
-          AND g.bd_user_id IS ? AND c.stage='content' AND g.koc_revision IS ? AND g.plan_id IS ? AND g.plan_status IS ?),
-          ?,?,?,?)`).bind(r.id,r.shop_id,r.bd_user_id,r.koc_revision,r.plan_id,r.plan_status,t,u.id,
+          AND g.bd_user_id IS ? AND c.stage='content' AND g.koc_revision IS ? AND g.plan_id IS ? AND g.plan_status IS ?
+          ${f.action==='waive'?'AND '+tzAccount:''}),
+          ?,?,?,?)`).bind(r.id,r.shop_id,r.bd_user_id,r.koc_revision,r.plan_id,r.plan_status,...(f.action==='waive'?tzArgs(u,c.shop_id):[]),t,u.id,
             'koc_'+f.action,`KOC · ${f.action} · ${day||days||'—'} · ${reason}`),
       env.DB.prepare(`UPDATE kol_collabs SET koc_mode=?,koc_days=?,koc_receipt=?,koc_next=?,koc_disposition=?,koc_revision=?,updated_at=? WHERE id=?`)
         .bind(mode,days,receipt,next,outcome,token,t,c.id),

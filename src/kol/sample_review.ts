@@ -1,3 +1,5 @@
+import {sha256Hex} from '../lib/crypto';
+import {requireTZ,tzAccount,tzArgs} from './tz';
 import { now, type Env, type SessionUser } from '../env';
 import { inShopScope } from '../lib/db';
 import { loadShopCtx, ttsCall } from '../lib/tts';
@@ -63,14 +65,40 @@ type Application = {
   review_started:number|null;review_token:string|null;reviewed_at:number|null;
 };
 
-// KOC 单笔确认的快照。旧批量入口仍按原领取规则，两个入口共享同一把锁。
+// KOC 单笔确认的快照。批量页逐行带摘要，两个入口共享同一把锁。
 const facts=['product_id','product_title','sku_id','sku_name','creator_id','collab_id','creator_open_id',
   'creator_username','is_approvable','approve_deadline'] as const;
 type Confirmed=Record<typeof facts[number],string|number|null>;
+type BatchRow=Confirmed&Application&{shop_id:number};
+export function batchStamp(row:BatchRow) {
+  return sha256Hex(JSON.stringify([row.shop_id,row.id,row.status,row.review_token,...facts.map(f=>row[f])]));
+}
+
+// 批量和行内拒绝均核对显示过的店铺、达人、商品与时限。首笔发出前先校验整批，写入时仍逐笔复验。
+export async function batchReviewFacts(env:Env,u:SessionUser,shop:number,
+  items:{id:string;token:string;stamp:unknown}[],approve:boolean) {
+  if(!items.length||items.length>50||!canOperate(u,u.id))throw new KolError(invalid);
+  await requireTZ(env,u,shop);
+  const scoped=u.role==='bd'?' AND '+sampleScope(await scopedSamples(env)):'';
+  const result=await env.DB.prepare(`SELECT s.* FROM kol_samples s
+    WHERE s.shop_id=? AND s.id IN (SELECT value FROM json_each(?)) AND s.status='PENDING' AND s.source='tiktok'
+      AND s.review_started IS NULL AND s.reviewed_at IS NULL AND (s.approve_deadline IS NULL OR s.approve_deadline>unixepoch())
+      ${approve?'AND s.is_approvable IS NOT 0':''}${scoped}`)
+    .bind(shop,JSON.stringify(items.map(x=>x.id)),...(scoped?[u.id,u.id,u.id]:[])).all<BatchRow>();
+  const rows=new Map(result.results.map(r=>[r.id,r]));
+  if(rows.size!==items.length)throw new KolError(invalid);
+  await Promise.all(items.map(async item=>{
+    const r=rows.get(item.id);
+    if(!r||(r.review_token??'')!==item.token||await batchStamp(r)!==item.stamp)throw new KolError(invalid);
+  }));
+  return rows;
+}
+
 export async function reviewSample(env: Env, u: SessionUser, shop: number, id: string, approve: boolean,
   reason: RejectReason|null, token='', confirmed?:Confirmed, contact?:WhatsAppInput) {
   if (!inShopScope(u.shop_scope,shop) || !canOperate(u,u.id)) throw new KolError(denied);
   if (typeof id!=='string' || !/^[\w-]{1,64}$/.test(id)) throw new KolError('样品申请 ID 格式不对');
+  await requireTZ(env,u,shop);
   const scoped=await scopedSamples(env);
   const scope=u.role==='bd'?' AND '+sampleScope(scoped):'';
   const args=u.role==='bd'?[u.id,u.id,u.id]:[];
@@ -85,9 +113,8 @@ export async function reviewSample(env: Env, u: SessionUser, shop: number, id: s
   const mark=approve?await claimWhatsApp(env,u,shop,id,contact):null;
   const ctx=await loadShopCtx(env,shop);
   const attempt=crypto.randomUUID(),intent=approve?'approve':'reject',t=now();
-  const checkFacts=confirmed?` AND (approve_deadline IS NULL OR approve_deadline>unixepoch())
-    AND is_approvable IS NOT 0 AND EXISTS(SELECT 1 FROM shops WHERE id=s.shop_id AND status='active')
-    AND ${facts.map(f=>'s.'+f+' IS ?').join(' AND ')}`:'';
+  const checkFacts=` AND (s.approve_deadline IS NULL OR s.approve_deadline>unixepoch())
+    AND ${tzAccount} AND ${facts.map(f=>'s.'+f+' IS ?').join(' AND ')}`;
   try {
     await env.DB.batch([
       env.DB.prepare(`UPDATE kol_samples AS s SET review_token=?,review_started=?,review_intent=?,updated_at=?
@@ -95,7 +122,7 @@ export async function reviewSample(env: Env, u: SessionUser, shop: number, id: s
         AND reviewed_at IS NULL AND review_token IS ? AND creator_id IS ? AND collab_id IS ?
         AND creator_open_id IS ? AND creator_username IS ? AND (?=0 OR is_approvable IS NOT 0)${scope}${checkFacts}`)
         .bind(attempt,t,intent,t,shop,id,s.review_token,s.creator_id,s.collab_id,s.creator_open_id,s.creator_username,+approve,...args,
-          ...(confirmed?facts.map(f=>confirmed[f]):[])),
+          ...tzArgs(u,shop),...facts.map(f=>(confirmed??s as Application & Confirmed)[f])),
       log(env,u,shop,id,'review',{attempt,intent,reason,whatsapp:approve?contact?.state:undefined}),
       ...(mark?[mark]:[]),
     ]);

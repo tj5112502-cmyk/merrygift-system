@@ -1,3 +1,4 @@
+import {isTZ} from '../kol/tz';
 import { portrait } from './portraits';
 import { jakartaDay,now,type Env,type SessionUser } from '../env';
 import type { Collab } from '../kol/service';
@@ -23,7 +24,7 @@ export async function kocCard(env:Env,u:SessionUser,L:Lang,c:Collab,op:boolean) 
   if (!r.plan_id && !r.koc_receipt && (!r.koc_mode || r.koc_mode==='choose')) actions.unshift('self');
   if (!r.received && r.koc_mode==='sample' && (!r.plan_id||r.plan_status==='received')) actions.push('receipt');
   if (canActAs(u,'supervisor')) {
-    if (r.blocker!=='wait') actions.push('waive');
+    if (r.blocker!=='wait'&&isTZ(u)) actions.push('waive');
     actions.push('stop');
   }
   return `<div class="card" id="koc"><h2>${k(L,'kc_title')}</h2>

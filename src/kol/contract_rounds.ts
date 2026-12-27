@@ -1,3 +1,4 @@
+import {releaseFinal} from './boost';
 // 合同提交是单独的审批轮次。快照复用 kol_reviews 的文件字段，让旧版本原件也进入备份清单。
 import { now, type Env, type SessionUser } from '../env';
 import { inShopScope } from '../lib/db';
@@ -117,6 +118,7 @@ export async function attachContract(env:Env,user:SessionUser,c:Collab,files:{co
 
 // 送审和合作页共用缺项判断。仅依据已保存的合同及节点，不能把 AI 预填或未保存的表单当成已提交。
 const contractMessages={
+  finalPlan:'短视频最后一笔必须在全部发布验收后审批，尾款不能提前',
   quote:'请先填写税前报价并保存',
   file:'请先上传达人返回的合同',
   project:'请先选择项目并保存',
@@ -125,7 +127,12 @@ const contractMessages={
   dates:'请填写每笔付款的固定日期或签约、首发、全部验收后的天数',
 };
 export type ContractGap=keyof typeof contractMessages;
-export type PlanRow={amount_minor:number;percent_bp:number;due_mode:string|null;due_date:string|null;due_days:number|null};
+export type PlanRow={trigger?:string;label?:string;seq?:number;amount_minor:number;percent_bp:number;due_mode:string|null;due_date:string|null;due_days:number|null};
+// 新合同以顺序而非名称界定尾款。比例、金额和阶段均经服务端复查。
+export function validFinalPlan(ps:Pick<PlanRow,'trigger'|'label'>[]) {
+  return ps.at(-1)?.trigger==='published' && ps.slice(0,-1).every(p=>p.trigger!=='published' &&
+    !/(尾款|全款|终款|结清|结余款|尾金|最后一笔|final|pelunasan|lunas|balance|tail)/i.test((p.label??'').normalize('NFKC').replace(/\s+/g,'')));
+}
 export function contractGaps(c:Collab,ps:PlanRow[]) {
   const problems:ContractGap[]=[];
   if (!c.quote_minor) problems.push('quote');
@@ -136,12 +143,13 @@ export function contractGaps(c:Collab,ps:PlanRow[]) {
     || ps.reduce((a,p)=>a+p.percent_bp,0)!==10000) problems.push('plan');
   if (ps.some(p=>!(p.due_mode==='date' ? validDay(p.due_date??'') : ['signing','published','accepted'].includes(p.due_mode??'')
     && Number.isSafeInteger(p.due_days) && p.due_days!=null && p.due_days>=0 && p.due_days<=365))) problems.push('dates');
+  if(c.kind==='video' && !c.is_koc && ps.length && !validFinalPlan(ps))problems.push('finalPlan');
   return problems;
 }
 
 export async function submitContract(env:Env,user:SessionUser,c:Collab) {
   editable(user,c);
-  const ps=(await env.DB.prepare('SELECT * FROM kol_payments WHERE collab_id=?').bind(c.id).all<any>()).results;
+  const ps=(await env.DB.prepare('SELECT * FROM kol_payments WHERE collab_id=? ORDER BY seq').bind(c.id).all<any>()).results;
   const [problem]=contractGaps(c,ps);
   if (problem) throw new KolError(contractMessages[problem]);
   const nonce=crypto.randomUUID(), t=now();
@@ -223,10 +231,11 @@ export async function recordSigning(env:Env,user:SessionUser,c:Collab,date:strin
         GROUP BY v.id HAVING MIN(a.status='approved')=1)`),
     env.DB.prepare('UPDATE kol_collabs SET contract_signed_at=?,contract_signed_by=?,updated_at=? WHERE id=?').bind(at,user.id,t,c.id),
     env.DB.prepare(`INSERT INTO kol_approvals(collab_id,step,ref_id,role,created_at)
-      SELECT collab_id,'payment',id,'supervisor',? FROM kol_payments WHERE collab_id=? AND trigger='signing' AND status='waiting'`)
+      SELECT collab_id,'payment',id,'supervisor',? FROM kol_payments WHERE collab_id=? AND trigger='signing' AND status='waiting' AND NOT EXISTS(SELECT 1 FROM kol_video_final_gate g WHERE g.id=kol_payments.id)`)
       .bind(t,c.id),
-    env.DB.prepare(`UPDATE kol_payments SET status='pending_approval',updated_at=? WHERE collab_id=? AND trigger='signing' AND status='waiting'`)
+    env.DB.prepare(`UPDATE kol_payments SET status='pending_approval',updated_at=? WHERE collab_id=? AND trigger='signing' AND status='waiting' AND NOT EXISTS(SELECT 1 FROM kol_video_final_gate g WHERE g.id=kol_payments.id)`)
       .bind(t,c.id),
+    ...(c.stage==='accepted'?releaseFinal(env,c.id):[]),
     log(env,c,user,'kol.contract.signed',{date}),
   ]);
 }

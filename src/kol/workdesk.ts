@@ -49,7 +49,9 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
     ?"CASE WHEN a.delivery_key IS NOT NULL THEN prev.delivery_key=a.delivery_key ELSE prev.ref_id IS a.ref_id AND prev.created_at=a.created_at END"
     :"prev.ref_id IS a.ref_id AND prev.created_at=a.created_at";
   const noChange="NOT EXISTS(SELECT 1 FROM kol_changes z WHERE z.collab_id=k.id AND z.status='pending' AND z.kind IN ('quote','cancel'))";
-  const ready="(p.trigger<>'published' OR k.accepted_at IS NOT NULL)";
+  const boost=has('kol_deliverables','boost_by');
+  const ready="(p.trigger<>'published' OR k.accepted_at IS NOT NULL)"+(boost?
+    " AND NOT EXISTS(SELECT 1 FROM kol_video_final_gate g WHERE g.id=p.id AND g.reason IS NOT NULL)":"");
   if(manager||brand) add('approval','vote',`deals k JOIN kol_approvals a ON a.collab_id=k.id CROSS JOIN who w
     WHERE a.status='pending' AND (w.role='admin' OR w.role=a.role) AND (
       (k.is_koc=1 AND NOT EXISTS(SELECT 1 FROM kol_approvals prev WHERE prev.collab_id=a.collab_id AND prev.step=a.step
@@ -84,6 +86,10 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
   const anchor=`CASE p.due_mode WHEN 'published' THEN k.published_at WHEN 'accepted' THEN k.accepted_at WHEN 'signing' THEN ${signing} END`;
   const due=`CASE WHEN p.due_mode='date' THEN ${end('p.due_date')} WHEN p.due_days IS NOT NULL THEN
     ${end("date(("+anchor+")+p.due_days*86400,'unixepoch','+7 hours')")} END`;
+  if(boost&&manager)add('payment','boost',`work k WHERE k.stage='accepted' AND k.need_ad_code=1 AND k.kind='video' AND k.is_koc=0
+    AND EXISTS(SELECT 1 FROM kol_payments p JOIN kol_video_final_gate g ON g.id=p.id WHERE p.collab_id=k.id AND g.reason='boost')
+    AND EXISTS(SELECT 1 FROM kol_deliverables d WHERE d.collab_id=k.id AND d.status='accepted' AND length(trim(d.ad_code))>0
+      AND (d.boost_at IS NULL OR d.boost_until<date('now','+7 hours')))`,'k.id','k.accepted_at');
   const payment="work k JOIN kol_payments p ON p.collab_id=k.id";
   const active="k.stage IN ('contracted','invited','content','published','accepted') AND k.is_koc=0";
   add('payment',"CASE WHEN p.reject_note IS NOT NULL THEN 'fixProof' ELSE 'pay' END",
@@ -356,7 +362,7 @@ export function taskUrl(t:Work){
   if(t.area==='review') return `/kol/reviews/${t.deal}?day=${Number(t.ref)}`;
   if(['application','verifySample','dispatch'].includes(t.task)) return `/kol/samples?tab=${t.task==='dispatch'?'to_ship':'pending'}&shop=${t.shop_id}&sample=${encodeURIComponent(String(t.ref))}`;
   if(t.task==='renew') return `/own/assets/kol/${Number(t.ref)}#rights`;
-  const anchor=t.task==='vote'?'#approve':t.task==='adjustment'?'#settlement':t.task==='live'?'#lives':t.task==='fixContent'?'#content':
+  const anchor=t.task==='boost'?'#codes':t.task==='vote'?'#approve':t.task==='adjustment'?'#settlement':t.task==='live'?'#lives':t.task==='fixContent'?'#content':
     t.task.startsWith('koc')?'#koc':t.area==='payment'?'#debt':t.area==='delivery'&&t.ref&&t.detail?'#delivery-'+Number(t.ref):'';
   return `/kol/c/${t.deal}${anchor}`;
 }

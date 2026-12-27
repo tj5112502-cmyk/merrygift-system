@@ -167,6 +167,7 @@ export async function decideChange(env:Env,u:SessionUser,a:{id:number;status:str
     if (plan?.repair) {
       // 已验收且从未触发的尾款重新进入正常审批。退回过的节点仍需补件重提。
       const due=`p.collab_id=? AND p.status=? AND p.trigger='published' AND ${passed}
+        AND NOT EXISTS(SELECT 1 FROM kol_video_final_gate g WHERE g.id=p.id AND g.reason IS NOT NULL)
         AND EXISTS(SELECT 1 FROM kol_collabs c WHERE c.id=p.collab_id AND c.accepted_at IS NOT NULL)
         AND NOT EXISTS(SELECT 1 FROM kol_approvals a WHERE a.step='payment' AND a.ref_id=p.id AND a.collab_id=p.collab_id)`;
       stmts.push(env.DB.prepare(`UPDATE kol_payments AS p SET status='pending_approval' WHERE ${due}`).bind(c.id,'waiting',ch.id),

@@ -21,6 +21,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 |---|---|
 | 达人待办性能。催片、候选送审共用本次请求内按店铺和 BD 权限筛过的签收记录，仍分别核对负责人。按店铺搭配账号、达人编号或平台编号分别查唯一索引，任一身份冲突都不推荐。导航和今日摘要按各来源预先计数，列表和汇总沿用同一优先级和审批规则。 | src/kol/workdesk.ts、src/kol/care_query.ts、src/kol/sample_discovery.ts、tests/unit/query_plans.test.ts、tests/unit/workdesk.test.ts、tests/unit/koc_acceptance.test.ts |
 | 结算单差额。/admin/checks 与 /orders/finance-check 共用明细完整性判断，按店、结算单和币种核对，明细未齐或金额缺失时不显示差额。 | src/app/statement_check.ts、shop_check.ts、biz.ts |
+| 登录防撞库。15 分钟内同一网络猜同一账号 10 次、同一网络 50 次、同一账号合计 200 次就先不核对密码，计数存 api_cache `login:`。网页统一带防嵌入和防猜类型的响应头。 | src/lib/login_guard.ts、src/app/web.ts、tests/unit/login_guard.test.ts |
 | 达人素材批量拆解 /own/analysis（0120）。复用原片，按活动店铺及角色分批领取，租约与尝试编号保护回传；AI 产出候选，人工确认才进入 clips。原声与画面保留整数毫秒，同期音画须同区间；转写引用完整句，三个新表纳入备份。FFmpeg/本地 ASR 处理器须单独启动，不随 Worker 部署；模型沿用 sensitive_providers。 | src/media/analysis.ts、src/app/asset_analysis.ts、processor/footage/README.md、processor/footage/deploy/README.md、src/ops/backup.ts |
 | 操作反馈和同次提交防重。按钮保留 submitter，使用 aria-busy 与原生确认框，返回页面解锁。已登录表单由服务端按账号和一次性操作编号防重，沿用原权限、业务版本、人工确认及平台零重试。直接邀约必须明确选择发送或只存模板。 | src/app/actions.ts、src/app/layout.ts、src/app/web.ts、src/app/outreach.ts |
 | 页面性能（0099）。经营渠道按选店和下单日取订单，再按同店订单号查联盟归因；待办优先数字预先排除纯线索，不改列表和授权；采集端最近回传走条件索引。管理员 Server-Timing 含 first 的读取量。 | src/app/biz.ts、src/kol/workdesk.ts、src/lib/dbtiming.ts、tests/unit/query_plans.test.ts、tests/bench/monitor.ts |

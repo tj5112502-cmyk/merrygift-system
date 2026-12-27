@@ -49,7 +49,7 @@ hubApi.get('/orders', async (c) => {
   const f = shopFilter(c, c.req.query('shop_id'));
   const from = c.req.query('day_from') ?? '0000-00-00';
   const to = c.req.query('day_to') ?? '9999-99-99';
-  const limit = Math.min(500, Number(c.req.query('limit') ?? 100));
+  const limit = Math.max(1, Math.min(500, Math.floor(Number(c.req.query('limit') ?? 100)) || 100));
   const r = await c.env.DB.prepare(`SELECT * FROM orders WHERE day >= ? AND day <= ?${f.sql} ORDER BY create_time DESC LIMIT ?`)
     .bind(from, to, ...f.args, limit)
     .all();
@@ -68,7 +68,7 @@ hubApi.get('/orders/:shopId/:orderId', async (c) => {
 hubApi.get('/affiliate-orders', async (c) => {
   const f = shopFilter(c, c.req.query('shop_id'));
   const creator = c.req.query('creator');
-  const limit = Math.min(500, Number(c.req.query('limit') ?? 100));
+  const limit = Math.max(1, Math.min(500, Math.floor(Number(c.req.query('limit') ?? 100)) || 100));
   const r = await c.env.DB.prepare(
     `SELECT * FROM affiliate_orders WHERE 1 = 1${f.sql}${creator ? ' AND creator_username = ?' : ''} ORDER BY create_time DESC LIMIT ?`,
   )
@@ -95,7 +95,8 @@ hubApi.get('/shops/:shopId/daily', async (c) => {
 });
 
 hubApi.get('/sync-runs', async (c) => {
-  const r = await c.env.DB.prepare('SELECT * FROM sync_runs ORDER BY id DESC LIMIT 50').all();
+  const f = shopFilter(c);
+  const r = await c.env.DB.prepare(`SELECT * FROM sync_runs WHERE 1 = 1${f.sql} ORDER BY id DESC LIMIT 50`).bind(...f.args).all();
   return c.json({ runs: r.results });
 });
 
@@ -157,7 +158,7 @@ hubApi.get('/videos', async (c) => {
     where.push('updated_at >= ?');
     args.push(Number(q.updated_since));
   }
-  const limit = Math.min(1000, Number(q.limit ?? 200) || 200);
+  const limit = Math.max(1, Math.min(1000, Math.floor(Number(q.limit ?? 200)) || 200));
   const r = await c.env.DB.prepare(`SELECT * FROM video_stats WHERE ${where.join(' AND ')}${f.sql} ORDER BY cycle_start DESC LIMIT ?`)
     .bind(...args, ...f.args, limit)
     .all();

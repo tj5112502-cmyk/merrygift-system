@@ -19,6 +19,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 ## 改代码前先看这里，按需读文件，不要通读
 | 要改的 | 文件 |
 |---|---|
+| 结算单差额。/admin/checks 与 /orders/finance-check 共用明细完整性判断，按店、结算单和币种核对，明细未齐或金额缺失时不显示差额。 | src/app/statement_check.ts、shop_check.ts、biz.ts |
 | 操作反馈和同次提交防重。按钮保留 submitter，使用 aria-busy 与原生确认框，返回页面解锁。已登录表单由服务端按账号和一次性操作编号防重，沿用原权限、业务版本、人工确认及平台零重试。直接邀约必须明确选择发送或只存模板。 | src/app/actions.ts、src/app/layout.ts、src/app/web.ts、src/app/outreach.ts |
 | 页面性能（0099）。经营渠道按选店和下单日取订单，再按同店订单号查联盟归因；待办优先数字预先排除纯线索，不改列表和授权；采集端最近回传走条件索引。管理员 Server-Timing 含 first 的读取量。 | src/app/biz.ts、src/kol/workdesk.ts、src/lib/dbtiming.ts、tests/unit/query_plans.test.ts、tests/bench/monitor.ts |
 | 存储周报（0100）。雅加达每日 05:17 保存 D1 容量、R2 最近扫描（复用原分页，单独检查 raw/api/ 上传超过 182 天的残留，只报数不自动删）、备份耗时和保留积压，周一计各表行数并发前十及变化。06:17 仅补未确认项。/admin 管理员可调告警阈值，Lark 接口接受后记录周报时间，不能据此推断群成员已读。storage_snapshots 是运行统计。 | src/ops/storage.ts、src/ops/storage_limits.ts、src/app/web.ts、src/ops/retention.ts、src/index.ts、wrangler.toml |

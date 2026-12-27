@@ -1,3 +1,4 @@
+import { systemName } from '../lib/system_name';
 import { hmacSha256Hex } from '../lib/crypto';
 // 同步服务：token 续期、订单增量同步、联盟订单同步
 import type { Env } from '../env';
@@ -30,10 +31,10 @@ export async function refreshExpiringTokens(env: Env) {
       await audit(env, { actor_type: 'system', action: ok ? 'token.refresh' : 'token.refresh.skipped_concurrent', shop_id: r.shop_id });
     } catch (e) {
       await audit(env, { actor_type: 'system', action: 'token.refresh.error', shop_id: r.shop_id, after: { error: String(e) } });
-      await alert(env, `token-${r.shop_id}`, `【MerryGift 中台】店铺「${r.name}」token 续期失败：${String(e)}。如持续失败，请在工作台「店铺授权」重新授权。`);
+      await alert(env, `token-${r.shop_id}`, `【${systemName.zh} 中台】店铺「${r.name}」token 续期失败：${String(e)}。如持续失败，请在工作台「店铺授权」重新授权。`);
     }
     if (r.refresh_expires_at - now() < 7 * 86400) {
-      await alert(env, `auth-expiry-${r.shop_id}`, `【MerryGift 中台】店铺「${r.name}」的授权将在 7 天内到期，请在工作台「店铺授权」重新授权。`);
+      await alert(env, `auth-expiry-${r.shop_id}`, `【${systemName.zh} 中台】店铺「${r.name}」的授权将在 7 天内到期，请在工作台「店铺授权」重新授权。`);
     }
   }
 }
@@ -78,9 +79,9 @@ export async function startRun(env: Env, shopId: number, resource: string, from:
   return r.meta.last_row_id as number;
 }
 
-export async function finishRun(env: Env, runId: number, pages: number, rows: number, error?: string) {
+export async function finishRun(env: Env, runId: number, pages: number, rows: number, error?: string, complete = true) {
   await env.DB.prepare('UPDATE sync_runs SET finished_at = ?, pages = ?, rows_written = ?, status = ?, error = ? WHERE id = ?')
-    .bind(now(), pages, rows, error ? 'error' : 'ok', error ?? null, runId)
+    .bind(now(), pages, rows, error ? 'error' : complete ? 'ok' : 'partial', error ?? null, runId)
     .run();
 }
 
@@ -222,11 +223,11 @@ export async function syncOrders(env: Env, shopId: number, budgetMs = 600_000) {
     }
     // 全部翻完才推进到窗口末尾；没翻完就停在已处理的最大 update_time
     await releaseLease(env, shopId, 'orders', complete ? to : maxUpdate);
-    await finishRun(env, runId, pages, rows);
+    await finishRun(env, runId, pages, rows, undefined, complete);
   } catch (e) {
     await releaseLease(env, shopId, 'orders', null);
     await finishRun(env, runId, pages, rows, String(e));
-    await alert(env, `sync-orders-${shopId}`, `【MerryGift 中台】订单同步失败（店铺 ${shopId}）：${String(e)}`);
+    await alert(env, `sync-orders-${shopId}`, `【${systemName.zh} 中台】订单同步失败（店铺 ${shopId}）：${String(e)}`);
   }
 }
 
@@ -329,13 +330,13 @@ export async function syncAffiliateOrders(env: Env, shopId: number, lookbackDays
       rows += stmts.length / 2;
       pageToken = data.next_page_token || undefined;
     } while (pageToken && pages < 200 && Date.now() < deadline);
-    await releaseLease(env, shopId, resource, to);
-    await finishRun(env, runId, pages, rows);
+    await releaseLease(env, shopId, resource, pageToken ? null : to);
+    await finishRun(env, runId, pages, rows, undefined, !pageToken);
   } catch (e) {
     await releaseLease(env, shopId, resource, null);
     await finishRun(env, runId, pages, rows, String(e));
     if (!(e instanceof TtsError && e.isRateLimited)) {
-      await alert(env, `sync-aff-${shopId}`, `【MerryGift 中台】联盟订单同步失败（店铺 ${shopId}）：${String(e)}`);
+      await alert(env, `sync-aff-${shopId}`, `【${systemName.zh} 中台】联盟订单同步失败（店铺 ${shopId}）：${String(e)}`);
     }
   }
 }

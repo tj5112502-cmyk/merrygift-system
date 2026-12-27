@@ -1,5 +1,6 @@
 // Lark 机器人二期：自然语言提问 → AI 选查询（只看问题）→ 系统查数 → AI 按结果整理回答（敏感，走 sensitive_providers）。
 // 只读：工具全是查询；AI 不碰数据库，只能从下面的白名单工具里选，参数逐个校验。
+import { systemName } from '../lib/system_name';
 import type { Env } from '../env';
 import { now } from '../env';
 import { runTask } from '../brain/brain';
@@ -24,7 +25,7 @@ const TOOLS = `可用查询（全部只读）：
 shop 取值："MG"（MerryGift）、"Anna"（Maiden Anna）或 "both"。日期格式 YYYY-MM-DD。`;
 
 export function routeSystem(today: string) {
-  return `你是 MerryGift 系统（TikTok Shop 印尼两店：MerryGift 简称 MG、Maiden Anna 简称 Anna）的查数助手，负责把用户的问题翻译成查询。
+  return `你是${systemName.zh}（TikTok Shop 印尼两店：MerryGift 简称 MG、Maiden Anna 简称 Anna）的查数助手，负责把用户的问题翻译成查询。
 今天是 ${today}（雅加达时间）。"昨天" = 今天前一天；"这周" = 本周一到今天；"上周" = 上周一到上周日；"这个月 / 本月" = 本月 1 号到今天；"上个月" = 上月整月；"最近 N 天" = 截到昨天的 N 天。没说时间时：问总体用最近 7 天，问今天就是今天。
 ${TOOLS}
 只输出 JSON：{"calls":[{"tool":"...","args":{...}}],"reply":""}
@@ -100,7 +101,7 @@ export async function execCall(env: Env, c: Call, today = jakDay(0)): Promise<st
   return '';
 }
 
-const ANSWER_SYSTEM = `你是 MerryGift 的数据助手，在 Lark 里回答同事的问题。
+const ANSWER_SYSTEM = `你是${systemName.zh}的数据助手，在 Lark 里回答同事的问题。
 - 只用下面「查询结果」里的数字和事实回答，不要编造，查询结果里没有的就说没有；可以做简单的加减、比较和百分比。
 - 先直接回答问题（一两句），再列关键数字；总共不超过 12 行；不要用 Markdown 表格和 # 标题，可以用 • 列点。
 - 保留查询结果里的链接（视频链接、工作台链接），原样照抄。

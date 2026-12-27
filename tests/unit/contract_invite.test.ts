@@ -146,3 +146,18 @@ test('D1 计入触发器写入时，手工登记与审核重放仍只认一次',
   await assert.rejects(save(),/刷新/);
   db.close();
 });
+
+test('短视频邀约和补登都等实际签署及头款复核，直播和原历史身份保持原口径',async()=>{
+  const {env,db,deal,hash}=await contract();
+  db.exec(`UPDATE kol_collabs SET contract_nonce='demo';
+    INSERT INTO kol_payments(collab_id,seq,label,amount_minor,trigger,status,created_at,updated_at) VALUES(1,1,'DP',100,'signing','waiting',1,1)`);
+  const claim=()=>claimInvite(env,bd,deal(),'id-a',hash);
+  const record=()=>reconcileInvite(env,bd,1,'','71234567891','');
+  await assert.rejects(claim(),/归档签署版/);
+  await assert.rejects(record(),/归档签署版/);
+  db.exec("UPDATE kol_collabs SET contract_signed_at=1;UPDATE kol_payments SET status='proof_submitted'");
+  await assert.rejects(claim(),/头款/);await assert.rejects(record(),/头款/);
+  assert.equal(deal().stage,'contracted');
+  db.exec("UPDATE kol_payments SET status='paid'");
+  await record();assert.equal(deal().stage,'invited');
+});

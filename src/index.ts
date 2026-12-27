@@ -2,8 +2,10 @@
 //   api.tobiahwork.com → 数据中台（授权回调、TikTok 推送、/v1 内部接口）
 //   app.tobiahwork.com → 工作台
 import { reportNewKolVideos, runCreatorVideos } from './hub/creator_videos';
+import { capturePlatformDays } from './hub/shop_check';
 import { handleLarkEvent } from './lark/bot';
 import { ttsCooling } from './lib/tts';
+import { refreshUsdIdr } from './lib/fx';
 import { recoverVideos } from './hub/video_recovery';
 import { refreshFulfillmentAuthors } from './hub/shop_video_fulfillment';
 import { refreshShopAuthors } from './hub/shop_author_list';
@@ -98,6 +100,10 @@ export default {
     const jm = jak.getUTCMinutes();
     switch (event.cron) {
       case '*/10 * * * *': // 每 10 分钟：token 续期、补处理推送（订单增量改到每小时，机主 2026-11-29 定；推送来的订单变动仍即时拉）
+        // 不占用 TikTok 的请求额度。即使汇率源超时，也不阻塞令牌续期和订单同步。
+        ctx.waitUntil(refreshUsdIdr(env).then(status => {
+          if (status === 'failed') console.warn('[fx] refresh unavailable');
+        }).catch(() => console.warn('[fx] cache unavailable')));
         ctx.waitUntil(
           (async () => {
             await refreshExpiringTokens(env);
@@ -191,6 +197,7 @@ export default {
         );
         break;
       case '13,43 * * * *': // 订单等增量之后，03:13 另外回看近 45 天
+        if(jm===43 && (jh===10||jh===17))ctx.waitUntil(capturePlatformDays(env,Math.floor(event.scheduledTime/1000)));
         ctx.waitUntil(runDaily(env,Math.floor(event.scheduledTime / 1000),jh===3 && jm===13));
         break;
       case '17 22,23 * * *': // 雅加达 05:17，每日监测、周一报告。06:17 仅重试缺少回执的项目。

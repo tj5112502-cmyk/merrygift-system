@@ -1,4 +1,5 @@
 // 达人联盟每日提醒（雅加达早上 8 点）：超过交付日未发布、审批超过 48 小时未处理
+import { systemName } from '../lib/system_name';
 import { APPROVED_AT_SQL } from './approved_budget';
 import { dueOf, signedAtMap } from './payplan';
 import {desk,taskUrl} from './workdesk';
@@ -64,5 +65,5 @@ export async function kolDailyReminders(env: Env) {
     lines.push('素材授权续期（近 7 天，含刚到期）');
     for (const g of grants) lines.push(`· ${g.day} https://${env.APP_HOST}/own/assets/${g.source}/${g.asset_id}#rights`);
   }
-  if (lines.length) await alert(env, 'kol-daily', `【MerryGift 达人联盟】每日提醒\n${lines.join('\n')}`);
+  if (lines.length) await alert(env, 'kol-daily', `【${systemName.zh} 达人联盟】每日提醒\n${lines.join('\n')}`);
 }

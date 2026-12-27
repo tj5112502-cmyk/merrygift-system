@@ -96,7 +96,7 @@ export async function syncAfterSales(env: Env, shopId: number, kind: Kind, budge
       }
     }
     await releaseLease(env, shopId, resource, complete ? to : maxUpdate);
-    await finishRun(env, runId, pages, rows);
+    await finishRun(env, runId, pages, rows, undefined, complete);
     return complete;
   } catch (e) {
     await releaseLease(env, shopId, resource, null);

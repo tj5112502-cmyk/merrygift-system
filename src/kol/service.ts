@@ -1,3 +1,5 @@
+import {canOperate} from './rules';
+import {saveBoost,type BoostFacts} from './boost';
 // 达人联盟的数据操作：建达人、建合作、提交和处理审批、付款节点
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
@@ -26,6 +28,10 @@ export interface Collab {
   quote_minor: number | null;
   currency: string;
   quote_note: string | null;
+  tz_intent_by?:number|null; tz_intent_at?:number|null;
+  tz_terms_by?:number|null; tz_terms_at?:number|null;
+  tz_revision?:string|null; tz_state?:'pending'|'returned'|'confirmed'|null; tz_note?:string|null;
+  tz_basis?:string|null; sow?:string|null; publish_plan?:string|null;
   contract_nonce?: string | null;
   contract_signed_at?: number | null;
   contract_signed_by?: number | null;
@@ -188,6 +194,8 @@ export async function submitList(env: Env, user: SessionUser, ids: number[], pro
 }
 
 export interface ContractFields {
+  sow?:string|null;
+  slots?:string[];
   quote_minor: number;
   quote_note?: string | null;
   script_rounds?: number | null;
@@ -220,7 +228,7 @@ export { triggerPayments, submitPaymentProof, confirmPayment } from './payment_l
  * 处理一条审批。全部通过才推进；任何一条退回就退回上一步。
  * 返回推进后的阶段（可能不变）。
  */
-export async function decide(env: Env, user: SessionUser, approvalId: number, approve: boolean, comment: string, revisionDue?: string | null) {
+export async function decide(env: Env, user: SessionUser, approvalId: number, approve: boolean, comment: string, revisionDue?: string | null,checkForm?:Record<string,unknown>) {
   const delivery = await env.DB.prepare("SELECT * FROM kol_approvals WHERE id=? AND step='publish' AND delivery_key IS NOT NULL").bind(approvalId).first<any>();
   if (delivery) return voteDelivery(env,user,delivery,approve,comment,revisionDue);
   const a = await env.DB.prepare('SELECT * FROM kol_approvals WHERE id = ?').bind(approvalId).first<any>();
@@ -233,7 +241,7 @@ export async function decide(env: Env, user: SessionUser, approvalId: number, ap
   const c = await getCollab(env, a.collab_id);
   if (!inShopScope(user.shop_scope, c.shop_id)) throw new KolError('没有权限');
   if (a.step==='list' && !c.is_koc) return reviewProposal(env,user,c,approvalId,approve,comment);
-  if (a.step === 'contract') return decideContract(env,user,c,a,approve,comment);
+  if (a.step === 'contract') return decideContract(env,user,c,a,approve,comment,checkForm);
   const saved = await env.DB.prepare(`UPDATE kol_approvals SET status = ?, decided_by = ?, comment = ?, decided_at = ? WHERE id = ? AND status='pending'`)
     .bind(approve ? 'approved' : 'rejected', user.id, comment.trim() || null, now(), a.id)
     .run();
@@ -309,7 +317,7 @@ export type VersionKind = 'brief' | 'script' | 'draft';
 export { submitVersion } from './content';
 
 // ---------- 交付内容（一个合作多条视频 / 多场直播） ----------
-export type Deliverable = { id: number; collab_id: number; seq: number; kind: 'video' | 'live'; status: 'pending' | 'published' | 'accepted'; publish_url: string | null; published_at: number | null; ad_code: string | null; accepted_at: number | null };
+export type Deliverable = BoostFacts & { id: number; collab_id: number; seq: number; kind: 'video' | 'live'; status: 'pending' | 'published' | 'accepted'; publish_url: string | null; published_at: number | null; ad_code: string | null; accepted_at: number | null };
 
 /** 按合同的条数 / 场数生成交付项；已经有发布的就不动 */
 export async function syncDeliverables(env: Env, c: Collab, count: number) {
@@ -397,16 +405,15 @@ export async function requestPublishCheck(env: Env, user: SessionUser, c: Collab
   await event(env, c.id, user.id, 'publish', '提交发布核对');
 }
 
-export async function setAdCode(env: Env, user: SessionUser, c: Collab, code: string, deliverableId?: number | null) {
-  if (!['content', 'published', 'accepted', 'closed'].includes(c.stage)) throw new KolError('发布后才能填广告码');
+export async function setAdCode(env: Env, user: SessionUser, c: Collab, code: string, deliverableId?: number | null, stamp?:string) {
+  if (!['content', 'published', 'accepted'].includes(c.stage)) throw new KolError('发布后才能填广告码');
+  if(!inShopScope(user.shop_scope,c.shop_id)||!canOperate(user,c.bd_user_id))throw new KolError('没有权限');
   const v = code.trim();
   if (!v) throw new KolError('请填写广告码');
   const ds = await deliverablesOf(env, c);
   const d = deliverableId ? ds.find((x) => x.id === deliverableId) : ds.find((x) => x.kind === 'video' && x.status !== 'pending');
   if (!d || d.status === 'pending') throw new KolError('这条还没发布');
-  await env.DB.prepare('UPDATE kol_deliverables SET ad_code = ?, updated_at = ? WHERE id = ?').bind(v, now(), d.id).run();
-  await env.DB.prepare('UPDATE kol_collabs SET ad_code = COALESCE(ad_code, ?), updated_at = ? WHERE id = ?').bind(v, now(), c.id).run();
-  await event(env, c.id, user.id, 'ad_code', `第 ${d.seq} 条广告码：${v}`);
+  await saveBoost(env,user,c,d,v,stamp);
 }
 
 // ---------- 合作变更 / 取消 ----------

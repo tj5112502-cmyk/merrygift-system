@@ -1,3 +1,4 @@
+import {assertExecution} from './contract_evidence';
 // 达人联盟的 TikTok 侧调用：达人广场搜索、档案补全、每周邀约配额、定向邀约
 // 会动店铺的操作（定向邀约）只在用户在页面上确认后调用，且不自动重试，避免重复发出
 import { rememberAvatars } from './avatars';
@@ -160,6 +161,7 @@ export function inviteEndTime(deliveryDate: string | null) {
 export async function sendTargetInvite(env: Env, user: SessionUser, collabId: number, message: string, reviewed:string) {
   const c = await getCollab(env, collabId);
   if (c.stage !== 'contracted') throw new KolError('合同审批通过后才能发邀约');
+  await assertExecution(env,c);
   const cr = await invitationIdentity(env,c.creator_id,c.shop_id);
   const products: Array<{ product_id: string; commission_bp: number }> = c.products ? JSON.parse(c.products) : [];
   if (!products.length) throw new KolError('合同要点里还没有填合作商品和佣金');

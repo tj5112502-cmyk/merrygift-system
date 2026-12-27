@@ -45,7 +45,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 日报、商品展开与修改记录、商品详情订单钻取入口用 page-tools。bar 仅作图表进度条，禁止包裹文字或表单。 | src/app/layout.ts、src/app/biz.ts、src/app/products.ts、src/app/product_context.ts |
 | 全局搜索和键盘导航，Ctrl 或 ⌘ 加 K 打开，/ 聚焦，? 查看说明，J、K 与回车只打开列表链接。/nav/find 只读按店铺和角色查账号前缀、合作号、订单号、商品和店铺。历史只记授权静态页面，按标签与用户区分。 | src/app/command_panel.ts、src/app/finder.ts、src/app/web.ts |
 | 今日优先显示本人可处理的工作，付款含过期和 48 小时内。按店绘制雅加达今天及前六日的全部订单和实付走势，经营仍只算销售单。履约看板迁入订单，兼容原书签，权限和导出不变。 | src/app/today.ts、src/app/web.ts、src/app/biz.ts、src/app/fulfillment.ts、src/kol/workdesk.ts |
-| 空列表按数据来源提示原因、最近同步和下一步。/nav/freshness 只返回当前角色、本店、固定资源的时间状态。寄样按店及进行中或全量分别保留最近结果，只有全部分页读完才刷新成功时间。人工记录只显示查询时刻。 | src/app/empty.ts、src/app/freshness.ts、src/kol/sample_status.ts、src/kol/samples.ts |
+| 空列表按数据来源提示原因、最近同步和下一步。/nav/freshness 只返回当前角色、本店、固定资源的时间状态。寄样按店及更新（active）、核对（full）分别保留最近结果，只有全部读完才刷新成功时间。人工记录只显示查询时刻。 | src/app/empty.ts、src/app/freshness.ts、src/kol/sample_status.ts、src/kol/samples.ts |
 | 深浅外观默认跟随系统，头像菜单可手动选择，浏览器仅记录显示设置。打印保留浅色。 | src/app/appearance.ts、src/app/layout.ts、src/app/navigation.ts、src/app/kol.ts |
 | 大表页按内容放宽至 1600，长表固定表头，头像菜单选紧凑或舒适。 | src/app/data_grid.ts、src/app/appearance.ts、src/app/layout.ts |
 | 窄屏将商品、合作、名单审核和批量寄样转为可展开卡片，操作与 WhatsApp 保持可见；报表仍横滑。 | src/app/list_cards.ts、src/app/products.ts、src/app/kol.ts、src/app/layout.ts |
@@ -67,6 +67,8 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 小屏表单中的宽字段跨全部已有列，避免采集器等页面的店铺选择被挤到额外的窄列。 | src/app/layout.ts、tests/unit/navigation.test.ts |
 | 商品列表转为手机卡片后按内容测量高度，确保展开、收起和行内成本可操作。普通表格保留长列表绘制优化。 | src/app/list_cards.ts、tests/unit/navigation.test.ts |
 | 入口、域名分流、cron 接线 | src/index.ts |
+| 样品申请同步（2026-12-27）。平时每轮只按 `update_time_ge/lt` 取有更新的申请（10 分钟重叠）；每天 03:00、首轮和手动「立即同步」另按 15 个状态各查一次 total_count，和本地对不上的状态才补读，进行中的旧记录按 `application_ids` 每 50 条查真实状态，只写平台明确返回的结果。断点存 setting `kol_sample_sync:{shop}`，时间到或限流就停、下一轮接着读，平台查不到的差额不反复补读。平台不认更新时间时自动退回按进行中状态读。56 号推送直接改已有申请，不调接口、不倒退；新申请和首次发货留给同步，雅加达 03:30–04:10 备份时段保留待处理。批量审样页显示更新和核对时间。 | src/kol/sample_sync.ts、src/hub/webhooks.ts、src/app/sample_note.ts、src/index.ts、tests/unit/sample_sync.test.ts |
+| 寄样逾期分两类（2026-12-27 机主定）。期限为真实签收后 14 天，平台判定 UNFULFILL_CANCELLED 直接算逾期。「逾期发布」= 首条同店同账号同商品内容晚于期限，「逾期未发布」= 仍无内容，互不重叠。店铺未审核过期（OVERDUE_CANCELLED）没有寄出，不算达人逾期，AI 打分也不计为失败。旧书签 tab=stuck 转到逾期未发布。 | src/kol/sample_late.ts、src/app/kol.ts、src/kol/scoring.ts |
 | 达人视频核验展示。新发页标注店铺补录或缺失原因，采集器可跳转到单条视频，按店铺、账号、任务和当前周期核对后单列四项区间统计，截止日不超过平台可用日。没有新增播放数据的达人详情显示「—」，保留真实 0。各来源和曲线独立，原有店铺和经办人权限不变。 | src/app/video_evidence.ts、src/app/creator_videos.ts、src/app/video_collector.ts、src/app/video_hub.ts、tests/unit/video_scope.test.ts |
 | 寄样履约核验（0109）。列表仍缺账号时限本店同商品已完成的平台申请，按时间挑选少量候选，只读搜索履约内容。必须返回同一商品和视频的原始链接、账号吻合且本店绑定无矛盾。仅补空账号，保留历史与原有采集时间窗。每店每轮至多两单，限流即停，不批准或拒绝任何申请。 | src/hub/shop_video_fulfillment.ts、src/hub/video_recovery.ts、src/index.ts、src/app/creator_videos.ts、src/app/video_evidence.ts、src/ops/backup.ts、migrations/0109_video_fulfillment_check.sql、tests/unit/shop_video_evidence.test.ts |
 | 达人缺账号二次核验（0108）。已核验仍无作者时，同店分日查官方达人视频列表，每店每轮至多一页。仅按完整文本视频编号和明确用户名补空白，拒绝歧义、遮挡和同店身份冲突。不按商品或昵称推断，7 天后最多再补两天账号，不重开采集。独立记录结果和时间，保留历史失败证据。 | src/hub/shop_author_list.ts、src/hub/video_recovery.ts、src/index.ts、src/app/creator_videos.ts、src/app/video_evidence.ts、src/ops/backup.ts、migrations/0108_video_author_list.sql、tests/unit/shop_video_evidence.test.ts |
@@ -219,7 +221,7 @@ npx wrangler deploy                         # 需要 CLOUDFLARE_API_TOKEN
 
 ## 定时同步频率（机主 2026-12-08 定，省 TikTok 额度；src/index.ts scheduled，时间按雅加达）
 - 每小时：订单增量、售后、商品流量、补省份；每 6 小时（0/6/12/18 点）：物流轨迹；每 2 小时（雅加达奇数点，12-10 机主改）：联盟订单回看 1 天（03 / 15 点回看 3 天）；每 12 小时（3/15 点）：结算单 7 天、自营视频直播；每天 4 点：商品和 SKU、商品图片
-- 寄样申请：9:00–18:00 每半小时，其余时间 0 点、6 点各一次；每天 3 点仍有 45 天大回看（联盟、寄样、结算、自营）
+- 寄样申请：9:00–18:00 每半小时，其余时间 0 点、6 点各一次；每次只取有更新的；每天 3 点按状态核对总数并补读。3 点仍有 45 天大回看（联盟、结算、自营）
 
 ## 测试与性能（2026-12-09 建立）
 - 单元测试用 Node 自带 `node:test` + `node:sqlite`（D1 也是 SQLite）+ fast-check 属性测试：`tests/unit/schema.ts` 按 migrations 建内存库，`d1shim.ts` 把它包成 D1 接口，真实的页面 / 查询函数能直接跑。

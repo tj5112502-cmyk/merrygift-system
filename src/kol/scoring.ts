@@ -65,7 +65,7 @@ async function buildFacts(env: Env, creatorId: number, collabId: number | null) 
     .bind(creatorId)
     .first<any>();
   const samples = await env.DB.prepare(
-    `SELECT COUNT(*) AS n, SUM(status IN ('COMPLETED','OPS_COMPLETED')) AS done, SUM(status IN ('UNFULFILL_CANCELLED','OVERDUE_CANCELLED')) AS failed FROM kol_samples WHERE creator_id = ? OR creator_username = ?`,
+    `SELECT COUNT(*) AS n, SUM(status IN ('COMPLETED','OPS_COMPLETED')) AS done, SUM(status = 'UNFULFILL_CANCELLED') AS failed FROM kol_samples WHERE creator_id = ? OR creator_username = ?`,
   )
     .bind(creatorId, cr.handle)
     .first<any>();

@@ -1,14 +1,10 @@
-import {observeSamples} from './sample_status';
-// 寄样（KOL-11）：同步达人在 TikTok 的样品申请；在系统里通过 / 拒绝（拒绝要选原因）；登记我们主动寄的样品
-import { rememberAvatars } from './avatars';
+// 寄样（KOL-11）：写入达人在 TikTok 的样品申请（同步在 sample_sync.ts）；在系统里通过 / 拒绝（拒绝要选原因）；登记我们主动寄的样品
 import type { Env, SessionUser } from '../env';
 import { now, toMinor } from '../env';
 import { inShopScope } from '../lib/db';
-import { loadShopCtx, ttsCall } from '../lib/tts';
 import { approverRoles,canOperate } from './rules';
 import { type Collab, event, KolError, normHandle } from './service';
 
-export const ACTIVE_STATUSES = ['PENDING', 'AWAITING_SHIPMENT', 'SHIPPED', 'CONTENT_PENDING'];
 export { reviewSample, REJECT_REASONS, type RejectReason } from './sample_review';
 import { scopedSamples } from './sample_review';
 
@@ -95,47 +91,6 @@ export async function upsertSample(env: Env, shopId: number, a: any, scoped?:boo
       activeCollab?.id ?? null, observed,observed,sku,String(pr.sku_name??pr.title??""),qty,shopId,sku,
     )
     .run();
-}
-
-/** 同步样品申请。statuses 为空 = 不按状态筛（每天跑一次，用来拿到已完成 / 已取消的最终状态） */
-export async function syncSamples(env: Env, shopId: number, statuses: string[] | null, maxPages = 40, budgetMs = 120_000) {
-  const run=async(done:()=>void)=>{
-    const deadline = Date.now() + budgetMs;
-    const ctx = await loadShopCtx(env, shopId);
-    const accounts=await scopedSamples(env);
-    let n = 0;
-    for (const status of statuses ?? [null]) {
-      let pageToken: string | undefined;
-      for (let page = 0; page < maxPages && Date.now() < deadline; page++) {
-        const d = await ttsCall<{ sample_applications?: any[]; next_page_token?: string }>(env, ctx, '/affiliate_seller/202508/sample_applications/search', {
-          method: 'POST',
-          query: { page_size: 50, page_token: pageToken },
-          body: status ? { status } : {},
-        });
-        for (const a of d.sample_applications ?? []) {
-          await upsertSample(env, shopId, a, accounts);
-          n++;
-        }
-        await rememberAvatars(env,shopId,(d.sample_applications??[]).map(a=>a.creator),'sample');
-        pageToken = d.next_page_token || undefined;
-        if (!pageToken){if (Array.isArray(d.sample_applications))done();break;}
-      }
-    }
-    return n;
-  };
-  if(statuses&&!ACTIVE_STATUSES.every(s=>statuses.includes(s)))return run(()=>{});
-  return observeSamples(env,shopId,statuses?'active':'full',statuses?.length??1,run);
-}
-
-export async function syncAllSamples(env: Env, full: boolean) {
-  const shops = (await env.DB.prepare(`SELECT id FROM shops WHERE status = 'active'`).all<{ id: number }>()).results;
-  for (const s of shops) {
-    try {
-      await syncSamples(env, s.id, full ? null : ACTIVE_STATUSES, full ? 40 : 20, 60_000);
-    } catch (e) {
-      console.error('sample sync', s.id, e);
-    }
-  }
 }
 
 /** 通过或拒绝一条样品申请：写入 TikTok，不自动重试；通过的达人自动进达人库（来源：达人主动来） */

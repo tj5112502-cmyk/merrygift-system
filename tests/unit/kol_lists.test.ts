@@ -253,9 +253,11 @@ test('完整寄样在多店回退路径与索引归并下和旧筛选逐页一�
   const cases={
     all:'1',pending:"s.status='PENDING'",to_ship:"s.status='AWAITING_SHIPMENT'",
     shipped:"s.status='SHIPPED'",content:"s.status='CONTENT_PENDING'",
-    stuck:`(s.status='CONTENT_PENDING' AND s.status_changed_at<unixepoch()-14*86400)
-        OR s.status IN ('UNFULFILL_CANCELLED','OVERDUE_CANCELLED')
+    // 店铺没审核而过期的申请没有寄出，不算达人逾期。旧书签 stuck 等同「逾期未发布」
+    missing:`(s.status='CONTENT_PENDING' AND s.status_changed_at<unixepoch()-14*86400)
+        OR s.status='UNFULFILL_CANCELLED'
         OR (s.source='manual' AND s.status IN ('SHIPPED','CONTENT_PENDING') AND s.status_changed_at<unixepoch()-14*86400)`,
+    late:'0',
     done:"s.status IN ('COMPLETED','OPS_COMPLETED')",
     closed:"s.status IN ('UNFULFILL_CANCELLED','OVERDUE_CANCELLED','REJECT_CANCELLED')",
   };

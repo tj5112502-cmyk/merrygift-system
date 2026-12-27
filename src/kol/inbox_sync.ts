@@ -1,7 +1,7 @@
 // 未读提醒和消息正文分开同步。只有拿全该店一轮游标后，才在一个 D1 batch 替换计数。
 import type { Env, SessionUser } from '../env';
 import { now } from '../env';
-import { loadShopCtx, ttsCall, type ShopCtx } from '../lib/tts';
+import { loadShopCtx, ttsCall, TtsError, type ShopCtx } from '../lib/tts';
 import { normHandle } from './service';
 import { seesAllCollabs } from './rules';
 
@@ -10,7 +10,10 @@ export const readVersion=(c:Seen)=>[c.unread_count,c.last_msg_at??'',c.synced_at
 
 type Status = 'UNREAD' | 'UNREPLIED' | 'ALL';
 type Summary = { id: string; username: string | null; creator_im_id: string | null; avatar: string | null; unread_count: number | null };
-type Sync = { at: number | null; state: 'running' | 'ok' | 'error'; token?: string };
+type Counts = { unread: number; unreplied: number };
+type Sync = { at: number | null; state: 'running' | 'ok' | 'error'; token?: string; full?: number; counts?: Counts };
+// 先查平台的分组总数，和本地对得上就只读最前面几页，不逐页翻（2026-12-27，先只在 MerryGift 开）。至少每小时完整读一轮。
+const COUNT_SHOPS = [1], FULL_EVERY = 3500, QUICK_PAGES = 5;
 const key = (id: number) => `kol_unread:${id}`;
 
 export async function unreadSync(env: Env, shopId: number): Promise<Sync | null> {
@@ -101,7 +104,42 @@ export async function listConversations(env: Env, shopId: number, status: Status
   return page;
 }
 
+// 平台说明：某组查询失败时也会返回 0，所以 0 不能当作真的没有未读，仍走完整读取。
+async function readCounts(env: Env, ctx: ShopCtx): Promise<Counts | null> {
+  try {
+    const d = await ttsCall<any>(env, ctx, '/affiliate_seller/202608/conversations/group_counts');
+    const groups = d?.data?.group_counts ?? d?.group_counts;
+    if (!Array.isArray(groups)) return null;
+    const of = (type: string) => Number(groups.find((g: any) => g?.group_type === type)?.count ?? 0);
+    const counts = { unread: of('UNREAD'), unreplied: of('UNREPLIED') };
+    return Object.values(counts).every(v => Number.isSafeInteger(v) && v >= 0) ? counts : null;
+  } catch (e) {
+    if (e instanceof TtsError && e.isRateLimited) throw e;
+    return null;
+  }
+}
+
+// 从最前面读，读到本地未读数和平台总数一致就停。对不上（例如在 TikTok 里读过）返回 null，改走完整读取。
+async function quickPages(env: Env, ctx: ShopCtx, shopId: number, total: number, started: number, lease: string) {
+  if (!total) return null;
+  const known = new Set((await env.DB.prepare('SELECT id FROM kol_conversations WHERE shop_id=? AND unread_count>0')
+    .bind(shopId).all<{id:string}>()).results.map(r => r.id));
+  const pages: D1PreparedStatement[] = [];
+  let next: string | undefined;
+  for (let i = 0; i < QUICK_PAGES && known.size <= total; i++) {
+    const page = await readPage(env, ctx, 'UNREAD', next);
+    if (page.list.some(x => !x.unread_count)) return null;
+    for (const x of page.list) known.add(x.id);
+    if (page.list.length) pages.push(storePage(env, shopId, page.list, started, lease));
+    if (known.size === total) return pages;
+    next = page.next;
+    if (!next) return null;
+  }
+  return null;
+}
+
 async function refreshShop(env: Env, shopId: number) {
+  const before = await unreadSync(env, shopId);
   const started = now();
   const token = crypto.randomUUID();
   const locked = await env.DB.prepare(`INSERT INTO settings(key,value,encrypted,updated_at)
@@ -111,10 +149,22 @@ async function refreshShop(env: Env, shopId: number) {
     RETURNING value`).bind(key(shopId), token, started, started - 900).first<{value:string}>();
   if (!locked) return;
   const lease = locked.value;
+  let extra: Pick<Sync, 'full' | 'counts'> = {};
   const finish = (ok: boolean) => env.DB.prepare('UPDATE settings SET value=?,updated_at=? WHERE key=? AND value=?')
-    .bind(JSON.stringify({ state: ok ? 'ok' : 'error', at: ok ? now() : JSON.parse(lease).at }), now(), key(shopId), lease);
+    .bind(JSON.stringify({ state: ok ? 'ok' : 'error', at: ok ? now() : JSON.parse(lease).at, ...(ok ? extra : {}) }), now(), key(shopId), lease);
   try {
     const ctx = await loadShopCtx(env, shopId);
+    let counts = before?.counts;
+    if (COUNT_SHOPS.includes(shopId) && before?.state === 'ok' && before.full && before.full > started - FULL_EVERY) {
+      const live = await readCounts(env, ctx);
+      const pages = live && await quickPages(env, ctx, shopId, live.unread, started, lease);
+      if (live) counts = live;
+      if (live && pages) {
+        extra = { full: before.full, counts: live };
+        await env.DB.batch([...pages, finish(true)]);
+        return;
+      }
+    }
     const seen = new Set<string>();
     const ids = new Set<string>();
     const pages: D1PreparedStatement[] = [];
@@ -130,6 +180,7 @@ async function refreshShop(env: Env, shopId: number) {
       }
       if (page.list.length) pages.push(storePage(env, shopId, page.list, started, lease));
     } while (next);
+    extra = { full: started, ...(counts ? { counts: { ...counts, unread: ids.size } } : {}) };
     await env.DB.batch([
       env.DB.prepare(`UPDATE kol_conversations SET unread_count=0,synced_at=?
         WHERE shop_id=? AND unread_count>0 AND synced_at<=?

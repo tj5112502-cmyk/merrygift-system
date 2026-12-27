@@ -818,7 +818,7 @@ const d = {
   inbox: { zh: '私信', en: 'Messages', id: 'Pesan' },
   inbox_mark: { zh: "在 TikTok 标为已读", en: "Mark as read on TikTok", id: "Tandai dibaca di TikTok" },
   inbox_mark_note: { zh: "只更新已读状态，跟进任务保留", en: "Follow-up tasks stay open", id: "Tugas tindak lanjut tetap terbuka" },
-  inbox_sync: { zh: '未读上次完整同步', en: 'Last complete unread sync', id: 'Sinkronisasi penuh terakhir untuk pesan belum dibaca' },
+  inbox_sync: { zh: '未读更新到', en: 'Unread updated', id: 'Belum dibaca diperbarui' },
   inbox_failed: { zh: '同步失败，已保留上次结果', en: 'Sync failed. Previous counts retained.', id: 'Sinkronisasi gagal. Jumlah sebelumnya disimpan.' },
   inbox_live_err: { zh: '暂时无法刷新会话，请稍后重试', en: 'Could not refresh conversations. Try again later.', id: 'Percakapan gagal dimuat. Coba lagi nanti.' },
   inbox_running: { zh: '同步中', en: 'Syncing', id: 'Menyinkronkan' },

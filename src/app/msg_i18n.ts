@@ -4,6 +4,11 @@ import type { Lang } from './i18n';
 type Pair = [en: string, id: string];
 
 const EXACT: Record<string, Pair> = {
+  'TikTok 返回的邀约列表不完整，请稍后再读': ['TikTok returned an incomplete invite list. Read again later.', 'Daftar undangan dari TikTok tidak lengkap. Baca ulang nanti.'],
+  '名单已更新或超过 24 小时，请重新读取后再确认': ['The list changed or is over 24 hours old. Read again first.', 'Daftar berubah atau lebih dari 24 jam. Baca ulang dulu.'],
+  '名单已变化，请刷新后再确认': ['The list changed. Refresh and confirm again.', 'Daftar berubah. Muat ulang lalu konfirmasi.'],
+  '上一批还在移除，请等它结束': ['The previous removal is still running.', 'Penghapusan sebelumnya masih berjalan.'],
+  '请先勾选要移除的邀约': ['Select invites to remove first.', 'Pilih undangan yang akan dihapus.'],
   '批次已变化、存在重复触达或已到上限，请重新检查': ['Batch changed, duplicate contact or quota reached. Check again.', 'Batch berubah, kontak duplikat atau kuota habis. Periksa lagi.'],
   '请核对发送结果': ['Verify the send result.', 'Periksa hasil pengiriman.'],
   'TikTok 没有返回会话': ['TikTok did not return a conversation', 'TikTok tidak mengembalikan percakapan'],

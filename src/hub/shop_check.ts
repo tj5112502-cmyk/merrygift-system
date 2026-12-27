@@ -1,5 +1,5 @@
 // 平台的店铺日数据与本地销售单是两种口径。只取平台总计作对照，不覆盖订单或触发重算。
-import { jakartaDay, now, toMinor, type Env } from '../env';
+import { jakartaDay, toMinor, type Env } from '../env';
 import { loadShopCtx, ttsCall, ttsCooling } from '../lib/tts';
 import { activeShops } from './sync';
 
@@ -53,7 +53,7 @@ export async function capturePlatformDays(env:Env, at:number) {
       if(!result) {console.warn('[shop-check] unavailable',id,day);continue}
       await env.DB.prepare(`INSERT INTO api_cache(key,body,at) VALUES(?,?,?)
         ON CONFLICT(key) DO UPDATE SET body=excluded.body,at=excluded.at WHERE excluded.at>api_cache.at`)
-        .bind(key,JSON.stringify(result),now()).run();
+        .bind(key,JSON.stringify(result),at).run();
     } catch {console.warn('[shop-check] failed',id,day)}
   }
 }

@@ -98,8 +98,8 @@ export function runHealth(r:Run|undefined, at:number) {
   if(!r)return 'unavailable';
   if(r.status==='error'||r.status==='partial')return r.status;
   if(r.status==='running')return at-r.started_at>1800?'stale':'running';
-  if(r.status!=='ok'||!r.success||r.success>at)return 'incomplete';
-  return at-(r.through||r.success)>hours[r.resource]*3600?'stale':'ok';
+  if(r.status!=='ok'||!r.success||r.success>at||!r.through||r.through>at)return 'incomplete';
+  return at-r.through>hours[r.resource]*3600?'stale':'ok';
 }
 
 export async function shopCheckPage(env:Env,u:SessionUser,L:Lang,selected?:string,at=now()) {
@@ -112,14 +112,27 @@ export async function shopCheckPage(env:Env,u:SessionUser,L:Lang,selected?:strin
   const shops=(await activeShops(env)).filter(s=>inShopScope(u.shop_scope,s.id));
   if(!shops.length)return form+`<p class="empty">${w('empty')}</p>`;
   const end=Date.parse(day+'T00:00:00+07:00')/1000+86400;
-  const runs=env.DB.prepare(`WITH latest AS (
-    SELECT shop_id,resource,MAX(id) id,MAX(CASE WHEN status='ok' THEN id END) ok_id,
-      MAX(CASE WHEN status='ok' AND window_from<=? AND window_to>=? THEN 1 ELSE 0 END) covered
-    FROM sync_runs WHERE shop_id IN (SELECT value FROM json_each(?)) AND resource IN (SELECT value FROM json_each(?))
-    GROUP BY shop_id,resource)
-    SELECT r.shop_id,r.resource,r.status,r.started_at,ok.finished_at success,ok.window_to through,x.covered
-    FROM latest x JOIN sync_runs r ON r.id=x.id LEFT JOIN sync_runs ok ON ok.id=x.ok_id`)
-    .bind(end-86400,end-86400,JSON.stringify(shops.map(s=>s.id)),JSON.stringify(Object.keys(hours)));
+  // 完整覆盖要求成功窗口的并集覆盖整天。只看第一轮和最后一轮会跳过中间的失败或未翻完。
+  const runs=env.DB.prepare(`WITH visible AS (
+    SELECT id,shop_id,resource,status,window_from,window_to,finished_at FROM sync_runs
+    WHERE shop_id IN (SELECT value FROM json_each(?3)) AND resource IN (SELECT value FROM json_each(?4))
+  ), latest AS (
+    SELECT shop_id,resource,MAX(id) id,MAX(CASE WHEN status='ok' THEN id END) ok_id
+    FROM visible GROUP BY shop_id,resource
+  ), spans AS (
+    SELECT shop_id,resource,window_from,window_to,
+      COALESCE(MAX(window_to) OVER (PARTITION BY shop_id,resource ORDER BY window_from,id
+        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),?1) previous_end
+    FROM visible WHERE status='ok' AND finished_at<=?5 AND window_to<=?5 AND window_from<window_to
+      AND window_from<?2 AND window_to>?1
+  ), coverage AS (
+    SELECT shop_id,resource,MAX(window_to)>=?2 AND MAX(window_from>previous_end)=0 covered
+    FROM spans GROUP BY shop_id,resource
+  )
+    SELECT r.shop_id,r.resource,r.status,r.started_at,ok.finished_at success,ok.window_to through,c.covered
+    FROM latest x JOIN sync_runs r ON r.id=x.id LEFT JOIN sync_runs ok ON ok.id=x.ok_id
+    LEFT JOIN coverage c ON c.shop_id=x.shop_id AND c.resource=x.resource`)
+    .bind(end-86400,end,JSON.stringify(shops.map(s=>s.id)),JSON.stringify(Object.keys(hours)),at);
   const [recent,...data]=await env.DB.batch([runs,...shops.flatMap(s=>dayQueries(env,s.id,day))]);
   const row=(title:string,value:string,note:string,attention=false)=>`<tr><th scope="row">${title}</th><td>${value}</td><td${attention?' class="bad"':''}>${note}</td></tr>`;
   const amount=(v:Totals)=>!v.missing&&v.cur&&/^[A-Z]{3}$/.test(v.cur)&&Number.isSafeInteger(v.amount)?money(v.amount,v.cur):null;
@@ -128,29 +141,31 @@ export async function shopCheckPage(env:Env,u:SessionUser,L:Lang,selected?:strin
     const last=(key:Resource)=>(recent.results as Run[]).find(r=>r.shop_id===s.id&&r.resource===key);
     const ready=(key:Resource)=>{
       const r=last(key);
-      return !!r?.covered && !!r.success && r.success<=at && (r.through??0)>=end;
+      return !!r?.covered && !!r.success && r.success<=at && !!r.through && r.through>=end && r.through<=at;
     };
+    const ordersReady=ready('orders'),financeReady=ready('finance');
+    const refundsReady=ordersReady&&ready('returns');
     const local=amount(a);
     const platform=readPlatformDay(a.body,day);
     const matched=a.n===a.summary_n&&a.amount===a.summary_gmv&&a.cur===a.summary_cur;
     const summary=a.queued?'pending':!a.n&&a.summary_n===null?'unavailable':a.n&&!local?'unknown':matched?'matched':'mismatch';
-    const totals=(x:Totals,key:Resource)=>x.n?x.n+' / '+(amount(x)??'—'):ready(key)?'0 / —':'—';
+    const totals=(x:Totals,complete:boolean)=>x.n?x.n+' / '+(amount(x)??'—'):complete?'0 / —':'—';
     const settled=[c.pending?w('open')+' '+c.pending:'',c.diff?w('mismatch')+' '+c.diff:''].filter(Boolean).join(' · ');
     const rows=[
-      row(orderLink(w('local'),s.id,day,day),totals(a,'orders'),!ready('orders')?w('incomplete'):a.n&&!local?w('unknown'):'',!ready('orders')||!!a.n&&!local),
+      row(orderLink(w('local'),s.id,day,day),totals(a,ordersReady),!ordersReady?w('incomplete'):a.n&&!local?w('unknown'):'',!ordersReady||!!a.n&&!local),
       row(w('summary'),a.summary_n===null||a.queued?'—':a.summary_n+' / '+(a.summary_cur&&/^[A-Z]{3}$/.test(a.summary_cur)?money(a.summary_gmv,a.summary_cur):'—'),w(summary),summary==='mismatch'),
       row(w('platform'),platform?platform.n+' / '+money(platform.gmv,platform.currency):'—',platform?ts(a.at):w('missing')),
     ];
     if(platform){
       const same=platform.currency===a.cur&&local!==null;
-      const comparable=ready('orders')&&(same||!a.n);
+      const comparable=ordersReady&&(same||!a.n);
       const diff=(a.amount??0)-platform.gmv,delta=a.n-platform.n;
       rows.push(row(w('difference'),comparable?delta+' / '+money(diff,platform.currency):'—',
-        !ready('orders')?w('incomplete'):!comparable?w('unknown'):diff||delta?w('mismatch'):w('matched'),comparable&&!!(diff||delta)));
+        !ordersReady?w('incomplete'):!comparable?w('unknown'):diff||delta?w('mismatch'):w('matched'),comparable&&!!(diff||delta)));
     }
-    rows.push(row(orderLink(w('refund'),s.id,day,day,'refund'),totals(b,'returns'),!ready('returns')?w('incomplete'):b.n&&!amount(b)?w('unknown'):'',!ready('returns')||!!b.n&&!amount(b)),
-      row(w('settle'),totals(c,'finance'),[!ready('finance')?w('incomplete'):'',c.n&&!amount(c)?w('unknown'):'',settled].filter(Boolean).join(' · ')||
-        (c.n?w('matchedTx'):w('unavailable')),!!settled||!ready('finance')||!!c.n&&!amount(c)));
+    rows.push(row(orderLink(w('refund'),s.id,day,day,'refund'),totals(b,refundsReady),!refundsReady?w('incomplete'):b.n&&!amount(b)?w('unknown'):'',!refundsReady||!!b.n&&!amount(b)),
+      row(w('settle'),totals(c,financeReady),[!financeReady?w('incomplete'):'',c.n&&!amount(c)?w('unknown'):'',settled].filter(Boolean).join(' · ')||
+        (c.n?w('matchedTx'):w('unavailable')),!!settled||!financeReady||!!c.n&&!amount(c)));
     let attention=0;
     const status=(Object.keys(hours) as Resource[]).map(k=>{
       const r=last(k),state=runHealth(r,at);

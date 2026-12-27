@@ -160,3 +160,29 @@ test('订单、售后、联盟与结算未翻完不记完整成功，且不把�
   assert.equal(db.prepare("SELECT COUNT(*) n FROM sync_runs WHERE status='partial' AND finished_at IS NOT NULL").get().n,5);
   assert.equal(db.prepare("SELECT COUNT(*) n FROM sync_cursors WHERE watermark>0 OR lease_until>0").get().n,0);
 });
+
+test('首尾均成功但日内有空档时不显示零单或一致，跨店及部分成功不能补洞，连续窗口可恢复对比',async t=>{
+  const {env,db}=await setup(t);
+  const start=Date.parse(day+'T00:00:00+07:00')/1000;
+  const log=(shop:number,resource:string,status:string,from:number,to:number)=>db.prepare(
+    'INSERT INTO sync_runs(shop_id,resource,status,started_at,finished_at,window_from,window_to) VALUES(?,?,?,?,?,?,?)'
+  ).run(shop,resource,status,at-120,at-60,from,to);
+  db.prepare('INSERT INTO api_cache VALUES(?,?,?)').run(snapshotKey(4,day),JSON.stringify(parsePlatformDay(remote('0',0),day)),at);
+  log(4,'orders','ok',start-600,start+3600);
+  log(7,'orders','ok',start-600,at-60);
+  log(4,'returns','ok',start-600,at-60);
+  log(4,'orders','partial',start+3000,start+7200);
+  log(4,'orders','ok',start+7200,at-60);
+  const render=()=>shopCheckPage(env,{...actor,shop_scope:'4'},'zh',day,at);
+  const incomplete=await render();
+  assert.match(incomplete,/差额（本地 − 平台）<\/th><td>—<\/td><td>同步待核实/);
+  assert.doesNotMatch(incomplete,/退款额<\/a><\/th><td>0 /);
+  log(4,'orders','ok',start+3601,start+8000);
+  log(4,'orders','ok',start+7500,at-40);
+  assert.doesNotMatch(await render(),/差额（本地 − 平台）<\/th><td>0 /);
+  log(4,'orders','ok',start+3600,start+3900);
+  log(4,'orders','ok',start+7500,at-30);
+  const complete=await render();
+  assert.match(complete,/差额（本地 − 平台）<\/th><td>0 \/ IDR 0<\/td><td>数值一致/);
+  assert.match(complete,/退款额<\/a><\/th><td>0 /);
+});

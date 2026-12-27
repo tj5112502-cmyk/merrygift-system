@@ -518,3 +518,45 @@ test('合作与大量申样并存时，四种角色只读翻页。统计复用�
   }
   db.close();
 });
+
+test('候选与催片共享签收范围。同编号跨店、两条候选及他人负责的寄样不串单，今日与列表一致',async()=>{
+  const {env,db}=fixture();
+  db.exec(`INSERT INTO kol_samples(shop_id,id,status,creator_id,creator_username,creator_open_id,product_id,received_at,first_seen_at,status_changed_at,updated_at)
+    VALUES (1,'parcel','SHIPPED',1,'alpha','id-a','123',unixepoch()-700000,1,1,1),
+           (1,'other','SHIPPED',1,'alpha','id-a','456',unixepoch()-700000,1,1,1),
+           (1,'colleague','SHIPPED',2,'beta','id-b','123',unixepoch()-700000,1,1,1),
+           (2,'parcel','SHIPPED',2,'beta','id-b','123',unixepoch()-700000,1,1,1);
+    INSERT INTO creator_videos(shop_id,video_id,kind,source,creator_id,username,post_time,products_json,first_seen,updated_at)
+      VALUES (1,'77701234567890123','kol','analytics',1,'alpha',unixepoch()-300,'[{"id":"123"}]',1,1),
+        (1,'77701234567890124','kol','analytics',1,'alpha',unixepoch()-400,'[{"id":"123"}]',1,1);
+    PRAGMA query_only=ON;`);
+  for(const [actor,total,ready] of [[boss,4,1],[tz,4,1],[bd,2,1],[{...bd,id:5,username:'bd2',shop_scope:'*'},2,0],[bm,0,0]] as const) {
+    const page=await desk(env,actor);
+    const nav=await desk(env,actor,{today:true,count:true});
+    assert.equal(page.total,total);
+    assert.equal(nav.total,total);
+    assert.deepEqual(nav.today,{approval:0,duePay:0});
+    assert.equal(page.items.filter(t=>t.task==='sampleReady').length,ready);
+    assert.equal(page.items.filter(t=>t.task==='sampleCare').length,total-ready);
+    assert.ok(page.items.every(t=>t.task!=='sampleReady'||(t.shop_id===1&&t.ref==='parcel')));
+    const shop=await desk(env,actor,{count:true,shop:2});
+    assert.equal(shop.total,actor===bd||actor===bm?0:1);
+  }
+  db.close();
+});
+
+test('发货待办按主键查同店合作。已关闭、已驳回和异店的关联不改变归属，进行中按合作交接',async()=>{
+  const {env,db}=fixture();
+  db.exec(`INSERT INTO kol_collabs(id,creator_id,shop_id,bd_user_id,stage,created_at,updated_at)
+    VALUES (1,1,1,5,'content',1,1),(2,1,1,5,'closed',1,1),(3,1,1,5,'rejected',1,1),(4,1,2,5,'draft',1,1);
+    INSERT INTO kol_samples(shop_id,id,status,creator_id,creator_username,collab_id,first_seen_at,status_changed_at,updated_at)
+      SELECT 1,'shipment-'||id,'AWAITING_SHIPMENT',1,'alpha',id,1,1,1 FROM kol_collabs;
+    PRAGMA query_only=ON;`);
+  const board=await desk(env,boss,{filter:'dispatch',shop:1});
+  assert.deepEqual(board.items.map(r=>[r.ref,r.deal,r.owner_id]).sort(),[
+    ['shipment-1',1,5],['shipment-2',null,2],['shipment-3',null,2],['shipment-4',null,2],
+  ]);
+  assert.equal((await desk(env,bd,{filter:'dispatch'})).total,0);
+  assert.equal((await desk(env,boss,{filter:'dispatch',shop:2,count:true})).total,0);
+  db.close();
+});

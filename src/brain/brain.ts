@@ -74,7 +74,7 @@ export async function runTask(
       return { ok: true, text, provider, model };
     } catch (e) {
       // 上游异常可能引用合同片段。审核任务只记失败类型，保留服务商、模型和耗时便于定位。
-      lastErr = opts.task==='contract_review' ? '合同审核服务调用失败' : String(e);
+      lastErr = opts.task==='contract_review' ? '合同审核服务调用失败' : opts.task==='footage_classify' ? '素材分类服务调用失败' : String(e);
       errs.push(`${provider}：${lastErr.replace(/^Error: /, '')}`);
       await logCall(env, opts, provider, model, 'error', null, null, Date.now() - started, lastErr);
     }
@@ -120,7 +120,7 @@ async function callModel(o: {
   prompt: string;
   json?: boolean;
   maxTokens?: number;
-  images?: string[]; // 公开图片网址（商品图、详情图）
+  images?: string[]; // 公开图片网址，或由已鉴权素材任务提交的有限大小内联图片
   mockBase?: string; // 只在本地测试用：--var AI_API_BASE 指到假模型
 }): Promise<{ text: string; inTok: number | null; outTok: number | null }> {
   const imgs = o.images ?? [];
@@ -132,7 +132,7 @@ async function callModel(o: {
     const res = await fetch(viaGateway ? gw('anthropic/v1/messages') : 'https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-api-key': o.key, 'anthropic-version': '2023-06-01', ...gwHeaders },
-      body: JSON.stringify({ model: o.model, max_tokens: o.maxTokens ?? 4096, system: o.system, messages: [{ role: 'user', content: imgs.length ? [...imgs.map((url) => ({ type: 'image', source: { type: 'url', url } })), { type: 'text', text: o.prompt }] : o.prompt }] }),
+      body: JSON.stringify({ model: o.model, max_tokens: o.maxTokens ?? 4096, system: o.system, messages: [{ role: 'user', content: imgs.length ? [...imgs.map((url) => ({ type: 'image', source: modelImageSource(url) })), { type: 'text', text: o.prompt }] : o.prompt }] }),
     });
     const j: any = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(errText(j, res.status));
@@ -154,6 +154,13 @@ async function callModel(o: {
   const j: any = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(errText(j, res.status));
   return { text: j.choices?.[0]?.message?.content ?? '', inTok: j.usage?.prompt_tokens ?? null, outTok: j.usage?.completion_tokens ?? null };
+}
+
+export function modelImageSource(url: string) {
+  if (!url.startsWith('data:')) return { type: 'url', url };
+  const match = /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/.exec(url);
+  if (!match || match[2].length > 4_000_000 || match[2].length % 4 !== 0) throw new Error('Invalid inline image');
+  return { type: 'base64', media_type: match[1], data: match[2] };
 }
 
 function errText(j: any, status: number) {

@@ -1,4 +1,7 @@
 // 脚本与初稿版本、文件读取、发布核对和广告码。
+import { bodyLimit } from 'hono/body-limit';
+import { imageLimit } from '../../kol/jpeg';
+import { reviewPack, showCover } from '../../kol/post_pack';
 import { sendFeedback } from '../../kol/content_exchange';
 import { verifyBoost } from '../../kol/boost';
 import { runScriptPrecheck } from '../../kol/precheck';
@@ -72,12 +75,29 @@ export function registerContent(kol: KolRouter) {
     });
   });
 
+  kol.get('/c/:id/cover/:key',async c=>{
+    try{return await showCover(c.env,c.get('user')!,Number(c.req.param('id')),c.req.param('key'));}
+    catch(e){if(e instanceof KolError)return c.notFound();throw e;}
+  });
+  kol.post('/c/:id/artwork/:slot',bodyLimit({maxSize:imageLimit+32768}),async c=>{
+    const id=Number(c.req.param('id')),slot=Number(c.req.param('slot'));
+    const url=`/kol/c/${id}#art-${slot}`;
+    try{
+      if(!Number.isSafeInteger(id)||id<1||!Number.isSafeInteger(slot)||slot<1)return c.notFound();
+      const fields=await c.req.parseBody({all:true}).catch(()=>null);
+      if(!fields)return c.notFound();
+      await reviewPack(c.env,c.get('user')!,await getCollab(c.env,id),slot,fields);
+      return back(c,url,'已处理');
+    }catch(e){if(e instanceof KolError)return back(c,url,e.message,true);throw e;}
+  });
+
   kol.post('/c/:id/publish', async (c) => {
     const path = `/kol/c/${c.req.param('id')}`;
     try {
       const { u, col } = await loadForOp(c);
       const f = await c.req.parseBody();
       await publish(c.env, u, col, {
+        post_revision:String(f.post_revision??''),matches_post:f.matches_post==='1',
         claim:String(f.claim??''),published_at:String(f.published_at??''),authorization_ref:String(f.authorization_ref??''),
         product_id:String(f.product_id??''),draft_id:Number(f.draft_id)||undefined,script_id:Number(f.script_id)||undefined,
         revision:String(f.delivery_revision??''), deliverable_id: Number(f.deliverable_id) || null, url: String(f.url ?? ''), ad_code: String(f.ad_code ?? ''), matches_draft: f.matches_draft === '1', product_ok: f.product_ok === '1' });

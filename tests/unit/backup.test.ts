@@ -829,6 +829,19 @@ test('真实备份导出到独立目录并离线恢复，可信清单、所有�
   const raw=files.get(manifest)!,pin=digest(raw);
   const run=(...args:string[])=>spawnSync(process.execPath,['--experimental-sqlite','--no-warnings','--import','tsx','scripts/backup-drill.mjs',...args],{encoding:'utf8'});
   const copy=(dest:string,hash=pin)=>run('copy',source,day,hash,dest);
+  // 批量导出从当日数据库分片推导所需原件。无需先导出整个原件桶或把文件名传给命令行。
+  const plan=join(dir,'plan');
+  const keys=Array.from(files.keys()).filter(k=>!k.startsWith('backup/'));
+  for(const key of keys)rmSync(join(source,key));
+  const planned=run('plan',source,day,pin,plan);
+  assert.equal(planned.status,0,planned.stderr);
+  assert.doesNotMatch(planned.stdout+planned.stderr,/kol\/1|example.invalid/);
+  assert.ok(!existsSync(join(plan,'verified.json')));
+  assert.ok(!existsSync(join(plan,'restored.sqlite')));
+  const list=readFileSync(join(plan,'required.txt'),'utf8').split('\n');
+  assert.deepEqual(list.sort(),keys.sort());
+  assert.equal(statSync(join(plan,'required.txt')).mode&0o077,0);
+  for(const key of list)save(key,files.get(key)!);
   const result=copy(out);
   assert.equal(result.status,0,result.stderr);
   const report=JSON.parse(result.stdout.trim().split('\n').at(-1)!);

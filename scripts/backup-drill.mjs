@@ -26,11 +26,16 @@ function check(condition) {
 }
 
 // 仅接受目录内的普通文件；原始对象名、业务值、SQL 异常都不写到日志。
+function keyParts(key) {
+  check(typeof key==='string'&&!/[\\:\x00-\x1f\x7f]/.test(key));
+  const parts=key.split('/');
+  check(parts.every(name=>name&&name!=='.'&&name!=='..'));
+  return parts;
+}
+
 function safe(root,key) {
-  check(typeof key==='string'&&!/[\\:\x00-\x1f]/.test(key));
   let path=root;
-  for(const name of key.split('/')) {
-    check(name&&name!=='.'&&name!=='..');
+  for(const name of keyParts(key)) {
     path=join(path,name);
     check(!lstatSync(path).isSymbolicLink());
   }
@@ -45,8 +50,8 @@ async function fileDigest(path) {
 }
 
 function openDatabase(target) {
-  const file=join(target,dbKey);
-  writeFileSync(file,'',privateFile);
+  const file=target?join(target,dbKey):':memory:';
+  if(target)writeFileSync(file,'',privateFile);
   const db=new DatabaseSync(file);
   const dir=join(repo,'migrations');
   try {
@@ -81,7 +86,7 @@ function validateManifest(m,day,names) {
   return {tables:names.length,parts,rows,attachments:m.attachments};
 }
 
-async function restore(source,day,expected,out) {
+async function restore(source,day,expected,out,planOnly=false) {
   check(/^\d{4}-\d\d-\d\d$/.test(day)&&digest(expected));
   const key='backup/'+day+'/manifest.json';
   stage='清单及可信摘要';
@@ -105,14 +110,14 @@ async function restore(source,day,expected,out) {
     record('objects/'+key,data.length,hash(data));
   }
   stage='空库迁移';
-  const db=openDatabase(target);
+  const db=openDatabase(planOnly?null:target);
   let totals;
-  const files=new Map();
+  const files=new Map(),required=new Set();
   try {
     const names=await backupTables({prepare:sql=>({all:()=>({results:db.prepare(sql).all()})})});
     stage='表清单与分片顺序';
     totals=validateManifest(m,day,names);
-    stage='分片校验与逐行恢复';
+    stage=planOnly?'生成原件清单':'分片校验与逐行恢复';
     for(const t of m.tables){
       // 表名来自固定的备份策略，字段名只从本地迁移生成的结构获取。
       const columns=db.prepare('PRAGMA table_info('+t.table+')').all().map(c=>c.name);
@@ -129,16 +134,33 @@ async function restore(source,day,expected,out) {
           const row=JSON.parse(line);
           check(Object.keys(row).length===columns.length&&columns.every(c=>Object.hasOwn(row,c)));
           collectFiles(files,t.table,row);
-          insert.run(...columns.map(c=>row[c]));
+          if(!planOnly)insert.run(...columns.map(c=>row[c]));
+          else if(t.table==='archive_parts'){
+            const d=JSON.parse(row.manifest);
+            check(d.kind===row.kind&&d.sha256===row.digest);
+            const name=manifestKey(d);
+            required.add(name);
+            required.add(name.replace(/\.manifest\.json$/,'.ndjson.gz'));
+          }
         }
-        copyBytes(p.key,data);
+        if(!planOnly)copyBytes(p.key,data);
       }
+    }
+    check(files.size===m.attachments);
+    for(const key of files.keys()){
+      check(attachmentPrefixes.some(prefix=>key.startsWith(prefix)));
+      keyParts(key);
+    }
+    if(planOnly){
+      // 只从已按独立摘要核验的分片取原件引用，不展开整个存储桶，不将文件名写到终端。
+      for(const key of files.keys())required.add(key);
+      writeFileSync(join(target,'required.txt'),[...required].join('\n'),privateFile);
+      return required.size;
     }
     stage='行数、外键与数据库完整性';
     for(const t of m.tables)check(db.prepare('SELECT COUNT(*) n FROM '+t.table).get().n===t.rows);
     check(!db.prepare('PRAGMA foreign_key_check').get());
     check(db.prepare('PRAGMA integrity_check').get().integrity_check==='ok');
-    check(files.size===m.attachments);
     db.exec('COMMIT');
     // 冷归档单独存储。验证压缩文件与解压内容，不能只复制索引。
     stage='冷归档';
@@ -180,7 +202,6 @@ async function restore(source,day,expected,out) {
   // 大视频流式复制。原始 R2 的 etag 可能来自分片上传，不能冒充附件内容摘要。
   stage='附件引用与复制';
   for(const [key,info] of files) {
-    check(attachmentPrefixes.some(prefix=>key.startsWith(prefix)));
     const file=safe(source,key),size=lstatSync(file).size;
     check(size>0&&(info.bytes===null||info.bytes===size));
     const stream=createReadStream(file),h=createHash('sha256');
@@ -216,7 +237,10 @@ async function verifyFiles(target,receipt){
 async function main() {
   const [mode,root,a,b,c,...rest]=process.argv.slice(2);
   process.umask(0o077);
-  if(mode==='copy'&&root&&a&&b&&c&&!rest.length){
+  if(mode==='plan'&&root&&a&&b&&c&&!rest.length){
+    const n=await restore(realpathSync(root),a,b,c,true);
+    console.log('已生成仅供只读导出的原件清单，共',n,'个对象。尚未制作副本。');
+  }else if(mode==='copy'&&root&&a&&b&&c&&!rest.length){
     const report=await restore(realpathSync(root),a,b,c);
     console.log('隔离恢复及副本复读通过。附件按引用、已知大小和复制时内容核验，未核实原 R2 ETag。');
     console.log(JSON.stringify(report));

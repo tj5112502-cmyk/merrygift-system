@@ -30,7 +30,7 @@ const url='https://api.test/webhooks/tiktok';
 
 test('检查只读；对齐只补缺的和地址不对的主题，单个失败不影响其他，页面标明后台才能开的',async t=>{
   const on:Record<string,Map<string,string>>={1:new Map([['ORDER_STATUS_CHANGE',url],['RETURN_STATUS_CHANGE','https://old']]),2:new Map()};
-  const {env,calls}=await setup(t,(shop,_p,init)=>{
+  const {env,calls,db}=await setup(t,(shop,_p,init)=>{
     if(init.method==='PUT'){
       const b=JSON.parse(init.body);
       if(shop==='2'&&b.event_type==='NEW_MESSAGE_LISTENER')return {code:105005,message:'private reason'};
@@ -41,13 +41,15 @@ test('检查只读；对齐只补缺的和地址不对的主题，单个失败�
   await checkAllPush(env,false);
   assert.ok(!calls.some(c=>c.includes('PUT')));
   assert.match(await pushCard(env,'zh'),/地址不对/);
+  // 后台开的主题接口看不到，但真收到过，不重复订阅
+  db.prepare("INSERT INTO webhook_events(notification_id,shop_id,type,payload,received_at,status) VALUES('x',1,11,'{}',?,'processed'),('o',2,11,'{}',5,'processed'),('y',1,56,'{}',?,'processed')").run(now(),now());
   await checkAllPush(env,true);
-  assert.equal(calls.filter(c=>c.startsWith('1 PUT')).length,5);
-  assert.equal(calls.filter(c=>c.startsWith('2 PUT')).length,6);
+  assert.equal(calls.filter(c=>c.startsWith('1 PUT')).length,2);
+  assert.equal(calls.filter(c=>c.startsWith('2 PUT')).length,4);
   assert.equal(on[1].get('RETURN_STATUS_CHANGE'),url);
   assert.deepEqual((await readPush(env,2))!.failed,['NEW_MESSAGE_LISTENER 105005']);
   const html=await pushCard(env,'zh');
-  assert.match(html,/后台开/);assert.ok(!html.includes('private reason'));
+  assert.match(html,/后台开/);assert.match(html,/最近收到/);assert.ok(!html.includes('private reason'));
   calls.length=0;await checkAllPush(env,true);
   assert.equal(calls.filter(c=>c.includes('PUT')).length,1); // 已开的不再写
 });

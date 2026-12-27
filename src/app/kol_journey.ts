@@ -1,3 +1,6 @@
+import {intentMissing,termsMissing,scopeReady} from '../kol/commercial';
+import {isTZ} from '../kol/tz';
+import {tzWord} from './kol_commercial';
 import {pendingExecution} from '../kol/contract_evidence';
 import {boostWord} from './kol_boost';
 import {boostOk} from '../kol/boost';
@@ -177,11 +180,14 @@ export function actionsFor(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData):Acti
       [ref,hold||(!mine&&canActAs(u,a.role)?tr('another'):'')].filter(Boolean).join(' · '));
   }
   if(c.stage==='draft'){
-    const note=reason('list');
+    const note=c.tz_note||reason('list');
     next(note?tr('again'):k(L,'ns_submit_list'),'proposal',note);
   }
   if(c.stage==='list_review'&&!pending.some(a=>a.step==='list'))add(tr('lateReview'),sup,'decisions',false);
-  if(c.stage==='negotiating'){
+  if(c.stage==='negotiating'&&(intentMissing(c)||c.tz_state==='pending')){
+    add(tzWord(L,intentMissing(c)?'intent':'terms'),'TZ','commercial',isTZ(u),c.project_id&&d.activeProject===false?tr('selectProject'):'');
+    if(d.noProjects)add(tr('projectHelp'),sup,manager?'new-project':'terms',manager);
+  }else if(c.stage==='negotiating'){
     const label=(g:ContractGap)=>g==='project'||g==='gross'?k(L,g):tr(g);
     const missing=contractGaps(c,payments);
     const gaps=missing.map(label);
@@ -191,7 +197,12 @@ export function actionsFor(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData):Acti
     const changing=d.changes.some(x=>x.status==='pending');
     const why=[reason('contract'),changing?tr('changing'):'',gaps.length?tr('missing')+' · '+gaps.join(' / '):''].filter(Boolean);
     const ready=!gaps.length&&!changing;
-    next(k(L,ready?'ns_submit_contract':'wd_terms'),op&&ready?'send-contract':'terms',why.join(' · '));
+    if(termsMissing(c)){
+      const scope=scopeReady(c,delivs.length);
+      const ask=scope&&!changing&&missing.every(x=>x==='file')&&d.activeProject!==false;
+      next(ask?tzWord(L,'ask'):k(L,'wd_terms'),ask?'commercial':'terms',
+        [c.tz_note,scope?'':tzWord(L,'incomplete'),...(!ask?why:[])].filter(Boolean).join(' · '));
+    }else next(k(L,ready?'ns_submit_contract':'wd_terms'),op&&ready?'send-contract':'terms',why.join(' · '));
   }
   if(c.stage==='contract_review'&&!pending.some(a=>a.step==='contract'&&a.ref_id)){
     next(k(L,'contract_withdraw'),'signature',k(L,'contract_legacy'));

@@ -40,11 +40,12 @@ export async function pageSteps(env:Env,u:SessionUser,L:Lang,rows:Row[]){
     query(`SELECT collab_id,id,step,role,ref_id,status,decided_by,substr(comment,1,240) comment,created_at,delivery_key
       FROM kol_approvals WHERE collab_id`,'ORDER BY id DESC'),
     query(`SELECT collab_id,id,label,trigger,status,substr(reject_note,1,240) reject_note,paid_by,approved_minor,
-      amount_minor,percent_bp,due_mode,due_date,due_days FROM kol_payments WHERE collab_id`,'ORDER BY seq'),
+      amount_minor,percent_bp,due_mode,due_date,due_days,(SELECT reason FROM kol_video_final_gate WHERE id=kol_payments.id) final_hold FROM kol_payments WHERE collab_id`,'ORDER BY seq'),
     query(`SELECT collab_id,id,kind,status,version,delivery_seq,parent_script,revision_due FROM kol_versions WHERE collab_id`,
       'ORDER BY kind,version DESC'),
     query(`SELECT collab_id,id,kind,seq,status,substr(return_note,1,240) return_note,revision_due,actual_minutes,
       live_start,sample_ok_at,cart_ok_at,CASE WHEN length(live_revision)>0 THEN 'present' END live_revision,live_recorded_by,live_checked_by,
+      boost_by,boost_at,boost_until,CASE WHEN length(trim(boost_scope))>0 THEN 'present' END boost_scope,
       live_required,live_remedy,makeup_for,delivery_key,draft_ref,CASE WHEN length(trim(ad_code))>0 THEN 'present' END ad_code
       FROM kol_deliverables WHERE collab_id`,'ORDER BY seq'),
     query(`SELECT collab_id,id,status,ship_by FROM kol_sample_plans WHERE collab_id`,'ORDER BY id DESC'),

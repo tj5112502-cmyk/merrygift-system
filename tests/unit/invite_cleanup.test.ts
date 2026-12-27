@@ -130,3 +130,14 @@ test('停止、页面权限和确认表单',async t=>{
   await Promise.all(jobs);
   assert.deepEqual(deleted,[id(2)]);
 });
+
+test('一家店授权出错时，另一家已确认的清理照常进行',async t=>{
+  const {env,db,deleted}=await setup(t,[{id:id(1),age:10}]);
+  const job=(n:number)=>JSON.stringify({token:'t'+n,by:1,at:1,lease:0,items:[{id:id(1),name:'',invited:1,s:'pending'}]});
+  for(const n of [1,2])db.prepare("INSERT INTO settings(key,value,encrypted,updated_at) VALUES(?,?,0,1)").run('invite_clean_job:'+n,job(n));
+  db.exec('UPDATE apps SET app_secret_enc=(SELECT app_secret_enc FROM apps WHERE id=1) WHERE id=2; UPDATE shop_credentials SET shop_id=2');
+  await runCleanup(env,10_000);
+  assert.deepEqual(deleted,[id(1)]);
+  assert.equal((await readJob(env,2))!.items[0].s,'removed');
+  assert.equal((await readJob(env,1))!.items[0].s,'pending'); // 授权恢复后下一轮接着
+});

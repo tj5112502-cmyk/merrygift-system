@@ -1,3 +1,4 @@
+import {checkedCover,needPack,readPack} from './post_pack';
 import {external} from './content_exchange';
 import {assertExecution,workReady} from './contract_evidence';
 import {releaseFinal} from './boost';
@@ -8,7 +9,7 @@ import { resolveUrl } from '../hub/video_watch';
 import { approverRoles, canOperate, canActAs, type Stage } from './rules';
 import { KolError, normHandle, type Collab, type Deliverable } from './service';
 
-type Fields = { platform_video_id?:string|null; delivery_key?:string|null; registered_at?:number;
+type Fields = { post_pack?:string|null;platform_video_id?:string|null; delivery_key?:string|null; registered_at?:number;
   product_id?:string|null; authorization_ref?:string|null; draft_ref?:number|null; script_ref?:number|null;
   return_note?:string|null; revision_due?:string|null; actual_start?:number|null; room_id?:string|null };
 export type Slot = Deliverable & Fields;
@@ -16,7 +17,7 @@ type Version = {id:number;kind:string;status:string;version:number;delivery_seq?
 export type PublicationForm = {
   deliverable_id?:number|null; url:string; ad_code?:string|null; matches_draft:boolean; product_ok:boolean;
   claim?:string; published_at?:string; product_id?:string; authorization_ref?:string;
-  draft_id?:number; script_id?:number; revision?:string;
+  draft_id?:number; script_id?:number; revision?:string;post_revision?:string;matches_post?:boolean;
 };
 
 const stale = '交付、商品或视频归属有变化，请刷新核对';
@@ -99,7 +100,7 @@ async function content(env:Env,c:Collab,d:Slot,f:PublicationForm,handle:string,t
 async function transact(env:Env,sql:D1PreparedStatement[],message:string) {
   try { return await env.DB.batch(sql); }
   catch(e) {
-    if (/NOT NULL constraint failed: kol_events.collab_id|UNIQUE constraint failed: (kol_deliverables|video_tracks|kol_approvals)|KOC sample unresolved|content review pending|live evidence unresolved/i.test(String(e))) throw new KolError(message);
+    if (/NOT NULL constraint failed: kol_events.collab_id|UNIQUE constraint failed: (kol_deliverables|video_tracks|kol_approvals)|KOC sample unresolved|content review pending|final artwork review required|live evidence unresolved/i.test(String(e))) throw new KolError(message);
     throw e;
   }
 }
@@ -134,15 +135,21 @@ export async function register(env:Env,user:SessionUser,c:Collab,ds:Slot[],d:Slo
   const product=f.product_id?.trim() || (matching.length===1?matching[0]:null);
   if (d.kind==='video' && (agreed.length || seen.length) && (!product || !matching.includes(product))) throw new KolError(invalid);
   if (d.kind==='live' && product && agreed.length && !agreed.includes(product)) throw new KolError(invalid);
+  const pack=readPack(d);
+  if(strict){
+    if(!pack||pack.state!=='approved'||pack.slot!==d.id||pack.draft!==draft?.id||pack.product!==product||
+      !f.matches_post||f.post_revision!==pack.revision)throw new KolError(needPack);
+    await checkedCover(env,c.id,pack);
+  }
   const rights=f.authorization_ref?.trim()||null, code=f.ad_code?.trim()||null;
   if ((product?.length||0)>80 || (rights?.length||0)>300 || (code?.length||0)>512 || url.length>500) throw new KolError(invalid);
   const snapshot=JSON.stringify({slot:d.id,seq:d.seq,key,previous:d.delivery_key??null,vid,url,at,source,product,rights,
-    script:script?.id??null,draft:draft?.id??null,adCode:code,room:d.room_id??null});
+    post:pack?.revision??null,script:script?.id??null,draft:draft?.id??null,adCode:code,room:d.room_id??null});
   // 若交付已变，标量子查询为空，事件的非空约束令整批回滚。重新检查操作者、审批档位和监测归属。
   const sql=[db.prepare(`INSERT INTO kol_events(collab_id,at,user_id,kind,text,delivery_json)
     VALUES((SELECT c.id FROM kol_collabs c JOIN kol_deliverables d ON d.collab_id=c.id JOIN creators cr ON cr.id=c.creator_id
       WHERE c.id=? AND c.shop_id=? AND c.creator_id=? AND c.bd_user_id IS ? AND c.stage='content' AND c.kind=d.kind AND ${workReady.replaceAll('kol_collabs.','c.')}
-        AND c.content_flow IS ? AND c.quote_minor IS ? AND c.products IS ? AND cr.handle=? AND d.id=? AND d.status='pending' AND d.delivery_key IS ?
+        AND c.content_flow IS ? AND c.quote_minor IS ? AND c.products IS ? AND cr.handle=? AND d.id=? AND d.status='pending' AND d.delivery_key IS ? AND d.post_pack IS ?
         AND COALESCE((SELECT MAX(v.id) FROM kol_versions v WHERE v.collab_id=c.id),0)=?
         AND NOT EXISTS(SELECT 1 FROM kol_deliverables other WHERE other.id<>d.id AND (
           (other.publish_url=? AND (? IS NOT NULL OR ? IS NULL))
@@ -162,7 +169,7 @@ export async function register(env:Env,user:SessionUser,c:Collab,ds:Slot[],d:Slo
             LOWER(LTRIM(COALESCE(x.account,x.creator_handle,cr.handle),'@'))<>LOWER(cr.handle)))
           AND (? IS NULL OR EXISTS(SELECT 1 FROM video_tracks x WHERE x.id=? AND x.video_id=?))
         ))),?,?,'publish',?,?)`)
-    .bind(c.id,c.shop_id,c.creator_id,c.bd_user_id,c.content_flow??null,c.quote_minor,c.products,creator!.handle,d.id,d.delivery_key??null,latest,
+    .bind(c.id,c.shop_id,c.creator_id,c.bd_user_id,c.content_flow??null,c.quote_minor,c.products,creator!.handle,d.id,d.delivery_key??null,d.post_pack??null,latest,
       url,vid,d.room_id??null,vid,vid,vid,vid,Number(!!v),vid,vid,v?.products_json??null,v?.post_time??null,vid,url,vid,url,vid,v?.track_id??null,v?.track_id??null,vid,
       t,user.id,`#${d.seq} · ${url}`,snapshot)];
   if (vid) {

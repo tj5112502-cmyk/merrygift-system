@@ -1,3 +1,5 @@
+import {reviewPack,showCover,type PostPack} from '../../src/kol/post_pack';
+import type {SessionUser} from '../../src/env';
 import {now} from '../../src/env';
 import {sendFeedback} from '../../src/kol/content_exchange';
 import {decide,publish} from '../../src/kol/service';
@@ -219,4 +221,117 @@ test('稿件由不同人审核。旧表单、停用账号或交接后不得操�
   old.db.exec("UPDATE kol_collabs SET tz_state='confirmed',tz_terms_by=3,contract_signed_at=unixepoch()");
   assert.equal((await getCollab(old.env,1)).content_flow,null);
   assert.equal(c.content_flow,1);
+});
+
+const jpg=()=>Uint8Array.from([255,216,255,225,0,5,97,98,99,255,219,0,67,...Array(65).fill(1),
+  255,192,0,11,8,0,2,0,3,1,1,17,0,255,196,0,19,...Array(17).fill(1),255,218,0,8,1,1,0,0,63,0,7,255,217]);
+async function readyArt(){
+  const m=await managed();
+  const {env,version,row}=m;
+  const files=new Map<string,Uint8Array>();
+  env.RAW={
+    put:async(key:string,data:Uint8Array)=>{files.set(key,data.slice());return {size:data.byteLength}},
+    get:async(key:string)=>{
+      const data=files.get(key);
+      return data&&{size:data.byteLength,arrayBuffer:async()=>data.slice().buffer};
+    },
+  };
+  const b=await version('brief');
+  const s=await version('script',{brief_id:b.id});
+  await reviewContent(env,sup,1,true,'');
+  const d=await version('draft',{brief_id:b.id,script_id:s.id});
+  await reviewContent(env,sup,2,true,'');
+  const c=await getCollab(env,1);
+  const pack=():PostPack=>JSON.parse(row('SELECT post_pack FROM kol_deliverables WHERE id=1').post_pack);
+  const fields={confirm:'1',draft:String(d.id)};
+  const submit=(extra:Record<string,unknown>={},by:SessionUser=bd,slot=1)=>reviewPack(env,by,c,slot,{
+    ...fields,action:'submit',revision:pack()?.revision??'',cover:new File([jpg()],'cover.jpg',{type:'image/jpeg'}),
+    product:'9911223344',caption:'测试 <x>',tags:'#新款 #Halo_1',...extra});
+  const vote=(extra:Record<string,unknown>={},by:SessionUser=sup)=>reviewPack(env,by,c,1,{
+    ...fields,action:'approve',revision:pack().revision,
+    checked_art:'1',checked_caption:'1',checked_tags:'1',checked_product:'1',...extra});
+  const publishIt=(revision=pack()?.revision,confirm=true)=>publish(env,bd,c,{
+    deliverable_id:1,product_id:'9911223344',product_ok:true,matches_draft:true,post_revision:revision,matches_post:confirm,
+    url:'https://www.tiktok.com/@alpha/video/'+((BigInt(now()-1800)<<32n)+504n)});
+  const tasks=async(who:SessionUser)=> (await desk(env,who,{filter:'all'})).items.filter(x=>x.ref===1).map(x=>x.task);
+  return {...m,c,b,s,d,files,pack,submit,vote,publishIt,tasks};
+}
+
+test('按条提交封面、标签、标题和商品。不同经办人分别退回、改版、确认，保留每一版；发布须核准最新版本',async()=>{
+  const {pack,db,submit,vote,publishIt,row,files,tasks}=await readyArt();
+  assert.ok((await tasks(bd)).includes('submitArt'));
+  await assert.rejects(publishIt(),/封面/);
+  assert.throws(()=>db.exec("UPDATE kol_deliverables SET status='published',script_ref=2,draft_ref=3 WHERE seq=1"),/artwork/);
+  for(const invalid of [{caption:' '},{tags:'a'},{tags:'#Ab #ab'},{tags:'#1 #?'},{product:'9911223345'},
+    {draft:'2'},{cover:null},{confirm:'0'},{cover:new File(['abc'],'cover.jpg',{type:'image/jpeg'})}]){
+    await assert.rejects(submit(invalid));
+  }
+  await assert.rejects(submit({},bd,2));
+  await assert.rejects(submit({},{...bd,id:5,shop_scope:'*'}));
+  await assert.rejects(submit({},{...bd,shop_scope:'2'}));
+  assert.equal(files.size,0);
+  await submit();
+  const first=pack();
+  assert.deepEqual(first.roles,['supervisor']);
+  assert.equal(first.state,'pending');
+  assert.ok((await tasks(sup)).includes('checkArt'));
+  assert.ok(!(await tasks(bm)).includes('checkArt'));
+  await assert.rejects(vote({},bm));
+  await assert.rejects(vote({checked_art:''}));
+  await assert.rejects(vote({action:'return',note:'请改'}));
+  await assert.rejects(vote({action:'return',due:'2099-01-03'}));
+  await vote({action:'return',note:'请改',due:'2099-01-03'});
+  assert.ok((await tasks(bd)).includes('redoArt'));
+  await assert.rejects(submit());
+  await submit({note:'已改',caption:'第二稿'});
+  await assert.rejects(vote({revision:first.revision}));
+  const res=await Promise.allSettled([vote(),vote()]);
+  assert.equal(res.filter(r=>r.status==='fulfilled').length,1);
+  assert.ok((await tasks(bd)).includes('registerPost'));
+  assert.equal(pack().votes.length,1);
+  assert.equal(row('SELECT COUNT(*) n FROM kol_events WHERE post_snapshot IS NOT NULL').n,4);
+  assert.throws(()=>db.exec('UPDATE kol_events SET post_snapshot=NULL WHERE post_snapshot IS NOT NULL'),/immutable/);
+  await assert.rejects(publishIt(first.revision),/封面/);
+  await assert.rejects(publishIt(pack().revision,false),/封面/);
+  const last=pack();
+  await submit({note:'更换封面'});
+  await assert.rejects(publishIt(last.revision),/封面/);
+  await vote();
+  await publishIt();
+  assert.equal(row('SELECT status FROM kol_deliverables WHERE id=1').status,'published');
+  await assert.rejects(submit({note:'不改已发'}));
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+  db.close();
+});
+
+test('封面读取与新稿重审。交接、越店、停用、自审、原件不符和旧表单都不能放行',async()=>{
+  const {db,env,vote,pack,files,publishIt,version,b,submit}=await readyArt();
+  await submit({},sup);
+  const key=pack().cover;
+  const view=(u:SessionUser)=>showCover(env,u,1,key);
+  assert.equal((await view(bd)).headers.get('cache-control'),'private, no-store');
+  await assert.rejects(view({...bd,id:5,shop_scope:'*'}));
+  await assert.rejects(view({...sup,shop_scope:'2'}));
+  await assert.rejects(vote());
+  await assert.rejects(vote({},boss));
+  const path='kol/1/cover-'+key+'.jpg';
+  const bytes=files.get(path)!;
+  files.set(path,Uint8Array.from([0,1]));
+  await assert.rejects(view(sup));
+  await assert.rejects(vote({note:'已核对'},boss));
+  files.set(path,bytes);
+  db.exec('UPDATE users SET active=0 WHERE id=1');
+  await assert.rejects(vote({note:'已核对'},boss));
+  db.exec('UPDATE users SET active=1 WHERE id=1');
+  await vote({note:'已核对'},boss);
+  files.delete(path);
+  await assert.rejects(publishIt(),/封面/);
+  files.set(path,bytes);
+  await version('brief',{previous_id:b.id});
+  assert.equal(pack(),null);
+  assert.equal((await view(sup)).status,200);
+  await assert.rejects(submit());
+  db.exec('UPDATE kol_collabs SET bd_user_id=5 WHERE id=1');
+  await assert.rejects(view(bd));
+  db.close();
 });

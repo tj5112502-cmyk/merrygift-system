@@ -1,3 +1,4 @@
+import {readPack,voter} from '../kol/post_pack';
 import {external} from '../kol/content_exchange';
 import {intentMissing,termsMissing,scopeReady} from '../kol/commercial';
 import {isTZ} from '../kol/tz';
@@ -296,6 +297,17 @@ export function actionsFor(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData):Acti
           next(k(L,kind==='script'?'ns_script':'ns_draft')+' '+num,op?kind+'-form-'+seq:'content',
             [note,current?.revision_due,kind==='draft'&&scripts.length?tr('nextDraft'):''].filter(Boolean).join(' · '));
           continue;
+        }
+        if(external(c)){
+          const pack=readPack(slot),anchor='art-'+slot.id;
+          if(pack?.state==='pending'){
+            const waiting=pack.roles.filter(r=>!pack.votes.some(v=>v.role===r));
+            add(k(L,'wd_checkArt')+' '+num,waiting.map(role).join(' · '),anchor,!!voter(pack,u));continue;
+          }
+          if(pack?.state!=='approved'){
+            next(k(L,pack?'wd_redoArt':'wd_submitArt')+' '+num,anchor,
+              [pack?.votes.at(-1)?.note,pack?.due,slot.return_note].filter(Boolean).join(' · '));continue;
+          }
         }
       }
       next(k(L,slot.return_note?'wd_fixDelivery':slot.kind==='live'?'wd_postLive':'ns_publish')+' '+num,op?'delivery-'+slot.id:'deliverables',

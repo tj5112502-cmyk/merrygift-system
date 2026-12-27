@@ -19,6 +19,7 @@ const V = {
   clips: ['镜头检索', 'Clip search', 'Cari klip'],
   rank: ['高表现排行', 'Top performers', 'Performa terbaik'],
   tags: ['标签', 'Tags', 'Label'],
+  analysis: ['批量拆解', 'Batch analysis', 'Analisis batch'],
 } as const;
 export const vt = (L: Lang, k: keyof typeof V) => V[k][L === 'en' ? 1 : L === 'id' ? 2 : 0] as string;
 
@@ -59,10 +60,11 @@ export function allVideosNav(L:Lang,on:'list'|'curves'|'creators'|'summary'|'hot
 }
 
 /** 素材库下的二级：素材文件 / 镜头检索 / 高表现排行 / 标签（标签只给主管） */
-export function assetsNav(L: Lang, on: 'files' | 'clips' | 'rank' | 'tags', lead = false) {
+export function assetsNav(L: Lang, on: 'files' | 'clips' | 'rank' | 'tags' | 'analysis', lead = false) {
   return subnav(
     [
       { href: '/own/assets', label: vt(L, 'files'), on: on === 'files' },
+      { href: '/own/analysis', label: vt(L, 'analysis'), on: on === 'analysis' },
       { href: '/own/clips', label: vt(L, 'clips'), on: on === 'clips' },
       { href: '/own/rank', label: vt(L, 'rank'), on: on === 'rank' },
       ...(lead || on === 'tags' ? [{ href: '/own/tags', label: vt(L, 'tags'), on: on === 'tags' }] : []),

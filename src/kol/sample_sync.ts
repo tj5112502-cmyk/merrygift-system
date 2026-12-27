@@ -76,7 +76,7 @@ export async function syncSamples(env:Env,shop:number,check:boolean,budgetMs:num
       if(st.byTime===undefined){
         // 先确认平台认「更新时间」条件：最近半分钟不可能有上千条变化
         try{st.byTime=Number((await search({update_time_ge:start-30,update_time_lt:start},'',1)).total_count??0)<1000}
-        catch(e){if(e instanceof TtsError&&e.isRateLimited)throw e;st.byTime=false}
+        catch(e){if(!(e instanceof TtsError)||e.isRateLimited||(e.httpStatus??0)>=500)throw e;st.byTime=false} // 只有平台明确拒绝才退回
         await save();
       }
       if(!st.byTime){

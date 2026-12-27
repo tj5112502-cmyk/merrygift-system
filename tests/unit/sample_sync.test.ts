@@ -173,3 +173,14 @@ test('某个状态查总数报错时，其他状态照常补齐，记下错误�
   assert.equal(fresh('full').state,'ok');
   assert.equal(state().err,undefined);
 });
+
+test('首次确认更新时间条件时平台临时出错，不会永久退回慢读法',async t=>{
+  const {env,state}=await setup(t,make(2,0,'PENDING'));
+  let bad=true;
+  const raw=globalThis.fetch;
+  t.mock.method(globalThis,'fetch',async(u:any,i:any)=>bad&&JSON.parse(i.body).update_time_ge?new Response('{"code":500,"message":"x"}',{status:500}):raw(u,i));
+  await syncSamples(env,1,false,30_000).catch(()=>{});
+  assert.notEqual(state().byTime,false);
+  bad=false;await syncSamples(env,1,false,30_000);
+  assert.equal(state().byTime,true);
+});

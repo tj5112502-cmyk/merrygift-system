@@ -19,7 +19,10 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 ## 改代码前先看这里，按需读文件，不要通读
 | 要改的 | 文件 |
 |---|---|
+| 达人待办性能。催片、候选送审共用本次请求内按店铺和 BD 权限筛过的签收记录，仍分别核对负责人。按店铺搭配账号、达人编号或平台编号分别查唯一索引，任一身份冲突都不推荐。导航和今日摘要按各来源预先计数，列表和汇总沿用同一优先级和审批规则。 | src/kol/workdesk.ts、src/kol/care_query.ts、src/kol/sample_discovery.ts、tests/unit/query_plans.test.ts、tests/unit/workdesk.test.ts、tests/unit/koc_acceptance.test.ts |
 | 结算单差额。/admin/checks 与 /orders/finance-check 共用明细完整性判断，按店、结算单和币种核对，明细未齐或金额缺失时不显示差额。 | src/app/statement_check.ts、shop_check.ts、biz.ts |
+| 登录防撞库。15 分钟内同一网络猜同一账号 10 次、同一网络 50 次、同一账号合计 200 次就先不核对密码，计数存 api_cache `login:`。网页统一带防嵌入和防猜类型的响应头。 | src/lib/login_guard.ts、src/app/web.ts、tests/unit/login_guard.test.ts |
+| 达人素材批量拆解 /own/analysis（0120）。复用原片，按活动店铺及角色分批领取，租约与尝试编号保护回传；AI 产出候选，人工确认才进入 clips。原声与画面保留整数毫秒，同期音画须同区间；转写引用完整句，三个新表纳入备份。FFmpeg/本地 ASR 处理器须单独启动，不随 Worker 部署；模型沿用 sensitive_providers。 | src/media/analysis.ts、src/app/asset_analysis.ts、processor/footage/README.md、processor/footage/deploy/README.md、src/ops/backup.ts |
 | 操作反馈和同次提交防重。按钮保留 submitter，使用 aria-busy 与原生确认框，返回页面解锁。已登录表单由服务端按账号和一次性操作编号防重，沿用原权限、业务版本、人工确认及平台零重试。直接邀约必须明确选择发送或只存模板。 | src/app/actions.ts、src/app/layout.ts、src/app/web.ts、src/app/outreach.ts |
 | 页面性能（0099）。经营渠道按选店和下单日取订单，再按同店订单号查联盟归因；待办优先数字预先排除纯线索，不改列表和授权；采集端最近回传走条件索引。管理员 Server-Timing 含 first 的读取量。 | src/app/biz.ts、src/kol/workdesk.ts、src/lib/dbtiming.ts、tests/unit/query_plans.test.ts、tests/bench/monitor.ts |
 | 存储周报（0100）。雅加达每日 05:17 保存 D1 容量、R2 最近扫描（复用原分页，单独检查 raw/api/ 上传超过 182 天的残留，只报数不自动删）、备份耗时和保留积压，周一计各表行数并发前十及变化。06:17 仅补未确认项。/admin 管理员可调告警阈值，Lark 接口接受后记录周报时间，不能据此推断群成员已读。storage_snapshots 是运行统计。 | src/ops/storage.ts、src/ops/storage_limits.ts、src/app/web.ts、src/ops/retention.ts、src/index.ts、wrangler.toml |
@@ -170,6 +173,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 正式 KOL 直播按场次在列表、详情和个人待办引导排期、样品与加车确认、实播凭据、异人少播复核、补场和发布。既有少播核验、历史时长、付款和自动升级提醒规则不变。 | src/app/kol/detail.ts、src/app/kol/delivery.ts、src/app/kol_i18n.ts、src/app/kol_journey.ts、src/app/kol_lives.ts、src/app/kol_workdesk.ts、src/app/kol_workflow.ts、src/kol/workdesk.ts、tests/unit/kol_journey.test.ts |
 | KOL 全流程提报每批最多 100 个。超量整批不建单，重复单笔只为有权查看正式合作的用户打开原单。批量结果留在本店页面，按原输入序号提示重复、未送审或需查主页，提报说明和账号不拼入结果网址。先送审，再同步补充最多 10 个过期资料，优先沿用 7 天内已同步资料。其余使用原 enrich_pending 队列，按店冷却，不重置旧任务。原入口和 KOC 继续沿用既有流程。 | src/app/kol/collaborations.ts、src/app/kol_i18n.ts、src/kol/service.ts、src/kol/proposal_profiles.ts、tests/unit/kol_journey.test.ts |
 | 达人寄样、申样审批、合作及跟进按可见店铺和商品查图。先取规格图，再用商品主图，手工单限同店唯一匹配。一个请求只批查实际显示的商品。 | src/app/product_photos.ts、src/app/kol.ts、src/app/kol_followups.ts、src/app/kol_identity.ts、src/app/kol_koc_samples.ts、src/app/kol_lives.ts、src/app/kol_roi.ts、src/app/kol_shipments.ts、src/app/kol_workdesk.ts、src/app/layout.ts、src/kol/followups.ts、src/kol/koc_samples.ts、src/kol/workdesk.ts、tests/unit/koc_samples.test.ts |
+| KOC 寄样工作台「流程与工具」按当前授权店铺列出找人邀约、TZ 审核、BD 跟进、主管验收四步。已登记出片和退回重交只向本单 BD 提示送审，申请免交与视频验收分开。链接只导航，原申请、寄送、授权与验收逻辑不变。 | src/app/kol_koc_samples.ts、koc_i18n.ts、koc_desk_style.ts、src/kol/koc_samples.ts |
 | KOC 已出片待送审。独立在途样品签收后发现同店、同账号、同商品的平台视频或已有有效登记时，BD 从验收待办打开核对。举证前复查归属、账号、发布日期、挂车和撤回，沿用首个采集任务。已完成历史单和正式合作不重复提醒。待办按授权队列一次计算各分类及筛选总数，首屏限制 50 条。 | src/kol/sample_discovery.ts、src/kol/sample_records.ts、src/kol/workdesk.ts、src/app/koc_acceptance.ts |
 | KOC 普通寄样视频验收（0117）。登记出片与验收分开。负责 BD 提交视频，主管逐项核对账号、链接及日期、商品和内容。退回或重新打开须写原因和复交日，免交由 BD 申请并独立审批，批准前继续原有逾期跟进。手工包裹仅验收通过后完成，平台物流、历史完成和正式合作验收保留。利用只追加档案保存版本和经办人，待办按店铺和当前归属读取。 | src/kol/sample_acceptance.ts、src/app/koc_acceptance.ts、src/app/kol/samples.ts、src/kol/workdesk.ts、src/kol/shipments.ts、tests/unit/koc_acceptance.test.ts |
 | KOC 单笔和批量同意前确认本店在职 BD。合作或达人负责人优先，公海只写本单指派，原有单据不回填。主管可在工作台更多工具筛选待分配 BD，逐笔分配无正式归属的已同意或在途包裹。权限、回访、聊天、催办、签收和联系标记按当前归属复核。 | migrations/0116_koc_follow_bd.sql、src/kol/sample_bd.ts、src/kol/sample_review.ts、src/kol/koc_samples.ts、src/app/koc_bd.ts、src/app/kol_koc_samples.ts、src/kol/workdesk.ts |
@@ -183,8 +187,8 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | KOC 手机批审（店铺始终可见，当前状态可展开，长标签不挤占等待天数） | src/app/koc_desk_style.ts、src/app/kol/samples.ts、tests/unit/koc_samples.test.ts |
 | 达人业务规则（审批层级、权限） | src/kol/rules.ts、service.ts |
 | 未结算订单 /orders/unsettled（2026-12-27 机主定，两店分开看）。官方 202507 预估，约 6 小时整店读一遍，断点续读，读完才替换快照（setting `unsettled:{shop}`，只存汇总，不存单笔）；明细点开才实时按页取。已签收和还没签收分开，到账日只统计已签收的，过了预计日单列。金额全是预估，不进利润、周报等现有口径。不同币种不相加。 | src/hub/unsettled.ts、src/app/unsettled_page.ts、src/app/fee_labels.ts、src/app/biz.ts、src/index.ts、tests/unit/unsettled.test.ts |
-| 市场热销榜 /products/hot（2026-12-27 机主定）。官方 202511 接口，全印尼市场的商品、视频、达人、直播前 100（1 / 7 / 30 天），和授权店铺无关，用任一在营店读取。商品默认美妆个护类目，关键词逗号隔开取并集，只在这 100 名里筛。日期从昨天往前找到有数的一天；每种榜单只留最近一份缓存 6 小时（api_cache `best:`），平台报错用旧榜并标明。标出自营店商品和达人库已有的达人，粉丝不到 1,000 的广告代理号不列（门槛同达人雷达，页面写明隐藏几个），去邀约跳到达人广场搜索，不自动发。经营和达人角色可看。 | src/hub/bestsellers.ts、src/app/hot_rank.ts、src/app/web.ts、tests/unit/bestsellers.test.ts |
-| 两店推送对齐（2026-12-27 机主定）。店铺管理「两店推送」读每家店用接口订阅的主题，加上近 14 天真收到过的（接口看不到在 Partner Center 开的），管理员点一次就用店铺授权补开缺的，不用切换 TikTok 后台账号；接口文档没列的 27、56、67 只能在 Partner Center 开。12 / 67 推送刷新该店退货，33 刷新未读（正文不落库），27 重读该规格可售库存；`refreshOnce()` 合并短时间内的多条，没刷新成功的留给每 10 分钟补处理。 | src/hub/push_topics.ts、src/app/push_card.ts、src/hub/webhooks.ts、src/hub/products.ts、tests/unit/push_topics.test.ts |
+| 市场热销榜 /products/hot（2026-12-27 机主定）。官方 202511 接口，全印尼市场的商品、视频、达人、直播前 100（1 / 7 / 30 天），和授权店铺无关，用任一在营店读取。商品默认美妆个护类目，关键词逗号隔开取并集，只在这 100 名里筛。日期从昨天往前找到有数的一天；每种榜单只留最近一份缓存 6 小时（api_cache `best:`），平台报错用旧榜并标明，10 分钟后再试。标出自营店商品和达人库已有的达人，粉丝不到 1,000 的广告代理号不列（门槛同达人雷达，页面写明隐藏几个），去邀约跳到达人广场搜索，不自动发。经营和达人角色可看。 | src/hub/bestsellers.ts、src/app/hot_rank.ts、src/app/web.ts、tests/unit/bestsellers.test.ts |
+| 两店推送对齐（2026-12-27 机主定）。店铺管理「两店推送」读每家店用接口订阅的主题，加上近 14 天真收到过的（接口看不到在 Partner Center 开的），管理员点一次就用店铺授权补开缺的，不用切换 TikTok 后台账号；接口文档没列的 27、56、67 只能在 Partner Center 开。12 / 67 推送刷新该店退货，33 刷新未读（正文不落库），27 重读该规格可售库存；`refreshOnce()` 合并短时间内的多条，没刷新成功的留给每 10 分钟补处理，未处理的先补，反复失败的按上次尝试时间轮流重试。 | src/hub/push_topics.ts、src/app/push_card.ts、src/hub/webhooks.ts、src/hub/products.ts、tests/unit/push_topics.test.ts |
 | 邀约清理 /kol/outreach/cleanup（2026-12-27 机主定，两店都开，页面按店切换，名单和进度各店分开）。读取有效定向邀约并扣掉平台「已接受」名单，可选发出满 3 / 7 / 14 / 30 天。仅管理员和主管可确认，每批最多 500 个，后台逐个移除（确认后马上跑，之后每 10 分钟接着）。移除前逐个复查，已有人接受、已有申样、正式合作在用的保留；写接口零重试，结果不明的不再自动发，须重新读取核对。名单和进度存 setting `invite_clean_scan:{shop}`、`invite_clean_job:{shop}`，确认和结果记审计。 | src/kol/invite_cleanup.ts、src/app/invite_cleanup.ts、src/app/outreach.ts、src/index.ts、tests/unit/invite_cleanup.test.ts |
 | 未读轻量同步（2026-12-27，两店都用）。每 10 分钟先查平台分组总数，和本地未读数对得上就只读最前面几页，对不上、返回 0 或查询失败走完整读取，至少每小时完整读一轮。收件箱「未读 / 未回复」旁的全店总数只给能看全部会话的人。 | src/kol/inbox_sync.ts、src/app/kol/inbox.ts、tests/unit/inbox_sync.test.ts |
 | 达人收件箱：每店完整拉完未读游标后原子更新，失败保留旧数；`kol_unread:{shop}` 记最近成功时间和同步状态。未读数、整理页及会话仅 BD、主管和管理员按店铺与负责人查看，含曾用名；打开不自动修改平台，仅本人确认后标已读，跟进待办独立 | src/kol/inbox_sync.ts、src/kol/messages.ts、src/app/kol/inbox.ts |
@@ -207,6 +211,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 本地假 TikTok 接口 | scripts/mock-tts.mjs |
 | 视频曲线 Chrome 插件（独立） | extensions/video-curve/ |
 | 暂缓的未来待办（官号 / 矩阵号系统内发视频等） | docs/BACKLOG.md |
+| KOL 视频发布前确认（0119）。仅对 0118 新流程，每条终稿绑定封面预览、标题、标签和合同商品。提交人与各审核人分离，按初稿金额档位核对，退回附理由和期限，换稿或改版重审。登记发布时再核版本、商品与封面摘要，按原流程验收。封面原件以 kol_events 逐次引用和备份，按原单权限读取，历史版本随详情批量查询并分页。 | src/kol/post_pack.ts、publication.ts、src/app/kol_post_pack.ts、kol_image_client.ts、src/ops/backup.ts、scripts/backup-drill.mjs |
 
 ## 硬规则（用户要求，不能破）
 - 不存买家个人信息：只存 `buyer_hash`；R2 原始数据去掉 user_id。
@@ -239,7 +244,7 @@ npx wrangler d1 migrations apply merrygift-hub-apac --local   # / --remote
 npx wrangler deploy                         # 需要 CLOUDFLARE_API_TOKEN
 ```
 部署：PR 合并到 main 后 GitHub Actions（.github/workflows/deploy.yml）先过上线闸门（提交必须来自检查通过的已合并 PR），再类型检查 → 应用新迁移 → 部署 → 健康检查；仓库没配 `CLOUDFLARE_API_TOKEN` 时只做类型检查。迁移只能加新文件，推之前本地跑通。
-本地账号：boss / sup / bm / bd1 / bd2 / ed，密码 pass123456。
+本地测试账号及测试凭据见 `tests/e2e/kol_full_flow.py`；仅用于 localhost 测试，不用于生产。
 
 ## 定时同步频率（机主 2026-12-08 定，省 TikTok 额度；src/index.ts scheduled，时间按雅加达）
 - 每小时：订单增量、售后、商品流量、补省份；每 6 小时（0/6/12/18 点）：物流轨迹；每 2 小时（雅加达奇数点，12-10 机主改）：联盟订单回看 1 天（03 / 15 点回看 3 天）；每 12 小时（3/15 点）：结算单 7 天、自营视频直播；每天 4 点：商品和 SKU、商品图片

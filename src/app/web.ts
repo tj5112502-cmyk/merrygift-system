@@ -1,3 +1,4 @@
+import {loginBlocked,loginFailed,loginOk} from '../lib/login_guard';
 import { pushCard, registerPush } from './push_card';
 import { canSeeHot, hotPage, hotTitle } from './hot_rank';
 import { refreshUnsettled, unsettledPage, unsettledTitle } from './unsettled_page';
@@ -116,6 +117,10 @@ web.use('*', async (c, next) => {
   const t0 = Date.now();
   if (timing) c.env = { ...c.env, DB: timedDb(c.env.DB, timing) };
   await runWithLang(c.get('lang'), next); // 数字格式跟着界面语言（lib/fmt.ts）
+  // 不允许别的网站把工作台嵌进去诱导点击，也不让浏览器猜文件类型
+  c.header('X-Frame-Options','SAMEORIGIN');
+  c.header('X-Content-Type-Options','nosniff');
+  c.header('Strict-Transport-Security','max-age=31536000');
   if(prefetch){
     c.res = new Response(c.res.body, c.res);
     c.res.headers.set('Cache-Control','private, no-store');
@@ -217,7 +222,8 @@ web.post('/setup', async (c) => {
 web.get('/login', async (c) => {
   if (!(await hasUsers(c.env))) return c.redirect('/setup');
   const L = c.get('lang');
-  const err = c.req.query('e') ? { msg: t(L, 'login_failed'), err: true } : undefined;
+  const e = c.req.query('e');
+  const err = e ? { msg: t(L, e === 'wait' ? 'login_wait' : 'login_failed'), err: true } : undefined;
   return c.html(
     page(null, L, '', t(L, 'login'), `<div class="card" style="max-width:420px;margin:40px auto"><h1>${t(L, 'login')}</h1>
 <form method="post"><p><input name="username" placeholder="${t(L, 'username')}" required style="width:100%"></p>
@@ -228,13 +234,17 @@ web.get('/login', async (c) => {
 
 web.post('/login', async (c) => {
   const f = await c.req.parseBody();
+  const name = String(f.username ?? '').trim().slice(0, 100);
+  if (await loginBlocked(c.env, name, ip(c))) return c.redirect('/login?e=wait');
   const u = await c.env.DB.prepare('SELECT id, pw_hash, active FROM users WHERE username = ?')
-    .bind(String(f.username ?? '').trim())
+    .bind(name)
     .first<{ id: number; pw_hash: string; active: number }>();
   if (!u || !u.active || !(await verifyPassword(String(f.password ?? ''), u.pw_hash))) {
-    await audit(c.env, { actor_type: 'user', action: 'auth.login_failed', target: String(f.username ?? ''), ip: ip(c) });
+    await loginFailed(c.env, name, ip(c));
+    await audit(c.env, { actor_type: 'user', action: 'auth.login_failed', target: name, ip: ip(c) });
     return c.redirect('/login?e=1');
   }
+  await loginOk(c.env, name, ip(c));
   const tok = randomToken(32);
   await c.env.DB.prepare('INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
     .bind(await sha256Hex(tok), u.id, now() + SESSION_DAYS * 86400, now())

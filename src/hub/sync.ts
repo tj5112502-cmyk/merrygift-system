@@ -373,6 +373,8 @@ export async function syncTracking(env: Env, shopId: number, budgetMs = 180_000)
   const runId = await startRun(env, shopId, 'tracking', now(), now());
   let checked = 0;
   let failed = 0;
+  let refused = 0;
+  let lastError = '';
   try {
     const ctx = await loadShopCtx(env, shopId);
     const rows = (
@@ -381,7 +383,7 @@ export async function syncTracking(env: Env, shopId: number, budgetMs = 180_000)
             AND delivery_failed_at IS NULL AND collection_time < ? AND (tracked_at IS NULL OR tracked_at < ?)
           ORDER BY IFNULL(tracked_at, 0), collection_time LIMIT 400`,
       )
-        .bind(shopId, now() - 86400, now() - 6 * 3600)
+        .bind(shopId, now() - 86400, now() - 5.5 * 3600) // 任务每 6 小时一轮，留半小时余量，不然上一轮刚查过的会被跳过
         .all<{ order_id: string }>()
     ).results;
     // 另外：发货后被取消、但从没查过轨迹的订单（多是第一次同步时已经取消了），各补查一次，用来区分「派送失败（拒收）」和「途中取消」
@@ -399,8 +401,11 @@ export async function syncTracking(env: Env, shopId: number, budgetMs = 180_000)
       try {
         d = await ttsCall(env, ctx, `/fulfillment/202309/orders/${r.order_id}/tracking`);
       } catch (e) {
-        if (!r.once) throw e;
-        // 已取消的订单查不到轨迹也记为已查，不再重复查
+        // 限流、断网、平台故障：不记为已查，下一轮再来
+        if (!(e instanceof TtsError) || e.isRateLimited || e.code <= 0 || (e.httpStatus ?? 0) >= 500) throw e;
+        // 平台明确说这单查不到：记下时间，先查后面的订单，不让一单挡住整店（已取消的不再重复查）
+        refused++;
+        lastError = String(e.code);
         await env.DB.prepare('UPDATE orders SET tracked_at = ? WHERE shop_id = ? AND order_id = ?').bind(now(), shopId, r.order_id).run();
         continue;
       }
@@ -413,7 +418,8 @@ export async function syncTracking(env: Env, shopId: number, budgetMs = 180_000)
       checked++;
       if (fail) failed++;
     }
-    await finishRun(env, runId, checked, failed);
+    // 一单都没查成多半是接口本身有问题，照样报错
+    await finishRun(env, runId, checked, failed, refused && !checked ? `tracking refused ${lastError}` : undefined);
   } catch (e) {
     await finishRun(env, runId, checked, failed, String(e));
   }

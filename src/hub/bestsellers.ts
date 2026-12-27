@@ -60,7 +60,10 @@ export async function hotList(env:Env,kind:HotKind,slot:HotSlot,cat=''):Promise<
     if(last)throw last;
     return old?{...JSON.parse(old.body),stale:true}:{day:'',at:now(),rows:[]};
   }catch(e){
-    if(old)return {...JSON.parse(old.body),stale:true};
-    throw e;
+    if(!old)throw e;
+    // 出错后先用旧榜 10 分钟，不在每次打开页面时都重试一遍
+    const v:HotList={...JSON.parse(old.body),stale:true};
+    await env.DB.prepare('UPDATE api_cache SET body=?,at=? WHERE key=? AND at=?').bind(JSON.stringify(v),now()-FRESH+600,key,old.at).run();
+    return v;
   }
 }

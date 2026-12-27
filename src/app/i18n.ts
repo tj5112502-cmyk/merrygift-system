@@ -32,6 +32,7 @@ const dict = {
   username: { zh: '账号', en: 'Username', id: 'Nama pengguna' },
   password: { zh: '密码', en: 'Password', id: 'Kata sandi' },
   display_name: { zh: '姓名', en: 'Name', id: 'Nama' },
+  login_wait: { zh: '输错次数太多，请 15 分钟后再试，或请管理员重设密码', en: 'Too many failed attempts. Try again in 15 minutes or ask an admin to reset the password.', id: 'Terlalu banyak percobaan gagal. Coba lagi 15 menit lagi atau minta admin mengatur ulang kata sandi.' },
   login_failed: { zh: '账号或密码错误', en: 'Wrong username or password', id: 'Nama pengguna atau kata sandi salah' },
   setup_title: { zh: '首次设置：创建管理员（机主）账号', en: 'First-time setup: create the admin (owner) account', id: 'Pengaturan awal: buat akun admin (pemilik)' },
   create: { zh: '创建', en: 'Create', id: 'Buat' },

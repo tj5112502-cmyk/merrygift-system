@@ -2,7 +2,7 @@
 import { t, type Lang } from './i18n';
 import { esc, subnav } from './layout';
 
-export type AdminKey = 'home' | 'users' | 'shops' | 'system' | 'api_clients' | 'audit' | 'ads';
+export type AdminKey = 'home' | 'shop_check' | 'users' | 'shops' | 'system' | 'api_clients' | 'audit' | 'ads';
 
 export function adminNav(L: Lang, on: AdminKey) {
   const ads = L === 'en' ? 'Ads API' : L === 'id' ? 'API iklan' : '广告 API';
@@ -11,6 +11,7 @@ export function adminNav(L: Lang, on: AdminKey) {
     { href: '/admin', label: home, on: on === 'home' },
     { href: '/admin/users', label: t(L, 'users'), on: on === 'users' },
     { href: '/admin/shops', label: t(L, 'shops'), on: on === 'shops' },
+    { href: '/admin/checks', label: t(L,'shop_check'), on: on === 'shop_check' },
     { href: '/admin/system', label: t(L, 'system'), on: on === 'system' },
     { href: '/admin/api-clients', label: t(L, 'api_clients'), on: on === 'api_clients' },
     { href: '/admin/audit', label: t(L, 'audit'), on: on === 'audit' },

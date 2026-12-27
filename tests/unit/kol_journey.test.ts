@@ -7,6 +7,9 @@ const boss = {id:1,role:'admin',shop_scope:'*',username:'boss',display_name:'Bos
 const bd = {...boss,id:2,role:'bd',username:'bd1',shop_scope:'1'} as const;
 const sup = {...boss,id:3,role:'supervisor',username:'sup'} as const;
 const bm = {...boss,id:4,role:'brand_manager',username:'bm'} as const;
+const tz={...sup,id:6,username:'tobiah'} as const;
+const tzAccount=`INSERT INTO users(id,username,display_name,role,shop_scope,pw_hash,active,created_at,updated_at)
+  VALUES(6,'tobiah','TZ','supervisor','*','test',1,0,0)`;
 function fixture() {
   const db = schemaDb();
   db.exec(`PRAGMA foreign_keys=ON;
@@ -121,14 +124,22 @@ test('正式 KOL 实际页面走完提报、退回、合同双审、复核付款
   assert.match(draft,/href="#proposal" data-mine/);
   await post(bd,'/submit-list',{ids:'1'});
   await vote(sup,'list');
+  db.exec(tzAccount);
+  assert.doesNotMatch((await view(sup)).html,/action="\/kol\/c\/1\/tz"/);
+  assert.match((await view(tz)).guide,/href="#commercial" data-mine/);
+  await post(tz,'/c/1/tz',{step:'intent',choice:'approve',revision:await stamp()});
   const gaps=(await view(bd)).guide;
   for(const label of ['项目','税前报价','合同原件','付款计划'])assert.ok(gaps.includes(label),label+' '+gaps.slice(0,480));
   const file=(n:string)=>new File(['%PDF-1.4\nDEMO '+n+'\n%%EOF'],n+'.pdf',{type:'application/pdf'});
   assert.equal((await send(bd,'/c/1/upload',{revision:await stamp(),contract:file('contract')})).status,200);
   await post(bd,'/c/1/fields',{revision:await stamp(),quote:'6000000',gross:'6000000',project_id:'1',
-    script_rounds:'1',draft_rounds:'1',video_count:'1',need_ad_code:'1',products:'99123456789 10',
+    script_rounds:'1',draft_rounds:'1',video_count:'1',sow:'SOW <script>',publish_1:'2099-01-03T10:20',need_ad_code:'1',products:'99123456789 10',
     pay_label_0:'DP',pay_pct_0:'30',pay_trig_0:'signing',pay_due_0:'signing',pay_dv_0:'1',
     pay_label_1:'尾款',pay_pct_1:'70',pay_trig_1:'published',pay_due_1:'accepted',pay_dv_1:'3'});
+  assert.doesNotMatch((await view(bd)).guide,/#send-contract/);
+  await post(bd,'/c/1/tz',{step:'request',choice:'approve',revision:await stamp()});
+  assert.match((await view(tz)).html,/SOW &lt;script&gt;/);
+  await post(tz,'/c/1/tz',{step:'terms',choice:'approve',revision:await stamp()});
   assert.match((await view(bd)).guide,/href="#send-contract" data-mine/);
   await post(bd,'/c/1/submit-contract',{revision:await stamp()});
   await vote(sup,'contract');
@@ -457,8 +468,10 @@ test('提报说明服务端限长先于建档。批量按合作隔离，新单�
 
 test('合同文件已存但 AI 审核未完成，返回本单审核区。重试和上传失败不误报文件已存',async t=>{
   t.mock.method(globalThis,'fetch',async()=>{throw new Error('local only')});
-  const {db,view,send,stamp,redirects,stored}=web();
+  const {db,view,send,stamp,redirects,stored,post}=web();
   db.exec("INSERT INTO kol_collabs(id,shop_id,creator_id,bd_user_id,stage,created_at,updated_at) VALUES(1,1,1,2,'negotiating',1,1)");
+  db.exec(tzAccount);
+  await post(tz,'/c/1/tz',{step:'intent',choice:'approve',revision:await stamp()});
   assert.doesNotMatch((await view(bd)).html,/id="ai"/);
   const file=new File(['%PDF-1.4\nTEST\n%%EOF'],'local.pdf',{type:'application/pdf'});
   assert.equal((await send(bd,'/c/1/upload',{revision:await stamp(),contract:file})).status,200);

@@ -1,4 +1,5 @@
 // 脚本与初稿版本、文件读取、发布核对和广告码。
+import { sendFeedback } from '../../kol/content_exchange';
 import { verifyBoost } from '../../kol/boost';
 import { runScriptPrecheck } from '../../kol/precheck';
 import { KolError, getCollab, publish, requestPublishCheck, setAdCode, submitVersion } from '../../kol/service';
@@ -20,6 +21,15 @@ export function registerContent(kol: KolRouter) {
     return back(c, path, 'AI 初审已更新');
   });
 
+  kol.post('/c/:id/versions/:vid/feedback',async c=>{
+    const path=`/kol/c/${Number(c.req.param('id'))}#content`;
+    try{
+      const {u,col}=await loadForOp(c);
+      await sendFeedback(c.env,u,col,Number(c.req.param('vid')),await c.req.parseBody({all:true}));
+      return back(c,path,'已处理');
+    }catch(e){if(e instanceof KolError)return back(c,path,e.message,true);throw e;}
+  });
+
   kol.post('/c/:id/version', async (c) => {
     const path = `/kol/c/${c.req.param('id')}`;
     try {
@@ -38,6 +48,7 @@ export function registerContent(kol: KolRouter) {
         await c.env.RAW.put(fileKey, file.stream(), { httpMetadata: { contentType: file.type || 'application/octet-stream' } });
       }
       const r = await submitVersion(c.env, u, col, kind, {
+        via:f.via,sent_at:f.sent_at,confirm:f.confirm,resolution:f.resolution,brief_id:f.brief_id,script_id:f.script_id,
         delivery_seq:Number(f.delivery_seq)||null, previous_id:f.previous_id==null?undefined:Number(f.previous_id), body: String(f.body ?? '').trim() || null, link: link || null, file_key: fileKey });
       // 脚本提交后后台跑 AI 初审（KOL-13），结果给审批人参考
       if (kind === 'script') c.executionCtx.waitUntil(runScriptPrecheck(c.env, r.id, u.id).catch(() => null));

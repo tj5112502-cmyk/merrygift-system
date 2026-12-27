@@ -67,6 +67,8 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
       OR (k.is_koc=0 AND (a.step<>'list' OR k.stage='list_review')
         ${changeGate?`AND (a.step<>'change' OR NOT EXISTS(SELECT 1 FROM kol_change_tz g WHERE g.id=a.ref_id AND g.collab_id=k.id AND g.tz_wait=1))`:''}
         AND (a.step<>'contract' OR (k.stage='contract_review' AND a.ref_id>0))
+        ${has('kol_versions','exchange')?`AND (a.step NOT IN ('script','draft') OR NOT EXISTS(SELECT 1 FROM kol_versions n
+          WHERE n.id=a.ref_id AND n.collab_id=k.id AND n.exchange IS NOT NULL AND n.submitted_by=w.uid))`:''}
         AND (a.step<>'payment' OR (${noChange} AND EXISTS(SELECT 1 FROM kol_payments p
           WHERE p.collab_id=k.id AND p.id=a.ref_id AND p.status='pending_approval' AND ${ready})))
         AND (a.step NOT IN ('contract','script','draft','change','publish') OR NOT EXISTS(
@@ -167,7 +169,9 @@ function sources(has:Awaited<ReturnType<typeof features>>,u:SessionUser,priority
         ELSE d.live_start IS NULL OR d.live_start<unixepoch() OR d.sample_ok_at IS NULL OR d.cart_ok_at IS NULL END`,
       'd.id','CASE WHEN d.actual_minutes IS NULL THEN d.live_start END','CAST(d.seq AS TEXT)',fix);
   }
-  add('delivery',`CASE WHEN ${fix} IS NOT NULL THEN 'fixDelivery' WHEN v.status='rejected' THEN 'fixContent'
+  add('delivery',`CASE WHEN ${fix} IS NOT NULL THEN 'fixDelivery'
+    ${has('kol_versions','exchange')?"WHEN v.status='rejected' AND v.exchange IS NOT NULL AND v.feedback IS NULL THEN 'relayContent'":''}
+    WHEN v.status='rejected' THEN 'fixContent'
     WHEN d.kind='live' THEN 'live' WHEN k.is_koc=1 THEN 'koc'
     WHEN (v.id IS NULL OR v.kind<>'draft') AND ${receipt} THEN 'received' ELSE 'content' END`,
     `work k JOIN kol_deliverables d ON d.collab_id=k.id LEFT JOIN kol_versions v ON ${version}
@@ -292,7 +296,7 @@ const filters:Record<string,string>={
   follow:"q.area='follow' AND q.bucket<>'signals'",
   duePay:"q.area='payment' AND q.task IN ('pay','fixProof') AND q.due<=unixepoch()+172800",
   soon:'q.due BETWEEN unixepoch() AND unixepoch()+172800',
-  returned:"q.task IN ('fixProof','resubmit','fixSample','fixContent','fixDelivery','sampleRedo') OR (q.task IN ('list','terms') AND q.note IS NOT NULL)",
+  returned:"q.task IN ('fixProof','resubmit','fixSample','relayContent','fixContent','fixDelivery','sampleRedo') OR (q.task IN ('list','terms') AND q.note IS NOT NULL)",
 };
 export async function desk(env:Env,u:SessionUser,opts:{count?:boolean;today?:boolean;filter?:string;shop?:number;page?:number}={}) {
   const types=blankTypes();
@@ -381,7 +385,7 @@ export function deskActionUrl(t:Work) {
   const section:Record<string,string>={
     tzChange:'change-check',tzIntent:'commercial',tzTerms:'commercial',list:'proposal',terms:'terms',sign:'signature',contractReturn:'signature',invite:'invite',checkInvite:'invite',
     close:'journey',accept:'deliverables',verifyPost:'deliverables',live:'lives',fixSample:'sample-plan',issue:'journey',
-    content:'journey',received:'journey',fixDelivery:'journey',fixContent:'journey',
+    content:'journey',received:'journey',fixDelivery:'journey',fixContent:'journey',relayContent:'journey',
   };
   return section[t.task]?deal+section[t.task]:taskUrl(t);
 }

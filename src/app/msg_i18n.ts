@@ -4,6 +4,9 @@ import type { Lang } from './i18n';
 type Pair = [en: string, id: string];
 
 const EXACT: Record<string, Pair> = {
+  '请核对交接渠道、实际时间、本版依据和修改说明':['Check the channel, time, source version and revision notes','Periksa kanal, waktu, acuan versi dan catatan revisi'],
+  '请先把 Brief 和带货商品发给达人并登记':['Send and log the brief and products first','Kirim dan catat brief serta produk lebih dahulu'],
+  '请先登记这版修改意见已转达给达人':['First log that this feedback was sent to the creator','Catat penyampaian masukan versi ini kepada kreator dahulu'],
   '请核对负责 BD、本店权限和达人归属后重新提交':['Check the BD, store access and creator ownership before resubmitting','Periksa BD, akses toko dan kepemilikan kreator sebelum mengirim ulang'],
   '改价或改期需要 TZ 本人先确认本版变更':['TZ must confirm this fee or schedule change first','TZ harus mengonfirmasi perubahan tarif atau jadwal ini dahulu'],
   '仅限 TZ 本人使用已启用且有该店权限的账号确认':['Only TZ can confirm with an active account scoped to this shop','Hanya TZ dengan akun aktif dan akses toko ini yang dapat mengonfirmasi'],

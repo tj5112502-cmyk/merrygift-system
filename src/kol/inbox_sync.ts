@@ -12,8 +12,8 @@ type Status = 'UNREAD' | 'UNREPLIED' | 'ALL';
 type Summary = { id: string; username: string | null; creator_im_id: string | null; avatar: string | null; unread_count: number | null };
 type Counts = { unread: number; unreplied: number };
 type Sync = { at: number | null; state: 'running' | 'ok' | 'error'; token?: string; full?: number; counts?: Counts };
-// 先查平台的分组总数，和本地对得上就只读最前面几页，不逐页翻（2026-12-27，先只在 MerryGift 开）。至少每小时完整读一轮。
-const COUNT_SHOPS = [1], FULL_EVERY = 3500, QUICK_PAGES = 5;
+// 先查平台的分组总数，和本地对得上就只读最前面几页，不逐页翻（2026-12-27，两店都用）。至少每小时完整读一轮。
+const FULL_EVERY = 3500, QUICK_PAGES = 5;
 const key = (id: number) => `kol_unread:${id}`;
 
 export async function unreadSync(env: Env, shopId: number): Promise<Sync | null> {
@@ -138,7 +138,8 @@ async function quickPages(env: Env, ctx: ShopCtx, shopId: number, total: number,
   return null;
 }
 
-async function refreshShop(env: Env, shopId: number) {
+/** 返回 false = 另一轮正在读 */
+export async function refreshShop(env: Env, shopId: number) {
   const before = await unreadSync(env, shopId);
   const started = now();
   const token = crypto.randomUUID();
@@ -147,7 +148,7 @@ async function refreshShop(env: Env, shopId: number) {
     ON CONFLICT(key) DO UPDATE SET value=json_set(excluded.value,'$.at',json_extract(settings.value,'$.at')),updated_at=excluded.updated_at
     WHERE json_extract(settings.value,'$.state')!='running' OR settings.updated_at<=?
     RETURNING value`).bind(key(shopId), token, started, started - 900).first<{value:string}>();
-  if (!locked) return;
+  if (!locked) return false;
   const lease = locked.value;
   let extra: Pick<Sync, 'full' | 'counts'> = {};
   const finish = (ok: boolean) => env.DB.prepare('UPDATE settings SET value=?,updated_at=? WHERE key=? AND value=?')
@@ -155,14 +156,14 @@ async function refreshShop(env: Env, shopId: number) {
   try {
     const ctx = await loadShopCtx(env, shopId);
     let counts = before?.counts;
-    if (COUNT_SHOPS.includes(shopId) && before?.state === 'ok' && before.full && before.full > started - FULL_EVERY) {
+    if (before?.state === 'ok' && before.full && before.full > started - FULL_EVERY) {
       const live = await readCounts(env, ctx);
       const pages = live && await quickPages(env, ctx, shopId, live.unread, started, lease);
       if (live) counts = live;
       if (live && pages) {
         extra = { full: before.full, counts: live };
         await env.DB.batch([...pages, finish(true)]);
-        return;
+        return true;
       }
     }
     const seen = new Set<string>();
@@ -189,6 +190,7 @@ async function refreshShop(env: Env, shopId: number) {
         .bind(started, shopId, started, key(shopId), lease, JSON.stringify([...ids])),
       ...pages, finish(true),
     ]);
+    return true;
   } catch {
     await finish(false).run();
     throw new Error('Unread sync failed');

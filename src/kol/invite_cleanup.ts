@@ -1,11 +1,11 @@
-// 邀约清理（2026-12-27 机主定，先只在 MerryGift 开）：读出有效邀约，扣掉已有达人接受的，人确认后后台逐个移除。
+// 邀约清理（2026-12-27 机主定，两店都开，各店名单和进度分开）：读出有效邀约，扣掉已有达人接受的，人确认后后台逐个移除。
 // 移除前每个都重新查一次：已有人接受、已有人申样、正式合作在用的一律保留。平台写接口不自动重试，结果不明的停下等人核对。
 import {now,type Env,type SessionUser} from '../env';
-import {audit,getSetting} from '../lib/db';
+import {audit,getSetting,inShopScope} from '../lib/db';
 import {loadShopCtx,ttsCall,ttsCooling,TtsError} from '../lib/tts';
 import {KolError} from './service';
+import {activeShops} from '../hub/sync';
 
-export const CLEAN_SHOPS=[1];
 export const CLEAN_DAYS=[3,7,14,30];
 export const JOB_MAX=500;
 const SCAN_TTL=86400, LEASE=900;
@@ -42,7 +42,6 @@ const accepted=(x:Row)=>n(x.showcase_creator_count)>0||n(x.content_creator_count
 
 /** 读一遍有效邀约。fresh = 从头读；否则接着上次断点。到时间就停，返回是否读完 */
 export async function scanInvites(env:Env,shop:number,fresh:boolean,budgetMs:number){
-  if(!CLEAN_SHOPS.includes(shop))throw new KolError('这家店还没开通邀约清理');
   const until=Date.now()+budgetMs, old=fresh?null:await readScan(env,shop);
   const st:Scan=old&&old.phase!=='done'&&old.at>now()-3600?old:{at:now(),phase:'accept',token:'',accepted:[],list:[],total:0};
   const ctx=await loadShopCtx(env,shop);
@@ -92,8 +91,7 @@ export const jobOpen=(j:Job|null)=>!!j&&!j.finished;
 
 /** 人确认后排队。scanAt 是他看到的那份名单，名单变了就要重新看 */
 export async function confirmCleanup(env:Env,u:SessionUser,shop:number,o:{scanAt:number;days:number;ids:string[]|'all';expect?:number}){
-  if(!CLEAN_SHOPS.includes(shop))throw new KolError('这家店还没开通邀约清理');
-  if(!['admin','supervisor'].includes(u.role))throw new KolError('只有管理员和电商主管能清理邀约');
+  if(!['admin','supervisor'].includes(u.role)||!inShopScope(u.shop_scope,shop))throw new KolError('只有管理员和电商主管能清理邀约');
   if(!CLEAN_DAYS.includes(o.days))throw new KolError('天数不对');
   const scan=await readScan(env,shop);
   if(!scan||scan.phase!=='done'||scan.at!==o.scanAt||scan.at<now()-SCAN_TTL)throw new KolError('名单已更新或超过 24 小时，请重新读取后再确认');
@@ -118,7 +116,7 @@ export async function confirmCleanup(env:Env,u:SessionUser,shop:number,o:{scanAt
 }
 
 export async function stopCleanup(env:Env,u:SessionUser,shop:number){
-  if(!['admin','supervisor'].includes(u.role))throw new KolError('只有管理员和电商主管能清理邀约');
+  if(!['admin','supervisor'].includes(u.role)||!inShopScope(u.shop_scope,shop))throw new KolError('只有管理员和电商主管能清理邀约');
   await env.DB.prepare(`UPDATE settings SET value=json_set(value,'$.stop',json('true')) WHERE key=? AND json_extract(value,'$.finished') IS NULL`).bind(jobKey(shop)).run();
   await audit(env,{actor_type:'user',actor_id:u.id,action:'kol.outreach.cleanup.stop',target:jobKey(shop),shop_id:shop});
 }
@@ -128,7 +126,8 @@ const later=(e:unknown)=>e instanceof TtsError&&(e.isRateLimited||BUSY.includes(
 
 /** 后台逐个移除。确认后马上跑一段，剩下的每 10 分钟接着跑 */
 export async function runCleanup(env:Env,budgetMs:number){
-  for(const shop of CLEAN_SHOPS){
+  const until=Date.now()+budgetMs;
+  for(const {id:shop} of await activeShops(env)){
     const head=await readJob(env,shop);
     if(!head||head.finished||await ttsCooling(env))continue;
     const t=now();
@@ -136,7 +135,7 @@ export async function runCleanup(env:Env,budgetMs:number){
       AND json_extract(value,'$.finished') IS NULL AND json_extract(value,'$.lease')<=?4 RETURNING value`)
       .bind(t,jobKey(shop),head.token,t-LEASE).first<{value:string}>();
     if(!got)continue;
-    await work(env,shop,JSON.parse(got.value) as Job,Date.now()+budgetMs);
+    await work(env,shop,JSON.parse(got.value) as Job,until);
   }
 }
 

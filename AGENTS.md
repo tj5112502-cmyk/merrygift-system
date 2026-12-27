@@ -9,6 +9,7 @@
 - **数据库迁移**：只能新加文件，编号取 migrations/ 里最大编号 + 1；开 PR 前再看一眼 main 有没有人用了同一个编号，撞号就顺延。CI 会检查编号不重复、旧迁移没被改。
 - **改完必须跑** `npx tsc --noEmit -p .` 和 `npm test`；新功能尽量加 tests/unit 测试。
 - **新功能、新页面、新口径**写进下面「改代码前先看这里」的表格，让下一个 AI 知道；硬规则不能改，要改先问机主。
+- **两店同步（2026-12-27 机主定）**：新功能默认 MerryGift 和 Maiden Anna 一起上，不写死店铺编号，用 `activeShops()`；只给一家店开要先问机主。新加的推送主题写进 `TOPICS`，两店一起对齐。
 - **密钥**：任何 AI 都不需要也不能拿 Cloudflare / TikTok / Lark 等密钥；部署由 GitHub Actions 用仓库里的 Secrets 完成。
 - **采集器** collector/dtk-trends 跑在 Vultr，不随 Worker 自动部署；改了它要在 PR 里写清楚，按 collector/dtk-trends/README.md 手动更新服务器。
 - `.claude/skills/` 下的设计 / 审查 / 测试规范是普通 Markdown（每个目录一个 SKILL.md），任何 AI 需要时直接读文件。
@@ -165,8 +166,9 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 商品配图覆盖订单明细、知识库、素材、达人交付与复投测算、视频和采集器、全局搜索、商品修改单。按可见店铺及本页商品、规格批查，同号分店匹配。原生下拉选定后在旁边显示图片。无可靠关联不借图，不改变平台确认 | src/app/command_panel.ts、src/app/creator_videos.ts、src/app/finder.ts、src/app/kb.ts、src/app/kol.ts、src/app/kol_renewal.ts、src/app/layout.ts、src/app/media.ts、src/app/order_list.ts、src/app/product_changes.ts、src/app/product_context.ts、src/app/product_photos.ts、src/app/product_picker.ts、src/app/products.ts、src/app/today.ts、src/app/video_collector.ts、src/app/video_hot.ts、src/app/video_summary.ts、src/app/web.ts、tests/unit/product_photos.test.ts、tests/unit/reinvestment.test.ts |
 | KOC 手机批审（店铺始终可见，当前状态可展开，长标签不挤占等待天数） | src/app/koc_desk_style.ts、src/app/kol.ts、tests/unit/koc_samples.test.ts |
 | 达人业务规则（审批层级、权限） | src/kol/rules.ts、service.ts |
-| 邀约清理 /kol/outreach/cleanup（2026-12-27 机主定，先只开 MerryGift，`CLEAN_SHOPS`）。读取有效定向邀约并扣掉平台「已接受」名单，可选发出满 3 / 7 / 14 / 30 天。仅管理员和主管可确认，每批最多 500 个，后台逐个移除（确认后马上跑，之后每 10 分钟接着）。移除前逐个复查，已有人接受、已有申样、正式合作在用的保留；写接口零重试，结果不明的不再自动发，须重新读取核对。名单和进度存 setting `invite_clean_scan:{shop}`、`invite_clean_job:{shop}`，确认和结果记审计。 | src/kol/invite_cleanup.ts、src/app/invite_cleanup.ts、src/app/outreach.ts、src/index.ts、tests/unit/invite_cleanup.test.ts |
-| 未读轻量同步（2026-12-27，先只开 MerryGift，`COUNT_SHOPS`）。每 10 分钟先查平台分组总数，和本地未读数对得上就只读最前面几页，对不上、返回 0 或查询失败走完整读取，至少每小时完整读一轮。收件箱「未读 / 未回复」旁的全店总数只给能看全部会话的人。 | src/kol/inbox_sync.ts、src/app/kol.ts、tests/unit/inbox_sync.test.ts |
+| 两店推送对齐（2026-12-27 机主定）。店铺管理「两店推送」读每家店已订阅主题，管理员点一次就用店铺授权补开缺的，不用切换 TikTok 后台账号；接口文档没列的 27、56、67 只能在 Partner Center 开。12 / 67 推送刷新该店退货，33 刷新未读（正文不落库），27 重读该规格可售库存；`refreshOnce()` 合并短时间内的多条，没刷新成功的留给每 10 分钟补处理。 | src/hub/push_topics.ts、src/app/push_card.ts、src/hub/webhooks.ts、src/hub/products.ts、tests/unit/push_topics.test.ts |
+| 邀约清理 /kol/outreach/cleanup（2026-12-27 机主定，两店都开，页面按店切换，名单和进度各店分开）。读取有效定向邀约并扣掉平台「已接受」名单，可选发出满 3 / 7 / 14 / 30 天。仅管理员和主管可确认，每批最多 500 个，后台逐个移除（确认后马上跑，之后每 10 分钟接着）。移除前逐个复查，已有人接受、已有申样、正式合作在用的保留；写接口零重试，结果不明的不再自动发，须重新读取核对。名单和进度存 setting `invite_clean_scan:{shop}`、`invite_clean_job:{shop}`，确认和结果记审计。 | src/kol/invite_cleanup.ts、src/app/invite_cleanup.ts、src/app/outreach.ts、src/index.ts、tests/unit/invite_cleanup.test.ts |
+| 未读轻量同步（2026-12-27，两店都用）。每 10 分钟先查平台分组总数，和本地未读数对得上就只读最前面几页，对不上、返回 0 或查询失败走完整读取，至少每小时完整读一轮。收件箱「未读 / 未回复」旁的全店总数只给能看全部会话的人。 | src/kol/inbox_sync.ts、src/app/kol.ts、tests/unit/inbox_sync.test.ts |
 | 达人收件箱：每店完整拉完未读游标后原子更新，失败保留旧数；`kol_unread:{shop}` 记最近成功时间和同步状态。未读数、整理页及会话仅 BD、主管和管理员按店铺与负责人查看，含曾用名；打开不自动修改平台，仅本人确认后标已读，跟进待办独立 | src/kol/inbox_sync.ts、src/kol/messages.ts、src/app/kol.ts |
 | 达人 TikTok 接口 / 寄样 / 私信 / 合同审核 / 打分 / 每日提醒 | src/kol/tiktok.ts、samples.ts、messages.ts、review.ts、scoring.ts、reminders.ts |
 | 脚本与初稿按交付序号提交，保留原合作版号及对应脚本、退回日、各轮意见。每条独立计算修改轮次，审批中的版本不能发布。 | src/kol/content.ts、src/app/kol.ts |

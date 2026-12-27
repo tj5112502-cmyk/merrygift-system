@@ -13,7 +13,7 @@ type Hook = {
 // 只归档明确已完成的推送，忽略、失败和待处理的记录仍可在本地回放。
 // 若旧消息含敏感字段，保留 D1 原记录待核查，不复制到长期保存的对象里。
 function safe(e:Hook) {
-  if(e.status!=='processed'||e.error||![1,6,7,11].includes(e.type)) return false;
+  if(e.status!=='processed'||e.error||![1,6,7,11,12,27,67].includes(e.type)) return false;
   try {
     const obj=JSON.parse(e.payload);
     const text=JSON.stringify(obj);

@@ -3,7 +3,8 @@ import type {Hono} from 'hono';
 import type {Env,SessionUser} from '../env';
 import {now} from '../env';
 import {inShopScope} from '../lib/db';
-import {candidates,CLEAN_DAYS,CLEAN_SHOPS,confirmCleanup,JOB_MAX,jobOpen,readJob,readScan,runCleanup,scanInvites,stopCleanup,type JobState} from '../kol/invite_cleanup';
+import {candidates,CLEAN_DAYS,confirmCleanup,JOB_MAX,jobOpen,readJob,readScan,runCleanup,scanInvites,stopCleanup,type JobState} from '../kol/invite_cleanup';
+import {activeShops} from '../hub/sync';
 import {canAuto} from '../kol/outreach';
 import {KolError} from '../kol/service';
 import type {Lang} from './i18n';
@@ -45,33 +46,42 @@ const W={
 const w=(L:Lang,k:keyof typeof W,v:Record<string,string|number>={})=>
   (W[k][L==='en'?1:L==='id'?2:0] as string).replace(/\{(\w+)\}/g,(_,x)=>String(v[x]??''));
 export const cleanupTitle=(L:Lang)=>w(L,'title');
-export const canClean=(u:SessionUser)=>canAuto(u)&&CLEAN_SHOPS.some(s=>inShopScope(u.shop_scope,s));
+export const canClean=(u:SessionUser)=>canAuto(u);
 const PATH='/kol/outreach/cleanup';
 const ORDER:JobState[]=['removed','pending','sending','accepted','sample','deal','gone','failed','unknown'];
 
 export function registerCleanup(kol:Hono<{Bindings:Env;Variables:any}>,render:(c:any,title:string,body:string)=>Promise<Response>,tabs:(L:Lang,u:SessionUser)=>string){
-  const back=(c:any,msg:string,err=false,days='')=>c.redirect(`${PATH}?${days?`days=${days}&`:''}m=${encodeURIComponent(msg)}${err?'&err=1':''}`);
+  const back=(c:any,msg:string,err=false,days='')=>c.redirect(`${PATH}?${c.get('clean_shop')?`shop=${c.get('clean_shop')}&`:''}${days?`days=${days}&`:''}m=${encodeURIComponent(msg)}${err?'&err=1':''}`);
   const daysOf=(v:unknown)=>CLEAN_DAYS.includes(Number(v))?Number(v):7;
-  const SHOP=CLEAN_SHOPS[0];
+  // 只认有权限的在营店铺；没带店铺时用第一家
+  const pick=async(c:any,want:unknown)=>{
+    const u=c.get('user') as SessionUser,shops=(await activeShops(c.env)).filter(s=>inShopScope(u.shop_scope,s.id));
+    const id=want===undefined||want===''?shops[0]?.id:shops.find(s=>s.id===Number(want))?.id;
+    return {shops,SHOP:id};
+  };
 
   kol.get('/outreach/cleanup',async c=>{
     const u=c.get('user') as SessionUser,L=c.get('lang') as Lang;
     if(!canClean(u))return render(c,w(L,'title'),`<div class="card">${esc(w(L,'perm'))}</div>`);
-    const days=daysOf(c.req.query('days')),scan=await readScan(c.env,SHOP),job=await readJob(c.env,SHOP),open=jobOpen(job);
-    const shop=await c.env.DB.prepare('SELECT name FROM shops WHERE id=?').bind(SHOP).first<string>('name');
-    const read=(label:string,ghost:boolean,go=false)=>`<form method="post" action="${PATH}/scan" class="inline">${go?'<input type="hidden" name="go" value="1">':''}<button${ghost?' class="ghost"':''}>${esc(label)}</button></form>`;
+    const {shops,SHOP}=await pick(c,c.req.query('shop'));
+    if(!SHOP)return render(c,w(L,'title'),`<div class="card">${esc(w(L,'perm'))}</div>`);
+    const url=`${PATH}?shop=${SHOP}`,days=daysOf(c.req.query('days')),scan=await readScan(c.env,SHOP),job=await readJob(c.env,SHOP),open=jobOpen(job);
+    const names=new Map((await c.env.DB.prepare('SELECT id,name FROM shops').all<{id:number;name:string}>()).results.map(s=>[s.id,s.name]));
+    const shopTabs=shops.length>1?`<div class="seg sub" role="group">${shops.map(s=>`<a href="${PATH}?shop=${s.id}"${s.id===SHOP?' class="on" aria-current="true"':''}>${esc(names.get(s.id)??'')}</a>`).join('')}</div>`:'';
+    const field=`<input type="hidden" name="shop" value="${SHOP}">`;
+    const read=(label:string,ghost:boolean,go=false)=>`<form method="post" action="${PATH}/scan" class="inline">${field}${go?'<input type="hidden" name="go" value="1">':''}<button${ghost?' class="ghost"':''}>${esc(label)}</button></form>`;
     let list='';
     if(scan?.phase==='done'){
       const all=await candidates(c.env,SHOP,scan,days),p=pageOf(c.req.query(),all.length),rows=all.slice(p.offset,p.offset+p.per);
       const stale=scan.at<now()-86400,can=!stale&&!open;
-      const hidden=`<input type="hidden" name="at" value="${scan.at}"><input type="hidden" name="days" value="${days}">`;
-      list=`<div class="seg sub" role="group">${CLEAN_DAYS.map(d=>`<a href="${PATH}?days=${d}"${d===days?' class="on" aria-current="true"':''}>${esc(w(L,'days',{n:d}))}</a>`).join('')}</div>
+      const hidden=`${field}<input type="hidden" name="at" value="${scan.at}"><input type="hidden" name="days" value="${days}">`;
+      list=`<div class="seg sub" role="group">${CLEAN_DAYS.map(d=>`<a href="${url}&days=${d}"${d===days?' class="on" aria-current="true"':''}>${esc(w(L,'days',{n:d}))}</a>`).join('')}</div>
 ${stale?`<p class="bad">${esc(w(L,'old'))}</p>`:''}
 ${rows.length?`${can?`<div class="page-tools"><form id="cln" method="post" action="${PATH}/remove" data-review="${esc(w(L,'warn'))}" data-review-items>${hidden}<button>${esc(w(L,'pick'))}</button></form>
 ${all.length<=JOB_MAX?`<form method="post" action="${PATH}/remove" data-review="${esc(w(L,'warn'))}">${hidden}<input type="hidden" name="all" value="${all.length}"><button class="ghost">${esc(w(L,'all',{n:all.length}))}</button></form>`:`<span class="muted f12">${esc(w(L,'toomany',{n:JOB_MAX}))}</span>`}</div>`:''}
 <table><thead><tr>${can?'<th></th>':''}<th>${esc(w(L,'name'))}</th><th>${esc(w(L,'created'))}</th><th>${esc(w(L,'end'))}</th><th>${esc(w(L,'invited'))}</th><th>${esc(w(L,'products'))}</th></tr></thead><tbody>
 ${rows.map(x=>`<tr>${can?`<td><input type="checkbox" form="cln" name="ids" value="${esc(x.id)}" aria-label="${esc(x.name||x.id)}"></td>`:''}<td>${esc(x.name||'—')}<div class="muted f12">${esc(x.id)}</div></td><td>${ts(x.created)}</td><td>${x.end?ts(x.end):'—'}</td><td>${x.invited}</td><td>${x.products}</td></tr>`).join('')}</tbody></table>
-${pager(L,all.length,p,pg=>`${PATH}?days=${days}&pg=${pg}`)}`:`<p class="empty">${esc(w(L,'none'))}</p>`}`;
+${pager(L,all.length,p,pg=>`${url}&days=${days}&pg=${pg}`)}`:`<p class="empty">${esc(w(L,'none'))}</p>`}`;
     }
     const half=scan&&scan.phase!=='done'&&scan.at>now()-3600;
     let progress='';
@@ -81,30 +91,33 @@ ${pager(L,all.length,p,pg=>`${PATH}?days=${days}&pg=${pg}`)}`:`<p class="empty">
       progress=`<div class="card"><h2>${esc(w(L,'job'))}</h2><p>${ORDER.filter(s=>by(s).length).map(s=>`<span class="pill${s==='removed'?' ok':s==='failed'||s==='unknown'?' bad':''}">${esc(w(L,`s_${s}`))} ${by(s).length}</span>`).join(' ')}</p>
 <p class="muted f12">${ts(job.at)} · ${esc(open?w(L,'running'):w(L,'finished')+' '+ts(job.finished))}</p>
 ${bad.length?`<p class="f12">${bad.some(x=>x.s==='unknown')?esc(w(L,'verify')):''} ${bad.slice(0,20).map(x=>`${esc(x.name||x.id)}${x.code?` (${esc(x.code)})`:''}`).join('、')}</p>`:''}
-${open?`<form method="post" action="${PATH}/stop" class="inline"><button class="ghost">${esc(w(L,'stop'))}</button></form>`:''}</div>`;
+${open?`<form method="post" action="${PATH}/stop" class="inline">${field}<button class="ghost">${esc(w(L,'stop'))}</button></form>`:''}</div>`;
     }
-    return render(c,w(L,'title'),`${tabs(L,u)}<div class="card"><h2>${esc(w(L,'title'))} <span class="pill">${esc(shop??'')}</span></h2>
+    return render(c,w(L,'title'),`${tabs(L,u)}${shopTabs}<div class="card"><h2>${esc(w(L,'title'))} <span class="pill">${esc(names.get(SHOP)??'')}</span></h2>
 <p class="muted">${esc(w(L,'note'))}</p>
 <p>${scan?.phase==='done'?esc(w(L,'sum',{t:ts(scan.at),a:scan.total,b:scan.list.length})):half?esc(w(L,'partial')):esc(w(L,'never'))}</p>
 ${half?read(w(L,'more'),false,true):read(w(L,scan?.phase==='done'?'rescan':'scan'),scan?.phase==='done')}</div>${progress}${list?`<div class="card">${list}</div>`:''}`);
   });
 
-  const act=(run:(c:any,u:SessionUser,L:Lang,f:Record<string,any>)=>Promise<Response>)=>async(c:any)=>{
+  const act=(run:(c:any,u:SessionUser,L:Lang,f:Record<string,any>,shop:number)=>Promise<Response>)=>async(c:any)=>{
     const u=c.get('user') as SessionUser,L=c.get('lang') as Lang;
     if(!canClean(u))return c.text('forbidden',403);
     const f=await c.req.parseBody({all:true});
-    try{return await run(c,u,L,f)}
+    const {SHOP}=await pick(c,f.shop??'none');
+    if(!SHOP)return c.text('forbidden',403);
+    c.set('clean_shop',SHOP);
+    try{return await run(c,u,L,f,SHOP)}
     catch(e){return back(c,e instanceof KolError?e.message:`TikTok：${(e as {code?:number}).code??'error'}`,true)}
   };
-  kol.post('/outreach/cleanup/scan',act(async(c,_u,L,f)=>{
+  kol.post('/outreach/cleanup/scan',act(async(c,_u,L,f,SHOP)=>{
     const st=await scanInvites(c.env,SHOP,f.go!=='1',25_000);
     return back(c,w(L,st.phase==='done'?'done_read':'partial'));
   }));
-  kol.post('/outreach/cleanup/remove',act(async(c,u,L,f)=>{
+  kol.post('/outreach/cleanup/remove',act(async(c,u,L,f,SHOP)=>{
     const ids=(Array.isArray(f.ids)?f.ids:f.ids?[f.ids]:[]).map(String).filter((x:string)=>/^\d{6,25}$/.test(x));
     const n=await confirmCleanup(c.env,u,SHOP,{scanAt:Number(f.at),days:Number(f.days),ids:f.all?'all':ids,expect:Number(f.all)});
     c.executionCtx.waitUntil(runCleanup(c.env,25_000));
     return back(c,w(L,'queued',{n}),false,String(Number(f.days)));
   }));
-  kol.post('/outreach/cleanup/stop',act(async(c,u,L)=>{await stopCleanup(c.env,u,SHOP);return back(c,w(L,'stopped'))}));
+  kol.post('/outreach/cleanup/stop',act(async(c,u,L,_f,SHOP)=>{await stopCleanup(c.env,u,SHOP);return back(c,w(L,'stopped'))}));
 }

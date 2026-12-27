@@ -8,6 +8,33 @@ import { audit } from '../lib/db';
 import { loadApp } from '../lib/tts';
 import { alert } from '../ops/alerts';
 import { fetchOrdersByIds } from './sync';
+import { syncAfterSales } from './aftersales';
+import { refreshStock } from './products';
+import { refreshShop } from '../kol/inbox_sync';
+import { ttsCooling } from '../lib/tts';
+
+// 同一店短时间来很多条推送时只刷新一次：这条推送之后已经成功刷新过就算处理完。返回 false = 先留着，由补处理任务再看
+async function refreshOnce(env: Env, key: string, at: number, gap: number, run: () => Promise<boolean>) {
+  const k = 'push_run:' + key;
+  const done = async () => Number((await env.DB.prepare('SELECT value FROM settings WHERE key=?').bind(k).first<{ value: string }>())?.value ?? 0) >= at;
+  if (await done()) return true;
+  if (await ttsCooling(env)) return false;
+  const start = now();
+  const claim = await env.DB.prepare(`INSERT INTO settings(key,value,encrypted,updated_at) VALUES(?,'0',0,?)
+    ON CONFLICT(key) DO UPDATE SET updated_at=excluded.updated_at WHERE settings.updated_at<=?`).bind(k, start, start - gap).run();
+  if ((claim.meta.changes ?? 0) !== 1) return false;
+  if (!(await run())) return false;
+  await env.DB.prepare('UPDATE settings SET value=? WHERE key=? AND CAST(value AS INTEGER)<?').bind(String(start), k, start).run();
+  return start >= at;
+}
+
+// 达人私信只存编号和时间，正文不落库
+function storedPayload(body: any, raw: string) {
+  if (Number(body.type) !== 33) return raw;
+  const d = body.data ?? {};
+  return JSON.stringify({ type: 33, tts_notification_id: body.tts_notification_id, shop_id: body.shop_id, timestamp: body.timestamp,
+    data: { conversation_id: d.conversation_id, message_id: d.message_id, msg_type: d.msg_type, create_time: d.create_time } });
+}
 
 export async function receiveWebhook(env: Env, req: Request, waitUntil: (p: Promise<unknown>) => void): Promise<Response> {
   const raw = await req.text();
@@ -36,7 +63,7 @@ export async function receiveWebhook(env: Env, req: Request, waitUntil: (p: Prom
     `INSERT INTO webhook_events (notification_id, shop_tts_id, shop_id, type, payload, received_at) VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(notification_id) DO NOTHING`,
   )
-    .bind(nid, String(body.shop_id), shop.id, Number(body.type), raw, now())
+    .bind(nid, String(body.shop_id), shop.id, Number(body.type), storedPayload(body, raw), now())
     .run();
   if ((ins.meta.changes ?? 0) > 0) waitUntil(processEvent(env, nid));
   return new Response('ok'); // 3 秒内回 200
@@ -65,8 +92,19 @@ export async function processEvent(env: Env, nid: string) {
         if (holdSamples()) return; // 备份时段先保持待处理，由 retryPendingEvents 补上
         await applySampleEvent(env, ev.shop_id, body.data, Number(body.timestamp));
         break;
+      case 12: // 退货退款状态变化
+      case 67: // 退款成功
+        if (!(await refreshOnce(env, 'returns:' + ev.shop_id, ev.received_at, 120, () => syncAfterSales(env, ev.shop_id, 'return', 20_000)))) return;
+        break;
+      case 33: // 达人发来私信：马上更新未读
+        if (!(await refreshOnce(env, 'inbox:' + ev.shop_id, ev.received_at, 60, () => refreshShop(env, ev.shop_id)))) return;
+        break;
+      case 27: // 库存低 / 缺货 / 预计缺货：重读这个规格的可售库存
+        if (await ttsCooling(env)) return;
+        await refreshStock(env, ev.shop_id, String(body.data?.sku_id ?? ''));
+        break;
       default:
-        // 33 私信、12 退货等：先原样保存
+        // 其他主题：先原样保存
         status = 'ignored';
     }
     await env.DB.prepare('UPDATE webhook_events SET status = ?, processed_at = ? WHERE notification_id = ?').bind(status, now(), nid).run();

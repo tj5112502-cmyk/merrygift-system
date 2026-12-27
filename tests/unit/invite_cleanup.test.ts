@@ -56,7 +56,7 @@ test('只列没人接受、满天数、非平台活动、不属于正式合作�
   assert.equal(ids.length,229);
   for(const n of [0,900,901,902])assert.ok(!ids.includes(id(n)));
   assert.ok((await candidates(env,1,s,3)).length===229);
-  await assert.rejects(scanInvites(env,2,true,1000));
+  await assert.rejects(confirmCleanup(env,{...boss,role:'supervisor',shop_scope:'2'},1,{scanAt:s.at,days:7,ids:'all',expect:229}));
 });
 
 test('移除前逐个复查，刚接受、有申样、已失效的保留，其余只发一次',async t=>{
@@ -104,8 +104,13 @@ test('停止、页面权限和确认表单',async t=>{
   const jobs:Promise<any>[]=[];
   const ctx={waitUntil:(p:Promise<any>)=>{jobs.push(p)},passThroughOnException(){}} as any;
   const get=()=>app.request('/kol/outreach/cleanup',{},env,ctx);
-  const post=(p:string,f:any={})=>app.request('/kol/outreach/cleanup/'+p,{method:'POST',body:new URLSearchParams(f)},env,ctx);
-  assert.match(await (await get()).text(),/读取 TikTok 邀约/);
+  const post=(p:string,f:any={})=>app.request('/kol/outreach/cleanup/'+p,{method:'POST',body:new URLSearchParams({shop:'1',...f})},env,ctx);
+  const first=await (await get()).text();
+  assert.match(first,/读取 TikTok 邀约/);assert.match(first,/cleanup\?shop=2/);
+  assert.equal((await post('scan',{shop:'9'})).status,403);
+  user={...user,shop_scope:'2'};
+  assert.equal((await post('scan')).status,403);
+  user={...user,shop_scope:'*'};
   await post('scan');
   const html=await (await get()).text();
   assert.match(html,/移除全部 2 个/);assert.match(html,/data-review-items/);

@@ -300,7 +300,7 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
           ${await availableTopic(c.env,u,L,{kind:'sample',shop_id:s.shop_id,ref:s.id})}</div>
           ${decision?`<div class="ks-decision">${decision}</div>`:''}
         </div>${!editable&&['admin','supervisor'].includes(u.role)&&openParcel.includes(s.status)&&s.collab_id&&!s.follow_id?`<p><a href="/kol/c/${s.collab_id}">${l('bdFree')} · #${s.collab_id} →</a></p>`:''}</section>`+
-        await acceptancePanel(c.env,u,L,s,stamp,path(s)+'/acceptance'+query)+
+        await acceptancePanel(c.env,u,L,s,stamp,path(s)+'/acceptance'+query,path(s)+'/record'+query)+
         await carePanel(c.env,u,L,s)+
         (contact?waCard(L,contact,path(s)+'/whatsapp'+query,stamp):'')+
         (s.can_track?await trackingCard(c.env,u,L,s,stamp,path(s),query,c.req.query('log')):'')+waControls;
@@ -351,8 +351,8 @@ export function registerKocSamples(app:Router,shopsFor:(env:Env,u:SessionUser)=>
     const f=fields(await c.req.parseBody({all:true})),url=path(s)+params(c.req.query());
     if(f('confirm')!=='1'||f('stamp')!==await sampleStamp(s)) return back(c,url,kocText(L,'changed'),true);
     try {
-      await recordSampleEvent(c.env,u,s,{kind:f('kind'),summary:f('summary'),date:f('date'),video:f('video'),target:f('target')});
-      return back(c,url+'#tracking',kocText(L,'saved'));
+      await recordSampleEvent(c.env,u,s,{kind:f('kind'),summary:f('summary'),date:f('date'),video:f('video'),target:f('target'),candidate:f('candidate')});
+      return back(c,url+(f('kind')==='video'&&!s.collab_id?'#acceptance':'#tracking'),kocText(L,'saved'));
     } catch(e) {
       if(e instanceof KolError) return back(c,url,kocText(L,'recordError'),true);
       throw e;

@@ -1,6 +1,9 @@
 import type {Lang} from './i18n';
 
 const words={
+  foundVideo:['发现签收后发布的同店同账号挂车视频，请打开核对是否属于本单。','Found shoppable videos posted after receipt on the same account for this shop. Check that the video belongs to this sample.','Video produk dari akun dan toko yang sama ditemukan setelah sampel diterima. Pastikan video sesuai dengan sampel ini.'],
+  addVideo:['登记这条视频','Record this video','Catat video ini'],
+  matchVideo:['已核对视频、发布时间及本单商品','I checked the video, post date and sample product','Saya sudah memeriksa video, waktu unggah dan produk sampel'],
   handler:['跟进 BD','Follow-up BD','BD penanggung jawab'],
   bdChoose:['选择本店在职 BD','Select an active shop BD','Pilih BD aktif toko ini'],
   bdUnavailable:['请先交接原负责人','Transfer the current owner first','Alihkan penanggung jawab dahulu'],

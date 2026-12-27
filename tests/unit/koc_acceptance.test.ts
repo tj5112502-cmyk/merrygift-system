@@ -1,3 +1,4 @@
+import {discovered} from '../../src/kol/sample_discovery';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {schemaDb} from './schema';
@@ -185,4 +186,74 @@ test('旧表单、BD 交接、撤销权限、审计失败均不能留下部分�
     assert.equal(latest[field],pending[field]);
   assert.equal(db.prepare("SELECT COUNT(*) n FROM kol_sample_records WHERE kind='state'").get().n,0);
   assert.equal(db.prepare("SELECT COUNT(*) n FROM kol_sample_records WHERE acceptance IS NOT NULL").get().n,3);
+});
+
+test('平台候选按店铺、账号、签收与挂车认领，保留最早采集任务。自动发现、人工登记和待验收只显示一步',async()=>{
+  const {db,env,get,vote,jobs}=setup('tiktok');
+  const insert=db.prepare(`INSERT INTO creator_videos(shop_id,video_id,username,creator_id,post_time,products_json,source,first_seen,updated_at)
+    VALUES(?,?,'alpha',1,unixepoch()-86400,'[{"id":"345"}]','analytics',1,1)`);
+  insert.run(2,video);
+  assert.equal((await jobs(bd)).length,0);
+  insert.run(1,video);
+  const item={kind:'video',date:day,video,candidate:'1'};
+  for(const mutation of ["username='wrong'","kind='own'","creator_id=2","collab_id=1","post_time=1","post_time=NULL",
+    "post_time=unixepoch()+86400","products_json='[{\"id\":\"99\"}]'","products_json='broken'"]){
+    db.exec(`UPDATE creator_videos SET ${mutation} WHERE shop_id=1`);
+    assert.equal((await discovered(env,bd,await get())).length,0,mutation);
+    await assert.rejects(recordSampleEvent(env,bd,await get(),item),mutation);
+    db.exec(`UPDATE creator_videos SET username='alpha',kind='kol',creator_id=1,collab_id=NULL,
+      post_time=unixepoch()-86400,products_json='[{"id":"345"}]' WHERE shop_id=1`);
+  }
+  db.exec(`INSERT INTO kol_collabs(id,shop_id,creator_id,bd_user_id,kind,stage,created_at,updated_at)
+    VALUES(65,1,1,2,'video','published',1,1);
+    INSERT INTO kol_deliverables(id,collab_id,seq,kind,platform_video_id,created_at,updated_at)
+    VALUES(92,65,1,'video','${video}',0,0)`);
+  assert.equal((await jobs(bd)).length,0);
+  await assert.rejects(recordSampleEvent(env,bd,await get(),item));
+  db.exec("UPDATE kol_deliverables SET platform_video_id=NULL");
+  insert.run(1,'7367234567891234569');
+  assert.equal((await jobs(bd)).length,1);
+  assert.equal((await jobs(bd))[0].task,'sampleReady');
+  assert.equal((await jobs(other)).length,0);
+  assert.equal((await desk(env,bd,{filter:'sampleCare'})).total,0);
+  const original=await get();
+  assert.equal((await discovered(env,bd,original)).length,2);
+  assert.equal((await discovered(env,other,original)).length,0);
+  await assert.rejects(recordSampleEvent(env,sup,await get(sup),item));
+  await assert.rejects(recordSampleEvent(env,bd,original,{...item,date:jakartaDay(now()-172800)!}));
+  await assert.rejects(recordSampleEvent(env,bd,original,{...item,video:'7367234567891234560'}));
+  db.exec(`INSERT INTO video_tracks(id,shop_id,source,url,video_id,started_at,track_until,created_at,kind)
+    VALUES(100,1,'monitor','original','${video}',10,20,1,'kol')`);
+  const attempts=await Promise.allSettled([1,2].map(()=>recordSampleEvent(env,bd,original,item)));
+  assert.equal(attempts.filter(x=>x.status==='fulfilled').length,1);
+  const one=await get();
+  assert.equal((await discovered(env,bd,one)).length,0);
+  assert.equal(one.videos,1);
+  assert.equal(one.video_step,null);
+  assert.deepEqual(db.prepare('SELECT id FROM video_tracks').all().map((t:any)=>t.id),[100]);
+  assert.equal((await jobs(bd)).length,1);
+  await vote(bd,{action:'submit',record:String(one.record_id),confirm:'1'});
+  assert.equal((await jobs(bd)).length,0);
+  assert.equal((await jobs(sup))[0].task,'sampleVerify');
+  await vote(sup,accept);
+  assert.equal((await jobs(sup)).length,0);
+});
+
+test('撤回过的误记不重新推荐。历史完成、关联正式合作和未核实收货不补普通送审待办',async()=>{
+  const {db,env,get,post,jobs}=setup('tiktok');
+  const submit=await post();
+  db.exec(`INSERT INTO creator_videos(shop_id,video_id,username,post_time,products_json,source,first_seen,updated_at)
+    VALUES(1,'${video}','alpha',unixepoch()-86400,'[{"id":"345"}]','analytics',1,1)`);
+  assert.equal((await jobs(bd)).length,1);
+  await recordSampleEvent(env,sup,await get(sup),{kind:'retract',target:submit.record,summary:'关联错误'});
+  assert.equal((await jobs(bd)).length,0);
+  assert.equal((await discovered(env,bd,await get())).length,0);
+  db.exec(`UPDATE creator_videos SET video_id='7367234567891234569';
+    UPDATE kol_samples SET status='SHIPPED',received_at=NULL WHERE shop_id=1`);
+  assert.equal((await jobs(bd)).length,0);
+  db.exec(`UPDATE kol_samples SET status='COMPLETED',received_at=unixepoch()-864000 WHERE shop_id=1`);
+  assert.equal((await jobs(sup)).length,0);
+  db.exec(`INSERT INTO kol_collabs(id,shop_id,creator_id,bd_user_id,stage,is_koc,created_at,updated_at)
+    VALUES(1,1,1,2,'content',1,1,1); UPDATE kol_samples SET status='CONTENT_PENDING',collab_id=1 WHERE shop_id=1`);
+  assert.equal((await jobs(bd)).length,0);
 });

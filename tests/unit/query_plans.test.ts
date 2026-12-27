@@ -45,6 +45,13 @@ function watchPlans(db: any) {
         for (const m of sql.matchAll(/\b(orders|order_items|fin_transactions|after_sales|after_sale_items|kol_samples)\s+(?:AS\s+)?([a-z]\w*)/gi)) alias.set(m[2], m[1]);
         const records = new Set([...sql.matchAll(/\b(?:FROM|JOIN)\s+kol_sample_records\s+(?:AS\s+)?(\w+)/gi)].map(m => m[1]));
         const plan = prep('EXPLAIN QUERY PLAN ' + sql).all(...a) as any[];
+        if(sql.includes("SELECT 'samples','sampleReady'")) {
+          assert.ok(Buffer.byteLength(sql)<100000,'待办查询不能超过 D1 语句限制');
+          assert.ok(plan.some(r=>/SEARCH v USING INDEX kol_care_video \(shop_id=\? AND username=\? AND post_time/.test(r.detail)),
+            '出片候选应按店铺、账号、签收时间定向读取');
+          assert.ok(plan.some(r=>/SEARCH seen USING INDEX kol_sample_records_history \(shop_id=\? AND sample_id=\?/.test(r.detail)),
+            '误记排除只能读取本包裹档案');
+        }
         if (sql.includes("SELECT 'samples','sampleVisit'") &&
           (/FROM kol_sample_records\b|\bkol_sample_assignment\b/.test(sql) ||
             !plan.some(r=>/SEARCH p USING (?:COVERING )?INDEX kol_sample_progress_visit \(shop_id=\? AND next_on/.test(r.detail))))
@@ -227,6 +234,10 @@ test('真实达人列表、待办、视频汇总和采集器入口均经过计�
     const count=await desk(env,actor,{count:true,filter:'priority'});
     const page=await desk(env,actor,{filter:'priority'});
     assert.equal(count.total,page.total);
+    const tz={...actor,username:'tobiah'};
+    const reviewed=await desk(env,tz,{shop:1,filter:'sampleChecks',page:987});
+    assert.equal(reviewed.total,(await desk(env,tz,{shop:1,filter:'sampleChecks',count:true})).total);
+    assert.equal(reviewed.items.length,0);
     for(const path of ['/kol/creators','/kol/approvals','/videos/summary','/videos/collector',
       '/kol/work/samples','/kol/work/batch?tab=pending','/kol/work/samples?tab=missing&shop=1','/kol/work/batch?tab=late&shop=1']){
       const res=await app.request(path,{},env);

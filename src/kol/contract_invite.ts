@@ -1,3 +1,4 @@
+import {assertExecution,workReady} from './contract_evidence';
 import { now,type Env,type SessionUser } from '../env';
 import { sha256Hex } from '../lib/crypto';
 import { getSetting,inShopScope } from '../lib/db';
@@ -26,6 +27,7 @@ function authorize(u:SessionUser,c:InviteDeal) {
 // D1 可能把事件和审计触发器的写入也算入 meta.changes，按目标行判断领取结果。
 export async function claimInvite(env:Env,u:SessionUser,c:InviteDeal,open:string,reviewed:string) {
   authorize(u,c);
+  await assertExecution(env,c);
   if(!open||reviewed!==await inviteReview(c,open)) throw new KolError(stale);
   const scoped=await env.DB.prepare("SELECT 1 FROM sqlite_schema WHERE type='view' AND name='kol_contact_rules'").first();
   const recipient=scoped?`SELECT 1 FROM kol_contact_rules r JOIN kol_creator_accounts a ON a.creator_id=r.id
@@ -36,7 +38,7 @@ export async function claimInvite(env:Env,u:SessionUser,c:InviteDeal,open:string
   const updated=await env.DB.prepare(`UPDATE kol_collabs SET invite_state='sending',invite_attempt=?,invite_started=?,invite_recipient=?,
     invite_actor=?,invite_note='confirmed',updated_at=?
     WHERE id=? AND shop_id=? AND creator_id=? AND bd_user_id IS ? AND stage='contracted' AND target_collab_id IS NULL
-    AND products IS ? AND delivery_date IS ? AND contract_key IS ? AND gross_minor IS ?
+    AND ${workReady} AND products IS ? AND delivery_date IS ? AND contract_key IS ? AND gross_minor IS ?
     AND IFNULL(invite_state,'released')='released' AND invite_attempt IS ?
     AND EXISTS(${recipient})
     AND NOT EXISTS(SELECT 1 FROM kol_changes WHERE collab_id=kol_collabs.id AND status='pending')
@@ -79,13 +81,14 @@ export async function reconcileInvite(env:Env,u:SessionUser,deal:number,token:st
   authorize(u,c);
   const locked=['sending','unknown'].includes(c.invite_state??'');
   if((c.invite_attempt??'')!==token || (release && !locked)) throw new KolError(stale);
+  if(!release)await assertExecution(env,c);
   if(locked && (!canActAs(u,'supervisor') || !canReconcile(c) || !reason.trim() || reason.length>250)) throw new KolError(uncertainInvite);
   if(release ? !!id : !/^\d{6,30}$/.test(id)) throw new KolError('邀约 ID 格式不对');
   const t=now();
   const updated=await env.DB.prepare(`UPDATE kol_collabs SET invite_state=?,invite_note=?,invite_actor=?,invite_attempt=?,
     target_collab_id=?,invited_at=?,stage=?,updated_at=?
     WHERE id=? AND shop_id=? AND creator_id=? AND bd_user_id IS ? AND stage='contracted' AND target_collab_id IS NULL
-    AND invite_attempt IS ? AND invite_state IS ?
+    ${release?'':'AND '+workReady} AND invite_attempt IS ? AND invite_state IS ?
     AND NOT EXISTS(SELECT 1 FROM kol_changes WHERE collab_id=kol_collabs.id AND status='pending')
     AND NOT EXISTS(SELECT 1 FROM kol_collabs k WHERE k.shop_id=kol_collabs.shop_id AND k.creator_id=kol_collabs.creator_id AND k.target_collab_id=?) RETURNING id`)
     .bind(release?'released':'sent',locked?reason.trim():'Seller Center',u.id,release?crypto.randomUUID():(c.invite_attempt??crypto.randomUUID()),

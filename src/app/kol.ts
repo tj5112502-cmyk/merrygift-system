@@ -1,3 +1,5 @@
+import {inspection,contractWord} from './contract_inspection';
+import {pendingExecution} from '../kol/contract_evidence';
 import {verifyBoost} from '../kol/boost';
 import {boostRow,boostWord} from './kol_boost';
 import {topicButton} from './kol_team_view';
@@ -126,7 +128,7 @@ kol.use('*', async (c, next) => {
   c.set('fx', await usdIdr(c.env)); // 每个请求自己的汇率，不放模块变量（会在请求之间共享）
   if (!canSeeKol(u)) return c.html(page(u, c.get('lang'), '/kol', k(c.get('lang'), 'no_kol_access'), `<div class="card">${esc(k(c.get('lang'), 'no_kol_access'))}</div>`), 403);
   const path=c.req.path.replace(/^\/kol(?=\/)/,'');
-  const file=/^\/(?:c\/\d+\/(?:vfile\/\d+|file\/(?:contract|invoice)|review\/\d+\/print|settlement\/\d+\/proof)|payments\/\d+\/proof|assets\/\d+)$/.test(path);
+  const file=/^\/(?:c\/\d+\/(?:vfile\/\d+|file\/(?:contract|invoice|signed)|review\/\d+\/print|settlement\/\d+\/proof)|payments\/\d+\/proof|assets\/\d+)$/.test(path);
   if(/^\/c\/\d+\/file\//.test(path)&&!file) return c.notFound();
   if(u.role==='brand_manager' && file && path.endsWith('/proof')) return c.notFound();
   const response=await withProductPictures(c.env,u,c.get('lang'),()=>withPortraits(c.env,u,async()=>{await next();return c.res;}));
@@ -455,6 +457,7 @@ function nextStep(L: Lang, col: Collab, approvals: any[], payments: any[], versi
     case 'negotiating':
       return bd(!col.contract_key ? 'ns_upload_contract' : !col.quote_minor ? 'ns_fill_fields' : 'ns_submit_contract');
     case 'contracted':
+      if(col.kind==='video'&&!paidHead)return {text:contractWord(L,'wait'),who:'approver'};
       return bd('ns_invite');
     case 'invited':
     case 'content':
@@ -996,7 +999,7 @@ kol.post('/approvals/:id', async (c) => {
     }
   }
   try {
-    await decide(c.env, u, Number(c.req.param('id')), f.decision === 'approve', String(f.comment ?? ''), String(f.revision_due ?? ''));
+    await decide(c.env, u, Number(c.req.param('id')), f.decision === 'approve', String(f.comment ?? ''), String(f.revision_due ?? ''),f);
     return back(c, `/kol/c/${a.collab_id}`, '已处理');
   } catch (e) {
     return back(c, `/kol/c/${a.collab_id}`, (e as Error).message, true);
@@ -1064,6 +1067,11 @@ kol.get('/c/:id', async (c) => {
         }</div>`;
       })()
     : '';
+  const [review, contractVersions, revision] = await Promise.all([
+    latestReview(c.env, col.id),
+    DB.prepare('SELECT id,created_at,created_by,terms_json,creator_snapshot,signed_key FROM kol_reviews WHERE collab_id=? AND terms_json IS NOT NULL ORDER BY id DESC').bind(col.id).all<any>(),
+    contractStamp(col),
+  ]);
   const approveBox = mine.length
     ? `<div class="card" id="approve" style="border-color:var(--accent)"><h2>${k(L, 'pending')}</h2>${mine
         .map((a) => {
@@ -1082,20 +1090,15 @@ kol.get('/c/:id', async (c) => {
                 ? `${budgetLine}<p>${k(L,'contract_version')} #${a.ref_id} · ${k(L,'contract_proxy')}</p>`
                 : '';
           const queued=!col.is_koc&&a.step==='list'&&cr.enrich_pending!=null&&cr.enrich_shop===col.shop_id;
-          return `<div id="vote-${a.id}">${queued?`<p class="muted">${k(L,'enrich_pending')}</p>`:''}${proposalBlock(L,a)}${ver ? `<div class="card" style="background:var(--hover)">${ver.delivery_seq?'#'+ver.delivery_seq+' · ':''}${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" ${pay?`data-review="#${pay.id} · ${esc(pay.label)} · ${esc(money(pay.amount_minor,col.currency))}"`:''} class="inline" style="margin-bottom:8px">${ver?`<label>${k(L,'contentDue')}<input type="date" name="content_due" value="${esc(col.delivery_date||'')}"></label>`:''}<b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
+          return `<div id="vote-${a.id}">${queued?`<p class="muted">${k(L,'enrich_pending')}</p>`:''}${proposalBlock(L,a)}${ver ? `<div class="card" style="background:var(--hover)">${ver.delivery_seq?'#'+ver.delivery_seq+' · ':''}${esc(k(L, a.step))} v${ver.version}${vShow(ver)}</div>` : ''}${detail}<form method="post" action="/kol/approvals/${a.id}" ${pay?`data-review="#${pay.id} · ${esc(pay.label)} · ${esc(money(pay.amount_minor,col.currency))}"`:''} class="inline" style="margin-bottom:8px">${a.step==='contract'?inspection(L,col,a.ref_id,review):''}${ver?`<label>${k(L,'contentDue')}<input type="date" name="content_due" value="${esc(col.delivery_date||'')}"></label>`:''}<b>${esc(stepLabel(L, a.step))}${pay ? ` · ${esc(pay.label)} ${money(pay.amount_minor, col.currency)}` : ''}</b>
 <span class="muted">（${esc(roleNames[a.role]?.[L] ?? a.role)}）</span><input name="comment" placeholder="${esc(k(L, 'comment'))}" style="min-width:260px">
 ${a.delivery_key ? `<label>${k(L,'deliveryDue')}<input type="date" name="revision_due" value="${esc(col.delivery_date||'')}"></label>` : ''}
-<button name="decision" value="approve">${k(L, 'approve')}</button><button name="decision" value="reject" class="ghost">${k(L, 'reject')}</button></form></div>`;
+<button name="decision" value="approve">${k(L, 'approve')}</button><button name="decision" value="reject" ${a.step==='contract'?'formnovalidate':''} class="ghost">${k(L, 'reject')}</button></form></div>`;
         })
         .join('')}<p class="muted">${k(L, 'comment_required')}</p></div>`
     : '';
 
   const products: Array<{ product_id: string; commission_bp: number }> = col.products ? JSON.parse(col.products) : [];
-  const [review, contractVersions, revision] = await Promise.all([
-    latestReview(c.env, col.id),
-    DB.prepare('SELECT id,created_at,created_by,terms_json,creator_snapshot FROM kol_reviews WHERE collab_id=? AND terms_json IS NOT NULL ORDER BY id DESC').bind(col.id).all<any>(),
-    contractStamp(col),
-  ]);
   const revisionField = `<input type="hidden" name="revision" value="${revision}">`;
   const rf: ReviewResult['fields'] | undefined = review?.parsed?.fields;
   // 系统里还没填合同要点时，用 AI 提取的值预填表单（BD 核对后保存）
@@ -1271,7 +1274,7 @@ ${
   const samplePlanCard = (await samplePlansCard(c.env, L, col, plans, op)) + await parcelHistory(c.env,L,col,op,canActAs(u,'supervisor'));
   if (['invited', 'content', 'published', 'accepted', 'closed'].includes(col.stage)) {
     const headUnpaid = payments.some((p) => p.trigger === 'signing' && p.status !== 'paid' && !p.final_hold);
-    const canSubmit = op && ['invited', 'content'].includes(col.stage);
+    const canSubmit = op && ['invited', 'content'].includes(col.stage) && !pendingExecution(col,payments);
     const checks = new Map<number, any>();
     if (seesPrecheck(u) && versions.some(v=>v.kind==='script')) {
       const latest=await DB.prepare(`SELECT * FROM kol_ai_checks WHERE id IN
@@ -1313,9 +1316,9 @@ ${list.length ? `<table>${list.map((v) => `<tr><td style="width:60px">v${v.versi
 ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}</div>`;
     };
     // KOC 不走 brief / 脚本 / 初稿审批
-    if (!isKoc) contentCard = `<div id="content" class="card"><h2>${k(L, 'content')}</h2>${section('brief')}${col.script_rounds === 0 ? '' : section('script')}${col.draft_rounds === 0 ? '' : section('draft')}</div>`;
+    if (!isKoc) contentCard = `<div id="content" class="card"><h2>${k(L, 'content')}</h2>${pendingExecution(col,payments)?`<p class="muted">${contractWord(L,'wait')}</p>`:''}${section('brief')}${col.script_rounds === 0 ? '' : section('script')}${col.draft_rounds === 0 ? '' : section('draft')}</div>`;
     const ds = contentSlots;
-    contentCard += archivedPost?previousPost(L,col):await deliverablesCard(c.env, L, col, ds, approvals, op, versions, c.req.query('claim'));
+    contentCard += archivedPost?previousPost(L,col):await deliverablesCard(c.env, L, col, ds, approvals, op&&!pendingExecution(col,payments), versions, c.req.query('claim'));
     if (col.kind === 'live') contentCard = (await liveCard(c.env, L, col, op)) + contentCard;
     if ((archivedPost&&col.publish_url&&col.accepted_at) || ds.some((d:any) => d.status !== 'pending')) {
       const data=await buildRecoverCard(c.env, L, u, col, ds, op);
@@ -1336,6 +1339,8 @@ ${locked && canSubmit ? `<p class="bad">${k(L, 'head_unpaid')}</p>` : ''}${form}
     <label>${k(L,'target_collab')}<input name="target_collab_id" pattern="[0-9]{6,30}"></label>
     <button name="decision" value="sent">${k(L,'record_invite')}</button>
     <button class="ghost" name="decision" value="release">${k(L,'ivRelease')}</button></form>`:''}</div>`;
+  } else if (col.stage==='contracted' && op && pendingExecution(col,payments)) {
+    inviteCard=`<div class="card"><a href="#journey">${contractWord(L,'wait')}</a></div>`;
   } else if (col.stage === 'contracted' && op) {
     let quotaText: string = k(L, 'quota_unknown');
     try {
@@ -2667,10 +2672,10 @@ kol.get('/c/:id/file/:which', async (c) => {
   const col = await getCollab(c.env, Number(c.req.param('id'))).catch(() => null);
   if (!col || !canView(u, col)) return c.text('forbidden', 403);
   const version = c.req.query('version');
-  const source = version ? await c.env.DB.prepare('SELECT contract_key,invoice_key FROM kol_reviews WHERE id=? AND collab_id=? AND terms_json IS NOT NULL')
+  const source = version ? await c.env.DB.prepare('SELECT contract_key,invoice_key,signed_key FROM kol_reviews WHERE id=? AND collab_id=? AND terms_json IS NOT NULL')
     .bind(Number(version)||0,col.id).first<{contract_key:string; invoice_key:string|null}>() : col;
   if (!source) return c.notFound();
-  const key = c.req.param('which') === 'invoice' ? source.invoice_key : source.contract_key;
+  const key = c.req.param('which')==='signed' ? (version?(source as {signed_key?:string}).signed_key:null) : c.req.param('which') === 'invoice' ? source.invoice_key : source.contract_key;
   if (!key) return c.notFound();
   const obj = await c.env.RAW.get(key);
   if (!obj) return c.notFound();
@@ -2692,7 +2697,7 @@ for (const action of ['withdraw-contract','sign-contract'] as const) {
       const f=await c.req.parseBody();
       if (f.revision!==await contractStamp(col)) throw new KolError(staleContract);
       if (action==='withdraw-contract') await withdrawContract(c.env,u,col,String(f.reason??'').trim().slice(0,500));
-      else await recordSigning(c.env,u,col,String(f.day??''));
+      else await recordSigning(c.env,u,col,String(f.day??''),{file:f.signed,matches:f.matches==='1'});
       return back(c,path,action==='withdraw-contract'?'已撤回合同审批':'已登记签署日期');
     } catch(e) { return back(c,path,(e as Error).message,true); }
   });

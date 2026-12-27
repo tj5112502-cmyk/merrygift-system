@@ -86,7 +86,7 @@ const pageSizes: Record<string, number> = {
 
 const fileFields: Record<string, string[]> = {
   kol_collabs: ['contract_key', 'invoice_key'],
-  kol_reviews: ['contract_key', 'invoice_key'],
+  kol_reviews: ['contract_key', 'invoice_key', 'signed_key'],
   kol_payments: ['proof_key'],
   kol_events: ['proof_key', 'settlement_key'], // 换凭证后旧版仍应能追溯，未加此列的版本也可备份。
   kol_versions: ['file_key'],

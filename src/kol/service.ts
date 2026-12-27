@@ -222,7 +222,7 @@ export { triggerPayments, submitPaymentProof, confirmPayment } from './payment_l
  * 处理一条审批。全部通过才推进；任何一条退回就退回上一步。
  * 返回推进后的阶段（可能不变）。
  */
-export async function decide(env: Env, user: SessionUser, approvalId: number, approve: boolean, comment: string, revisionDue?: string | null) {
+export async function decide(env: Env, user: SessionUser, approvalId: number, approve: boolean, comment: string, revisionDue?: string | null,checkForm?:Record<string,unknown>) {
   const delivery = await env.DB.prepare("SELECT * FROM kol_approvals WHERE id=? AND step='publish' AND delivery_key IS NOT NULL").bind(approvalId).first<any>();
   if (delivery) return voteDelivery(env,user,delivery,approve,comment,revisionDue);
   const a = await env.DB.prepare('SELECT * FROM kol_approvals WHERE id = ?').bind(approvalId).first<any>();
@@ -235,7 +235,7 @@ export async function decide(env: Env, user: SessionUser, approvalId: number, ap
   const c = await getCollab(env, a.collab_id);
   if (!inShopScope(user.shop_scope, c.shop_id)) throw new KolError('没有权限');
   if (a.step==='list' && !c.is_koc) return reviewProposal(env,user,c,approvalId,approve,comment);
-  if (a.step === 'contract') return decideContract(env,user,c,a,approve,comment);
+  if (a.step === 'contract') return decideContract(env,user,c,a,approve,comment,checkForm);
   const saved = await env.DB.prepare(`UPDATE kol_approvals SET status = ?, decided_by = ?, comment = ?, decided_at = ? WHERE id = ? AND status='pending'`)
     .bind(approve ? 'approved' : 'rejected', user.id, comment.trim() || null, now(), a.id)
     .run();

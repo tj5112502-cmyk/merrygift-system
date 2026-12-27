@@ -1,3 +1,4 @@
+import {archiveSigned,checkBody,currentReview,videoContract,type CheckForm,type SignedCopy} from './contract_evidence';
 import {releaseFinal} from './boost';
 // 合同提交是单独的审批轮次。快照复用 kol_reviews 的文件字段，让旧版本原件也进入备份清单。
 import { now, type Env, type SessionUser } from '../env';
@@ -185,25 +186,29 @@ export async function withdrawContract(env:Env,user:SessionUser,c:Collab,reason:
   ]);
 }
 
-export async function decideContract(env:Env,user:SessionUser,c:Collab,a:{id:number;ref_id:number|null;role:string},approve:boolean,comment:string) {
+export async function decideContract(env:Env,user:SessionUser,c:Collab,a:{id:number;ref_id:number|null;role:string},approve:boolean,comment:string,form?:CheckForm) {
   if (!inShopScope(user.shop_scope,c.shop_id) || (user.role!=='admin' && user.role!==a.role)) throw new KolError('没有权限');
   if (c.stage!=='contract_review') throw new KolError(staleContract);
   if (!a.ref_id || !c.contract_nonce) throw new KolError('旧审批没有合同快照，请撤回后重新提交');
   if (!approve && !comment.trim()) throw new KolError('退回必须填写意见');
   if (user.role==='admin' && !comment.trim()) throw new KolError('代审请填写原因');
   const roles=approverRoles('contract',c.quote_minor);
+  const checked=approve&&videoContract(c)?await checkBody(env,c,form):null;
   const t=now();
   const stmts=[
     guard(env,c,user,'approval',`#${a.ref_id} · ${a.role} · ${approve?'通过':'退回'} · ${comment.trim()}`,
       `EXISTS(SELECT 1 FROM kol_approvals a JOIN kol_reviews v ON v.id=a.ref_id AND v.collab_id=a.collab_id
         WHERE a.id=? AND a.collab_id=c.id AND a.step='contract' AND a.status='pending' AND a.role=?
           AND v.contract_nonce=c.contract_nonce AND v.terms_json=${terms})
+        AND (? IS NULL OR (${currentReview}=? AND NOT EXISTS(SELECT 1 FROM kol_approvals other
+          WHERE other.collab_id=c.id AND other.step='contract' AND other.ref_id=? AND other.status='approved'
+          AND other.contract_check IS NOT NULL AND json_extract(other.contract_check,'$.stamp')<>?)))
         AND (SELECT COUNT(DISTINCT role) FROM kol_approvals WHERE collab_id=c.id AND step='contract' AND ref_id=?
           AND role IN (SELECT value FROM json_each(?)) AND status IN ('pending','approved'))=?
         AND NOT EXISTS(SELECT 1 FROM kol_approvals WHERE collab_id=c.id AND step='contract' AND ref_id=? AND decided_by=?)`,
-      [a.id,a.role,a.ref_id,JSON.stringify(roles),roles.length,a.ref_id,user.id]),
-    env.DB.prepare('UPDATE kol_approvals SET status=?,decided_by=?,comment=?,decided_at=? WHERE id=?')
-      .bind(approve?'approved':'rejected',user.id,comment.trim()||null,t,a.id),
+      [a.id,a.role,checked?.stamp??null,checked?.stamp??null,a.ref_id,checked?.stamp??null,a.ref_id,JSON.stringify(roles),roles.length,a.ref_id,user.id]),
+    env.DB.prepare('UPDATE kol_approvals SET status=?,decided_by=?,comment=?,decided_at=?,contract_check=? WHERE id=?')
+      .bind(approve?'approved':'rejected',user.id,comment.trim()||null,t,checked?JSON.stringify(checked):null,a.id),
     log(env,c,user,'kol.approve.contract',{approve,comment,review:a.ref_id,role:a.role,proxy:user.role==='admin'}),
   ];
   if (approve) stmts.push(env.DB.prepare(`UPDATE kol_collabs SET stage='contracted',updated_at=? WHERE id=? AND NOT EXISTS(
@@ -218,17 +223,20 @@ export async function decideContract(env:Env,user:SessionUser,c:Collab,a:{id:num
 }
 
 // 新合同按实际签署日触发签约款。只登记事实，不能直接放款。
-export async function recordSigning(env:Env,user:SessionUser,c:Collab,date:string) {
+export async function recordSigning(env:Env,user:SessionUser,c:Collab,date:string,input?:SignedCopy) {
   owner(user,c);
   const at=Date.parse(date+'T00:00:00+07:00')/1000;
   if (!validDay(date) || !Number.isFinite(at) || at<=0 || at>now()) throw new KolError('请填写真实签署日期');
   if (!['contracted','invited','content','published','accepted'].includes(c.stage) || !c.contract_nonce || c.contract_signed_at) throw new KolError(staleContract);
+  const copy=videoContract(c)?await archiveSigned(env,c,input):null;
   const t=now();
   await commit(env,[
     guard(env,c,user,'contract_signed',date,`c.contract_signed_at IS NULL AND ${noChange}
       AND EXISTS (SELECT 1 FROM kol_reviews v JOIN kol_approvals a ON a.ref_id=v.id AND a.collab_id=v.collab_id
-        WHERE v.contract_nonce=c.contract_nonce AND v.collab_id=c.id AND a.step='contract'
+        WHERE v.contract_nonce=c.contract_nonce AND v.collab_id=c.id AND a.step='contract' AND v.signed_key IS NULL
         GROUP BY v.id HAVING MIN(a.status='approved')=1)`),
+    ...(copy?[env.DB.prepare('UPDATE kol_reviews SET signed_key=?,signed_digest=? WHERE collab_id=? AND contract_nonce=?')
+      .bind(copy.key,copy.digest,c.id,c.contract_nonce)]:[]),
     env.DB.prepare('UPDATE kol_collabs SET contract_signed_at=?,contract_signed_by=?,updated_at=? WHERE id=?').bind(at,user.id,t,c.id),
     env.DB.prepare(`INSERT INTO kol_approvals(collab_id,step,ref_id,role,created_at)
       SELECT collab_id,'payment',id,'supervisor',? FROM kol_payments WHERE collab_id=? AND trigger='signing' AND status='waiting' AND NOT EXISTS(SELECT 1 FROM kol_video_final_gate g WHERE g.id=kol_payments.id)`)
@@ -236,6 +244,6 @@ export async function recordSigning(env:Env,user:SessionUser,c:Collab,date:strin
     env.DB.prepare(`UPDATE kol_payments SET status='pending_approval',updated_at=? WHERE collab_id=? AND trigger='signing' AND status='waiting' AND NOT EXISTS(SELECT 1 FROM kol_video_final_gate g WHERE g.id=kol_payments.id)`)
       .bind(t,c.id),
     ...(c.stage==='accepted'?releaseFinal(env,c.id):[]),
-    log(env,c,user,'kol.contract.signed',{date}),
+    log(env,c,user,'kol.contract.signed',{date,review:c.contract_nonce,digest:copy?.digest}),
   ]);
 }

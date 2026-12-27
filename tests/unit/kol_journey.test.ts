@@ -94,7 +94,16 @@ function web(){
     const {html,guide}=await view(u);
     assert.ok(guide.includes('href="#vote-'+a.id+'" data-mine'),step+' '+guide.slice(0,380));
     assert.ok(html.includes('action="/kol/approvals/'+a.id+'"'));
-    await post(u,'/approvals/'+a.id,{decision:ok?'approve':'reject',comment:note,content_due:'2099-01-08',revision_due:'2099-01-08'});
+    const extra:Record<string,string>={};
+    if(step==='contract'){
+      for(const key of ['contract_nonce','review_stamp']){
+        const input=html.match(new RegExp('name="'+key+'" value="([^"]+)"'));
+        assert.ok(input);extra[key]=input[1];
+      }
+      for(const key of ['identity','commercial','delivery','license','remedy'])extra['check_'+key]='1';
+      extra.manual_review='人工核对版次与正文';
+    }
+    await post(u,'/approvals/'+a.id,{...extra,decision:ok?'approve':'reject',comment:note,content_due:'2099-01-08',revision_due:'2099-01-08'});
   }
   return {...f,c,view,send,vote,post,stamp,pay,pending,stored,redirects};
 }
@@ -129,9 +138,15 @@ test('正式 KOL 实际页面走完提报、退回、合同双审、复核付款
   assert.equal((await c()).stage,'contracted');
   const signed=(await view(bd)).guide;
   assert.match(signed,/#signature/);
-  assert.match(signed,/#invite/);
+  assert.doesNotMatch(signed,/#invite/);
+  assert.doesNotMatch((await view(bd)).html,/action="\/kol\/c\/1\/invite-record"/);
   const day=jakartaDay(now()-86400)!;
-  await post(bd,'/c/1/sign-contract',{revision:await stamp(),day});
+  await post(bd,'/c/1/sign-contract',{revision:await stamp(),day,matches:'1',signed:file('signed')});
+  const signedId=row('SELECT id FROM kol_reviews WHERE signed_key IS NOT NULL').id;
+  assert.equal((await send(bd,'/c/1/file/signed?version='+signedId)).status,200);
+  assert.equal((await send(bd,'/c/1/file/signed')).status,404);
+  assert.equal((await send({...bd,shop_scope:'2'},'/c/1/file/signed?version='+signedId)).status,403);
+  assert.doesNotMatch((await view(bd)).html,/action="\/kol\/c\/1\/invite-record"/);
   await vote(sup,'payment');
   assert.match((await view(bd)).guide,/href="#pay-\d+" data-mine/);
   await post(bd,'/payments/'+pay().id+'/paid',{verified:'1',proof:file('proof'),stamp:paymentStamp(pay()),

@@ -112,7 +112,7 @@ export function shortLive(s:JourneySlot){
 export type JourneyData={
   summary?:boolean;
   approvals:Approval[];payments:Payment[];versions:Version[];delivs:JourneySlot[];
-  plans:Plan[];changes:{status:string;kind:string}[];recovery?:Recovery;owner?:string;
+  plans:Plan[];changes:{status:string;kind:string;tz_wait?:number|null}[];recovery?:Recovery;owner?:string;
   activeProject?:boolean;noProjects?:boolean;contactHold?:boolean;hasAccount?:boolean;
   settlement?:boolean;archive?:boolean;repair?:boolean;verifyAdjustment?:boolean;
 };
@@ -167,7 +167,10 @@ export function actionsFor(L:Lang,u:SessionUser,c:InviteDeal,d:JourneyData):Acti
     return last?.status==='rejected'?last.comment||tr('update'):'';
   };
   if(c.is_koc||phaseOf(c.stage)==='end')return [];
+  const waitTZ=d.changes.some(x=>x.tz_wait);
+  if(waitTZ)add(k(L,'wd_tzChange'),'TZ','change-check',isTZ(u));
   for(const a of pending){
+    if(waitTZ&&a.step==='change')continue;
     if(a.step==='contract'&&!a.ref_id)continue;
     const version=['draft','script'].includes(a.step)?versions.find(v=>v.id===a.ref_id):null;
     const seq=version?.delivery_seq??(a.step==='publish'?delivs.find(v=>v.id===a.ref_id)?.seq:null);

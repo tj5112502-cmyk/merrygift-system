@@ -47,6 +47,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 视频工作台 /video。列表、未认领、新发、爆款、汇总与曲线通过同一导航切换。列表分页，原监测、CSV 和操作保留。平台快照尚无可见曲线时，详情仅展示授权范围内已同步指标。 | src/app/video_hub.ts、src/app/video_nav.ts、src/app/video_discovery.ts、src/app/creator_videos.ts |
 | 素材库 /own/assets 在筛选和角色范围内统一分页。旧达人原片地址保留账号和页码转到来源 kol，沿用原删除、文件审计及授权入口。 | src/app/asset_library.ts、src/app/media.ts、src/app/kol/assets.ts |
 | 分组导航按角色生成，电脑可收起，手机五项加底部展开面板。采集器在系统运行，管理员也可从系统设置打开，沿用原路由权限。 | src/app/navigation.ts、src/app/section_access.ts、src/app/layout.ts、src/app/web.ts |
+| 达人菜单按工作台、找达人与邀约、KOC 寄样、KOL 合作、达人效果分组。跟进与私信在工作台，审样与档案沿用所选店铺，进度、预算、付款和直播在 KOL。品牌只能查寄样档案。原入口可按原名快捷搜索，新增子页先复用现有分组。 | src/app/navigation.ts、src/app/kol/navigation.ts、src/app/creator_search.ts、src/app/command_panel.ts |
 | 导航角标沿用达人优先待办和售后默认未结数，仓库只看本人。/nav/counts 按登录者授权，复用页面已有数字，标签内按登录人、角色和范围短存 60 秒，提交后清除。 | src/app/notice_counts.ts、src/app/navigation.ts、src/app/tickets.ts |
 | 日报、商品展开与修改记录、商品详情订单钻取入口用 page-tools。bar 仅作图表进度条，禁止包裹文字或表单。 | src/app/layout.ts、src/app/biz.ts、src/app/products.ts、src/app/product_context.ts |
 | 全局搜索和键盘导航，Ctrl 或 ⌘ 加 K 打开，/ 聚焦，? 查看说明，J、K 与回车只打开列表链接。/nav/find 只读按店铺和角色查账号前缀、合作号、订单号、商品和店铺。历史只记授权静态页面，按标签与用户区分。 | src/app/command_panel.ts、src/app/finder.ts、src/app/web.ts |

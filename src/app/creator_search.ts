@@ -30,7 +30,8 @@ export function searchUrl(tab:'creators'|'radar'|'market',q:Query){
 export function findTabs(L:Lang,on:string,q:Query){
   return subnav([...(['creators','radar','market'] as const).map(tab=>({
     label:k(L,tab==='market'?'market_search':tab),href:searchUrl(tab,q),on:on===tab,
-  })),{label:hotTitle(L),href:'/products/hot?kind=creators',on:false}],2);
+  })),{label:k(L,'outreach'),href:'/kol/outreach',on:false},
+    {label:hotTitle(L),href:'/products/hot?kind=creators',on:false}],2);
 }
 export function findForm(L:Lang,on:'creators'|'radar',q:Query,extra=''){
   const val=commonCriteria(q);

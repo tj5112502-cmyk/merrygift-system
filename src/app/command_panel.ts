@@ -85,11 +85,22 @@ export function commandPages(u:SessionUser,L:Lang){
   if(canSeeHot(u))add('/products/hot',hotTitle(L));
   add('/products/changes',word('changes'));
   if(canSeeKol(u)){
+    // 侧栏合并后的原入口仍可按原名搜索，直接打开对应页面。
+    add('/kol',k(L,'collabs'));
+    add('/kol/work/samples',k(L,'wd_archive'));
+    if(lead)add('/kol/progress/projects',k(L,'budget_tab'),k(L,'progress'));
+    add('/kol/progress/payments',k(L,'pay_board'));
+    add('/kol/lives',k(L,'creator_lives'));
     add('/kol/results/content',k(L,'by_content'));
-    add('/kol/progress',k(L,'progress_tab'));
+    add('/kol/progress',k(L,'progress'),k(L,'progress_tab'));
     if(lead)add('/kol/handover',k(L,'handover'));
     if(u.role!=='bd')add('/kol/quotes',k(L,'quotes'));
     if(lead||u.role==='bd'){
+      add('/kol/work/batch?tab=pending',k(L,'wd_bulkSamples'));
+      add('/kol/work/follow',k(L,'wd_follow'));
+      add('/kol/work/inbox',k(L,'inbox'));
+      add('/kol/creators/radar',k(L,'radar'));
+      add('/kol/outreach',k(L,'outreach'));
       add('/kol#propose',word('propose'),'','action');
       add('/kol/creators/partners',word('partners'));
       add('/kol/creators/natural',word('natural'));

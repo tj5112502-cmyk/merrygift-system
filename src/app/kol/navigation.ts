@@ -5,35 +5,48 @@ import { canActAs } from '../../kol/rules';
 import type { Lang } from '../i18n';
 import { k } from '../kol_i18n';
 import { jt } from '../kol_journey';
+import { kocText } from '../koc_i18n';
+import { creatorSections } from '../navigation';
 import { subnav as segNav, type NavItem } from '../layout';
 
-// 达人联盟导航：待办 · 合作 · 达人 · 寄样 · 私信 · 回收（素材 / 数据 / 投入产出合在一起）
-const PROGRESS_TABS=['overview','projects','payments'];
-const WORK_TABS = ['approvals','koc','samples','inbox','follow','batch'];
-const EFFECT_TABS=['roi','analytics','performance','renewal','week'];
-type NavCounts = { pending?:number; inbox:boolean; lead:boolean } | number;
+// 当前分区由页面指定。旧地址、侧栏收起或从详情返回时使用同一套高亮。
+const SAMPLE_TABS=['koc','batch','samples'];
+const DEAL_TABS=['workflow','collabs','overview','projects','payments','lives'];
+const FIND_TABS=['creators','radar','market','outreach'];
+const EFFECT_TABS=['roi','analytics','performance','renewal','week','assets','videos'];
+type NavCounts = { pending?:number; inbox:boolean; lead:boolean };
 
 export const subnav = (L: Lang, on: string, counts: NavCounts, scope?:number) => {
   const current=scope&&Number.isSafeInteger(scope)&&scope>0?scope:null;
-  const lead=typeof counts!=='number'&&counts.lead;
-  const pendingCount = typeof counts === 'number' ? counts : counts.pending;
-  const inbox=typeof counts!=='number'&&counts.inbox;
-  const isOn = (key: string) => on === key || (key==='desk' && WORK_TABS.includes(on)) || (key==='creators' && ['radar','market'].includes(on)) || (key === 'collabs' && ['quotes','workflow'].includes(on)) || (key==='progress' && PROGRESS_TABS.includes(on)) || (key==='results' && EFFECT_TABS.includes(on));
-  const tab = (href: string, key: string, label: string, badge = 0): NavItem => ({ href, label, on: isOn(key), badge });
-  const main = `<div class="creator-sections"${pendingCount===undefined?'':` data-people-count="${pendingCount}"`}>${segNav([
-    tab('/kol/approvals', 'desk', k(L,'wd_title'), pendingCount),
-    tab('/kol', 'collabs', k(L, 'collabs')),
-    tab(lead?'/kol/progress/projects':'/kol/progress', 'progress', k(L,'progress')),
-    tab('/kol/results', 'results', k(L,'effects')),
-    tab('/kol/creators', 'creators', k(L, 'discover')),
-    tab('/kol/lives', 'lives', k(L, 'creator_lives')),
-    ...(!inbox?[]:[tab('/kol/outreach', 'outreach', k(L, 'outreach'))]),
-  ])}</div>`;
-  if(on==='collabs'||on==='workflow')return main+segNav([
-    {href:'/kol',label:jt(L,'allDeals'),on:on==='collabs'},
-    tab('/kol?flow=kol','workflow',jt(L,'flow')),
+  const {lead,pending:pendingCount,inbox}=counts;
+  // 合作详情及报价从「全部合作」进入。
+  const selected=on===''||on==='quotes'?'collabs':on;
+  const area=SAMPLE_TABS.includes(selected)?'samples':FIND_TABS.includes(selected)?'find':
+    EFFECT_TABS.includes(selected)?'results':DEAL_TABS.includes(selected)?'deals':'desk';
+  const sections=creatorSections(L,inbox,current??undefined);
+  const main = `<div class="creator-sections"${pendingCount===undefined?'':` data-people-count="${pendingCount}"`}>${segNav(
+    sections.map(({href,key,tab})=>({href,label:tab,on:area===key,badge:key==='desk'?pendingCount:0}))
+  )}</div>`;
+  const tab = (href:string,key:string,label:string):NavItem=>({href,label,on:selected===key});
+  if(area==='desk'&&inbox)return main+segNav([
+    tab('/kol/approvals','approvals',k(L,'todo')),
+    tab('/kol/work/follow','follow',k(L,'wd_follow')),
+    tab('/kol/work/inbox','inbox',k(L,'inbox')),
   ],2);
-  if(EFFECT_TABS.includes(on))return main+segNav([
+  if(area==='samples'&&inbox)return main+segNav([
+    tab('/kol/work/koc'+(current?'?store='+current:''),'koc',kocText(L,'title')),
+    tab('/kol/work/batch?tab=pending'+(current?'&shop='+current:''),'batch',k(L,'wd_bulkSamples')),
+    tab('/kol/work/samples'+(current?'?shop='+current:''),'samples',k(L,'wd_archive')),
+  ],2);
+  if(area==='deals')return main+segNav([
+    tab('/kol?flow=kol','workflow',jt(L,'flow')),
+    tab('/kol','collabs',jt(L,'allDeals')),
+    tab('/kol/progress','overview',k(L,'progress')),
+    ...(lead?[tab('/kol/progress/projects','projects',k(L,'budget_tab'))]:[]),
+    tab('/kol/progress/payments','payments',k(L,'pay_board')),
+    tab('/kol/lives','lives',k(L,'creator_lives')),
+  ],2);
+  if(area==='results')return main+segNav([
     tab('/kol/results','roi',k(L,'roi')),
     tab('/video?src=kol','videos',k(L,'videos')),
     tab('/own/assets?source=kol','assets',k(L,'assets')),
@@ -44,21 +57,7 @@ export const subnav = (L: Lang, on: string, counts: NavCounts, scope?:number) =>
       tab('/kol/results/week','week',k(L,'cw_title')),
     ]),
   ],2);
-  if(PROGRESS_TABS.includes(on))return main+segNav([
-    ...(lead?[tab('/kol/progress/projects','projects',k(L,'budget_tab'))]:[]),
-    tab('/kol/progress','overview',k(L,'progress_tab')),
-    tab('/kol/progress/payments','payments',k(L,'pay_board')),
-  ],2);
-  if(WORK_TABS.includes(on))return main+segNav([
-    tab('/kol/approvals','approvals',k(L,'todo')),
-    ...(!inbox?[]:[
-      tab('/kol/work/koc'+(current?'?store='+current:''),'koc','KOC'),
-      tab('/kol/work/batch?tab=pending'+(current?'&shop='+current:''),'batch',k(L,'wd_bulkSamples')),
-      tab('/kol/work/follow','follow',k(L,'wd_follow')),
-      tab('/kol/work/inbox','inbox',k(L,'inbox')),
-    ]),
-    tab('/kol/work/samples','samples',k(L,'wd_archive')),
-  ],2);
+  // 找达人沿用 findTabs 的跨来源筛选，邀约批次与模板保留原操作页签。
   return main;
 };
 

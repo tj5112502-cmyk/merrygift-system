@@ -91,7 +91,7 @@ export function registerSamples(kol: KolRouter) {
     if(!archive && rawShop!=null && (c.req.queries('shop')?.length!==1||
       !/^[1-9]\d*$/.test(rawShop)||!shops.some(s=>s.id===shop)))return c.notFound();
     const shopIds = shops.map(s=>s.id).filter(id=>scopedShop===null || id===scopedShop);
-    if (!shopIds.length) return c.html(page(u, L, '/kol', k(L, 'samples'), `${subnav(L, 'samples', 0)}<div class="card">${k(L, 'none')}</div>`));
+    if (!shopIds.length) return c.html(page(u, L, '/kol', k(L, 'samples'), `${subnav(L,archive?'samples':'batch',menuFor(u))}<div class="card">${k(L, 'none')}</div>`));
     const sample=scopedShop&&rawShop?c.req.query('sample'):undefined;
     const shopName=esc(shops.find(s=>s.id===scopedShop)?.name??'');
     const choose=archive?'':`<nav class="inline" aria-label="${k(L,'shop')}" data-batch-shops>

@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import type { SessionUser } from '../../src/env';
 import { sections, navJS } from '../../src/app/navigation';
 import { page } from '../../src/app/layout';
+import { commandPages } from '../../src/app/command_panel';
+import { menuFor, subnav } from '../../src/app/kol/navigation';
 import { videoHead } from '../../src/app/video_nav';
 
 const user=(role:SessionUser['role'])=>({role,display_name:'"><script>',id:1,shop_scope:'1'} as SessionUser);
@@ -22,8 +24,10 @@ test('导航六组共用权限。老板、主管、品牌、BD、剪辑、直播
     assert.equal(paths.includes('/orders'),['admin','supervisor','brand_manager'].includes(role));
     assert.equal(paths.includes('/videos/collector'),role!=='warehouse');
     assert.equal(paths.includes('/video'),role!=='warehouse');
-    assert.equal(paths.includes('/kol/work/inbox'),['admin','supervisor','bd'].includes(role));
-    assert.equal(paths.includes('/kol/creators/radar'),paths.includes('/kol/work/inbox'));
+    const shortcuts=commandPages(user(role),'zh').map(i=>i.href);
+    assert.equal(shortcuts.includes('/kol/work/inbox'),['admin','supervisor','bd'].includes(role));
+    assert.equal(shortcuts.includes('/kol/creators/radar'),shortcuts.includes('/kol/work/inbox'));
+    if(!groups.some(g=>g.id==='people'))assert.ok(!shortcuts.some(url=>url.startsWith('/kol')));
     assert.ok(paths.includes('/orders/list'));
     const html=page(user(role),'en','/','Test','');
     assert.equal((html.match(/ data-tab="/g)||[]).length,5);
@@ -31,6 +35,55 @@ test('导航六组共用权限。老板、主管、品牌、BD、剪辑、直播
     assert.ok(html.includes('&lt;script&gt;'));
     assert.ok(html.includes('href="/logout"'));
   }
+});
+test('达人侧栏与手机分区只保留五个入口，原链接仍可按角色直达',()=>{
+  for(const role of ['admin','supervisor','bd','brand_manager'] as const)for(const L of ['zh','en','id'] as const){
+    const u=user(role),brand=role==='brand_manager',lead=role==='admin'||role==='supervisor';
+    const links=sections(u,L).find(g=>g.id==='people')!.links;
+    assert.deepEqual(links.map(x=>x.href),['/kol/approvals','/kol/creators',brand?'/kol/work/samples':'/kol/work/koc','/kol?flow=kol','/kol/results']);
+    const [top,desk]=subnav(L,'approvals',menuFor(u,17)).split('</div>');
+    assert.equal((top.match(/<a /g)||[]).length,5);
+    if(L==='zh'&&!brand)assert.deepEqual(links.map(x=>x.label),['达人工作台','找达人与邀约','KOC 寄样','KOL 合作','达人效果']);
+    for(const {href} of links)assert.ok(top.includes('href="'+href+'"'));
+    assert.match(top,/data-people-count="17"/);
+    assert.match(top,/class="n">17<\/span>/);
+    assert.equal(desk.includes('/kol/work/inbox'),!brand);
+    const [,deals]=subnav(L,'workflow',menuFor(u)).split('</div>');
+    assert.equal(deals.includes('/kol/progress/projects'),lead);
+    const paths=commandPages(u,L).map(x=>x.href);
+    assert.equal(new Set(paths).size,paths.length);
+    for(const url of ['/kol/approvals','/kol/work/samples','/kol','/kol/progress','/kol/progress/payments','/kol/results','/kol/creators','/kol/lives'])
+      assert.ok(paths.includes(url),role+' '+url);
+    for(const url of ['/kol/work/koc','/kol/work/batch?tab=pending','/kol/work/follow','/kol/work/inbox','/kol/creators/radar','/kol/outreach'])
+      assert.equal(paths.includes(url),!brand,role+' '+url);
+    assert.equal(paths.includes('/kol/progress/projects'),lead);
+  }
+});
+test('达人各子页只选中一个分区，审样、寄样与档案切换保留当前店铺',()=>{
+  const counts=menuFor(user('admin'));
+  const groups={
+    '/kol/approvals':['approvals','follow','inbox'],
+    '/kol/creators':['creators','radar','market','outreach'],
+    '/kol/work/koc':['koc','batch','samples'],
+    '/kol?flow=kol':['workflow','collabs','projects','overview','payments','lives',''],
+    '/kol/results':['roi','videos','assets','analytics','performance','renewal','week'],
+  };
+  for(const [href,keys] of Object.entries(groups))for(const key of keys){
+    const [top]=subnav('zh',key,counts).split('</div>');
+    assert.equal((top.match(/aria-current/g)||[]).length,1);
+    assert.ok(top.includes('href="'+href+'" class="on" aria-current="page"'),key);
+  }
+  for(const key of groups['/kol/work/koc']){
+    const [,tabs]=subnav('zh',key,counts,2).split('</div>');
+    assert.ok(tabs.includes('href="/kol/work/koc?store=2"'));
+    assert.ok(tabs.includes('href="/kol/work/batch?tab=pending&amp;shop=2"'));
+    assert.ok(tabs.includes('href="/kol/work/samples?shop=2"'));
+    assert.equal((tabs.match(/aria-current/g)||[]).length,1);
+  }
+  assert.doesNotMatch(subnav('zh','koc',counts,-1),/store=|shop=/);
+  const archive=subnav('zh','samples',menuFor(user('brand_manager')),2);
+  assert.match(archive,/href="\/kol\/work\/samples\?shop=2" class="on"/);
+  assert.doesNotMatch(archive,/work\/(koc|batch|inbox)/);
 });
 test('系统入口取代视频页的采集器，原 URL 保留。游客无内部导航',()=>{
   assert.doesNotMatch(videoHead('id','all'),/videos\/collector/);

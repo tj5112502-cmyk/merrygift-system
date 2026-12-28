@@ -13,7 +13,7 @@ jobs:
       github.ref == 'refs/heads/codex/creator-desk-readback-20261228' &&
       github.event.forced == false && github.event.commits[0].id == github.sha &&
       github.event.created == false && github.event.head_commit.id == github.sha &&
-      github.event.before == 'bd15abcf904ed8e6e22ef03dfadb987d7a1e913e' && github.run_attempt == 1
+      github.event.before == 'd149713137028675017aa46db61bc82f76aec078' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

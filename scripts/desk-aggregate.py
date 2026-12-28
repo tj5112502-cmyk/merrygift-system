@@ -4,7 +4,7 @@ from pathlib import Path
 
 def run():
     source=Path('scripts/desk-aggregate.json').read_bytes()
-    assert hashlib.sha256(source).hexdigest()=='720d7368e8947aa478c73d38639cf2dbd95f7ec102b4248bfcc23ede507388ad'
+    assert hashlib.sha256(source).hexdigest()=='6565437c575f9e5829f23cac00ef1857993660efab9e54d534a003edce9df30d'
     cfg=tomllib.loads(Path('wrangler.toml').read_text())
     acc=cfg['account_id']
     db=cfg['d1_databases'][0]
@@ -13,7 +13,7 @@ def run():
     route='/client/v4/accounts/'+acc+'/d1/database/'+db['database_id']+'/query'
     token=os.environ.pop('CLOUDFLARE_API_TOKEN','').strip()
     assert token and token.isascii() and token.isprintable()
-    labels={'nav': ['checked', 'sources', 'total'], 'sync': ['store', 'checked', 'active_ok', 'active_state', 'full_ok', 'full_state', 'sample_update'], 'riskstatus': ['store', 'kind_code', 'state_code', 'n', 'items', 'failures', 'unclear', 'parts', 'waiting', 'sending', 'prior', 'tz', 'oldest', 'newest'], 'retries': ['store', 'kind_code', 'state_code', 'n', 'recipients', 'batches', 'sent_later', 'same_later', 'same_parent', 'retried', 'success', 'same_product', 'text_already', 'card_already', 'verify_card', 'verify_text', 'verify_open', 'verify_product', 'legacy'], 'repeat_risk': ['store', 'recipients', 'items', 'unique_kind', 'repeated', 'equal_config', 'equal_parent'], 'careage': ['store', 'cancelled', 'n', 'handles', 'identities', 'orders_n', 'black_accounts', 'uncertain', 'leading', 'no_mark', 'black_n', 'positive_content', 'direct', 'manual', 'delivery', 'locked', 'can_claim', 'all_four', 'newly_due', 'new_status', 'new_records', 'before_onset', 'old_touch', 'over30', 'over60', 'first_new', 'last_new', 'earliest_sync', 'latest_sync'], 'coverage': ['store', 'n', 'identities', 'unique_black', 'no_id', 'had_video', 'review_note', 'care_record', 'peer_success', 'matched_video', 'after_anchor', 'pre_anchor'], 'operable': ['store', 'task_type', 'n', 'free', 'no_choice', 'four', 'chose', 'collab', 'held', 'reviewed', 'open_approval', 'pending_approval', 'wa_record', 'old', 'changed', 'incident', 'early', 'recent', 'earliest_sync', 'latest_sync'], 'application': ['store', 'checked', 'n', 'later', 'urgent', 'held', 'expired', 'undated', 'cannot_act', 'in_day', 'first_due', 'next_add', 'shipping'], 'composition': ['store', 'area_type', 'task_type', 'n', 'handles', 'missing', 'free', 'deal_linked', 'past', 'no_due', 'upcoming', 'ref_missing', 'first_due', 'last_due'], 'nav_end': ['checked', 'sources', 'total']}
+    labels={'resolved': ['store', 'kind_code', 'closed_n', 'failed_n', 'explicit_n', 'same_retry', 'matched', 'all_direct', 'all_same', 'some_direct', 'some_same', 'repeat_groups', 'no_cfg', 'pairs', 'unmatched_pairs', 'matched_accounts', 'traced_accounts'], 'sync': ['store', 'checked', 'active_ok', 'active_state', 'full_ok', 'full_state', 'last_attempt', 'last_totals', 'todo', 'bad', 'active_todo', 'cancel_todo', 'app_prev_gap', 'post_prev_gap', 'cancel_prev_gap', 'now_pending', 'last_gap_size'], 'application': ['store', 'checked', 'n', 'later', 'urgent', 'held', 'expired', 'undated', 'cannot_act', 'in_day', 'first_due', 'next_add', 'shipping'], 'composition': ['store', 'area_type', 'task_type', 'n', 'handles', 'missing', 'free', 'deal_linked', 'past', 'no_due', 'upcoming', 'ref_missing', 'first_due', 'last_due'], 'nav_end': ['checked', 'sources', 'total']}
     failed=False
     for name,sql in json.loads(source).items():
         assert name in labels

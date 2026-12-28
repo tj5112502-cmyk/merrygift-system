@@ -119,7 +119,7 @@
 
 - Open the daily copy form in Business. Label local order totals separately from delayed TikTok analytics. Weekly business rows link to exact orders and preserve the editable platform report below.
 
-- Product management owns the catalog, full sales ranking, traffic, changes in volume and cost tools. Business shows a top-ten SKU summary using the same ranking function. Keep filters on deep links, including bookmarked reports.
+- Product management owns the catalog, full sales ranking, traffic, changes in volume and cost tools. Business shows the top ten, with SKU as the default and a per-shop product link view. Both the column headers and the sort selector order the full filtered set before paging. Keep the link selector, two optional conditions and sort controls together under one disclosure. A link’s SKU count opens its variants without applying the parent’s thresholds. Keep filters on deep links, including bookmarked reports.
 
 - Allow inline IDR edits only on single-currency SKUs. Show shop, SKU, old amount and proposed amount in the confirmation. Link split costs to the existing cost breakdown.
 

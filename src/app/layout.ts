@@ -346,13 +346,89 @@ button.link{background:none;border:none;box-shadow:none;padding:4px 2px;min-heig
 @media(prefers-reduced-transparency:reduce){header{background:var(--bg);backdrop-filter:none;-webkit-backdrop-filter:none}}
 `;
 
+const rankingCSS=`
+.rk-form{margin:0;container-type:inline-size}
+.rk-form .ph{margin-bottom:2px}
+.rk-form .ph-note{text-wrap:pretty}
+.rk-form .ph-act{min-width:0;max-width:100%;gap:8px 14px}
+.rk-form .ph-act .seg{margin:0}
+.rk-search{position:relative;display:flex;min-width:0;max-width:100%}
+.rk-search input{width:250px;min-width:0;padding-inline-end:44px;height:44px;font-size:13px}
+.rk-search button{position:absolute;right:0;top:0;display:grid;place-items:center;min-width:44px;height:100%;padding:0;background:none;color:var(--text-2);border-radius:var(--r-thumb)}
+.rk-search button:hover{color:var(--accent-link)}
+.rk-options{display:flex;align-items:start;gap:12px;margin-bottom:6px}
+.rk-options details{flex:1;min-width:0}
+.rk-options summary{display:flex;align-items:center;list-style:none;gap:16px;min-height:44px;font-size:13px}
+.rk-options summary::-webkit-details-marker{display:none}
+.rk-options summary span:first-child{display:inline-flex;align-items:center;gap:8px;flex:none;color:var(--accent-link);font-weight:550}
+.rk-options summary span:first-child::after{content:"";width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg)}
+.rk-options details[open] summary span:first-child::after{transform:translateY(2px) rotate(225deg)}
+.rk-options .meta{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.rk-options details[open]+a{display:none}
+.rk-reset{display:inline-flex;align-items:center;min-height:44px;font-size:13px;color:var(--accent-link)}
+.rk-select{grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr);padding-top:12px;border-top:1px solid var(--hairline)}
+.rk-rules{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:14px}
+.rk-rules fieldset{margin:0;padding:0;border:0;min-width:0}
+.rk-rules legend{color:var(--text-2);font-size:12.5px;margin-bottom:4px;padding:0}
+.rk-rules fieldset>div{display:grid;grid-template-columns:minmax(0,1fr) 74px minmax(96px,.55fr);gap:8px}
+.rk-options :is(select,input){width:100%;min-width:0;min-height:40px;font-size:14px}
+.rk-options [aria-invalid=true]{border-color:var(--bad)}
+.rk-options .fbar{gap:14px;padding-block:8px 12px}
+#products .tbl-scroll :is(td,th):not(:first-child){text-align:right}
+#products .tbl-scroll td:not(:first-child){white-space:nowrap}
+#products .tbl-scroll th{padding-block:0}
+#products .tbl-scroll th a{display:flex;align-items:center;min-height:44px;color:inherit}
+#products .tbl-scroll th:not(:first-child) a{justify-content:flex-end}
+#products .tbl-scroll th[aria-sort] a,#products .tbl-scroll th a:hover{color:var(--accent-link)}
+#products .tbl-scroll th[aria-sort] a::after{content:"↓";margin-inline-start:3px}
+#products .tbl-scroll th[aria-sort=ascending] a::after{content:"↑"}
+#products .rk-name>div{min-width:0;overflow-wrap:anywhere}
+#products .rk-name .s{display:flex;flex-wrap:wrap;align-items:center;gap:2px 9px}
+#products .rk-name .s a{white-space:nowrap;color:var(--accent-link)}
+@container(max-width:960px){
+  .rk-form .ph>div:first-child{flex-basis:100%}
+  .rk-form .ph-act{width:100%}
+  .rk-search{flex:1 1 240px}
+  .rk-search input{width:100%}
+}
+@container(max-width:740px){
+  .rk-select{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .rk-select label:first-child{grid-column:1/-1}
+  .rk-rules{grid-template-columns:1fr}
+  .rk-options .fbar .meta{width:100%}
+  .rk-options :is(select,input,button),.rk-form .seg a{min-height:44px}
+}
+@container(max-width:540px){
+  .rk-form .ph-act{justify-content:space-between;gap:8px}
+  .rk-form .ph-act .seg a{padding-inline:9px}
+  .rk-search{flex-basis:100%}
+  .rk-rules fieldset>div{grid-template-columns:minmax(0,1fr) 58px minmax(78px,.6fr);gap:6px}
+  .rk-options :is(select,input){padding-inline:7px}
+  .rk-options summary{gap:12px}
+}
+@container(max-width:314px){
+  .rk-rules fieldset>div{grid-template-columns:74px 1fr}
+  .rk-rules select:first-child{grid-column:1/-1}
+}
+@media(max-width:540px){
+  #products .rk-name{display:grid;grid-template-columns:32px minmax(0,1fr);min-width:0;width:clamp(122px,38vw,202px);gap:2px 7px}
+  #products .rk-name>div{display:contents}
+  #products .rk-name .thumb{width:32px!important;height:32px!important}
+  #products .rk-name .t{font-size:13px;overflow-wrap:anywhere}
+  #products .rk-name .s{grid-column:1/-1;gap:0 6px;font-size:12px;overflow-wrap:anywhere}
+  #products .tbl-scroll :is(td,th){padding-inline:6px}
+  #products .tbl-scroll th:nth-child(2){min-width:40px}
+  #products .tbl-scroll td:not(:first-child){font-size:13px}
+}
+`;
+
 export function page(user: SessionUser | null, lang: Lang, active: string, title: string, body: string, flash?: { msg: string; err?: boolean }) {
   const team=user&&canSeeKol(user);
   const langs = (['zh', 'en', 'id'] as Lang[])
     .map((l) => (l === lang ? `<b>${l.toUpperCase()}</b>` : `<a href="/lang/${l}">${l.toUpperCase()}</a>`))
     .join(' · ');
   return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#f5f5f7">
-<title>${esc(title)} · ${esc(t(lang, 'app_name'))}</title>${homeResources(lang)}${themeInit}<style>${css}${user?navCSS+commandCSS+todayCSS+tableCSS+cardsCSS+emptyCSS:''}${themeCSS}${team?teamStyle:''}</style></head><body${user?' class="workspace"':''}>
+<title>${esc(title)} · ${esc(t(lang, 'app_name'))}</title>${homeResources(lang)}${themeInit}<style>${css}${user?navCSS+commandCSS+todayCSS+tableCSS+cardsCSS+emptyCSS:''}${body.includes('class="rk-form"')?rankingCSS:''}${themeCSS}${team?teamStyle:''}</style></head><body${user?' class="workspace"':''}>
 <a class="skip" href="#main">${esc(t(lang, 'skip_main'))}</a>
 ${user?workspaceNav(user,lang,active,title,langs,(team?teamButton(lang):'')+commandButton(lang)):`<header><span class="brand">${esc(t(lang,'app_name'))}</span><span class="right">${langs}</span></header>`}
 <main id="main" tabindex="-1"${user&&dataSection(active)?' data-grid':''}>${flash ? `<div class="flash ${flash.err ? 'err' : ''}" role="${flash.err?'alert':'status'}" aria-live="${flash.err?'assertive':'polite'}">${esc(trMsg(lang, flash.msg))}</div>` : ''}${body}</main>

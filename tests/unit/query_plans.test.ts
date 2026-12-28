@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 import { seededDb, seedFinance } from '../bench/seed';
 import { d1 } from './d1shim';
 import { schemaDb } from './schema';
-import { bizPage, costsPage, insightsCard, profitOf, profitSection } from '../../src/app/biz';
+import { bizPage, rankingPage, costsPage, insightsCard, profitOf, profitSection } from '../../src/app/biz';
 import { productsPage, skuRows } from '../../src/app/products';
 import { projectSales } from '../../src/app/video_projects';
 import { funnelPage } from '../../src/app/biz_insights';
@@ -127,7 +127,11 @@ test('经营 / 商品 / 利润 / 经营分析的每条 SQL 都不做全店历史
   const env: any = { DB: d1(db), MASTER_KEY: 'x'.repeat(44) };
   const u: any = { id: 1, role: 'admin', shop_scope: '*', lang: 'zh' };
   const single={shop:'1',from:'2026-11-10',to:'2026-12-09'};
+  const shops=[{id:1,name:'MG'},{id:2,name:'Anna'}];
   await bizPage(env,u,'zh',single);
+  await bizPage(env,u,'zh',{...single,pdim:'product'});
+  await rankingPage(env,'zh',shops,{...single,shop:'0',pdim:'product',psort:'sign'});
+  await rankingPage(env,'zh',shops,{...single,plink:'1:p1_1'});
   await dbAgg(env,[1],single.from,single.to);
   await orderList(env,u,'zh',{...single,type:'sale',fate:'refund'},true);
   await bizPage(env, u, 'zh', { p: '30' });
@@ -147,6 +151,8 @@ test('经营 / 商品 / 利润 / 经营分析的每条 SQL 都不做全店历史
     for(let i=0;i<7;i++)db.prepare('INSERT INTO summary_checks VALUES(?,?,0,0)').run(id,jakartaDay(now()-193*60-i*86400));
   }
   await bizPage(env,u,'zh',single);
+  await rankingPage(env,'zh',shops,single);
+  await bizPage(env,u,'zh',{...single,pdim:'product'});
   await bizPage(env,u,'zh',{from:'2026-11-10',to:'2026-12-09'});
   await skuRows(env,[1,2]);
   await dbAgg(env,[1,2],'2026-11-10','2026-12-09');

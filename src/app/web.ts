@@ -354,7 +354,7 @@ web.get('/orders', requireUser, async (c) => {
   const L = c.get('lang');
   if (!canSeeBiz(u)) return c.redirect('/orders/list');
   const q=c.req.query(),report=q.report;
-  if(!report&&(q.pall==='1'||q.pq||q.ppg))return c.redirect('/products/ranking'+new URL(c.req.url).search);
+  if(!report&&(q.pall==='1'||(q.pq&&q.ptop!=='1')||q.ppg))return c.redirect('/products/ranking'+new URL(c.req.url).search);
   const tab=report==='daily'||report==='weekly'?report:'biz';
   const content=tab==='daily'?await dailyReportPage(c.env,u,L,q):
     tab==='weekly'?await weeklyPage(c.env,u,L,q):await bizPage(c.env,u,L,q);

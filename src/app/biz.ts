@@ -4,6 +4,8 @@ import { canSeeBiz } from './section_access';
 import { unsettledTitle } from './unsettled_page';
 import {orderLink,refundDone as REFUND_DONE,orderSource} from './order_list';
 import {dailyBatch,saleTotals} from '../hub/daily';
+import {rankFilter,rankParams,rankQueries,rankData,linkKey,useSkuDays,readRank,type RankFilter,type RankSource} from './product_ranking';
+import {rankControls,rankHref,rankTable,rankText,hiddenFields} from './ranking_filters';
 import { uploadSum } from '../hub/ads_upload';
 // 订单与经营：经营看板（趋势、来源、商品、达人、地区、利润）+ SKU 成本录入
 // 口径：GMV = 买家实付、不含平台补贴、含取消单（与 Seller Center 一致）；样品（0 元单）不算。
@@ -242,11 +244,6 @@ const T = {
   sec_overview: ['概览', 'Overview', 'Ringkasan'],
   sign_rate: ['签收率（发货后）', 'Delivery rate (shipped)', 'Tingkat terkirim (dikirim)'],
   products_h: ['商品排行', 'Product ranking', 'Peringkat produk'],
-  products_note: ['按销售额排序。签收率 = 已签收 ÷ 已有结果的发货件数（签收 + 拒收 + 发货后取消），在途的不算；比本期整体差 5 个百分点以上标红。', 'By sales. Delivery rate = delivered ÷ shipped items with an outcome (delivered + rejected + cancelled after shipping); in transit excluded. Red = 5+ pts worse than the period overall.', 'Urut penjualan. Tingkat terkirim = terkirim ÷ item dikirim yang sudah ada hasil (terkirim + ditolak + batal setelah kirim); dalam perjalanan tidak dihitung. Merah = 5+ poin lebih buruk dari rata-rata.'],
-  top_n: ['前 {n}', 'Top {n}', '{n} teratas'],
-  all_n: ['全部 {n}', 'All {n}', 'Semua {n}'],
-  sku_search: ['搜商品名 / SKU', 'Search product / SKU', 'Cari produk / SKU'],
-  no_match: ['没有匹配的商品', 'No matching products', 'Tidak ada produk yang cocok'],
   profit_note: ['按店铺：已结算取实际到账，已签收未结算和在途单按近 60 天比例预估。', 'By shop: settled = actual payout; delivered-unsettled and in-transit estimated from the last 60 days.', 'Per toko: sudah settle = pembayaran aktual; terkirim belum settle & dalam perjalanan diestimasi dari 60 hari terakhir.'],
 } as const;
 type K = keyof typeof T;
@@ -299,12 +296,13 @@ export function periodOf(q: Record<string, string | undefined>) {
 }
 
 /** 店铺 + 时间段筛选（经营主页、经营分析共用）：快捷 今天 / 昨天 / 近 7 天 / 近 30 天 / 本月 / 上月；手机上收成一个按钮 */
-export function periodFilter(L: Lang, path: string, shops: Array<{ id: number; name: string }>, shopId: number, P: ReturnType<typeof periodOf>, q: Record<string, string | undefined>, extra = '') {
+export function periodFilter(L: Lang, path: string, shops: Array<{ id: number; name: string }>, shopId: number, P: ReturnType<typeof periodOf>, q: Record<string, string | undefined>, keep:Record<string,string> = {}) {
   const custom = !q.p && !!q.from;
   const cur = q.p ?? (custom ? '' : '7');
-  const quick = (p: string, label: string) => `<a class="pill${cur === p ? ' on' : ''}" href="${path}?shop=${shopId}&p=${p}">${esc(label)}</a>`;
+  const kept=new URLSearchParams(keep).toString();
+  const quick = (p: string, label: string) => `<a class="pill${cur === p ? ' on' : ''}" href="${path}?shop=${shopId}&p=${p}${kept?'&amp;'+esc(kept):''}">${esc(label)}</a>`;
   return `<div class="card"><details class="mf" open><summary>${esc(bt(L, 'filters'))} <span class="muted">${esc(shops.find((s) => s.id === shopId)?.name ?? bt(L, 'all'))} · ${P.from} ~ ${P.to}</span></summary>
-<form data-live-filter class="fgrid" method="get" action="${path}" style="grid-template-columns:repeat(auto-fill,minmax(160px,200px))">${extra}
+<form data-live-filter class="fgrid" method="get" action="${path}" style="grid-template-columns:repeat(auto-fill,minmax(160px,200px))">${hiddenFields(keep)}
 <label>${esc(bt(L, 'shop'))}<select name="shop"><option value="0">${esc(bt(L, 'all'))}</option>${shops.map((s) => `<option value="${s.id}" ${s.id === shopId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
 <label>${esc(bt(L, 'period'))}<input type="date" name="from" value="${P.from}"></label><label>&nbsp;<input type="date" name="to" value="${P.to}" aria-label="to"></label>
 <label>&nbsp;<button class="ghost">OK</button></label></form>
@@ -326,8 +324,8 @@ function rateDelta(cur: number, prev: number, invert = true) {
   return `<span class="dchip ${good ? 'ok' : 'bad'}">${d > 0 ? '+' : ''}${d.toFixed(1)} pt</span>`;
 }
 const td = (html: string, v: string | number) => `<td data-v="${esc(v)}">${html}</td>`;
-function sortTable(head: string[], rows: string[], empty: string, cls = '') {
-  return `<div style="overflow-x:auto"${cls.includes('sticky-head') ? ' class="tbl-scroll"' : ''}><table class="sortable${cls ? ` ${cls}` : ''}"><thead><tr>${head
+function sortTable(head: string[], rows: string[], empty: string) {
+  return `<div style="overflow-x:auto"><table class="sortable"><thead><tr>${head
     .map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(h)}</th>`)
     .join('')}</tr></thead><tbody>${rows.join('') || `<tr><td colspan="${head.length}" class="muted">${esc(empty)}</td></tr>`}</tbody></table></div>`;
 }
@@ -383,31 +381,30 @@ export async function dailyAgg(env:Env,ids:number[],from:string,to:string):Promi
 
 // 上期与本期、SKU 与地区共用一次资格检查和同一个读快照。
 // 售后退款单去重、最新工单及成本等实时值保持原先的明细口径。
-async function periodRollup(env:Env,ids:number[],p:ReturnType<typeof periodOf>){
+async function periodRollup(env:Env,ids:number[],p:ReturnType<typeof periodOf>,filter:RankFilter){
   const ph=ids.map(()=>'?').join(',');
   const where=`d.shop_id IN (${ph}) AND d.day BETWEEN ? AND ?`;
   const src=`SELECT j.value->>'src' src,SUM(j.value->>'n') n,SUM(j.value->>'gmv') gmv
       FROM order_days d CROSS JOIN json_each(d.channels) j WHERE ${where} GROUP BY src`;
-  const sku=skuDaySql(where);
   const region=`SELECT j.value->>'prov' prov,SUM(j.value->>'n') n,SUM(j.value->>'gmv') gmv,
       SUM(j.value->>'rejected') rejected,SUM(j.value->>'cod') cod
       FROM order_days d CROSS JOIN json_each(d.provinces) j WHERE ${where} GROUP BY prov`;
   const cur=(sql:string)=>env.DB.prepare(sql).bind(...ids,p.from,p.to);
   const prev=(sql:string)=>env.DB.prepare(sql).bind(...ids,p.prevFrom,p.prevTo);
   const r=await dailyBatch(env,ids,p.prevFrom,p.to,[
-    cur(dailySQL(ph)),prev(dailySQL(ph)),cur(src),prev(src),cur(sku),prev(sku),cur(region),
+    cur(dailySQL(ph)),prev(dailySQL(ph)),cur(src),prev(src),cur(region),...rankQueries(env,ids,p,filter,true),
   ]);
   if(r){
     type Sources=Awaited<ReturnType<typeof sourceAgg>>;
-    type Skus=Awaited<ReturnType<typeof skuAgg>>;
     return [r[0].results as DayRow[],r[1].results as DayRow[],r[2].results as Sources,r[3].results as Sources,
-      r[4].results as Skus,r[5].results as Skus,mergeRegions(r[6].results as RegionRow[])] as const;
+      readRank(r.slice(5)),mergeRegions(r[4].results as RegionRow[])] as const;
   }
-  return Promise.all([
+  const [curDays,prevDays,curSources,prevSources,rank,regions]=await Promise.all([
     dailyDetails(env,ids,p.from,p.to),dailyDetails(env,ids,p.prevFrom,p.prevTo),
     sourceAgg(env,ids,p.from,p.to),sourceAgg(env,ids,p.prevFrom,p.prevTo),
-    skuAgg(env,ids,p.from,p.to),skuAgg(env,ids,p.prevFrom,p.prevTo),regionAgg(env,ids,p.from,p.to),
+    env.DB.batch(rankQueries(env,ids,p,filter,false)),regionAgg(env,ids,p.from,p.to),
   ]);
+  return [curDays,prevDays,curSources,prevSources,readRank(rank),regions] as const;
 }
 
 async function dailyDetails(env: Env, shopIds: number[], from: string, to: string) {
@@ -451,24 +448,6 @@ export async function sourceAgg(env: Env, shopIds: number[], from: string, to: s
     )
       .bind(...shopIds, from, to)
       .all<{ src: string; n: number; gmv: number }>()
-  ).results;
-}
-
-async function skuAgg(env: Env, shopIds: number[], from: string, to: string) {
-  const ph = shopIds.map(() => '?').join(',');
-  return (
-    await env.DB.prepare(
-      `SELECT i.shop_id, i.sku_id, MAX(IFNULL(i.sku_name, i.product_name)) AS name, MAX(i.product_name) AS product, MAX(i.product_id) AS product_id, MAX(i.seller_sku) AS seller_sku,
-              COUNT(*) AS units, SUM(IFNULL(i.sale_price_minor, 0)) AS sales, MAX(i.currency) AS cur,
-              SUM(${FATE_SQL.preCancel}) AS cancel, SUM(${FATE_SQL.rejected}) AS rejected, SUM(${FATE_SQL.postCancel}) AS post, SUM(${FATE_SQL.delivered}) AS delivered,
-              (SELECT cost_minor FROM sku_costs c WHERE c.shop_id = i.shop_id AND c.sku_id = i.sku_id) AS cost,
-              SUM(EXISTS (SELECT 1 FROM after_sale_items x WHERE x.shop_id = i.shop_id AND x.kind = 'return' AND x.line_id = i.line_id)) AS returned
-         FROM orders o CROSS JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id
-        WHERE o.shop_id IN (${ph}) AND ${SALE} AND o.day BETWEEN ? AND ? GROUP BY i.shop_id, i.sku_id`,
-      // CROSS JOIN 固定从订单按 (shop_id, day) 取期间内的再取明细（SQLite 否则会先扫店里全部历史明细）；退货 EXISTS 用迁移 0053 的索引
-    )
-      .bind(...shopIds, from, to)
-      .all<{ shop_id: number; sku_id: string; name: string; product: string; product_id: string | null; seller_sku: string | null; units: number; sales: number; cur: string | null; cancel: number; rejected: number; post: number; delivered: number; cost: number | null; returned: number }>()
   ).results;
 }
 
@@ -844,87 +823,82 @@ export async function saveUsdRate(env: Env, u: SessionUser, L: Lang, f: Record<s
 }
 
 // ---------- 经营页 ----------
-const skuDaySql=(where:string)=>`SELECT d.shop_id,d.sku_id,MAX(d.name) name,MAX(d.product) product,MAX(d.product_id) product_id,
-       MAX(d.seller_sku) seller_sku,SUM(d.units) units,SUM(d.sales) sales,MAX(d.cur) cur,
-       SUM(d.cancel) cancel,SUM(d.rejected) rejected,SUM(d.post) post,SUM(d.delivered) delivered,
-       (SELECT cost_minor FROM sku_costs c WHERE c.shop_id=d.shop_id AND c.sku_id=d.sku_id) cost,
-       SUM(d.returned) returned FROM sku_days d WHERE ${where} GROUP BY d.shop_id,d.sku_id`;
-type RankRows=Awaited<ReturnType<typeof skuAgg>>;
+type RankShop={id:number;name:string};
 
-export async function rankingPage(env:Env,L:Lang,shops:{id:number;name:string}[],q:Record<string,string|undefined>){
+export async function rankingPage(env:Env,L:Lang,shops:RankShop[],q:Record<string,string|undefined>){
   const shop=shops.find(s=>s.id===Number(q.shop))?.id??0;
   const ids=shop?[shop]:shops.map(s=>s.id);
   if(!ids.length)return '';
-  const p=periodOf(q);
-  const sql=skuDaySql(`d.shop_id IN (${ids.map(()=>'?').join(',')}) AND d.day BETWEEN ? AND ?`);
-  const fast=await dailyBatch(env,ids,p.prevFrom,p.to,[
-    env.DB.prepare(sql).bind(...ids,p.from,p.to),env.DB.prepare(sql).bind(...ids,p.prevFrom,p.prevTo),
-  ]);
-  const [rows,prev]=fast?fast.map(x=>x.results as RankRows):await Promise.all([
-    skuAgg(env,ids,p.from,p.to),skuAgg(env,ids,p.prevFrom,p.prevTo),
-  ]);
-  return periodFilter(L,'/products/ranking',shops,shop,p,q)+await ranking(env,L,p,q,rows,prev,'IDR',true)+sortScript;
+  const p=periodOf(q),filter=rankFilter(q);
+  const fast=useSkuDays(filter)&&await dailyBatch(env,ids,p.prevFrom,p.to,rankQueries(env,ids,p,filter,true));
+  const source=readRank(fast||await env.DB.batch(rankQueries(env,ids,p,filter,false)));
+  const panel=await ranking(env,L,p,shops,shop,filter,source,'IDR',q.ppg??'1');
+  return periodFilter(L,'/products/ranking',shops,shop,p,q,rankParams(filter,true))+panel;
 }
 
-async function ranking(env:Env,L:Lang,P:ReturnType<typeof periodOf>,q:Record<string,string|undefined>,
-  skus:RankRows,skusPrev:RankRows,curCy:string,fullTable:boolean){
-  // 商品排行（2026-12-09：签收率、比例条、看全部 + 搜索、大图）
-  const prevUnits = new Map(skusPrev.map((r) => [`${r.shop_id}|${r.sku_id}`, r.units]));
-  const pq = String(fullTable?q.pq??'':'').trim().toLowerCase().slice(0, 60);
-  const showAll = fullTable;
-  const sorted = [...skus].sort((x, y) => y.sales - x.sales);
-  const matched = pq ? sorted.filter((r) => [r.name, r.product, r.sku_id, r.seller_sku].some((v) => String(v ?? '').toLowerCase().includes(pq))) : sorted;
-  const ppg = pageOf({ pg: q.ppg }, matched.length);
-  const list = showAll ? matched.slice(ppg.offset, ppg.offset + ppg.per) : matched.slice(0, 10);
-  const thumb = await thumbsOf(env, list);
-  // 本期全部 SKU 的整体比例（比例条标红的参照）
-  const tot = skus.reduce((t, r) => ({ u: t.u + r.units, c: t.c + r.cancel, j: t.j + r.rejected, p: t.p + r.post, d: t.d + (r.delivered ?? 0) }), { u: 0, c: 0, j: 0, p: 0, d: 0 });
-  const ratio = (n: number, d: number) => (d ? n / d : null);
-  const avg = { sign: ratio(tot.d, tot.d + tot.j + tot.p), cancel: ratio(tot.c, tot.u), rej: ratio(tot.j, tot.u), post: ratio(tot.p, tot.u) };
-  const skuRows = list.map((r) => {
-    const pu = prevUnits.get(`${r.shop_id}|${r.sku_id}`) ?? 0;
-    const fin = (r.delivered ?? 0) + r.rejected + r.post;
-    const sign = ratio(r.delivered ?? 0, fin);
-    const full = r.product && r.product !== r.name ? `${r.name ?? ''} · ${r.product}` : r.name ?? r.sku_id;
-    const name = `<div class="rk-name">${imgTag(thumb(r), 44)}<div><div class="t" title="${esc(full)}">${r.product_id?`<a href="/products/p/${r.shop_id}/${encodeURIComponent(r.product_id)}?from=${P.from}&amp;to=${P.to}">${esc(r.name??r.sku_id??r.product_id)}</a>`:esc(r.name??r.sku_id)}</div><div class="s">${esc(r.seller_sku ?? r.sku_id)}${r.cost == null ? ` · <span class="pill">${esc(bt(L, 'no_cost'))}</span>` : ''}</div></div></div>`;
-    const rc = (n: number) => ratio(n, r.units);
-    return `<tr>${td(name, r.name ?? '')}${td(orderLink(String(r.units),r.shop_id,P.from,P.to,'all',{sku:r.sku_id}), r.units)}${td(orderLink(money(r.sales, r.cur ?? curCy),r.shop_id,P.from,P.to,'all',{sku:r.sku_id}), r.sales)}${td(orderLink(rateBar(sign, avg.sign, 'good'),r.shop_id,P.from,P.to,'delivered',{sku:r.sku_id}), sign ?? -1)}${td(orderLink(rateBar(rc(r.cancel), avg.cancel, 'bad'),r.shop_id,P.from,P.to,'pre',{sku:r.sku_id}), rc(r.cancel) ?? 0)}${td(orderLink(rateBar(rc(r.rejected), avg.rej, 'bad'),r.shop_id,P.from,P.to,'rejected',{sku:r.sku_id}), rc(r.rejected) ?? 0)}${td(orderLink(rateBar(rc(r.post), avg.post, 'bad'),r.shop_id,P.from,P.to,'post',{sku:r.sku_id}), rc(r.post) ?? 0)}${td(r.returned ? `${r.returned}（${pct(r.returned, r.units)}）` : '0', r.returned)}${td(String(pu), pu)}${td(delta(r.units, pu), pu ? (r.units - pu) / pu : 0)}</tr>`;
+async function ranking(env:Env,L:Lang,p:ReturnType<typeof periodOf>,shops:RankShop[],shop:number,f:RankFilter,
+  source:RankSource,currency:string,page?:string){
+  const full=page!==undefined;
+  const {items,links,avg,invalid,withProduct}=rankData(source,f,L);
+  const pg=pageOf({pg:page},items.length);
+  const list=full?items.slice(pg.offset,pg.offset+pg.per):items.slice(0,10);
+  const thumb=await thumbsOf(env,list);
+  const w=(k:Parameters<typeof rankText>[1])=>rankText(L,k);
+  const scope={shop:String(shop),from:p.from,to:p.to};
+  const controls=rankControls(L,bt(L,'products_h'),shops,scope,f,full,items.length,links,invalid);
+  const body=list.map(r=>{
+    const pid=r.product_id;
+    const name=f.product?(pid?r.product||pid:w('missing')):r.name||r.sku_id||pid||'—';
+    const title=r.product&&r.product!==name?name+' · '+r.product:name;
+    const detail=pid?`<a href="/products/p/${r.shop_id}/${encodeURIComponent(pid)}?from=${p.from}&amp;to=${p.to}">${esc(name)}</a>`:esc(name);
+    const store=!shop&&shops.length>1?`<span>${esc(shops.find(s=>s.id===r.shop_id)?.name)}</span>`:'';
+    let info='';
+    if(!f.product){
+      info=`<span>${esc(r.seller_sku||r.sku_id||'—')}</span>${r.cost==null?`<span class="pill">${esc(bt(L,'no_cost'))}</span>`:''}`;
+    }else if(pid){
+      // 从链接打开 SKU 构成时去掉整组的门槛，避免把销量较少的规格藏起来。
+      const variants=rankHref({...scope,shop:String(r.shop_id)},true,{plink:linkKey(r)});
+      const count=r.variants===1?w('single'):r.variants?w('variants').replace('{n}',String(r.variants)):w('details');
+      info=`<span>${esc(pid)}</span><a href="${esc(variants)}">${esc(count)}</a>`;
+    }
+    const label=`<div class="rk-name">${imgTag(thumb(r),44)}<div><div class="t" title="${esc(title)}">${detail}</div><div class="s">${store}${info}</div></div></div>`;
+    const drill=(html:string,state:Parameters<typeof orderLink>[4]='all')=>{
+      if(f.product&&!pid)return html;
+      return orderLink(html,r.shop_id,p.from,p.to,state,{...(!f.product?{sku:r.sku_id}:{}),...(pid&&withProduct?{pid}:{})});
+    };
+    const v=r.rates;
+    return `<tr>${[
+      td(label,name),td(drill(String(r.units)),r.units),td(drill(money(r.sales,r.cur??currency)),r.sales),
+      td(drill(rateBar(v.sign,avg.sign,'good'),'delivered'),v.sign??-1),
+      td(drill(rateBar(v.cancel,avg.cancel,'bad'),'pre'),v.cancel??0),
+      td(drill(rateBar(v.rejected,avg.rejected,'bad'),'rejected'),v.rejected??0),
+      td(drill(rateBar(v.post,avg.post,'bad'),'post'),v.post??0),
+      td(r.returned?`${r.returned}（${pct(r.returned,r.units)}）`:'0',r.returned),
+      td(String(r.previous),r.previous),td(delta(r.units,r.previous),r.change??0),
+    ].join('')}</tr>`;
   });
-  // 链接保留当前店铺和时间段
-  const keepQs = (o: Record<string, string>) => {
-    const m: Record<string, string> = {};
-    for (const k of ['shop', 'from', 'to', 'p']) if (q[k]) m[k] = String(q[k]);
-    return `/products/ranking?${new URLSearchParams({ ...m, ...o }).toString()}`;
-  };
-  const keepHidden = ['shop', 'from', 'to', 'p'].filter((k) => q[k]).map((k) => `<input type="hidden" name="${k}" value="${esc(q[k])}">`).join('');
-  const top=`/orders?${new URLSearchParams({shop:String(Number(q.shop)||0),from:P.from,to:P.to})}#products`;
-  const prodActs = `<nav class="seg sub" style="margin:0"><a href="${esc(top)}"${!showAll ? ' class="on"' : ''}>${esc(bt(L, 'top_n').replace('{n}', '10'))}</a><a href="${esc(keepQs({ pall: '1' }))}#products"${showAll && !pq ? ' class="on"' : ''}>${esc(bt(L, 'all_n').replace('{n}', String(skus.length)))}</a></nav>
-<form method="get" action="/products/ranking#products" class="inline" style="margin:0" role="search">${keepHidden}<input name="pq" value="${esc(q.pq ?? '')}" placeholder="${esc(bt(L, 'sku_search'))}…" aria-label="${esc(bt(L, 'sku_search'))}" style="width:180px"></form>`;
-  return `<div class="card sec-anchor" id="products">${panelHead(bt(L, 'products_h'), bt(L, 'products_note'), prodActs)}${
-    skuRows.length || !pq
-      ? sortTable(
-          [bt(L, 'sku'), bt(L, 'units'), bt(L, 'sales'), bt(L, 'sign_rate'), bt(L, 'cancel_rate'), bt(L, 'reject_rate'), bt(L, 'post_cancel_rate'), bt(L, 'returned_units'), bt(L, 'units_prev'), bt(L, 'change')],
-          skuRows,
-          '—',
-          'sticky-head',
-        )
-      : `<p class="empty">${esc(bt(L, 'no_match'))}</p>`
-  }${showAll ? pager(L, matched.length, ppg, (n) => `${keepQs({ ...(pq ? { pq } : { pall: '1' }), ppg: String(n) })}#products`) : ''}</div>`;
+  const table=body.length?rankTable(L,scope,f,full,[
+    ['name',f.product?w('link'):bt(L,'sku')],['units',bt(L,'units')],['sales',bt(L,'sales')],
+    ['sign',bt(L,'sign_rate')],['cancel',bt(L,'cancel_rate')],['rejected',bt(L,'reject_rate')],['post',bt(L,'post_cancel_rate')],
+    ['returned',bt(L,'returned_units')],['previous',bt(L,'units_prev')],['change',bt(L,'change')],
+  ],body):`<p class="empty">${esc(w(invalid?'invalid':f.badLink?'badLink':'empty'))}</p>`;
+  const pages=full?pager(L,items.length,pg,n=>rankHref(scope,true,{...rankParams(f,true),ppg:String(n)})):'';
+  return `<div class="card sec-anchor" id="products">${controls}${table}${pages}</div>`;
 }
 
 export async function bizPage(env: Env, u: SessionUser, L: Lang, q: Record<string, string | undefined>) {
   const shops = (await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter((s) =>
     inShopScope(u.shop_scope, s.id),
   );
-  const shopId = Number(q.shop ?? 0);
-  const shopIds = shopId && shops.some((s) => s.id === shopId) ? [shopId] : shops.map((s) => s.id);
-  const P = periodOf(q);
-  const filter = periodFilter(L, '/orders', shops, shopId, P, q);
+  const shopId = shops.find(s=>s.id===Number(q.shop))?.id??0;
+  const shopIds = shopId ? [shopId] : shops.map((s) => s.id);
+  const P = periodOf(q),rank=rankFilter(q);
+  const filter = periodFilter(L, '/orders', shops, shopId, P, q,rankParams(rank,false));
   if (!shopIds.length) return filter;
 
   const tBase = Date.now();
-  const [[cur,prev,srcCur,srcPrev,skus,skusPrev,regions],rfCur,rfPrev,as]=await Promise.all([
-    periodRollup(env,shopIds,P),
+  const [[cur,prev,srcCur,srcPrev,rankRows,regions],rfCur,rfPrev,as]=await Promise.all([
+    periodRollup(env,shopIds,P,rank),
     refundTotal(env, shopIds, P.from, P.to),
     refundTotal(env, shopIds, P.prevFrom, P.prevTo),
     afterSalesAgg(env, shopIds, P.from, P.to),
@@ -981,7 +955,7 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
   });
   const sources = `<div class="card sec-anchor" id="sources">${panelHead(bt(L, 'sources'))}${sortTable([bt(L, 'source'), bt(L, 'orders'), bt(L, 'gmv'), bt(L, 'share'), bt(L, 'prev'), bt(L, 'change')], srcRows, '—')}</div>`;
 
-  const products=await ranking(env,L,P,q,skus,skusPrev,curCy,false);
+  const products=await ranking(env,L,P,shops,shopId,rank,rankRows,curCy);
 
   // 退货退款
   const kindLabel = (k: string) => bt(L, k === 'cancel' ? 'k_cancel' : 'k_return');

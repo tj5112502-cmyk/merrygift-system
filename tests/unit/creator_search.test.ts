@@ -15,6 +15,7 @@ test('找达人跨来源只传公共筛选，切换不带自动查询、模板�
     const text=findTabs(L,'market',q)+findForm(L,'radar',{q:'"><script>'});
     assert.doesNotMatch(text,/go=|undefined|<script>/);
     assert.match(text,/&lt;script&gt;/);
+    assert.ok(text.includes('href="/kol/outreach"'));
   }
 });
 test('雷达和本地筛选上限、缺少粉丝数、合作标记、MCN、文本按同一输入过滤',()=>{

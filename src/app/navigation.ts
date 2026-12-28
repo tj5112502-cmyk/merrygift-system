@@ -14,6 +14,13 @@ const words = {
   account: ['个人菜单','Account','Akun'],
   business: ['经营','Business','Bisnis'],
   people: ['达人','Creators','Kreator'],
+  find: ['找达人与邀约','Find creators & invite','Cari kreator & undang'],
+  deskTab: ['工作台','Desk','Meja'],
+  findTab: ['找达人','Find','Cari'],
+  archiveTab: ['档案','Archive','Arsip'],
+  resultsTab: ['效果','Results','Hasil'],
+  samples: ['KOC 寄样','KOC samples','Sampel KOC'],
+  deals: ['KOL 合作','KOL deals','Kolaborasi KOL'],
   media: ['内容','Content','Konten'],
   service: ['商品与售后','Catalog & support','Produk & layanan'],
   system: ['系统','System','Sistem'],
@@ -44,6 +51,17 @@ export function navIcon(id:keyof typeof paths){
 type Area = 'today'|'business'|'service'|'people'|'media'|'system';
 type Link = {label:string;href:string};
 export type Group = {id:Area;name:string;links:Link[]};
+// 侧栏、手机菜单和收起侧栏后的页签共用同一组入口。品牌只能查寄样档案。
+export function creatorSections(L:Lang,canWork:boolean,store?:number){
+  const sampleUrl=canWork?'/kol/work/koc'+(store?'?store='+store:''):'/kol/work/samples'+(store?'?shop='+store:'');
+  return [
+    {key:'desk',href:'/kol/approvals',label:k(L,'wd_title'),tab:navText(L,'deskTab')},
+    {key:'find',href:'/kol/creators',label:canWork?navText(L,'find'):k(L,'discover'),tab:navText(L,'findTab')},
+    {key:'samples',href:sampleUrl,label:canWork?navText(L,'samples'):k(L,'wd_archive'),tab:canWork?'KOC':navText(L,'archiveTab')},
+    {key:'deals',href:'/kol?flow=kol',label:navText(L,'deals'),tab:'KOL'},
+    {key:'results',href:'/kol/results',label:k(L,'effects'),tab:navText(L,'resultsTab')},
+  ] as const;
+}
 export function sections(u:SessionUser,L:Lang){
   const say=(id:keyof typeof words)=>navText(L,id);
   const groups:Group[]=[];
@@ -57,17 +75,7 @@ export function sections(u:SessionUser,L:Lang){
     item('/orders/list',say('orders')),item('/orders/fulfillment',fulfillmentTitle(L)),
     ...(canSeeBiz(u)?[item('/ads',t(L,'ads'))]:[]),
   ]);
-  if(canSeeKol(u))add('people',[
-    item('/kol/approvals',k(L,'wd_title')),
-    ...(koc?[item('/kol/work/koc','KOC'),item('/kol/work/batch?tab=pending',k(L,'wd_bulkSamples')),
-      item('/kol/work/follow',k(L,'wd_follow')),item('/kol/work/inbox',k(L,'inbox'))]:[]),
-    item('/kol/work/samples',k(L,'wd_archive')),item('/kol',k(L,'collabs')),
-    item(canActAs(u,'supervisor')?'/kol/progress/projects':'/kol/progress',k(L,'progress')),
-    item('/kol/progress/payments',k(L,'pay_board')),item('/kol/results',k(L,'effects')),
-    item('/kol/creators',k(L,'discover')),
-    ...(koc?[item('/kol/creators/radar',k(L,'radar')),item('/kol/outreach',k(L,'outreach'))]:[]),
-    item('/kol/lives',k(L,'creator_lives')),
-  ]);
+  if(canSeeKol(u))add('people',creatorSections(L,koc).map(({href,label})=>item(href,label)));
   add('media',[
     ...(video?[item('/video',t(L,'videos')),item('/own/cuts',say('cuts')),item('/own/assets',say('library'))]:[]),
     item('/own/lives',say('lives')),item('/kb',t(L,'kb')),
@@ -180,6 +188,10 @@ body.workspace[data-slim]{padding-inline-start:0}
   .workspace .seg a{display:inline-flex;align-items:center;min-height:44px}
   .seg[data-fade]{mask-image:linear-gradient(to right,black calc(100% - 26px),transparent)}
 }
+@media(max-width:680px){
+  .creator-sections .seg{width:100%;gap:2px}
+  .creator-sections .seg a{flex:1 0 auto;min-width:44px;justify-content:center;padding-inline:5px}
+}
 @media(max-width:959px) and (prefers-reduced-motion:no-preference){
   #workspace-nav[data-open]{animation:show-rail .21s var(--ease-out-quart)}
   @keyframes show-rail{from{transform:translateY(32px);opacity:0}}
@@ -238,7 +250,17 @@ document.addEventListener('keydown',function(e){
   else if(profile.open){profile.open=false;profile.querySelector('summary').focus()}
 });
 var links=Array.from(nav.querySelectorAll('.rail-pages a'));
-var path=location.pathname,match=links.filter(function(a){return path===a.pathname||(a.pathname!=='/'&&path.startsWith(a.pathname+'/'))})
+// 达人详情、旧书签和同一流程的别名都沿用页面选中的分区，不再一律命中 /kol。
+var path=location.pathname,creator=document.querySelector('main .creator-sections a[aria-current]');
+var section=creator&&creator.pathname;
+// 账号详情、交接和独立联系方式页只有返回链接，沿用它们所属的达人库。
+if(!section&&(path==='/kol/handover'||path.startsWith('/kol/identities/')||
+    path.startsWith('/kol/contacts/')&&!new URLSearchParams(location.search).has('deal')))section='/kol/creators';
+var currentSection=section&&links.find(function(a){return a.pathname===section});
+if(currentSection&&creator&&currentSection.search!==creator.search){
+  currentSection.setAttribute('href',currentSection.pathname+creator.search);
+}
+var match=currentSection||links.filter(function(a){return path===a.pathname||(a.pathname!=='/'&&path.startsWith(a.pathname+'/'))})
   .sort(function(a,b){return b.pathname.length-a.pathname.length})[0]||nav.querySelector('[aria-current]');
 if(match){
   links.forEach(function(a){if(a!==match)a.removeAttribute('aria-current')});

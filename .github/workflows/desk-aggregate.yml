@@ -1,0 +1,29 @@
+name: 私有核验达人工作台汇总
+on:
+  push:
+    branches: [codex/creator-desk-readback-20261228]
+permissions:
+  contents: read
+jobs:
+  readonly:
+    if: >-
+      github.repository == 'tj5112502-cmyk/merrygift-system' &&
+      github.event.repository.private == true &&
+      github.actor == 'tj5112502-cmyk' && github.triggering_actor == github.actor &&
+      github.ref == 'refs/heads/codex/creator-desk-readback-20261228' &&
+      github.event.forced == false && github.event.commits[0].id == github.sha &&
+      github.event.created == false && github.event.head_commit.id == github.sha &&
+      github.event.before == 'dab6f180d016ac58be19e0010af6724319933729' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: 本次只读核对分店权限及优先待办汇总
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          umask 077
+          ulimit -c 0
+          python3 -I -B scripts/desk-aggregate.py

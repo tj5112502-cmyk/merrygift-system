@@ -29,6 +29,7 @@ import { registerIntake } from './kol_intake';
 import { registerKocSamples } from './kol_koc_samples';
 import { registerLives } from './kol_lives';
 import { registerPayBoard } from './kol_pay';
+import { registerBudget } from './kol_budget';
 import { registerRadar } from './kol_radar';
 import { registerSettlements } from './kol_settlements';
 import { team } from './kol_team_routes';
@@ -76,6 +77,7 @@ registerOutreach(kol, async (c) => subnav(c.get('lang'), /\/(?:creators\/market|
 
 // 达人看板和付款看板共用导航，合作下一步提示来自 kol/next_step.ts。
 registerPayBoard(kol, { nav: async (c, on) => subnav(c.get('lang'), on, menuFor(c.get('user')!)) });
+registerBudget(kol, { nav: async (c, on) => subnav(c.get('lang'), on, menuFor(c.get('user')!)) });
 registerIntake(kol,visibleShops,async c=>subnav(c.get('lang'),'projects',menuFor(c.get('user')!)),back,flashOf);
 registerRadar(kol, { nav: async (c, on) => subnav(c.get('lang'), on, menuFor(c.get('user')!)) });
 registerBoard(kol, { nav: async (c, on) => subnav(c.get('lang'), on, menuFor(c.get('user')!)), nextStep: (L, col, a, p, v) => nextStep(L, col, a, p, v) });

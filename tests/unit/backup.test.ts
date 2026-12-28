@@ -57,6 +57,8 @@ function seed({ db, files }: ReturnType<typeof setup>, orders = true) {
     INSERT INTO kol_projects(id,name,created_at,updated_at) VALUES (1,'香水',0,0);
     INSERT INTO kol_collabs(id,creator_id,shop_id,project_id,stage,gross_minor,contract_key,invoice_key,created_at,updated_at)
       VALUES (1,1,1,1,'accepted',80000000,'kol/1/contract','kol/1/invoice',0,0);
+    INSERT INTO kol_budget_tiers(id,project_id,seq,name,budget_minor,months_json,updated_at) VALUES (1,1,1,'中腰部',80000000,'{"2027-01":[80000000,0]}',0);
+    INSERT INTO kol_budget_picks(collab_id,tier_id,picked_at) VALUES (1,1,0);
     INSERT INTO kol_reviews(collab_id,contract_key,created_at) VALUES (1,'kol/1/contract',0);
     INSERT INTO kol_approvals(collab_id,step,role,status,created_at) VALUES (1,'contract','supervisor','approved',0);
     INSERT INTO kol_payments(collab_id,seq,label,amount_minor,trigger,status,proof_key,created_at,updated_at)

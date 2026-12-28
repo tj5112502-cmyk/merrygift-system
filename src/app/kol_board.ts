@@ -122,6 +122,7 @@ const B = {
   b_used: ['本月全团队已确认占用', 'Whole-team commitments this month', 'Komitmen tim bulan ini'],
   b_left: ['可用预算（负数为超额）', 'Available (negative = over)', 'Sisa (negatif = lebih)'],
   b_unset: ['未设置', 'Not set', 'Belum diatur'],
+  b_by_shop: ['这里是两店合计，按店铺和项目分开看 →', 'This is both shops combined. Split by shop and project →', 'Ini gabungan kedua toko. Lihat per toko dan proyek →'],
   b_note: [
     '全团队短视频月预算按本轮合同全部通过的月份占用，按含税金额计算，缺失时沿用税前报价。取消不再占用，实付保留在付款记录中。',
     'Team video budget uses gross fees in the month of full approval, falling back to pre-tax rates. Cancellation releases the commitment. Payments remain on record.',
@@ -579,7 +580,7 @@ ${kpi(bt(L, 'net_gmv'), idr(S.net.value), bt(L, 'of_n', { a: wl, c: S.net.covere
 <form class="inline" method="get" action="/kol/analytics">${keep}<label>${esc(bt(L, 'b_month'))}<input type="month" name="bm" value="${esc(bm)}"></label><button class="ghost">${esc(bt(L, 'apply'))}</button></form>
 <div class="grid" style="margin:12px 0">${kpi(bt(L, 'b_total'), amount == null ? esc(bt(L, 'b_unset')) : idr(amount))}${kpi(bt(L, 'b_used'), idr(used), 'IDR')}
 <div class="card kpi" style="margin:0"><div class="l">${esc(bt(L, 'b_left'))}</div><div class="v${left != null && left < 0 ? ' bad' : ''}">${idr(left)}</div><div class="muted" style="font-size:12px">IDR</div></div></div>
-${amount ? bar(pct(used, amount)) : ''}<p class="muted" style="font-size:13px">${esc(bt(L, 'b_note'))}</p>
+${amount ? bar(pct(used, amount)) : ''}<p class="muted" style="font-size:13px">${esc(bt(L, 'b_note'))}${canEdit ? ` <a href="/kol/progress/budget">${esc(bt(L, 'b_by_shop'))}</a>` : ''}</p>
 ${canEdit ? `<form class="inline" method="post" action="/kol/analytics/budget">${keep}<input type="hidden" name="bm" value="${esc(bm)}"><label>${esc(bt(L, 'b_total'))} · ${esc(bm)}<input name="amount" inputmode="numeric" value="${amount == null ? '' : amount / 100}" required></label><label>${esc(bt(L, 'b_reason'))}<input name="reason" required maxlength="300"></label><button>${esc(bt(L, 'save'))}</button></form>` : ''}</div>`;
     }
 

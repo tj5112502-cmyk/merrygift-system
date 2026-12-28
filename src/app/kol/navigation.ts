@@ -11,7 +11,7 @@ import { subnav as segNav, type NavItem } from '../layout';
 
 // 当前分区由页面指定。旧地址、侧栏收起或从详情返回时使用同一套高亮。
 const SAMPLE_TABS=['koc','batch','samples'];
-const DEAL_TABS=['workflow','collabs','overview','projects','payments','lives'];
+const DEAL_TABS=['workflow','collabs','overview','projects','budget','payments','lives'];
 const FIND_TABS=['creators','radar','market','outreach'];
 const EFFECT_TABS=['roi','analytics','performance','renewal','week','assets','videos'];
 type NavCounts = { pending?:number; inbox:boolean; lead:boolean };
@@ -42,7 +42,7 @@ export const subnav = (L: Lang, on: string, counts: NavCounts, scope?:number) =>
     tab('/kol?flow=kol','workflow',jt(L,'flow')),
     tab('/kol','collabs',jt(L,'allDeals')),
     tab('/kol/progress','overview',k(L,'progress')),
-    ...(lead?[tab('/kol/progress/projects','projects',k(L,'budget_tab'))]:[]),
+    ...(lead?[tab('/kol/progress/projects','projects',k(L,'budget_tab')),tab('/kol/progress/budget','budget',k(L,'budget_plan'))]:[]),
     tab('/kol/progress/payments','payments',k(L,'pay_board')),
     tab('/kol/lives','lives',k(L,'creator_lives')),
   ],2);

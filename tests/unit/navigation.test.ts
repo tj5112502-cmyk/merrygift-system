@@ -57,6 +57,7 @@ test('达人侧栏与手机分区只保留五个入口，原链接仍可按角�
     for(const url of ['/kol/work/koc','/kol/work/batch?tab=pending','/kol/work/follow','/kol/work/inbox','/kol/creators/radar','/kol/outreach'])
       assert.equal(paths.includes(url),!brand,role+' '+url);
     assert.equal(paths.includes('/kol/progress/projects'),lead);
+    assert.equal(paths.includes('/kol/progress/budget'),lead);
   }
 });
 test('达人各子页只选中一个分区，审样、寄样与档案切换保留当前店铺',()=>{
@@ -65,7 +66,7 @@ test('达人各子页只选中一个分区，审样、寄样与档案切换保�
     '/kol/approvals':['approvals','follow','inbox'],
     '/kol/creators':['creators','radar','market','outreach'],
     '/kol/work/koc':['koc','batch','samples'],
-    '/kol?flow=kol':['workflow','collabs','projects','overview','payments','lives',''],
+    '/kol?flow=kol':['workflow','collabs','projects','overview','budget','payments','lives',''],
     '/kol/results':['roi','videos','assets','analytics','performance','renewal','week'],
   };
   for(const [href,keys] of Object.entries(groups))for(const key of keys){

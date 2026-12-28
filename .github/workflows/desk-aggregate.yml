@@ -13,7 +13,7 @@ jobs:
       github.ref == 'refs/heads/codex/tz-permission-readback-20261228' &&
       github.event.forced == false && github.event.commits[0].id == github.sha &&
       github.event.created == false && github.event.head_commit.id == github.sha &&
-      github.event.before == '08a5670deb31b8f171d8b1e229fcc52c0ff9d9d6' && github.run_attempt == 1
+      github.event.before == '60e1db40df2206b6706c2e69744f3a519047ead8' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

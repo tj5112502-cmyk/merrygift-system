@@ -5,7 +5,7 @@ import {d1} from './d1shim';
 import {encryptString} from '../../src/lib/crypto';
 import {now} from '../../src/env';
 import {syncTracking} from '../../src/hub/sync';
-import {syncFinance} from '../../src/hub/finance';
+import {repairStatements,syncFinance} from '../../src/hub/finance';
 
 async function setup(t:any,reply:(path:string)=>any){
   const db=schemaDb();
@@ -57,7 +57,7 @@ test('平台换结算单号：重发的旧结算单不重复入库，新单用 2
   const bill=(id:string,d:string,v:string,payment_status='SETTLED')=>({id,statement_time:at(d),currency:'IDR',settlement_amount:v,revenue_amount:v,payment_status});
   let today=bill('389','2026-12-19','5','ACCUMULATING'),empty=true;
   const {db,env,calls,run}=await setup(t,p=>p==='/finance/202309/statements'?ok({statements:[bill('386','2026-12-16','100'),bill('385','2026-12-14','7'),bill('387','2026-12-17','40'),bill('388','2026-12-18','0'),today]})
-    :p==='/finance/202501/statements/387/statement_transactions'&&!empty?ok({transactions:[{id:'N1',type:'ORDER',order_id:'B',currency:'IDR',settlement_amount:'40',revenue_amount:'50',fee_tax_amount:'-10',
+    :p==='/finance/202501/statements/387/statement_transactions'&&!empty?ok({transactions:[{id:'N1',type:'ORDER',order_id:'B',settlement_amount:'40',revenue_amount:'50',fee_tax_amount:'-10',
       fee_tax_breakdown:{fee:{platform_commission_amount:'-6',gmv_max_coupon_fee:'-4'}}}]})
     :p==='/finance/202501/statements/389/statement_transactions'?ok({transactions:[{id:'N2',type:'ORDER',order_id:'C',currency:'IDR',settlement_amount:'9'}]}):ok({}));
   // 线上现状：旧单有明细；重发的旧单和新单都是「已拉完、0 笔」
@@ -76,6 +76,10 @@ test('平台换结算单号：重发的旧结算单不重复入库，新单用 2
   assert.deepEqual(bills(),['387:1','388:1','389:1','771:1']);
   assert.equal(run('finance').status,'ok');
   assert.equal((db.prepare('SELECT SUM(settlement_minor) s FROM fin_transactions').get() as any).s,14900);
+  // 202501 的明细不带币种：新拉的用结算单币种，之前存成空的也补上
+  const cur=()=>(db.prepare("SELECT currency c FROM fin_transactions WHERE tx_id='N1'").get() as any).c;
+  assert.equal(cur(),'IDR');
+  db.exec("UPDATE fin_transactions SET currency=NULL WHERE tx_id='N1'");await repairStatements(env,1);assert.equal(cur(),'IDR');
   const tx=db.prepare("SELECT fee_minor,amounts_json j FROM fin_transactions WHERE tx_id='N1'").get() as any;
   assert.equal(tx.fee_minor,-1000);
   assert.deepEqual(JSON.parse(tx.j),{settlement_amount:4000,revenue_amount:5000,fee_amount:-1000,platform_commission_amount:-600,gmv_max_coupon_fee:-400});

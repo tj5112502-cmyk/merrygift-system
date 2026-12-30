@@ -253,7 +253,12 @@ details.mf>summary{display:none}
 .lc-plot{position:relative;height:100%}.lc-plot svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
 .lc-yt{position:absolute;left:0;transform:translateY(-50%);font-size:11px;color:var(--text-3);line-height:1;white-space:nowrap}
 .lc-ys{position:absolute;left:0;top:8px;bottom:24px}.lc-xs{position:absolute;right:0;bottom:0;height:16px}
+.lc-ys.lc-right{left:auto;right:0}.lc-ys.lc-right .lc-yt{left:10px}.lc-ys.lc-right .lc-yt::before{content:"";position:absolute;left:-9px;top:50%;width:5px;border-top:1px solid var(--faint)}
 .lc-xt{position:absolute;top:0;font-size:11px;color:var(--text-3);white-space:nowrap;line-height:16px}
+.product-trend .lc-yt,.product-trend .lc-xt{color:var(--text-2)}
+.product-trend .lc-xs{container:trend-dates / inline-size}
+@container trend-dates (max-width:760px){.lc-xt:not(:first-child):not(:last-child):not([data-mid]){display:none}}
+@container trend-dates (max-width:240px){.lc-xt:not(:first-child):not(:last-child){display:none}}
 .lc-dot{position:absolute;width:8px;height:8px;border-radius:50%;transform:translate(-50%,-50%);box-shadow:0 0 0 2px var(--surface);pointer-events:none}.lc-dot.sm{width:5px;height:5px;box-shadow:none}.lc-dot.on{width:9px;height:9px;z-index:1}
 .lc-mark{position:absolute;bottom:-6px;width:2px;height:6px;margin-left:-1px;background:var(--bad);border-radius:1px}
 .lc-x{position:absolute;top:0;bottom:0;width:1px;background:var(--faint);pointer-events:none}
@@ -261,6 +266,7 @@ details.mf>summary{display:none}
 .lc-legend i{display:inline-block;width:14px;height:3px;border-radius:2px}.lc-legend b{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
 .lc-tip{position:absolute;pointer-events:none;background:var(--floating);backdrop-filter:saturate(180%) blur(16px);-webkit-backdrop-filter:saturate(180%) blur(16px);border:1px solid var(--hairline);border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,0.08);padding:6px 10px;font-size:12px;line-height:1.5;white-space:nowrap;z-index:2}
 .lc-tip .h{color:var(--text-2);font-size:11.5px;margin-bottom:2px}.lc-tip i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}.lc-tip b{font-variant-numeric:tabular-nums}
+.product-trend .lc-tip{width:max-content;max-width:100%;white-space:normal;overflow-wrap:anywhere}
 .lc-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap}.lc-head h3{margin:0}.lc-block+.lc-block{margin-top:20px;padding-top:16px;border-top:1px solid var(--hairline)}
 .lc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:22px 28px}.lc-grid>.lc-block+.lc-block{margin-top:0;padding-top:0;border-top:none}
 .empty{padding:14px 0;color:var(--text-2);font-size:13px;text-align:center}

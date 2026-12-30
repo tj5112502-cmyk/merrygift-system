@@ -16,6 +16,88 @@ test('商品走势：分桶', () => {
   assert.equal(defaultRange('2026-12-12', 'week')[0], '2026-09-21');
 });
 
+// 图上位置和悬停原值一起检查，防止“数值正确、曲线贴底”回归。y 为距图顶的百分比。
+function plotted(html: string): Array<{ n: string; p: [number, number, string, string][] }> {
+  const data = html.match(/data-c="([^"]+)"/);
+  assert.ok(data);
+  return JSON.parse(data[1].replaceAll('&quot;', '"'));
+}
+
+test('商品走势：曝光和订单量级悬殊时分轴，保留读数和汇总', async () => {
+  const db = schemaDb();
+  db.exec('PRAGMA foreign_keys = OFF');
+  db.exec(`INSERT INTO product_perf_days (shop_id, product_id, day, impressions, page_views, visitors, orders, units, gmv_minor, updated_at) VALUES
+    (1, 'p', '2026-05-01', 240000, 12000, 5000, 25, 30, 100000000, 1),
+    (1, 'p', '2026-05-02', 60000, 6000, 2000, 75, 80, 300000000, 1)`);
+  const show = (m: string, lang: 'zh' | 'en' | 'id' = 'zh') =>
+    productTrendPage({ DB: d1(db) } as any, lang, { id: 1, name: 'Demo' }, 'p', { m, from: '2026-05-01', to: '2026-05-02' });
+  const html = await show('imp,ord');
+  const [imp, orders] = plotted(html);
+  assert.ok(orders.p[0][1] - orders.p[1][1] > 40, `订单曲线被压扁：${orders.p.map((p) => p[1])}`);
+  assert.ok(imp.p[0][1] < imp.p[1][1]);
+  assert.deepEqual(orders.p.map((p) => p[2]), ['25', '75']);
+  assert.ok(html.includes('曝光 <b>300,000</b>') && html.includes('订单 <b>100</b>'));
+  assert.ok(html.includes('左轴') && html.includes('右轴'));
+  assert.ok(html.includes('>300K</span>') && html.includes('>80</span>'));
+  const lines = [...html.matchAll(/<polyline points="([^"]+)"/g)];
+  assert.deepEqual(lines[1][1].split(' ').map((v) => Number(v.split(',')[1])), orders.p.map((p) => p[1]));
+  assert.ok((await show('imp,ord', 'en')).includes('Right axis'));
+  assert.ok((await show('imp,ord', 'id')).includes('Sumbu kanan'));
+
+  const close = await show('ord,units');
+  assert.ok(!close.includes('右轴'));
+  assert.deepEqual(plotted(close).map((s) => s.p[1][1]), [6.25, 0]);
+  const multi = await show('imp,pv,ord');
+  assert.ok(multi.includes('各自') && !multi.includes('右轴'));
+  assert.equal(plotted(multi)[2].p[1][1], 0);
+  const mixed = await show('ctr,gmv');
+  assert.ok(mixed.includes('右轴') && mixed.includes('>10.0%</span>') && mixed.includes('>3jt</span>'));
+  assert.deepEqual(plotted(mixed).map((s) => s.p[0][2]), ['5.00%', '1jt']);
+  db.close();
+});
+
+test('商品走势：很小的非零比例不会读成零，右轴刻度、提示、明细都保留百分号', async () => {
+  const db = schemaDb();
+  db.exec('PRAGMA foreign_keys = OFF');
+  const ins = db.prepare(`INSERT INTO product_perf_days (shop_id, product_id, day, impressions, page_views, visitors, orders, units, gmv_minor, updated_at)
+    VALUES (1, 'p', ?, 1000000, ?, 0, 0, 0, 0, 1)`);
+  for (let i = 1; i <= 3; i++) ins.run(`2026-07-0${i}`, i);
+  const page = await productTrendPage({ DB: d1(db) } as any, 'zh', { id: 1, name: 'Demo' }, 'p',
+    { m: 'imp,ctr', from: '2026-07-01', to: '2026-07-03' });
+  assert.deepEqual(plotted(page)[1].p.map((p) => p[2]), ['0.0001%', '0.0002%', '0.0003%']);
+  assert.ok(page.includes('>0.0001%</span>') && page.includes('<td>0.0003%</td>'));
+  db.close();
+});
+
+test('商品走势：量级按可见指标判断，渠道之间保留比例，零值和缺值不触发分轴', async () => {
+  const db = schemaDb();
+  db.exec('PRAGMA foreign_keys = OFF');
+  const ins = db.prepare(`INSERT INTO product_perf_days (shop_id, product_id, day, impressions, page_views, visitors, orders, units, gmv_minor, channels_json, updated_at)
+    VALUES (1, 'p', ?, ?, 80, 50, ?, 10, 100, ?, 1)`);
+  const channels = JSON.stringify({ VIDEO: { impressions: 100, page_views: 80, units: 10 }, LIVE: { impressions: 25, page_views: 20, units: 1 } });
+  ins.run('2026-06-01', 90, 10, '{}');
+  ins.run('2026-06-02', 100, 10, '{}');
+  ins.run('2026-06-03', 125, 0, channels);
+  const show = (m: string, day: string, ch = 'all') =>
+    productTrendPage({ DB: d1(db) } as any, 'zh', { id: 1, name: 'Demo' }, 'p', { m, from: day, to: day, ch });
+  assert.ok(!(await show('imp,ord', '2026-06-01')).includes('右轴')); // 9 倍
+  assert.ok((await show('imp,ord', '2026-06-02')).includes('右轴')); // 10 倍
+  const zero = await show('imp,ord', '2026-06-03');
+  assert.ok(!zero.includes('右轴'));
+  assert.deepEqual(plotted(zero)[1].p[0], [500, 100, '0', '06-03']);
+  assert.deepEqual(plotted(await show('imp,sign', '2026-06-03'))[1].p, []);
+  const compare = (m: string) => show(m, '2026-06-03', 'cmp');
+  const dual = await compare('imp,units');
+  assert.ok(dual.includes('右轴'));
+  assert.deepEqual(plotted(dual).map((s) => s.p[0][1]), [0, 100, 75, 0, 100, 90]);
+  const shared = await compare('imp,pv,gmv'); // GMV 被截去，不改变前两个指标的刻度
+  assert.ok(!shared.includes('右轴') && !shared.includes('各自'));
+  assert.deepEqual(plotted(shared).map((s) => s.p[0][1]), [0, 100, 75, 20, 100, 80]);
+  const multi = await compare('imp,units,ord');
+  assert.deepEqual(plotted(multi).map((s) => s.p[0][1]), [0, 100, 75, 0, 100, 90, 100]);
+  db.close();
+});
+
 test('商品走势：页面能跑，按周合计、渠道、签收', async () => {
   const db = schemaDb();
   const t = Math.floor(Date.now() / 1000);

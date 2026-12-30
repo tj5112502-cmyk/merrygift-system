@@ -8,7 +8,7 @@ import type { Env } from '../env';
 import { numLocale } from '../lib/fmt';
 import type { Lang } from './i18n';
 import { esc, panelHead } from './layout';
-import { chartBlock, compact, compactIdr, lineChart } from './charts';
+import { chartBlock, compact, compactIdr, lineChart, type LineSeries } from './charts';
 import { FATE_SQL } from './fulfillment';
 import { it } from './biz_insights';
 import { coverOf, imgTag } from './products';
@@ -66,6 +66,13 @@ const T = {
   cmp: ['渠道对比', 'Compare channels', 'Bandingkan kanal'],
   metrics: ['指标', 'Metrics', 'Metrik'],
   period: ['时间', 'Period', 'Periode'],
+  leftAxis: ['左轴', 'Left axis', 'Sumbu kiri'],
+  rightAxis: ['右轴', 'Right axis', 'Sumbu kanan'],
+  scaled: [
+    '各指标按各自的峰值缩放，只比较走势。同一指标的各渠道共用刻度。具体数值见下方明细。',
+    'Each metric uses its own peak to show trends. Channels share a scale for the same metric. See the table for exact values.',
+    'Setiap metrik memakai nilai puncaknya untuk menunjukkan tren. Semua kanal memakai skala yang sama untuk metrik yang sama. Lihat angka lengkap di tabel.',
+  ],
   sign: ['签收率（系统订单）', 'Delivery rate (order sync)', 'Tingkat terkirim (sinkron)'],
   upv: ['件数 ÷ 访客', 'Units ÷ visitors', 'Unit ÷ pengunjung'],
   table: ['明细', 'Details', 'Rincian'],
@@ -78,6 +85,12 @@ const T = {
   ],
 } as const;
 const tt = (L: Lang, k: keyof typeof T) => T[k][L === 'en' ? 1 : L === 'id' ? 2 : 0] as string;
+
+// 小于 0.1% 时保留两位有效数字，避免非零值读成 0.00%，或多个纵轴刻度取整后重复。
+function fmtRate(v: number): string {
+  const pct = v * 100;
+  return `${pct > 0 && pct < 0.1 ? Number(pct.toPrecision(2)) : pct.toFixed(pct < 10 ? 2 : 1)}%`;
+}
 
 export async function productTrendPage(env: Env, L: Lang, shop: { id: number; name: string }, pid: string, q: Record<string, string | undefined>,user?:SessionUser) {
   const g: Gran = q.g === 'week' || q.g === 'month' ? q.g : 'day';
@@ -171,7 +184,7 @@ export async function productTrendPage(env: Env, L: Lang, shop: { id: number; na
   const label = (m: Met, single: boolean) =>
     m === 'imp' ? it(L, 'impressions') : m === 'pv' ? it(L, 'page_views') : m === 'ctr' ? it(L, 'ctr') : m === 'vis' ? it(L, 'visitors') : m === 'ord' ? it(L, 'orders') : m === 'cvr' ? (single ? tt(L, 'upv') : it(L, 'cvr')) : m === 'units' ? it(L, 'units') : m === 'gmv' ? it(L, 'gmv') : tt(L, 'sign');
   const isRate = (m: Met) => m === 'ctr' || m === 'cvr' || m === 'sign';
-  const fmtV = (m: Met, v: number | null) => (v == null ? '—' : isRate(m) ? `${(v * 100).toFixed(v < 0.1 ? 2 : 1)}%` : m === 'gmv' ? `IDR ${Math.round(v).toLocaleString(numLocale())}` : Math.round(v).toLocaleString(numLocale()));
+  const fmtV = (m: Met, v: number | null) => (v == null ? '—' : isRate(m) ? fmtRate(v) : m === 'gmv' ? `IDR ${Math.round(v).toLocaleString(numLocale())}` : Math.round(v).toLocaleString(numLocale()));
   const xLabel = (k: string) => (g === 'month' ? k : g === 'week' ? `${k.slice(5)}${L === 'zh' ? ' 周' : ' wk'}` : k.slice(5));
 
   const single = view !== 'all' && view !== 'cmp';
@@ -228,34 +241,53 @@ export async function productTrendPage(env: Env, L: Lang, shop: { id: number; na
     const t = a.reduce((o, x) => ({ imp: o.imp + x.imp, pv: o.pv + x.pv, vis: o.vis + x.vis, ord: (o.ord ?? 0) + (x.ord ?? 0), units: o.units + x.units, gmv: o.gmv + x.gmv }), zero());
     return val(t, m, '', single);
   };
-  // 一张图：选中的指标各一条线。单位一样（都是比例 / 都是数量 / 只有 GMV）就共用刻度，否则各自按最大值缩放只比走势
+  // 先组装实际绘制的线，渠道对比中未画出的指标不应影响刻度。
   const kind = (m: Met) => (isRate(m) ? 'rate' : m === 'gmv' ? 'idr' : 'n');
   const shown = MET.filter((m) => sel.has(m));
-  const kinds = new Set(shown.map(kind));
-  const shared = kinds.size === 1;
-  const fmtOf = (m: Met) => (isRate(m) ? (v: number) => `${(v * 100).toFixed(v < 0.1 ? 2 : 1)}%` : m === 'gmv' ? compactIdr : compact);
+  const fmtOf = (m: Met) => (isRate(m) ? fmtRate : m === 'gmv' ? compactIdr : compact);
   const COLORS: Record<Met, string> = { imp: 'var(--accent)', pv: 'var(--text-3)', ctr: 'var(--heat)', vis: 'var(--live)', ord: 'var(--ok)', cvr: 'var(--bad)', units: 'var(--ink)', gmv: 'var(--text-2)', sign: 'var(--accent-link)' };
   const CH_COLORS: Record<Ch, string> = { VIDEO: 'var(--accent)', PRODUCT_CARD: 'var(--heat)', LIVE: 'var(--ok)' };
   const pts = (get: (k: string) => number | null) => keys.map((k, i) => ({ x: i, y: get(k), label: xLabel(k) }));
-  const series: Array<{ name: string; pts: Array<{ x: number; y: number | null; label: string }>; color: string; dashed?: boolean; area?: boolean; ownScale: boolean; fmt: (v: number) => string }> = [];
+  const series: Array<LineSeries & { metric: Met }> = [];
   let cmpCut = false;
   if (view === 'cmp') {
     const perCh = shown.filter((m) => m !== 'ord' && m !== 'sign');
     cmpCut = perCh.length > 2;
     perCh.slice(0, 2).forEach((m, mi) => {
       for (const c of CHS)
-        series.push({ name: `${it(L, `ch_${c}` as any)} · ${label(m, true)}`, pts: pts((k) => val(byCh.get(c)!.get(k)!, m, k, true)), color: CH_COLORS[c], dashed: mi === 1, area: false, ownScale: !shared, fmt: fmtOf(m) });
+        series.push({ name: `${it(L, `ch_${c}` as any)} · ${label(m, true)}`, pts: pts((k) => val(byCh.get(c)!.get(k)!, m, k, true)), color: CH_COLORS[c], dashed: mi === 1, area: false, metric: m, fmt: fmtOf(m) });
     });
     for (const m of shown.filter((x) => x === 'ord' || x === 'sign'))
-      series.push({ name: label(m, false), pts: pts((k) => val(tot.get(k)!, m, k, false)), color: COLORS[m], area: false, ownScale: !shared, fmt: fmtOf(m) });
+      series.push({ name: label(m, false), pts: pts((k) => val(tot.get(k)!, m, k, false)), color: COLORS[m], area: false, metric: m, fmt: fmtOf(m) });
   } else {
     for (const m of shown)
-      series.push({ name: label(m, single), pts: pts((k) => val(single ? byCh.get(view as Ch)!.get(k)! : tot.get(k)!, m, k, single)), color: COLORS[m], area: shown.length === 1, ownScale: !shared, fmt: fmtOf(m) });
+      series.push({ name: label(m, single), pts: pts((k) => val(single ? byCh.get(view as Ch)!.get(k)! : tot.get(k)!, m, k, single)), color: COLORS[m], area: shown.length === 1, metric: m, fmt: fmtOf(m) });
+  }
+
+  // 同一指标的所有渠道共用一个峰值，保留渠道间的相对大小。
+  const peaks = new Map<Met, number>();
+  for (const { metric, pts } of series) {
+    let peak = peaks.get(metric) ?? 0;
+    for (const { y } of pts) if (y != null && Number.isFinite(y)) peak = Math.max(peak, y);
+    peaks.set(metric, peak);
+  }
+  const metrics = [...peaks.keys()];
+  const positive = [...peaks.values()].filter((v) => v > 0);
+  // 小指标最多占图高的 1/10 时分开缩放。全零或缺值不参与倍数判断。
+  const distant = positive.length > 1 && Math.max(...positive) >= 10 * Math.min(...positive);
+  const split = distant || new Set(metrics.map(kind)).size > 1;
+  const dual = split && metrics.length === 2 && positive.length === 2;
+  for (const s of series) {
+    if (dual) {
+      s.axis = s.metric === metrics[0] ? { side: 'left', label: tt(L, 'leftAxis') } : { side: 'right', label: tt(L, 'rightAxis') };
+    } else if (split) {
+      s.ownScale = { max: peaks.get(s.metric)! };
+    }
   }
   const totals = view === 'cmp' ? '' : shown.map((m) => `${esc(label(m, single))} <b>${esc(fmtV(m, sum(m, keys.map((k) => (single ? byCh.get(view as Ch)!.get(k)! : tot.get(k)!)), keys)))}</b>`).join(' · ');
-  const scaleNote = shared ? '' : L === 'en' ? 'Each line is scaled to its own maximum (compare shapes); hover or see the table for exact numbers.' : L === 'id' ? 'Tiap garis diskalakan ke nilai maksimumnya sendiri (bandingkan bentuk); arahkan kursor atau lihat tabel untuk angka pasti.' : '指标单位不同，每条线按自己的最大值缩放，只比走势高低；具体数字看悬停或下面明细。';
+  const scaleNote = split && !dual ? tt(L, 'scaled') : '';
   const cutNote = cmpCut ? (L === 'en' ? ' Channel comparison draws the first 2 metrics only.' : L === 'id' ? ' Perbandingan kanal hanya menggambar 2 metrik pertama.' : ' 渠道对比只画前 2 个指标（每个指标 3 条线）。') : '';
-  const chartCard = `<div class="card">${chartBlock(tt(L, 'title'), lineChart({ series, height: 320, yFmt: fmtOf(shown[0]), xFmt: (x) => xLabel(keys[Math.round(x)] ?? ''), xTicks: 8, legend: true, aria: series.map((x) => x.name).join(' / ') }), { sub: totals ? `${esc(L === 'en' ? 'Period' : L === 'id' ? 'Periode' : '整段')}：${totals}` : '', note: (scaleNote + cutNote).trim() || undefined })}</div>`;
+  const chartCard = `<div class="card product-trend" data-chart-tap>${chartBlock(tt(L, 'title'), lineChart({ series, height: 320, yFmt: series[0].fmt, xFmt: (x) => xLabel(keys[Math.round(x)] ?? ''), xTicks: 8, legend: true }), { sub: totals ? `${esc(L === 'en' ? 'Period' : L === 'id' ? 'Periode' : '整段')}：${totals}` : '', note: (scaleNote + cutNote).trim() || undefined })}</div>`;
 
   // 明细表：每个桶一行，新的在上
   const rowsAgg = (k: string) => (single ? byCh.get(view as Ch)!.get(k)! : tot.get(k)!);

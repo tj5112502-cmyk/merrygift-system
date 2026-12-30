@@ -112,7 +112,7 @@ http
         gmv: { amount: String(500000 * k), currency: 'IDR' }, impression_breakdowns: b(6000 * k, 100, 2900 * k), page_view_breakdowns: b(200 * k, 5, 95 * k), avg_page_visitor_breakdowns: b(170 * k, 4, 76 * k),
         unit_sold_breakdowns: b(5 * k, 0, k), gmv_breakdowns: [{ type: 'LIVE', amount: '0' }, { type: 'VIDEO', amount: String(400000 * k) }, { type: 'PRODUCT_CARD', amount: String(100000 * k) }] }] } } });
     }
-    if (url.pathname === '/finance/202309/statements/ST1/statement_transactions') {
+    if (url.pathname === '/finance/202501/statements/ST1/statement_transactions') {
       const tx = (id, order, rev, fee, ship, pc, ac) => ({ id, type: 'ORDER', order_id: order, currency: 'IDR', order_create_time: now() - 3 * 86400,
         settlement_amount: String(rev + fee + ship), revenue_amount: String(rev), fee_amount: String(fee), shipping_cost_amount: String(ship), adjustment_amount: '0',
         platform_commission_amount: String(pc), affiliate_commission_amount: String(ac), transaction_fee_amount: String(fee - pc - ac) });
@@ -120,7 +120,7 @@ http
       return send({ code: 0, message: 'success', data: { next_page_token: '', statement_transactions: [tx('T3', 'O2', 100000, -15000, -5000, -8000, 0),
         { id: 'T4', type: 'ADJUSTMENT', order_id: null, currency: 'IDR', settlement_amount: '-5000', revenue_amount: '0', fee_amount: '0', shipping_cost_amount: '0', adjustment_amount: '-5000' }] } });
     }
-    if (url.pathname === '/finance/202309/statements/ST2/statement_transactions')
+    if (url.pathname === '/finance/202501/statements/ST2/statement_transactions')
       // 202501 风格的嵌套字段，测试按名字查找
       return send({ code: 0, message: 'success', data: { next_page_token: '', statement_transactions: [{ id: 'T5', type: 'ORDER', order_id: 'O3', currency: 'IDR',
         settlement_amount: '80000', revenue_amount: '100000', fee_tax_amount: '-15000', shipping_cost_amount: '-5000', adjustment_amount: '0',

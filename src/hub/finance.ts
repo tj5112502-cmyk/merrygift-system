@@ -6,7 +6,27 @@ import { loadShopCtx, ttsCall, TtsError } from '../lib/tts';
 import { activeShops, finishRun, releaseLease, startRun, takeLease } from './sync';
 
 const STATEMENTS_PATH = '/finance/202309/statements';
-const txPath = (id: string) => `/finance/202309/statements/${encodeURIComponent(id)}/statement_transactions`;
+// 明细必须用 202501：平台 2026-12-17 起换了一套结算单号，202309 的明细接口只认旧单号，拿新单号去查会返回「成功但 0 笔」
+const txPath = (id: string) => `/finance/202501/statements/${encodeURIComponent(id)}/statement_transactions`;
+
+// 旧单号最后一天。平台换号时把近 45 天的旧结算单用新单号又发了一遍（同一笔钱、两个单号，旧号都以 7 开头）。
+// 这天及以前以库里的旧单为准，重发的不收；两套单号里个别订单落在不同日期，所以按日期切开，不能逐张配对。
+const OLD_LEDGER_LAST_DAY = '2026-12-16';
+const REISSUED = `day <= '${OLD_LEDGER_LAST_DAY}' AND statement_id NOT LIKE '7%'
+  AND EXISTS (SELECT 1 FROM fin_statements old WHERE old.shop_id = ?1 AND old.statement_id LIKE '7%' AND old.day <= '${OLD_LEDGER_LAST_DAY}')`;
+
+/** 清掉已经存进来的重发结算单，并把「标了已拉完、其实 0 笔明细」的结算单退回待拉。可重复执行 */
+export async function repairStatements(env: Env, shopId: number) {
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM fin_transactions WHERE shop_id = ?1 AND statement_id IN (SELECT statement_id FROM fin_statements WHERE shop_id = ?1 AND ${REISSUED})`).bind(shopId),
+    env.DB.prepare(`DELETE FROM fin_statements WHERE shop_id = ?1 AND ${REISSUED}`).bind(shopId),
+    env.DB.prepare(
+      `UPDATE fin_statements SET tx_synced = 0 WHERE shop_id = ?1 AND tx_synced = 1 AND day > '${OLD_LEDGER_LAST_DAY}'
+          AND (IFNULL(settlement_minor, 0) != 0 OR IFNULL(revenue_minor, 0) != 0)
+          AND NOT EXISTS (SELECT 1 FROM fin_transactions t WHERE t.shop_id = ?1 AND t.statement_id = fin_statements.statement_id)`,
+    ).bind(shopId),
+  ]);
+}
 
 /** 在对象里（含嵌套）按名字找第一个出现的值 */
 export function pick(o: any, ...names: string[]): any {
@@ -38,14 +58,16 @@ export function parseStatement(s: any) {
   };
 }
 
-/** 交易里所有金额字段（*_amount，含嵌套），键用字段名；同名字段出现在不同分组时加上分组名。只留数字，不留任何文字信息 */
+/** 交易里所有金额字段（*_amount，以及 *_breakdown 里不带 _amount 的费用，含嵌套），键用字段名；同名字段出现在不同分组时加上分组名。
+ *  只留数字，不留任何文字信息。202501 的费用合计叫 fee_tax_amount，统一存成 fee_amount，和旧明细能一起加总 */
 export function amountsOf(x: any): Record<string, number> {
   const out: Record<string, number> = {};
-  const walk = (o: any, parent: string) => {
+  const walk = (o: any, parent: string, detail = false) => {
     if (!o || typeof o !== 'object' || Array.isArray(o)) return;
-    for (const [k, v] of Object.entries(o)) {
-      if (v && typeof v === 'object' && !Array.isArray(v)) walk(v, k);
-      else if (/_amount$/.test(k) && v !== '' && v !== null && Number.isFinite(Number(v))) {
+    for (const [k0, v] of Object.entries(o)) {
+      const k = !detail && k0 === 'fee_tax_amount' && !('fee_amount' in o) ? 'fee_amount' : k0;
+      if (v && typeof v === 'object' && !Array.isArray(v)) walk(v, k, detail || /_breakdown$/.test(k));
+      else if ((detail || /_amount$/.test(k)) && typeof v !== 'boolean' && v !== '' && v !== null && Number.isFinite(Number(v))) {
         const key = k in out ? `${parent}.${k}` : k;
         out[key] = toMinor(v as string | number) ?? 0;
       }
@@ -85,6 +107,7 @@ export async function syncFinance(env: Env, shopId: number, lookbackDays = 7, bu
   let rows = 0;
   try {
     const ctx = await loadShopCtx(env, shopId);
+    await repairStatements(env, shopId);
     // 1. 结算单列表
     let pageToken: string | undefined;
     do {
@@ -97,11 +120,17 @@ export async function syncFinance(env: Env, shopId: number, lookbackDays = 7, bu
       const stmts = list.map(parseStatement).filter((s) => s.id && s.time).map((s) =>
         env.DB.prepare(
           `INSERT INTO fin_statements (shop_id, statement_id, statement_time, day, currency, settlement_minor, revenue_minor, fee_minor, shipping_minor, adjustment_minor, payment_status, synced_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(shop_id, statement_id) DO UPDATE SET settlement_minor = excluded.settlement_minor, revenue_minor = excluded.revenue_minor,
+           SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12
+            WHERE NOT (?4 <= '${OLD_LEDGER_LAST_DAY}' AND ?2 NOT LIKE '7%'
+              AND EXISTS (SELECT 1 FROM fin_statements old WHERE old.shop_id = ?1 AND old.statement_id LIKE '7%' AND old.day <= '${OLD_LEDGER_LAST_DAY}'))
+           ON CONFLICT(shop_id, statement_id) DO UPDATE SET
+              -- 当天的结算单还在累计时金额会变，变了就要重拉明细
+              tx_synced = CASE WHEN fin_statements.settlement_minor IS NOT excluded.settlement_minor OR fin_statements.revenue_minor IS NOT excluded.revenue_minor
+                THEN 0 ELSE fin_statements.tx_synced END, settlement_minor = excluded.settlement_minor, revenue_minor = excluded.revenue_minor,
               fee_minor = excluded.fee_minor, shipping_minor = excluded.shipping_minor, adjustment_minor = excluded.adjustment_minor,
               payment_status = excluded.payment_status, synced_at = excluded.synced_at
-           WHERE fin_statements.payment_status IS NOT excluded.payment_status OR fin_statements.settlement_minor IS NOT excluded.settlement_minor`,
+           WHERE fin_statements.payment_status IS NOT excluded.payment_status OR fin_statements.settlement_minor IS NOT excluded.settlement_minor
+              OR fin_statements.revenue_minor IS NOT excluded.revenue_minor`,
         ).bind(shopId, s.id, s.time, s.day, s.currency, s.settlement, s.revenue, s.fee, s.shipping, s.adjustment, s.status, now()),
       );
       if (stmts.length) await env.DB.batch(stmts);
@@ -109,9 +138,10 @@ export async function syncFinance(env: Env, shopId: number, lookbackDays = 7, bu
       pageToken = d?.next_page_token || undefined;
     } while (pageToken && Date.now() < deadline);
 
-    // 2. 还没拉过明细的结算单
+    // 2. 还没拉过明细的结算单。当天还在累计（ACCUMULATING）的先不拉，等平台出账后一次拉全
     const todo = (
-      await env.DB.prepare('SELECT statement_id FROM fin_statements WHERE shop_id = ? AND tx_synced = 0 ORDER BY statement_time LIMIT 60').bind(shopId).all<{ statement_id: string }>()
+      await env.DB.prepare(`SELECT statement_id, (IFNULL(settlement_minor, 0) != 0 OR IFNULL(revenue_minor, 0) != 0) AS has_money FROM fin_statements
+          WHERE shop_id = ? AND tx_synced = 0 AND payment_status IS NOT 'ACCUMULATING' ORDER BY statement_time LIMIT 60`).bind(shopId).all<{ statement_id: string; has_money: number }>()
     ).results;
     // 平台明确拒绝某一张时跳过它、记下错误，后面的照常拉；限流和平台故障仍然整轮停下
     let refused = '';
@@ -128,6 +158,7 @@ export async function syncFinance(env: Env, shopId: number, lookbackDays = 7, bu
       if (Date.now() > deadline) break;
       let tok: string | undefined;
       let done = false;
+      let got = 0;
       while (Date.now() < deadline) {
         const d = await read(txPath(st.statement_id), {
           query: { page_size: 100, sort_field: 'order_create_time', sort_order: 'ASC', page_token: tok },
@@ -152,17 +183,23 @@ export async function syncFinance(env: Env, shopId: number, lookbackDays = 7, bu
         );
         for (let i = 0; i < stmts.length; i += 80) await env.DB.batch(stmts.slice(i, i + 80));
         rows += stmts.length;
+        got += stmts.length;
         tok = d?.next_page_token || undefined;
         if (!tok) {
           done = true;
           break;
         }
       }
+      // 结算单有金额、接口却说 0 笔：不能当成拉完，否则回款会悄悄停在旧数上（2026-12-17 起就是这样停的）
+      if (done && !got && st.has_money) {
+        refused = 'statement returned no transactions';
+        continue;
+      }
       if (done) await env.DB.prepare('UPDATE fin_statements SET tx_synced = 1 WHERE shop_id = ? AND statement_id = ?').bind(shopId, st.statement_id).run();
     }
     // 列表仍有下一页，或尚有结算单未取完明细（含本轮 60 张上限），都不能算完整成功。
     const complete = !pageToken && !await env.DB.prepare(
-      'SELECT 1 FROM fin_statements WHERE shop_id = ? AND tx_synced = 0 LIMIT 1',
+      `SELECT 1 FROM fin_statements WHERE shop_id = ? AND tx_synced = 0 AND payment_status IS NOT 'ACCUMULATING' LIMIT 1`,
     ).bind(shopId).first();
     await releaseLease(env, shopId, 'finance', complete ? to : null);
     await finishRun(env, runId, pages, rows, refused || undefined, complete);

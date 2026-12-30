@@ -51,3 +51,37 @@ test('一张结算单被拒绝时，后面的结算单照常拉明细，并留�
   assert.deepEqual(db.prepare('SELECT statement_id,tx_synced FROM fin_statements ORDER BY 1').all().map((x:any)=>[x.statement_id,x.tx_synced]),[['S1',0],['S2',1]]);
   assert.equal(run('finance').status,'error');
 });
+
+test('平台换结算单号：重发的旧结算单不重复入库，新单用 202501 拉明细，空明细不当成拉完',async t=>{
+  const at=(d:string)=>Date.parse(d+'T12:00:00+07:00')/1000;
+  const bill=(id:string,d:string,v:string,payment_status='SETTLED')=>({id,statement_time:at(d),currency:'IDR',settlement_amount:v,revenue_amount:v,payment_status});
+  let today=bill('389','2026-12-19','5','ACCUMULATING'),empty=true;
+  const {db,env,calls,run}=await setup(t,p=>p==='/finance/202309/statements'?ok({statements:[bill('386','2026-12-16','100'),bill('385','2026-12-14','7'),bill('387','2026-12-17','40'),bill('388','2026-12-18','0'),today]})
+    :p==='/finance/202501/statements/387/statement_transactions'&&!empty?ok({transactions:[{id:'N1',type:'ORDER',order_id:'B',currency:'IDR',settlement_amount:'40',revenue_amount:'50',fee_tax_amount:'-10',
+      fee_tax_breakdown:{fee:{platform_commission_amount:'-6',gmv_max_coupon_fee:'-4'}}}]})
+    :p==='/finance/202501/statements/389/statement_transactions'?ok({transactions:[{id:'N2',type:'ORDER',order_id:'C',currency:'IDR',settlement_amount:'9'}]}):ok({}));
+  // 线上现状：旧单有明细；重发的旧单和新单都是「已拉完、0 笔」
+  const add=db.prepare("INSERT INTO fin_statements(shop_id,statement_id,statement_time,day,currency,settlement_minor,revenue_minor,payment_status,tx_synced,synced_at) VALUES(1,?,?,?,'IDR',?,?,'SETTLED',1,1)");
+  for(const [id,d,v] of [['771','2026-12-16',10000],['386','2026-12-16',10000],['387','2026-12-17',4000]] as const)add.run(id,at(d),d,v,v);
+  db.exec("INSERT INTO fin_transactions(shop_id,tx_id,statement_id,type,order_id,currency,settlement_minor,synced_at) VALUES(1,'T1','771','ORDER','A','IDR',10000,1)");
+  const bills=()=>db.prepare('SELECT statement_id,tx_synced FROM fin_statements ORDER BY 1').all().map((x:any)=>x.statement_id+':'+x.tx_synced);
+
+  await syncFinance(env,1,45,10_000);
+  assert.deepEqual(bills(),['387:0','388:1','389:0','771:1']);
+  assert.equal(run('finance').status,'error');
+  assert.ok(!calls.some(p=>p.includes('/389/')),'还在累计的结算单不拉明细');
+
+  empty=false;today=bill('389','2026-12-19','9');
+  await syncFinance(env,1,45,10_000);
+  assert.deepEqual(bills(),['387:1','388:1','389:1','771:1']);
+  assert.equal(run('finance').status,'ok');
+  assert.equal((db.prepare('SELECT SUM(settlement_minor) s FROM fin_transactions').get() as any).s,14900);
+  const tx=db.prepare("SELECT fee_minor,amounts_json j FROM fin_transactions WHERE tx_id='N1'").get() as any;
+  assert.equal(tx.fee_minor,-1000);
+  assert.deepEqual(JSON.parse(tx.j),{settlement_amount:4000,revenue_amount:5000,fee_amount:-1000,platform_commission_amount:-600,gmv_max_coupon_fee:-400});
+  assert.ok(!calls.some(p=>/202309\/statements\/.+/.test(p)));
+
+  // 出账后金额又变：退回重拉
+  today=bill('389','2026-12-19','11');await syncFinance(env,1,45,10_000);
+  assert.equal(calls.filter(p=>p.includes('/389/')).length,2);
+});

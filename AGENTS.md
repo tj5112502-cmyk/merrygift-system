@@ -20,6 +20,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 要改的 | 文件 |
 |---|---|
 | 达人待办性能。催片、候选送审共用本次请求内按店铺和 BD 权限筛过的签收记录，仍分别核对负责人。按店铺搭配账号、达人编号或平台编号分别查唯一索引，任一身份冲突都不推荐。导航和今日摘要按各来源预先计数，列表和汇总沿用同一优先级和审批规则。 | src/kol/workdesk.ts、src/kol/care_query.ts、src/kol/sample_discovery.ts、tests/unit/query_plans.test.ts、tests/unit/workdesk.test.ts、tests/unit/koc_acceptance.test.ts |
+| 结算单换号（2026-12-30 修）。平台 2026-12-17 起结算单号换成新的一套，并把近 45 天旧单用新号重发。12-16 及以前以库里 7 开头的旧单为准，重发的不入库；明细一律用 202501 接口（202309 拿新号查会返回成功但 0 笔）。有金额却 0 笔明细的不算拉完，同步记为异常；当天还在累计的结算单出账后才拉明细，金额变了重拉。 | src/hub/finance.ts、tests/unit/sync_robust.test.ts |
 | 结算单差额。/admin/checks 与 /orders/finance-check 共用明细完整性判断，按店、结算单和币种核对，明细未齐或金额缺失时不显示差额。 | src/app/statement_check.ts、shop_check.ts、biz.ts |
 | 登录防撞库。15 分钟内同一网络猜同一账号 10 次、同一网络 50 次、同一账号合计 200 次就先不核对密码，计数存 api_cache `login:`。网页统一带防嵌入和防猜类型的响应头。 | src/lib/login_guard.ts、src/app/web.ts、tests/unit/login_guard.test.ts |
 | 达人素材批量拆解 /own/analysis（0120）。复用原片，按活动店铺及角色分批领取，租约与尝试编号保护回传；AI 产出候选，人工确认才进入 clips。原声与画面保留整数毫秒，同期音画须同区间；转写引用完整句，三个新表纳入备份。FFmpeg/本地 ASR 处理器须单独启动，不随 Worker 部署。机主 2026-12-27 指定素材分类接 DeepSeek 并支持图片：仅 footage_classify 可例外发 sensitive 给 DeepSeek；图片仅开放已核验的 deepseek-flash，分类禁用 thinking，失败不改发其他服务商。 模型口播候选只选连续原句编号；服务端从原转写生成原话和同期切点，冲突字段、未知/重复/跳跃引用仍拒绝；最终结果校验不放宽。 | src/media/analysis.ts、src/app/asset_analysis.ts、src/brain/brain.ts、processor/footage/README.md、processor/footage/deploy/README.md、src/ops/backup.ts、tests/unit/brain_images.test.ts |

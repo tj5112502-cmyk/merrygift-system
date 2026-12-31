@@ -47,7 +47,7 @@ test('按店和商品链接累计本期及上期，按件计算比例，商品�
   const html=await show(), list=rows(html);
   assert.equal(list.length,3);
   assert.ok(list[0].includes('/products/p/1/'+other));
-  assert.deepEqual(nums(list[1]),[7,100000,3/5,1/7,1/7,1/7,1,1,6]);
+  assert.deepEqual(nums(list[1]),[7,100000,3/5,1/7,1/4,1/7,1,1,6]);
   assert.match(list[1],/2 个 SKU/);
   assert.match(list[1],/Rose &amp; Silk/);
   assert.ok(!list[1].includes('未填成本'));

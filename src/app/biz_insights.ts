@@ -34,9 +34,9 @@ const D = {
   // 达人订单质量
   cq_title: ['达人带货与订单质量（前 30）', 'Creator sales and order quality (top 30)', 'Penjualan & kualitas pesanan kreator (30)'],
   cq_note: [
-    '口径同经营看板：发货前取消、拒收（派送失败）、发货后取消（途中退回）、退货（已完成退款）。有效订单 = 全部 − 以上四类。一单只算一类，签收优先。',
-    'Same definitions as the dashboard: pre-ship cancel, rejection (failed delivery), post-ship cancel (returned in transit), returns (refund completed). Valid = all − these four.',
-    'Definisi sama: batal sebelum kirim, ditolak, batal setelah kirim, retur (refund selesai). Valid = semua − keempatnya.',
+    '口径同经营看板：发货前取消、拒收（派送失败）、发货后取消（途中退回）、退货（已完成退款）。拒收按拒收 ÷（签收 + 拒收）算，其余按全部订单。有效订单 = 全部 − 以上四类。一单只算一类，签收优先。',
+    'Same definitions as the dashboard: pre-ship cancel, rejection (failed delivery), post-ship cancel (returned in transit), returns (refund completed). Rejection rate = rejected ÷ (delivered + rejected); other rates use all orders. Valid = all − these four.',
+    'Definisi sama: batal sebelum kirim, ditolak, batal setelah kirim, retur (refund selesai). Tingkat tolak = ditolak ÷ (diterima + ditolak); lainnya memakai semua pesanan. Valid = semua − keempatnya.',
   ],
   pre: ['发货前取消', 'Pre-ship cancel', 'Batal sebelum kirim'],
   rej: ['拒收', 'Rejected', 'Ditolak'],
@@ -59,7 +59,7 @@ const D = {
   ro_gap: ['间隔（小时）', 'Gap (h)', 'Jarak (jam)'],
   // 岛屿
   is_title: ['岛屿取消率', 'Cancellation rate by island', 'Tingkat batal per pulau'],
-  is_note: ['总取消 = 发货前取消 + 发货后取消；拒收单独列。按省份归到岛屿；订单少于 20 的不参与排名。TikTok 对取消单不再给地址：未发货就取消的无法知道省份，单列；已发货的历史拒收单系统按物流轨迹里派送失败的城市补省份（每小时一批）。', 'Total cancel = pre-ship + post-ship; rejection listed separately. Islands with < 20 orders are not ranked.', 'Total batal = sebelum + setelah kirim; penolakan terpisah. Pulau < 20 pesanan tidak diperingkat.'],
+  is_note: ['总取消 = 发货前取消 + 发货后取消；拒收单独列，按拒收 ÷（签收 + 拒收）算。按省份归到岛屿；订单少于 20 的不参与排名。TikTok 对取消单不再给地址：未发货就取消的无法知道省份，单列；已发货的历史拒收单系统按物流轨迹里派送失败的城市补省份（每小时一批）。', 'Total cancel = pre-ship + post-ship; rejection listed separately. Islands with < 20 orders are not ranked.', 'Total batal = sebelum + setelah kirim; penolakan terpisah. Pulau < 20 pesanan tidak diperingkat.'],
   island: ['岛屿', 'Island', 'Pulau'],
   no_region: ['省份无法归岛', 'Province not mapped', 'Provinsi tak terpetakan'],
   no_region_shipped: ['已发货·缺省份（正在从物流轨迹补）', 'Shipped, no province (filling from tracking)', 'Terkirim, tanpa provinsi (diisi dari pelacakan)'],
@@ -210,17 +210,17 @@ ${Number(b.missing) ? `<p class="meta" style="margin:10px 0 0">${esc(it(L, 'fee_
 
 // ================= 达人订单质量 =================
 export async function creatorQualityCard(env: Env, L: Lang, shopIds: number[], from: string, to: string, totalGmv: number, cur: string) {
-  type CR = { handle: string; n: number; gmv: number; pre: number; rej: number; post: number; ret: number; commission: number | null };
-  const rows = await cached(env, ck('creator', shopIds, from, to), async () =>
+  type CR = { handle: string; n: number; gmv: number; pre: number; rej: number; dlv: number; post: number; ret: number; commission: number | null };
+  const rows = await cached(env, ck('creator2', shopIds, from, to), async () =>
     (
       await env.DB.prepare(
         `WITH po AS MATERIALIZED (SELECT o.shop_id, o.order_id, LOWER(o.creator_username) AS h, IFNULL(o.total_minor, 0) AS g,
-                            ${FATE_SQL.preCancel} AS f_pre, ${FATE_SQL.rejected} AS f_rej, ${FATE_SQL.postCancel} AS f_post
+                            ${FATE_SQL.preCancel} AS f_pre, ${FATE_SQL.rejected} AS f_rej, ${FATE_SQL.postCancel} AS f_post, ${FATE_SQL.delivered} AS f_dlv
                        FROM orders o WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ? AND o.creator_username IS NOT NULL),
               rt AS (SELECT DISTINCT a.shop_id, a.order_id FROM po CROSS JOIN after_sales a ON a.shop_id = po.shop_id AND a.order_id = po.order_id WHERE ${REFUND_DONE}),
               cm AS (SELECT LOWER(a.creator_username) AS h, SUM(COALESCE(a.act_paid_commission_minor, a.est_paid_commission_minor, 0)) AS c
                        FROM affiliate_orders a WHERE a.shop_id IN (${ph(shopIds)}) AND a.day BETWEEN ? AND ? AND a.creator_username IS NOT NULL GROUP BY 1)
-         SELECT po.h AS handle, COUNT(*) AS n, SUM(po.g) AS gmv, SUM(po.f_pre) AS pre, SUM(po.f_rej) AS rej, SUM(po.f_post) AS post,
+         SELECT po.h AS handle, COUNT(*) AS n, SUM(po.g) AS gmv, SUM(po.f_pre) AS pre, SUM(po.f_rej) AS rej, SUM(po.f_dlv) AS dlv, SUM(po.f_post) AS post,
                 SUM(CASE WHEN po.f_pre = 0 AND po.f_rej = 0 AND po.f_post = 0 AND rt.order_id IS NOT NULL THEN 1 ELSE 0 END) AS ret, MAX(cm.c) AS commission
            FROM po LEFT JOIN rt ON rt.shop_id = po.shop_id AND rt.order_id = po.order_id LEFT JOIN cm ON cm.h = po.h
           GROUP BY po.h ORDER BY gmv DESC LIMIT 30`,
@@ -245,7 +245,7 @@ export async function creatorQualityCard(env: Env, L: Lang, shopIds: number[], f
     const valid = r.n - r.pre - r.rej - r.post - r.ret;
     const k = collab.get(r.handle);
     return `<tr>${td(`@${esc(r.handle)}`, r.handle)}${td(String(r.n), r.n)}${td(money(r.gmv, cur), r.gmv)}${td(pct(r.gmv, totalGmv), totalGmv ? r.gmv / totalGmv : 0)}${td(money(r.commission ?? 0, cur), r.commission ?? 0)}
-${rate(r.pre, r.n, 0.2)}${rate(r.rej, r.n, 0.1)}${rate(r.post, r.n, 0.1)}${rate(r.ret, r.n, 0.1)}${td(`<b>${pct(valid, r.n)}</b>`, r.n ? valid / r.n : 0)}${td(k ? `<a href="/kol/c/${k}">#${k}</a>` : '', k ?? 0)}</tr>`;
+${rate(r.pre, r.n, 0.2)}${rate(r.rej, r.rej + r.dlv, 0.1)}${rate(r.post, r.n, 0.1)}${rate(r.ret, r.n, 0.1)}${td(`<b>${pct(valid, r.n)}</b>`, r.n ? valid / r.n : 0)}${td(k ? `<a href="/kol/c/${k}">#${k}</a>` : '', k ?? 0)}</tr>`;
   });
   return `<div class="card">${panelHead(it(L, 'cq_title'))}${table(
     [it(L, 'creator'), it(L, 'orders'), it(L, 'gmv'), it(L, 'share'), it(L, 'commission'), it(L, 'pre'), it(L, 'rej'), it(L, 'post'), it(L, 'ret'), it(L, 'valid'), it(L, 'in_system')],
@@ -326,23 +326,24 @@ export function islandOf(prov: string | null) {
   return null;
 }
 export async function islandCard(env: Env, L: Lang, shopIds: number[], from: string, to: string) {
-  const rows = await cached(env, ck('island2', shopIds, from, to), async () => (
+  const rows = await cached(env, ck('island3', shopIds, from, to), async () => (
     await env.DB.prepare(
       `SELECT o.region_l1 AS prov, CASE WHEN o.region_l1 IS NULL THEN ${FATE_SQL.shipped} ELSE 0 END AS shipped, COUNT(*) AS n,
-              SUM(${FATE_SQL.preCancel}) AS pre, SUM(${FATE_SQL.postCancel}) AS post, SUM(${FATE_SQL.rejected}) AS rej
+              SUM(${FATE_SQL.preCancel}) AS pre, SUM(${FATE_SQL.postCancel}) AS post, SUM(${FATE_SQL.rejected}) AS rej, SUM(${FATE_SQL.delivered}) AS dlv
          FROM orders o WHERE o.shop_id IN (${ph(shopIds)}) AND ${SALE} AND o.day BETWEEN ? AND ? GROUP BY 1, 2`,
     )
       .bind(...shopIds, from, to)
-      .all<{ prov: string | null; shipped: number; n: number; pre: number; post: number; rej: number }>()
+      .all<{ prov: string | null; shipped: number; n: number; pre: number; post: number; rej: number; dlv: number }>()
   ).results);
-  const m = new Map<string, { n: number; pre: number; post: number; rej: number }>();
+  const m = new Map<string, { n: number; pre: number; post: number; rej: number; dlv: number }>();
   for (const r of rows) {
     const isl = r.prov ? islandOf(normProv(r.prov)) ?? it(L, 'no_region') : it(L, r.shipped ? 'no_region_shipped' : 'no_region_unshipped');
-    const a = m.get(isl) ?? { n: 0, pre: 0, post: 0, rej: 0 };
+    const a = m.get(isl) ?? { n: 0, pre: 0, post: 0, rej: 0, dlv: 0 };
     a.n += r.n;
     a.pre += r.pre;
     a.post += r.post;
     a.rej += r.rej;
+    a.dlv += r.dlv;
     m.set(isl, a);
   }
   const list = [...m].map(([isl, a]) => ({ isl, ...a, cancel: a.n ? (a.pre + a.post) / a.n : 0 }));
@@ -351,7 +352,7 @@ export async function islandCard(env: Env, L: Lang, shopIds: number[], from: str
     .sort((x, y) => y.n - x.n)
     .map(
       (x) =>
-        `<tr>${td(`${esc(x.isl)}${top.has(x.isl) ? ` <span class="pill bad">${esc(it(L, 'top3'))}</span>` : ''}`, x.isl)}${td(num(x.n), x.n)}${td(`<b${top.has(x.isl) ? ' class="bad"' : ''}>${pct(x.pre + x.post, x.n)}</b>`, x.cancel)}${td(pct(x.pre, x.n), x.n ? x.pre / x.n : 0)}${td(pct(x.post, x.n), x.n ? x.post / x.n : 0)}${td(pct(x.rej, x.n), x.n ? x.rej / x.n : 0)}</tr>`,
+        `<tr>${td(`${esc(x.isl)}${top.has(x.isl) ? ` <span class="pill bad">${esc(it(L, 'top3'))}</span>` : ''}`, x.isl)}${td(num(x.n), x.n)}${td(`<b${top.has(x.isl) ? ' class="bad"' : ''}>${pct(x.pre + x.post, x.n)}</b>`, x.cancel)}${td(pct(x.pre, x.n), x.n ? x.pre / x.n : 0)}${td(pct(x.post, x.n), x.n ? x.post / x.n : 0)}${td(pct(x.rej, x.rej + x.dlv), x.rej + x.dlv ? x.rej / (x.rej + x.dlv) : -1)}</tr>`,
     );
   return `<div class="card">${panelHead(it(L, 'is_title'))}${table([it(L, 'island'), it(L, 'orders'), it(L, 'total_cancel'), it(L, 'pre'), it(L, 'post'), it(L, 'rej')], trs)}<p class="meta" style="margin:10px 0 0">${esc(it(L, 'is_note'))}</p></div>`;
 }

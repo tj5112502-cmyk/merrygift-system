@@ -16,7 +16,7 @@ const aggregates={
   order_days:`WITH p AS MATERIALIZED (
    SELECT o.shop_id,o.day,IFNULL(o.total_minor,0) AS gmv,o.currency AS cur,o.is_cod,o.region_l1 AS prov,o.creator_username,
      CASE WHEN o.status NOT IN ('UNPAID','CANCELLED') THEN 1 ELSE 0 END AS valid,
-     ${f.preCancel} AS pre,${f.rejected} AS rej,${f.postCancel} AS post,${f.shipped} AS shp,${f.delivered} AS dlv,
+     ${f.preCancel} AS pre,${f.rejected} AS rej,${f.postCancel} AS post,${f.redelivery} AS redel,${f.shipped} AS shp,${f.delivered} AS dlv,
      ${itemCount} AS units,
      EXISTS(SELECT 1 FROM after_sales a WHERE a.shop_id=o.shop_id AND a.order_id=o.order_id
        AND a.kind='return' AND (a.status LIKE '%COMPLETE%' OR a.status LIKE '%SUCCESS%')) AS ret,
@@ -32,8 +32,8 @@ const aggregates={
     FROM p GROUP BY day),
   c AS (SELECT day,json_group_array(json_object('src',src,'n',n,'gmv',gmv)) channels
     FROM (SELECT day,src,COUNT(*) n,SUM(gmv) gmv FROM p GROUP BY day,src ORDER BY day,src) GROUP BY day),
-  r AS (SELECT day,json_group_array(json_object('prov',prov,'n',n,'gmv',gmv,'cod',cod,'rejected',rejected)) provinces
-    FROM (SELECT day,prov,COUNT(*) n,SUM(gmv) gmv,SUM(is_cod=1) cod,SUM(rej) rejected FROM p GROUP BY day,prov ORDER BY day,prov) GROUP BY day),
+  r AS (SELECT day,json_group_array(json_object('prov',prov,'n',n,'gmv',gmv,'cod',cod,'rejected',rejected,'delivered',delivered,'redelivery',redelivery)) provinces
+    FROM (SELECT day,prov,COUNT(*) n,SUM(gmv) gmv,SUM(is_cod=1) cod,SUM(rej) rejected,SUM(dlv) delivered,SUM(redel) redelivery FROM p GROUP BY day,prov ORDER BY day,prov) GROUP BY day),
   s AS (SELECT day,json_group_array(json_object('aff',aff,'n',n,'dlv',dlv,'pre',pre,'shp',shp,'shk',shk,'ps',ps,'pu',pu)) signature_groups
     FROM (SELECT day,aff,COUNT(*) n,SUM(dlv) dlv,SUM(pre) pre,SUM(shp OR dlv) shp,SUM(dlv OR rej OR post) shk,
       SUM(shp AND NOT dlv AND NOT rej AND NOT post) ps,SUM(NOT (shp OR dlv) AND open) pu
@@ -96,7 +96,12 @@ export async function rebuildDays(env:Env,shop:number,from:string,to:string,veri
   return verify?r.reduce((n,s)=>n+(s.results?.[0]?.n??0),0):0;
 }
 
+// 拒收口径 2026-12-31 改过。省份明细里没有 delivered 的是旧口径日表，重新入队重算，重算完成前页面读明细。
+const oldRule="json_extract(d.provinces,'$[0].delivered') IS NULL";
+
 export async function drainDays(env:Env,shop:number,limit=30) {
+  await env.DB.prepare(`INSERT INTO summary_queue(shop_id,day) SELECT d.shop_id,d.day FROM order_days d
+    WHERE d.shop_id=? AND ${oldRule} ON CONFLICT(shop_id,day) DO NOTHING`).bind(shop).run();
   const {results}=await env.DB.prepare('SELECT day FROM summary_queue WHERE shop_id=? ORDER BY day DESC LIMIT ?')
     .bind(shop,limit).all<{day:string}>();
   for(let i=0;i<results.length;){
@@ -151,7 +156,8 @@ export async function dailyBatch(env:Env,ids:number[],from:string,to:string,quer
   const gate=env.DB.prepare(`SELECT COUNT(*) n FROM json_each(?1) s
     WHERE (SELECT COUNT(*) FROM summary_checks c WHERE c.shop_id=s.value AND c.day BETWEEN ?2 AND ?3
       AND c.differences=0)=7
-    AND NOT EXISTS (SELECT 1 FROM summary_queue q WHERE q.shop_id=s.value AND q.day BETWEEN ?4 AND ?5)`)
+    AND NOT EXISTS (SELECT 1 FROM summary_queue q WHERE q.shop_id=s.value AND q.day BETWEEN ?4 AND ?5)
+    AND NOT EXISTS (SELECT 1 FROM order_days d WHERE d.shop_id=s.value AND d.day BETWEEN ?4 AND ?5 AND ${oldRule})`)
     .bind(JSON.stringify(ids),shift(day,-6),day,from,to);
   try{
     // 观察期不跑候选聚合。正式读数时在批次中再次核对，覆盖两次读取之间的同步。

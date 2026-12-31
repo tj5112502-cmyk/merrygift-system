@@ -77,7 +77,7 @@ const S = {
   ps_gmv: ['商品 GMV', 'Product GMV', 'GMV produk'],
   ps_kol: ['其中达人带货', 'of which creators', 'dari kreator'],
   ps_cancel: ['发货前取消', 'Pre-ship cancel', 'Batal sebelum kirim'],
-  ps_reject: ['拒收', 'Rejected', 'Ditolak'],
+  ps_reject: ['拒收率（占签收 + 拒收）', 'Rejection rate (of delivered + rejected)', 'Tingkat tolak (dari diterima + ditolak)'],
   ps_note: ['商品 GMV = 这些商品的订单行实付合计（不含运费，含取消单），按下单日期；期间用上面的「开始采集」日期，没填就是近 30 天；达人带货 = 订单带达人归属；项目下面灰色缩进的是每个商品。', 'Product GMV = paid amount of these products’ order lines (no shipping, incl. cancelled), by order date; period = the date filter above, or the last 30 days; creator = orders attributed to a creator.', 'GMV produk = total baris pesanan produk ini (tanpa ongkir, termasuk batal), per tanggal pesanan; periode = filter tanggal di atas atau 30 hari terakhir.'],
   daily: ['每天新增播放', 'Daily new views', 'Tayangan baru per hari'],
   daily_likes: ['每天新增点赞', 'Daily new likes', 'Suka baru per hari'],
@@ -551,8 +551,8 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
     const pr = (a: number, b: number) => (b ? `${((a / b) * 100).toFixed(1)}%` : '—');
     const projSum = (p: string) => {
       const xs = byProj.get(p) ?? [];
-      const a = (k: 'units' | 'orders' | 'gmv' | 'kol_gmv' | 'cancel' | 'rejected') => xs.reduce((m, x) => m + (x[k] ?? 0), 0);
-      return { xs, units: a('units'), orders: a('orders'), gmv: a('gmv'), kol: a('kol_gmv'), cancel: a('cancel'), rejected: a('rejected') };
+      const a = (k: 'units' | 'orders' | 'gmv' | 'kol_gmv' | 'cancel' | 'rejected' | 'delivered') => xs.reduce((m, x) => m + (x[k] ?? 0), 0);
+      return { xs, units: a('units'), orders: a('orders'), gmv: a('gmv'), kol: a('kol_gmv'), cancel: a('cancel'), rejected: a('rejected'), delivered: a('delivered') };
     };
     const shownProjects = (f.p ? [f.p] : projects).filter((p) => setCount.get(p));
     const psCard = `<div class="card"><div class="lc-head"><h2>${esc(st(L, 'ps_title'))}</h2><span class="meta">${esc(st(L, 'ps_period'))} ${psFrom} ~ ${psTo} · <a href="/videos/projects">${esc(st(L, 'ps_manage'))}</a></span></div>${
@@ -564,10 +564,10 @@ ${kinds.length > 1 ? `<label>${esc(st(L, 'type'))}${sel('k', f.k, [['', st(L, 'a
                 .sort((a, b) => b.gmv - a.gmv)
                 .map((x) => {
                   const k4 = coverOf(x.images_json);
-                  return `<tr><td class="sub" style="max-width:380px;white-space:normal"><div class="pcell">${k4 ? `<img src="/img/${esc(k4)}_t.jpg" alt="" loading="lazy" width="28" height="28" class="pthumb" style="width:28px;height:28px">` : '<span class="pthumb" style="width:28px;height:28px"></span>'}<span class="pname" style="font-weight:400" title="${esc(x.name ?? x.product_id)}">${esc(x.name ?? x.product_id)}</span></div></td><td></td><td>${N(x.orders)}</td><td>${N(x.units)}</td><td>${money(x.gmv, x.cur ?? cy)}</td><td class="muted">${money(x.kol_gmv, x.cur ?? cy)}</td><td class="muted">${pr(x.cancel, x.units)}</td><td class="muted">${pr(x.rejected, x.units)}</td></tr>`;
+                  return `<tr><td class="sub" style="max-width:380px;white-space:normal"><div class="pcell">${k4 ? `<img src="/img/${esc(k4)}_t.jpg" alt="" loading="lazy" width="28" height="28" class="pthumb" style="width:28px;height:28px">` : '<span class="pthumb" style="width:28px;height:28px"></span>'}<span class="pname" style="font-weight:400" title="${esc(x.name ?? x.product_id)}">${esc(x.name ?? x.product_id)}</span></div></td><td></td><td>${N(x.orders)}</td><td>${N(x.units)}</td><td>${money(x.gmv, x.cur ?? cy)}</td><td class="muted">${money(x.kol_gmv, x.cur ?? cy)}</td><td class="muted">${pr(x.cancel, x.units)}</td><td class="muted">${pr(x.rejected, x.rejected + x.delivered)}</td></tr>`;
                 })
                 .join('');
-              return `<tr class="total"><td>${esc(p)}</td><td>${N(setCount.get(p) ?? 0)}</td><td>${N(m.orders)}</td><td>${N(m.units)}</td><td>${money(m.gmv, cy)}</td><td>${money(m.kol, cy)}<span class="pc">${pr(m.kol, m.gmv)}</span></td><td>${pr(m.cancel, m.units)}</td><td>${pr(m.rejected, m.units)}</td></tr>${detail}`;
+              return `<tr class="total"><td>${esc(p)}</td><td>${N(setCount.get(p) ?? 0)}</td><td>${N(m.orders)}</td><td>${N(m.units)}</td><td>${money(m.gmv, cy)}</td><td>${money(m.kol, cy)}<span class="pc">${pr(m.kol, m.gmv)}</span></td><td>${pr(m.cancel, m.units)}</td><td>${pr(m.rejected, m.rejected + m.delivered)}</td></tr>${detail}`;
             })
             .join('')}</tbody></table></div><p class="meta" style="margin:10px 0 0">${esc(st(L, 'ps_note'))}</p>`
         : `<p class="empty" style="text-align:left">${esc(st(L, 'ps_none'))} · <a href="/videos/projects">${esc(st(L, 'ps_manage'))}</a></p>`

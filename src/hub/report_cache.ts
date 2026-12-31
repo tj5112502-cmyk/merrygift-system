@@ -7,7 +7,7 @@ const sources:Record<string,string[]>={
   lowstock:['orders','products','costs'],
   ptrend:['orders','products','content'],
   'wr7:db':['orders','partners','content'],
-  fee:['orders','finance'],creator:['orders'],reorder:['orders'],island2:['orders'],
+  fee:['orders','finance'],creator2:['orders'],reorder:['orders'],island3:['orders'],
   sample:['orders','costs'],funnel8:['orders','products'],gmv:['orders']
 };
 

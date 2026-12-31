@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fc from 'fast-check';
 // @ts-ignore
 import { DatabaseSync } from 'node:sqlite';
-import { fate, FATE_SQL, FAILED_REASON_PATTERNS, isFailedReason } from '../../src/app/fulfillment';
+import { fate, rejectRate, FATE_SQL, FAILED_REASON_PATTERNS, isFailedReason } from '../../src/app/fulfillment';
 
 const STATUSES = ['UNPAID', 'ON_HOLD', 'AWAITING_SHIPMENT', 'AWAITING_COLLECTION', 'IN_TRANSIT', 'DELIVERED', 'COMPLETED', 'CANCELLED', ''];
 // 取消原因：已知模式（随机大小写、前后加字）、普通文字、空
@@ -24,7 +24,7 @@ const orderArb = fc.record({
 
 const db = new DatabaseSync(':memory:');
 const stmt = db.prepare(
-  `SELECT ${FATE_SQL.shipped} AS shipped, ${FATE_SQL.delivered} AS delivered, ${FATE_SQL.preCancel} AS preCancel, ${FATE_SQL.rejected} AS rejected, ${FATE_SQL.postCancel} AS postCancel
+  `SELECT ${FATE_SQL.shipped} AS shipped, ${FATE_SQL.delivered} AS delivered, ${FATE_SQL.preCancel} AS preCancel, ${FATE_SQL.rejected} AS rejected, ${FATE_SQL.postCancel} AS postCancel, ${FATE_SQL.redelivery} AS redelivery
      FROM (SELECT ? AS status, ? AS collection_time, ? AS delivery_failed_at, ? AS cancel_reason) o`,
 );
 
@@ -33,7 +33,7 @@ test('fate() 和 FATE_SQL 对同一订单结论一致（ASCII 取消原因）', 
     fc.property(orderArb, (o) => {
       const js = fate(o as any);
       const sql = stmt.get(o.status, o.collection_time, o.delivery_failed_at, o.cancel_reason) as any;
-      for (const k of ['shipped', 'delivered', 'preCancel', 'rejected', 'postCancel'] as const) assert.equal(!!sql[k], js[k], `${k} 不一致：${JSON.stringify(o)}`);
+      for (const k of ['shipped', 'delivered', 'preCancel', 'rejected', 'postCancel', 'redelivery'] as const) assert.equal(!!sql[k], js[k], `${k} 不一致：${JSON.stringify(o)}`);
     }),
     { numRuns: 3000 },
   );
@@ -43,13 +43,22 @@ test('不变量：签收、拒收、发货后取消、发货前取消 互斥；�
   fc.assert(
     fc.property(orderArb, (o) => {
       const f = fate(o as any);
-      const n = [f.delivered, f.rejected, f.postCancel, f.preCancel].filter(Boolean).length;
+      const n = [f.delivered, f.rejected, f.redelivery, f.postCancel, f.preCancel].filter(Boolean).length;
       assert.ok(n <= 1, JSON.stringify({ o, f }));
       if (f.rejected || f.postCancel) assert.ok(f.shipped);
       if (f.preCancel) assert.ok(!f.shipped);
     }),
     { numRuns: 3000 },
   );
+});
+
+test('派送失败还没取消先算待定，取消后才算拒收，重派签收就算签收；拒收率只看签收和拒收', () => {
+  const o = (status: string) => fate({ status, collection_time: 1, delivery_failed_at: 2, cancel_reason: null } as any);
+  assert.ok(o('IN_TRANSIT').redelivery && !o('IN_TRANSIT').rejected);
+  assert.ok(o('CANCELLED').rejected && !o('CANCELLED').redelivery);
+  assert.ok(o('DELIVERED').delivered && !o('DELIVERED').rejected && !o('DELIVERED').redelivery);
+  assert.equal(rejectRate({ rejected: 1, delivered: 3 }), 0.25);
+  assert.equal(rejectRate({ rejected: 0, delivered: 0 }), null);
 });
 
 test('已知反例（记录，不是缺陷修复）：非 ASCII 大小写时 JS 和 SQLite 的小写规则不同', () => {

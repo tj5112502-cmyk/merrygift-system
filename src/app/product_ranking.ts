@@ -106,7 +106,7 @@ export const linkKey=(r:LinkSale)=>r.product_id?r.shop_id+':'+r.product_id:'';
 const ratio=(n:number,d:number)=>d?n/d:null;
 function ratios(r:Pick<RankRow,'delivered'|'rejected'|'post'|'cancel'|'units'>){
   return {sign:ratio(r.delivered,r.delivered+r.rejected+r.post),cancel:ratio(r.cancel,r.units),
-    rejected:ratio(r.rejected,r.units),post:ratio(r.post,r.units)};
+    rejected:ratio(r.rejected,r.delivered+r.rejected),post:ratio(r.post,r.units)};
 }
 
 export function rankData({rows,prev,options}:RankSource,f:RankFilter,locale='zh'){

@@ -21,7 +21,7 @@ export const BACKUP_TABLES = [
   'video_tracks', 'video_project_products', 'creator_videos', 'video_hot', 'video_samples', 'video_stats', 'video_stat_days',
   'kb_items', 'kb_versions', 'kb_files', 'kb_drafts',
   'archive_parts', 'ai_months', 'video_archive_state',
-  'order_days', 'sku_days', 'product_days',
+  'order_days', 'sku_days', 'product_days', 'shop_audience_weeks',
 ];
 
 // 独立 PR 可以按不同次序审核。启用标记与新表必须成组出现；不能因缺表就悄悄缩小备份。
@@ -80,6 +80,7 @@ export async function backupTables(db: D1Database) {
 
 // 长正文和 JSON 降低单页内存占用。采集点字段小、行数多，适当放大页面减少往返。
 const pageSizes: Record<string, number> = {
+  shop_audience_weeks: 50,
   kb_items: 50, kb_versions: 50, kb_drafts: 50, product_changes: 250, fin_transactions: 2000,
   kol_collabs: 250, kol_versions: 250, kol_reviews: 250, kol_ai_checks: 250, kol_messages: 250, audit_log: 250,
   kol_creator_accounts: 250, kol_followups: 500, kol_touchpoints: 250, kol_intake: 250,

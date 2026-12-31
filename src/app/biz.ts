@@ -19,7 +19,7 @@ import { parseQuote } from '../kol/quotes';
 import { FATE_SQL, normProv, sortScript } from './fulfillment';
 import { imgTag, thumbsOf } from './products';
 import { cached, creatorQualityCard, feeCard, islandCard, it, reorderCard, sampleCard } from './biz_insights';
-import type { Lang } from './i18n';
+import { t, type Lang } from './i18n';
 import { weeklyTitle } from './weekly';
 import { chartBlock, compactIdr, lineChart } from './charts';
 import { chips, COUNTUP_JS, esc, FRAG_JS, MF_JS, money, pageOf, pager, panelHead, rateBar, SECNAV_JS, skeleton, ts, subnav } from './layout';
@@ -253,11 +253,15 @@ export const bt = (L: Lang, key: K) => T[key][L === 'en' ? 1 : L === 'id' ? 2 : 
 export { canSeeBiz } from './section_access';
 export const canEditCosts = (u: SessionUser) => ['admin', 'supervisor'].includes(u.role);
 
-export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'costs' | 'daily' | 'weekly' | 'funnel' | 'insights' | 'trends' | 'fulfillment' | 'unsettled') {
+export function bizSubnav(L: Lang, u: SessionUser, active: 'biz' | 'list' | 'costs' | 'daily' | 'weekly' | 'funnel' | 'insights' | 'audience' | 'trends' | 'fulfillment' | 'unsettled', shop?: string) {
   const items: Array<[string, string, string]> = [];
   if (canSeeBiz(u)) items.push(['biz', '/orders', bt(L, 'biz')]);
   if (canSeeBiz(u)) items.push(['weekly', '/orders?report=weekly', weeklyTitle(L)]);
   if (canSeeBiz(u)) items.push(['insights', '/orders/insights', it(L, 'in_title')]);
+  if (canSeeBiz(u)) {
+    const scope = shop && /^[1-9]\d*$/.test(shop) && inShopScope(u.shop_scope, Number(shop)) ? '?shop=' + shop : '';
+    items.push(['audience', '/orders/audience' + scope, t(L, 'audience')]);
+  }
   if (canSeeBiz(u)) items.push(['unsettled', '/orders/unsettled', unsettledTitle(L)]);
   items.push(['list', '/orders/list', bt(L, 'list')]);
   items.push(['fulfillment','/orders/fulfillment',fulfillmentTitle(L)]);

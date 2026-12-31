@@ -3,6 +3,7 @@
 //   app.tobiahwork.com → 工作台
 import { reportNewKolVideos, runCreatorVideos } from './hub/creator_videos';
 import { capturePlatformDays } from './hub/shop_check';
+import { syncAudience } from './hub/audience';
 import { handleLarkEvent } from './lark/bot';
 import { ttsCooling } from './lib/tts';
 import { refreshUsdIdr } from './lib/fx';
@@ -197,6 +198,11 @@ export default {
         );
         break;
       case '13,43 * * * *': // 订单等增量之后，03:13 另外回看近 45 天
+        // 低频画像刷新和逐周回填，避开凌晨长回看及备份时段，不拖慢原有日汇总。
+        if (jh !== 3 && !(jh === 10 && jm === 43) && !(jh === 17 && jm === 43)) {
+          ctx.waitUntil(syncAudience(env, Math.floor(event.scheduledTime / 1000))
+            .catch(() => console.warn('[audience] check unavailable')));
+        }
         if(jm===43 && (jh===10||jh===17))ctx.waitUntil(capturePlatformDays(env,Math.floor(event.scheduledTime/1000)));
         ctx.waitUntil(runDaily(env,Math.floor(event.scheduledTime / 1000),jh===3 && jm===13));
         break;

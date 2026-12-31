@@ -39,6 +39,7 @@ const dict = {
   save: { zh: '保存', en: 'Save', id: 'Simpan' },
   today: { zh: '今日', en: 'Today', id: 'Hari ini' },
   orders: { zh: '订单与经营', en: 'Orders & business', id: 'Pesanan & bisnis' },
+  audience: { zh: '人群画像', en: 'Buyer insights', id: 'Profil pembeli' },
   kol: { zh: '达人联盟', en: 'Creator affiliate', id: 'Afiliasi kreator' },
   own: { zh: '自营', en: 'Own content', id: 'Konten sendiri' },
   kb: { zh: '知识库', en: 'Knowledge base', id: 'Basis pengetahuan' },

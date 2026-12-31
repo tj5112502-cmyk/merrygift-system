@@ -119,6 +119,9 @@ function seedOtherModules({ db, files }: ReturnType<typeof setup>) {
       VALUES ('webhook_events','fixture','2026-12',0,1796388000,1796388200,2,'{"version":1,"rows":2}',1796580000);
     INSERT INTO video_archive_state(track_id,video_id,version,stage,attempted) VALUES(1,'v','fixture','reading',1);
     INSERT INTO order_days VALUES(1,'2026-01-01',1,200,'IDR',1,200,1,0,0,0,1,1,0,0,0,'[]','[]','[]');
+    INSERT INTO shop_audience_weeks(shop_id,week_start,checked_at,checks_json,portrait_json,customers,customers_at)
+      VALUES(1,'2026-12-06',2,'{"pixels":{"status":"ok","count":1}}',
+        '{"region":{"at":1,"rows":[{"label":"Test","pct":4.75}]}}',15,1);
     INSERT INTO sku_days VALUES(1,'2026-01-01','s','name','p','pid','seller',1,200,'IDR',0,0,0,1,0);
     INSERT INTO product_days VALUES(1,'2026-01-01','pid','p',1,1,200,1,0,0);
     INSERT INTO ai_months VALUES ('2026-01','review','demo','fixture','ok',10,1000,500);
@@ -304,6 +307,7 @@ test('原 11 张表及所有业务板块可按清单恢复到全新隔离库，�
     assert.deepEqual(restored.prepare(sql).all(), db.prepare(sql).all(), table);
   }
   assert.deepEqual(restored.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.equal(restored.prepare("SELECT json_extract(portrait_json,'$.region.rows[0].pct') pct FROM shop_audience_weeks WHERE shop_id=1 AND week_start='2026-12-06'").get().pct,4.75);
   assert.equal(restored.prepare("SELECT summary FROM kol_sample_care_events WHERE prev_id=1").get().summary,'sample follow-up');
   const counters='SELECT * FROM kol_team_counts ORDER BY thread_id,viewer_id';
   assert.deepEqual(restored.prepare(counters).all(),db.prepare(counters).all());

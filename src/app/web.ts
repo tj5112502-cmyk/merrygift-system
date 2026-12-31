@@ -66,6 +66,7 @@ import { saveWeekly, weeklyPage, weeklyTitle } from './weekly';
 import { fulfillmentSection, sortScript } from './fulfillment';
 import { registerCollabPurge, registerEnrichMissing, registerKolImport, registerSeptBackfill } from './kol_import';
 import { rankingPage, bizPage, bizSubnav, bt, canSeeBiz, costsPage, insightsCard, profitSection, dailyReportPage, financeCheckPage, insightsPage, deleteAdSpend, saveAdSpend, saveCosts, saveUsdRate } from './biz';
+import { audiencePage } from './audience';
 import { funnelPage, it } from './biz_insights';
 import { productTrendPage } from './product_detail';
 import { esc, page, ts } from './layout';
@@ -359,7 +360,7 @@ web.get('/orders', requireUser, async (c) => {
   const content=tab==='daily'?await dailyReportPage(c.env,u,L,q):
     tab==='weekly'?await weeklyPage(c.env,u,L,q):await bizPage(c.env,u,L,q);
   const name=tab==='daily'?bt(L,'daily'):tab==='weekly'?weeklyTitle(L):t(L,'orders');
-  return c.html(page(u,L,'/orders',name,`<h1>${t(L,'orders')}</h1>${bizSubnav(L,u,tab)}${content}`,flashQ(c)));
+  return c.html(page(u,L,'/orders',name,`<h1>${t(L,'orders')}</h1>${bizSubnav(L,u,tab,q.shop)}${content}`,flashQ(c)));
 });
 web.post('/products/cost',requireUser,async c=>{
   const f=await c.req.parseBody({all:true});
@@ -516,11 +517,20 @@ web.post('/products/edit/:shop/:pid', requireUser, async (c) => {
   return c.redirect(`/products/edit/${shop}/${encodeURIComponent(pid)}?m=${encodeURIComponent(r.msg ?? '')}&err=1`);
 });
 
+web.get('/orders/audience', requireUser, async (c) => {
+  c.header('Cache-Control','private, no-store');
+  const u = c.get('user')!, L = c.get('lang'), q = c.req.query();
+  if (!canSeeBiz(u)) return c.text('forbidden', 403);
+  const body = await audiencePage(c.env, u, L, q);
+  if (body === null) return c.text('forbidden', 403);
+  const name = t(L, 'audience');
+  return c.html(page(u,L,'/orders',name,`<h1>${esc(name)}</h1>${bizSubnav(L,u,'audience',q.shop)}${body}`));
+});
 web.get('/orders/insights', requireUser, async (c) => {
   const u = c.get('user')!;
   const L = c.get('lang');
   if (!canSeeBiz(u)) return c.redirect('/orders/list');
-  return c.html(page(u, L, '/orders', it(L, 'in_title'), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'insights')}${await insightsPage(c.env, u, L, c.req.query())}`));
+  return c.html(page(u, L, '/orders', it(L, 'in_title'), `<h1>${t(L, 'orders')}</h1>${bizSubnav(L, u, 'insights', c.req.query('shop'))}${await insightsPage(c.env, u, L, c.req.query())}`));
 });
 // 旧收藏保留原参数、平台日报默认值和角色检查。新经营入口提供统一销售单口径。
 for(const report of ['daily','weekly'] as const)web.get('/orders/'+report,requireUser,c=>{

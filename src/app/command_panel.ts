@@ -75,6 +75,7 @@ export function commandPages(u:SessionUser,L:Lang){
     add('/orders?report=weekly',word('weekly'));
     add('/orders#profit',word('profit'));
     add('/orders/insights',word('insights'));
+    add('/orders/audience',t(L,'audience'));
     add('/orders/unsettled',unsettledTitle(L));
     add('/products/trends',word('trends'));
     add('/products/funnel',word('funnel'));

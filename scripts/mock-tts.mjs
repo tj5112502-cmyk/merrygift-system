@@ -84,6 +84,31 @@ http
     calls.ok++;
     if (url.pathname === '/authorization/202309/shops')
       return send({ code: 0, message: 'success', data: { shops: [{ id: '7495540735365777507', name: 'MerryGift Test', region: 'ID', seller_type: 'LOCAL', cipher: 'ROW_test', code: 'IDTEST' }] } });
+    // 本地周报验收。第二家模拟店没有可分析 Pixel，其他接口仍按原约束。
+    if (['ROW_test', 'ROW_empty'].includes(q.shop_cipher) && req.method === 'GET') {
+      const empty = q.shop_cipher === 'ROW_empty';
+      const success = data => send({ code: 0, message: 'success', data });
+      if (url.pathname === '/analytics/202610/off_site/pixels')
+        return success({ pixels: empty ? [] : [{ pixel_id: 'test-pixel', pixel_name: 'Local fixture' }] });
+      if (url.pathname === '/analytics/202610/off_site/insights' && !empty && q.pixel_id === 'test-pixel'
+        && q.attribution_setting === 'VIEW_14D' && q.date) {
+        const row = (name, value) => ({ name, tts_customers_value: value, off_site_customers_value: '99.99%' });
+        return success({
+          age: [row('25–34','42%'), row('18–24','28%'), row('35–44','21%'), row('45+','9%')],
+          gender: [row('Female','67%'), row('Male','33%')],
+          followed_shop: [row('Not following','86%'), row('Following','14%')],
+          consumption_level: [row('Medium','50%'), row('High','32%'), row('Low','18%')],
+          region: [row('Jakarta','8%'), row('Bandung','5.2%'), row('Surabaya','4.75%')],
+          top_favorite_content: [row('Beauty','19%'), row('Fashion','8%'), row('Food',null)],
+          top_purchase_category_preferences: [row('Accessories','11%'), row('Clothing','0%')],
+          personas: [row('Quality-focused','27%'), row('Explorers','19%')],
+        });
+      }
+      if (url.pathname === '/analytics/202609/shop/performance' && q.granularity === 'ALL')
+        return success({ performance: { intervals: [{ start_date: q.start_date_ge, end_date: q.end_date_lt, sales: { customers_count: empty ? 38 : 152 } }] } });
+      if (url.pathname === '/analytics/202611/ai_report/catalog')
+        return success({ dimensions: [{ code: 'content_type' }] });
+    }
     if (q.shop_cipher !== 'ROW_test') return send({ code: 2, message: 'missing shop_cipher' });
     if (url.pathname === '/order/202309/orders/search') {
       const t = now() - 1000;

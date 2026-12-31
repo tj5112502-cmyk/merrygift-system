@@ -25,6 +25,12 @@ export async function repairStatements(env: Env, shopId: number) {
           AND (IFNULL(settlement_minor, 0) != 0 OR IFNULL(revenue_minor, 0) != 0)
           AND NOT EXISTS (SELECT 1 FROM fin_transactions t WHERE t.shop_id = ?1 AND t.statement_id = fin_statements.statement_id)`,
     ).bind(shopId),
+    // 202501 的明细不带币种（币种在结算单上），已经存成空的按所属结算单补上
+    env.DB.prepare(
+      `UPDATE fin_transactions SET currency = (SELECT s.currency FROM fin_statements s WHERE s.shop_id = ?1 AND s.statement_id = fin_transactions.statement_id)
+        WHERE shop_id = ?1 AND currency IS NULL
+          AND statement_id IN (SELECT statement_id FROM fin_statements WHERE shop_id = ?1 AND day > '${OLD_LEDGER_LAST_DAY}' AND currency IS NOT NULL)`,
+    ).bind(shopId),
   ]);
 }
 
@@ -140,8 +146,8 @@ export async function syncFinance(env: Env, shopId: number, lookbackDays = 7, bu
 
     // 2. 还没拉过明细的结算单。当天还在累计（ACCUMULATING）的先不拉，等平台出账后一次拉全
     const todo = (
-      await env.DB.prepare(`SELECT statement_id, (IFNULL(settlement_minor, 0) != 0 OR IFNULL(revenue_minor, 0) != 0) AS has_money FROM fin_statements
-          WHERE shop_id = ? AND tx_synced = 0 AND payment_status IS NOT 'ACCUMULATING' ORDER BY statement_time LIMIT 60`).bind(shopId).all<{ statement_id: string; has_money: number }>()
+      await env.DB.prepare(`SELECT statement_id, currency, (IFNULL(settlement_minor, 0) != 0 OR IFNULL(revenue_minor, 0) != 0) AS has_money FROM fin_statements
+          WHERE shop_id = ? AND tx_synced = 0 AND payment_status IS NOT 'ACCUMULATING' ORDER BY statement_time LIMIT 60`).bind(shopId).all<{ statement_id: string; currency: string | null; has_money: number }>()
     ).results;
     // 平台明确拒绝某一张时跳过它、记下错误，后面的照常拉；限流和平台故障仍然整轮停下
     let refused = '';
@@ -177,7 +183,7 @@ export async function syncFinance(env: Env, shopId: number, lookbackDays = 7, bu
                 amounts_json = excluded.amounts_json, synced_at = excluded.synced_at
              WHERE fin_transactions.settlement_minor IS NOT excluded.settlement_minor OR fin_transactions.amounts_json IS NOT excluded.amounts_json`,
           ).bind(
-            shopId, x.id, st.statement_id, x.type, x.orderId, x.currency, x.settlement, x.revenue, x.fee, x.shipping, x.adjustment,
+            shopId, x.id, st.statement_id, x.type, x.orderId, x.currency ?? d?.currency ?? st.currency, x.settlement, x.revenue, x.fee, x.shipping, x.adjustment,
             x.platformCommission, x.affiliateCommission, x.transactionFee, x.orderCreateTime, x.amounts, now(),
           ),
         );

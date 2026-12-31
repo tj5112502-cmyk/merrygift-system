@@ -211,6 +211,67 @@ test('每店每轮只补一个完整周，12 周补齐后停取，恢复授权�
   assert.equal(db.prepare('SELECT COUNT(*) n FROM shop_audience_weeks').get().n,24);
 });
 
+test('首轮 Pixel 和付款人数暂时失败不阻断历史周，调度相差几秒仍补齐，最近周六小时后可恢复',async t=>{
+  const {env,row,respond}=await setup(t);
+  respond(u=>u.searchParams.get('shop_cipher')==='s6'?response({},1234,503):sample(u));
+  await syncAudience(env,at+3);
+  assert.equal(JSON.parse(row().checks_json).pixels.status,'failed');
+  respond(sample);
+  for(let i=1;i<12;i++)await syncAudience(env,at+1800*i);
+  for(let i=1;i<12;i++) {
+    const saved=row(6,shiftDay(week,-7*i));
+    assert.equal(JSON.parse(saved.checks_json).portrait.status,'ok');
+    assert.equal(saved.customers,734);
+  }
+  await syncAudience(env,at+6*3600+3);
+  assert.equal(JSON.parse(row().checks_json).portrait.status,'ok');
+});
+
+test('最早一周出错后六小时优先重试，其他成功周不必重读',async t=>{
+  const {env,row,list,respond}=await setup(t);
+  const oldest=shiftDay(week,-77);
+  respond(u=>u.searchParams.get('shop_cipher')==='s6' && u.pathname===routes.portrait &&
+    u.searchParams.get('date')===oldest?response({},1234,503):sample(u));
+  for(let i=0;i<12;i++)await syncAudience(env,at+1800*i);
+  assert.equal(JSON.parse(row(6,oldest).checks_json).portrait.status,'failed');
+  const n=list.length;
+  respond(sample);
+  await syncAudience(env,at+22*1800);
+  assert.equal(list.length,n);
+  await syncAudience(env,at+23*1800);
+  assert.equal(JSON.parse(row(6,oldest).checks_json).portrait.status,'ok');
+  assert.equal(list.length,n+3);
+  assert.equal(row(9,oldest).checked_at,at+11*1800);
+});
+
+test('历史周触发限流后轮换店铺，非 JSON 限流也立即让路',async t=>{
+  const {env,list,respond}=await setup(t);
+  await syncAudience(env,at);
+  const n=list.length;
+  respond(()=>new Response('busy',{status:429}));
+  await syncAudience(env,at+1800);
+  assert.equal(list.length,n+1);
+  assert.equal(list[n].searchParams.get('shop_cipher'),'s6');
+  await syncAudience(env,at+3600);
+  assert.equal(list.length,n+2);
+  assert.equal(list[n+1].searchParams.get('shop_cipher'),'s9');
+});
+
+test('首个 Pixel 明确为空只补查同店另一个，失败不重试，保存一份店内占比',async t=>{
+  const {env,row,list,respond}=await setup(t);
+  respond(u=>{
+    if(u.pathname!==routes.portrait)return sample(u);
+    if(u.searchParams.get('shop_cipher')==='s9')return response({},100,403);
+    return u.searchParams.get('pixel_id')==='test-A'?response({age:[]}):sample(u);
+  });
+  await syncAudience(env,at);
+  assert.deepEqual(list.filter(u=>u.pathname===routes.portrait).map(u=>[u.searchParams.get('shop_cipher'),u.searchParams.get('pixel_id')]),
+    [['s6','test-A'],['s6','test-B'],['s9','test-A']]);
+  assert.equal(JSON.parse(row().portrait_json).region.rows[0].pct,4.75);
+  assert.doesNotMatch(JSON.stringify(row()),/test-A|test-B/);
+  assert.equal(JSON.parse(row(9).checks_json).portrait.status,'unavailable');
+});
+
 test('缺少店铺授权标识只做订单汇总，汇总失败时平台结果仍可保留',async t=>{
   const {env,db,row,list}=await setup(t);
   db.exec("UPDATE shops SET shop_cipher=NULL WHERE id=6");
@@ -298,6 +359,66 @@ test('登录、经营角色和店铺范围同时校验，禁止跨店查看，�
   assert.match(await (await req('?week=2026-12-13',boss)).text(),/这一周还没有快照/);
   assert.match(await (await req('?week=2026-08-23',boss)).text(),/已超出最近 12 周/);
   assert.equal(list.length,count);
+});
+
+test('近 12 周区分已核对、有效画像、可用维度和沿用结果，目录、空数据及别店不参与',async t=>{
+  t.mock.method(Date,'now',()=>at*1000);
+  const {env,db,list,respond}=await setup(t);
+  respond(u=>u.searchParams.get('shop_cipher')==='s9' && u.pathname===routes.pixels
+    ? response({pixels:[]}) : sample(u));
+  await syncAudience(env,at);
+  const save=db.prepare(`INSERT INTO shop_audience_weeks
+    (shop_id,week_start,checked_at,checks_json,portrait_json,customers,customers_at)
+    VALUES (6,?,?,?,?,0,?)`);
+  const groups=Object.fromEntries(dimensions.map(k=>[k,{at:at-10,rows:[{label:'not-in-summary',pct:0}]}]));
+  const checks={pixels:{status:'empty',count:0},portrait:{status:'skipped'},buyers:{status:'failed',code:123456}};
+  save.run(shiftDay(week,-77),at+1,JSON.stringify(checks),JSON.stringify(groups),at-10);
+  save.run(shiftDay(week,-7),at+2,JSON.stringify({...checks,pixels:{status:'skipped'}}),'{}',at-10);
+  save.run(shiftDay(week,-84),at+3,JSON.stringify(checks),JSON.stringify(groups),at-10);
+  const n=list.length;
+  const read=async (scope:string)=>{
+    const res=await web.request('https://shop.test/orders/audience',await session(db,'supervisor',scope),env);
+    assert.equal(res.status,200);
+    const html=await res.text();
+    return html.match(/<section class="card aud-audit"[^>]*>([\s\S]*?)<\/section>/)![1];
+  };
+  const a=await read('6');
+  assert.match(a,/已核对 <b>3 \/ 12/);
+  assert.match(a,/有画像 <b>2 \/ 12/);
+  assert.match(a,/八类齐全 <b>1 \/ 12/);
+  assert.match(a,/有付款人数 <b>3 \/ 12/);
+  assert.match(a,/有订单汇总 <b>1 \/ 12/);
+  assert.match(a,/待核对 9 \/ 12 · 异常或未就绪 2 \/ 12 · 沿用上次成功数据 2 \/ 12/);
+  assert.match(a,/最近一次 Pixel 核对 · 近 56 天无可分析 Pixel/);
+  assert.match(a,/城市<\/dt><dd>2 \/ 12/);
+  assert.match(a,/关注店铺<\/dt><dd>1 \/ 12/);
+  assert.match(a,/本次取得 · 年龄段 \/ 性别 \/ 城市/);
+  assert.match(a,/沿用上次成功数据 · 年龄段/);
+  assert.equal((a.match(/shop=6&amp;week=/g)||[]).length,12);
+  assert.doesNotMatch(a,/not-in-summary|Demo city|4\.75|2026-09-27|test-A|test-B|shop=9/);
+  const copied=a.match(/<textarea hidden readonly id="aud-status"[^>]*>([\s\S]*?)<\/textarea>/)![1];
+  assert.match(copied,/Shop-6 · 近 12 周同步核对/);
+  assert.match(copied,/有画像 2 \/ 12/);
+  assert.equal(copied.split('\n').filter(line=>/^2026-/.test(line)).length,12);
+  assert.doesNotMatch(copied,/734|%|Shop-9|private-pixel|fixture-|do-not-|dummy-hash|Place 1/);
+  const b=await read('9');
+  assert.match(b,/有画像 <b>0 \/ 12/);
+  assert.match(b,/年龄段<\/dt><dd>0 \/ 12/);
+  assert.doesNotMatch(b,/123456|shop=6|Demo city/);
+  assert.equal(list.length,n);
+});
+
+test('店铺无名称时仍可核对，复制内容对不可信店名按纯文本处理',async t=>{
+  t.mock.method(Date,'now',()=>at*1000);
+  const {env,db}=await setup(t);
+  db.exec("UPDATE shops SET name=NULL WHERE id=6");
+  const auth=await session(db,'admin','*');
+  const read=async()=>await (await web.request('https://shop.test/orders/audience?shop=6',auth,env)).text();
+  assert.match(await read(),/#6 · 近 12 周同步核对/);
+  db.prepare('UPDATE shops SET name=? WHERE id=6').run('</textarea>\n<img src=x>');
+  const html=await read();
+  assert.match(html,/&lt;\/textarea&gt; &lt;img src=x&gt; · 近 12 周同步核对/);
+  assert.doesNotMatch(html,/<img src=x>/);
 });
 
 test('页面转义来自平台的标签、店名和省份，失败沿用上次成功时间且不展示原始回执',async t=>{

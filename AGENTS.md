@@ -109,7 +109,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
 | 达人触达周报（/kol/week，按店铺和首触账户去重，30 天或下周再次触达前的线索，同批合作跟至签约验收） | `src/kol/conversions.ts`、`src/app/kol_conversions.ts`、`0085_kol_conversions.sql` |
 | 周报 /orders/weekly（2026-12-07，按机主周报表格）：目标手填（setting `weekly_report:{shop}:{YYYY-MM}`，管理员/主管）、动态达成率、整月、W1–W5（有的月份到 W6；周一起，W1 从含 1 号那周的周一开始，最后一周截到月底）；GMV 分渠道和达人视频用 TikTok 数据分析接口（达人 = AFFILIATE_ACCOUNTS 视频），直播场次/官号视频/取消率/KOL 花费用库；ROAS、ROI_GMVmax 手填；可复制成表格粘到周报 | src/app/weekly.ts |
 | 达人履约表现（/kol/performance，短视频按约定日验收，KOC 签收到期后出片，直播按场计时、按证据计净成交）。短视频看板按合同审批期统计分角色评分、版本退回和平均审结小时。 | `src/app/kol_rating_summary.ts`、 `src/kol/fulfilment_report.ts`、`src/app/kol_performance.ts` |
-| 履约看板（拒收口径、SKU/省份解析） | src/app/fulfillment.ts |
+| 履约看板（拒收口径、SKU/省份解析）。口径变更后，order_days.provinces 里没有 delivered 的旧日表由 drainDays 自动入队重算，重算前页面读明细 | src/app/fulfillment.ts、src/hub/daily.ts |
 | 补省份：TikTok 对取消单不给地址；已发货缺省份的（多是 11-25 首次导入的历史拒收单）每小时从物流轨迹里派送失败城市推省份，orders.region_src（NULL=TikTok 地址 / tracking / none），城市→省表 src/lib/id_regions.ts（BPS 数据，ODbL，注明出处）；管理员诊断 /admin/diag/region | src/hub/region_fill.ts |
 | 售后工单（ORD-04）：售后待处理 / 快超时未发货 / 物流停滞 / 派送失败，每小时建单、自动关闭，派给仓库角色 | 页面 src/app/tickets.ts（/tickets）；扫描 src/hub/tickets.ts |
 | 商品管理（只读列表）、改价/改库存/上下架（发起 → 发起人确认 → TikTok）；商品图片（2026-12-07）：详情接口的主图 + SKU 图复制进 R2 `img/{k}.jpg` / `_t.jpg`（TikTok 链接带签名会过期），products.images_json、product_skus.image_k，update_time 变了才重拉，每天雅加达 04 点一次（和商品同步一起；已删除的商品也拉，排最后——订单 / 成本 / 流量里还有它们的历史数据，TikTok 详情接口仍给图）；页面 `/img/:k` 读图，`imgTag()`（样式类 .thumb）；一批 SKU / 商品取缩略图用 `thumbsOf()`（SKU 图优先、商品主图兜底，订单里已删的 SKU 按商品 ID 找）——「订单与经营」的商品排行、SKU 成本、商品流量漏斗都带图 | src/app/products.ts、product_changes.ts；同步 hub/products.ts、hub/product_images.ts |
@@ -224,7 +224,7 @@ TikTok Shop 印尼两店（MerryGift id=1、Maiden Anna id=2）的工作台 + �
   - 例外（机主 2026-12-15 定）：批量定向邀约可全自动——管理员 / 主管在模板上打开「自动邀约」开关并勾选已核对 = 确认（auto_by 记人、审计 kol.outreach.auto.on），之后按设定的星期 / 几点 / 数量自动发；邀约后配套私信（模板 / 直接邀约里填了才发）随同确认。每店每天上限 setting `outreach_auto_daily_cap`（默认 500）、总开关 `outreach_auto_paused`、上一轮失败多于成功（≥ 5）自动关闭。其余写操作仍要人点确认。
 - 密钥只加密存 settings，页面不回显，不写进代码、日志或聊天。
 - GMV 口径：买家实付、不含平台补贴、含取消单（已和 Seller Center 对上）。
-- 拒收 = 已发货 && 未签收 && 派送失败（物流轨迹失败节点，或取消原因是派送失败/拒收），按订单去重，签收优先。
+- 拒收 = 已发货 && 未签收 && 已取消 && 派送失败（物流轨迹失败节点，或取消原因是派送失败/拒收），按订单去重，签收优先。派送失败但还没取消的是「派送失败待定」（`redelivery`），单列，不算拒收。拒收率 = 拒收 ÷（签收 + 拒收），用 `rejectRate()`（2026-12-31 机主定）。利润估算和派送失败工单仍把待定的一起算；周报「退货拒收率」分母仍是已发货。
 - 发货后取消 = 已发货 && 未签收 && 取消 && 没有派送失败（途中退回），单独统计，不算拒收。口径在 fulfillment.ts 的 `fate()` / `FATE_SQL`，两处同步改。
 
 - 仓库角色：users.role 存 'ops'、role_ext 存 'warehouse'（D1 不能重建被外键引用的 users 表），读用户角色一律 `COALESCE(role_ext, role)`。

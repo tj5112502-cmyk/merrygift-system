@@ -16,7 +16,7 @@ import { statementReadySql } from './statement_check';
 import { now } from '../env';
 import { audit, getSetting, inShopScope, setSetting } from '../lib/db';
 import { parseQuote } from '../kol/quotes';
-import { FATE_SQL, normProv, sortScript } from './fulfillment';
+import { FATE_SQL, normProv, rejectRate, sortScript } from './fulfillment';
 import { imgTag, thumbsOf } from './products';
 import { cached, creatorQualityCard, feeCard, islandCard, it, reorderCard, sampleCard } from './biz_insights';
 import { t, type Lang } from './i18n';
@@ -39,7 +39,7 @@ const T = {
   orders: ['订单', 'Orders', 'Pesanan'],
   aov: ['客单价', 'Avg. order value', 'Rata-rata pesanan'],
   cancel_rate: ['取消率（发货前）', 'Cancel rate (pre-ship)', 'Tingkat batal (sebelum kirim)'],
-  reject_rate: ['拒收率（派送失败）', 'Rejection rate (failed delivery)', 'Tingkat tolak (gagal kirim)'],
+  reject_rate: ['拒收率（占签收 + 拒收）', 'Rejection rate (of delivered + rejected)', 'Tingkat tolak (dari diterima + ditolak)'],
   post_cancel_rate: ['发货后取消率', 'Post-ship cancel rate', 'Tingkat batal setelah kirim'],
   a_post: ['发货后取消率比前 7 天高', 'Post-ship cancel rate above 7-day average by', 'Tingkat batal setelah kirim di atas rata-rata sebesar'],
   creator_share: ['达人带货占比', 'Creator share', 'Porsi kreator'],
@@ -56,6 +56,7 @@ const T = {
   day: ['日期', 'Day', 'Tanggal'],
   cancel: ['取消', 'Cancelled', 'Batal'],
   reject: ['拒收', 'Rejected', 'Ditolak'],
+  redelivery: ['派送失败待定（未算拒收）', 'Failed attempt, pending (not rejected)', 'Gagal antar, menunggu (bukan ditolak)'],
   sources: ['销售来源', 'Sales sources', 'Sumber penjualan'],
   source: ['来源', 'Source', 'Sumber'],
   share: ['占比', 'Share', 'Porsi'],
@@ -372,9 +373,10 @@ async function afterSalesAgg(env: Env, shopIds: number[], from: string, to: stri
   };
 }
 
-type DayRow={day:string;n:number;gmv:number;cur:string|null;cancel:number;rejected:number;post:number;creator_gmv:number;cod:number};
-type RegionRow={prov:string|null;n:number;gmv:number;rejected:number;cod:number};
-const dailySQL=(ph:string)=>`SELECT day,${saleTotals('days')},MAX(cur) cur,SUM(cancel) cancel,SUM(rejected) rejected,
+type DayRow={day:string;n:number;gmv:number;cur:string|null;cancel:number;rejected:number;delivered:number;redelivery:number;post:number;creator_gmv:number;cod:number};
+type RegionRow={prov:string|null;n:number;gmv:number;rejected:number;delivered:number;cod:number};
+const dailySQL=(ph:string)=>`SELECT day,${saleTotals('days')},MAX(cur) cur,SUM(cancel) cancel,SUM(rejected) rejected,SUM(delivered) delivered,
+    SUM((SELECT SUM(j.value->>'redelivery') FROM json_each(order_days.provinces) j)) redelivery,
     SUM(post) post,SUM(creator_gmv) creator_gmv,SUM(cod) cod FROM order_days
     WHERE shop_id IN (${ph}) AND day BETWEEN ? AND ? GROUP BY day ORDER BY day`;
 export async function dailyAgg(env:Env,ids:number[],from:string,to:string):Promise<DayRow[]>{
@@ -391,7 +393,7 @@ async function periodRollup(env:Env,ids:number[],p:ReturnType<typeof periodOf>,f
   const src=`SELECT j.value->>'src' src,SUM(j.value->>'n') n,SUM(j.value->>'gmv') gmv
       FROM order_days d CROSS JOIN json_each(d.channels) j WHERE ${where} GROUP BY src`;
   const region=`SELECT j.value->>'prov' prov,SUM(j.value->>'n') n,SUM(j.value->>'gmv') gmv,
-      SUM(j.value->>'rejected') rejected,SUM(j.value->>'cod') cod
+      SUM(j.value->>'rejected') rejected,SUM(j.value->>'delivered') delivered,SUM(j.value->>'cod') cod
       FROM order_days d CROSS JOIN json_each(d.provinces) j WHERE ${where} GROUP BY prov`;
   const cur=(sql:string)=>env.DB.prepare(sql).bind(...ids,p.from,p.to);
   const prev=(sql:string)=>env.DB.prepare(sql).bind(...ids,p.prevFrom,p.prevTo);
@@ -417,22 +419,25 @@ async function dailyDetails(env: Env, shopIds: number[], from: string, to: strin
     await env.DB.prepare(
       `SELECT o.day, ${saleTotals('orders')}, MAX(o.currency) AS cur,
               SUM(${FATE_SQL.preCancel}) AS cancel, SUM(${FATE_SQL.rejected}) AS rejected, SUM(${FATE_SQL.postCancel}) AS post,
+              SUM(${FATE_SQL.delivered}) AS delivered, SUM(${FATE_SQL.redelivery}) AS redelivery,
               SUM(CASE WHEN o.creator_username IS NOT NULL THEN IFNULL(o.total_minor, 0) ELSE 0 END) AS creator_gmv,
               SUM(o.is_cod = 1) AS cod
          FROM orders o WHERE o.shop_id IN (${ph}) AND ${SALE} AND o.day BETWEEN ? AND ? GROUP BY o.day ORDER BY o.day`,
     )
       .bind(...shopIds, from, to)
-      .all<{ day: string; n: number; gmv: number; cur: string | null; cancel: number; rejected: number; post: number; creator_gmv: number; cod: number }>()
+      .all<DayRow>()
   ).results;
 }
 
 function sumDays(rows: Awaited<ReturnType<typeof dailyAgg>>) {
-  const s = { n: 0, gmv: 0, cancel: 0, rejected: 0, post: 0, creator_gmv: 0, cod: 0, cur: null as string | null };
+  const s = { n: 0, gmv: 0, cancel: 0, rejected: 0, delivered: 0, redelivery: 0, post: 0, creator_gmv: 0, cod: 0, cur: null as string | null };
   for (const r of rows) {
     s.n += r.n;
     s.gmv += r.gmv;
     s.cancel += r.cancel;
     s.rejected += r.rejected;
+    s.delivered += r.delivered;
+    s.redelivery += r.redelivery;
     s.post += r.post;
     s.creator_gmv += r.creator_gmv;
     s.cod += r.cod;
@@ -459,24 +464,25 @@ async function regionAgg(env: Env, shopIds: number[], from: string, to: string) 
   const ph = shopIds.map(() => '?').join(',');
   const rows = (
     await env.DB.prepare(
-      `SELECT o.region_l1 AS prov, COUNT(*) AS n, SUM(IFNULL(o.total_minor, 0)) AS gmv, SUM(${FATE_SQL.rejected}) AS rejected, SUM(o.is_cod = 1) AS cod
+      `SELECT o.region_l1 AS prov, COUNT(*) AS n, SUM(IFNULL(o.total_minor, 0)) AS gmv, SUM(${FATE_SQL.rejected}) AS rejected, SUM(${FATE_SQL.delivered}) AS delivered, SUM(o.is_cod = 1) AS cod
          FROM orders o WHERE o.shop_id IN (${ph}) AND ${SALE} AND o.day BETWEEN ? AND ? GROUP BY o.region_l1`,
     )
       .bind(...shopIds, from, to)
-      .all<{ prov: string | null; n: number; gmv: number; rejected: number; cod: number }>()
+      .all<RegionRow>()
   ).results;
   return mergeRegions(rows);
 }
 
 function mergeRegions(rows:RegionRow[]) {
   // 省份别名合并（和履约看板一样）
-  const m = new Map<string, { prov: string; n: number; gmv: number; rejected: number; cod: number }>();
+  const m = new Map<string, RegionRow & { prov: string }>();
   for (const r of rows) {
     const p = normProv(r.prov) ?? '—';
-    const a = m.get(p) ?? { prov: p, n: 0, gmv: 0, rejected: 0, cod: 0 };
+    const a = m.get(p) ?? { prov: p, n: 0, gmv: 0, rejected: 0, delivered: 0, cod: 0 };
     a.n += r.n;
     a.gmv += r.gmv;
     a.rejected += r.rejected;
+    a.delivered += r.delivered;
     a.cod += r.cod;
     m.set(p, a);
   }
@@ -567,7 +573,9 @@ async function manualAdDaily(env: Env, shopId: number, from: string, to: string)
 }
 
 // 订单的「未定」：没签收、没取消、没派送失败、也还没结算（在途或未发货），后面还可能拒收
-const PENDING = `(NOT ${FATE_SQL.delivered} AND IFNULL(o.status, '') != 'CANCELLED' AND NOT ${FATE_SQL.rejected}
+// 利润估算里派送失败的单一律按收不到钱算（拒收 + 派送失败待定），和 2026-12-31 改拒收率之前一致
+const FAILED = `(${FATE_SQL.rejected} OR ${FATE_SQL.redelivery})`;
+const PENDING = `(NOT ${FATE_SQL.delivered} AND IFNULL(o.status, '') != 'CANCELLED' AND NOT ${FAILED}
   AND NOT EXISTS (SELECT 1 FROM fin_transactions t WHERE t.shop_id = o.shop_id AND t.order_id = o.order_id))`;
 const MIN_SAMPLE = 20; // 单个商品至少 20 单有结果才用它自己的签收率，否则用店铺整体
 
@@ -578,12 +586,12 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
   const ratioFrom = addDays(today, -60);
   // 签收率窗口：近 60 天但去掉最近 10 天（太新的单大多还没结果，只算有结果的会偏向快的那批）
   const rateTo = addDays(today, -10);
-  const FINAL = `(${FATE_SQL.delivered} OR ${FATE_SQL.rejected} OR ${FATE_SQL.postCancel})`;
+  const FINAL = `(${FATE_SQL.delivered} OR ${FAILED} OR ${FATE_SQL.postCancel})`;
   const [base, ratio, adj, cogs, kol, rejAvg, pend, pendItems, prodRate, shopRate, smp, adsAuto] = await DB.batch([
     // 本期订单：已结算取实际到账；已签收未结算按比例估；在途 / 未发货另算
     DB.prepare(
       // 2026-12-09：po 先算出来（MATERIALIZED），结算 / 售后按订单号去查（CROSS JOIN 固定顺序）；原来 st / rf 先扫全店历史结算、售后再回查订单
-      `WITH po AS MATERIALIZED (SELECT o.order_id, IFNULL(o.total_minor, 0) AS gmv, o.currency, ${FATE_SQL.preCancel} AS pre, (${FATE_SQL.rejected} OR ${FATE_SQL.postCancel}) AS rej, ${FATE_SQL.delivered} AS dlv
+      `WITH po AS MATERIALIZED (SELECT o.order_id, IFNULL(o.total_minor, 0) AS gmv, o.currency, ${FATE_SQL.preCancel} AS pre, (${FAILED} OR ${FATE_SQL.postCancel}) AS rej, ${FATE_SQL.delivered} AS dlv
                      FROM orders o WHERE o.shop_id = ?1 AND ${SALE} AND o.day BETWEEN ?2 AND ?3),
             st AS (SELECT t.order_id, SUM(t.settlement_minor) AS s FROM po CROSS JOIN fin_transactions t ON t.shop_id = ?1 AND t.order_id = po.order_id GROUP BY t.order_id),
             rf AS (SELECT a.order_id, SUM(IFNULL(a.refund_minor, 0)) AS r FROM po CROSS JOIN after_sales a ON a.shop_id = ?1 AND a.order_id = po.order_id WHERE ${REFUND_DONE} GROUP BY a.order_id)
@@ -611,7 +619,7 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
       `SELECT IFNULL(SUM(c.cost_minor), 0) AS cogs, SUM(c.cost_minor IS NULL) AS missing
          FROM orders o CROSS JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id
          LEFT JOIN sku_costs c ON c.shop_id = i.shop_id AND c.sku_id = i.sku_id
-        WHERE o.shop_id = ? AND ${SALE} AND o.day BETWEEN ? AND ? AND NOT ${FATE_SQL.preCancel} AND NOT ${FATE_SQL.rejected} AND NOT ${FATE_SQL.postCancel} AND NOT ${PENDING}`,
+        WHERE o.shop_id = ? AND ${SALE} AND o.day BETWEEN ? AND ? AND NOT ${FATE_SQL.preCancel} AND NOT ${FAILED} AND NOT ${FATE_SQL.postCancel} AND NOT ${PENDING}`,
     ).bind(shopId, from, to),
     // 达人合作费：本期确认付款的（按打款日期）
     DB.prepare(
@@ -620,7 +628,7 @@ export async function profitOf(env: Env, shopId: number, from: string, to: strin
     ).bind(shopId, from, to),
     // 拒收 / 发货后取消的订单平台实际扣多少（近 60 天已结算的这类订单，每单平均到账）
     DB.prepare(
-      `WITH ro AS MATERIALIZED (SELECT o.order_id FROM orders o WHERE o.shop_id = ?1 AND ${SALE} AND o.day >= ?2 AND (${FATE_SQL.rejected} OR ${FATE_SQL.postCancel}))
+      `WITH ro AS MATERIALIZED (SELECT o.order_id FROM orders o WHERE o.shop_id = ?1 AND ${SALE} AND o.day >= ?2 AND (${FAILED} OR ${FATE_SQL.postCancel}))
        , x AS (SELECT t.order_id, SUM(t.settlement_minor) AS s FROM ro CROSS JOIN fin_transactions t ON t.shop_id = ?1 AND t.order_id = ro.order_id GROUP BY t.order_id)
        SELECT COUNT(*) AS n, AVG(x.s) AS avg FROM ro JOIN x ON x.order_id = ro.order_id`,
     ).bind(shopId, ratioFrom),
@@ -922,7 +930,8 @@ ${kpi(bt(L, 'gmv'), money(a.gmv, curCy), delta(a.gmv, b.gmv))}
 ${kpi(bt(L, 'orders'), a.n.toLocaleString(numLocale()), delta(a.n, b.n))}
 ${kpi(bt(L, 'aov'), money(a.n ? Math.round(a.gmv / a.n / 100) * 100 : 0, curCy), delta(a.n ? a.gmv / a.n : 0, b.n ? b.gmv / b.n : 0))}
 ${kpi(bt(L, 'cancel_rate'), pct(a.cancel, a.n), rateDelta(a.n ? a.cancel / a.n : 0, b.n ? b.cancel / b.n : 0), 'pre')}
-${kpi(bt(L, 'reject_rate'), pct(a.rejected, a.n), rateDelta(a.n ? a.rejected / a.n : 0, b.n ? b.rejected / b.n : 0), 'rejected')}
+${kpi(bt(L, 'reject_rate'), pct(a.rejected, a.rejected + a.delivered), rejectRate(a) === null || rejectRate(b) === null ? '' : rateDelta(rejectRate(a)!, rejectRate(b)!), 'rejected')}
+${kpi(bt(L, 'redelivery'), a.redelivery.toLocaleString(numLocale()), '', 'redelivery')}
 ${kpi(bt(L, 'post_cancel_rate'), pct(a.post, a.n), rateDelta(a.n ? a.post / a.n : 0, b.n ? b.post / b.n : 0), 'post')}
 ${kpi(bt(L, 'creator_share'), pct(a.creator_gmv, a.gmv), rateDelta(a.gmv ? a.creator_gmv / a.gmv : 0, b.gmv ? b.creator_gmv / b.gmv : 0, false), 'creator')}
 ${kpi(bt(L, 'refunds'), money(rfCur.refunded, curCy), delta(rfCur.refunded, rfPrev.refunded), 'refund')}
@@ -943,7 +952,7 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
   const dayRows = [...days].reverse().map((d) => {
     const r = byDay.get(d);
     const n = r?.n ?? 0;
-    return `<tr>${td(d, d)}${td(drill(String(n),'all',d), n)}${td(drill(money(r?.gmv ?? 0, curCy),'all',d), r?.gmv ?? 0)}${td(drill(pct(r?.cancel ?? 0, n),'pre',d), n ? (r!.cancel / n) : 0)}${td(drill(pct(r?.rejected ?? 0, n),'rejected',d), n ? r!.rejected / n : 0)}${td(drill(pct(r?.post ?? 0, n),'post',d), n ? r!.post / n : 0)}</tr>`;
+    return `<tr>${td(d, d)}${td(drill(String(n),'all',d), n)}${td(drill(money(r?.gmv ?? 0, curCy),'all',d), r?.gmv ?? 0)}${td(drill(pct(r?.cancel ?? 0, n),'pre',d), n ? (r!.cancel / n) : 0)}${td(drill(pct(r?.rejected ?? 0, (r?.rejected ?? 0) + (r?.delivered ?? 0)),'rejected',d), (r && rejectRate(r)) ?? -1)}${td(drill(pct(r?.post ?? 0, n),'post',d), n ? r!.post / n : 0)}</tr>`;
   });
   const gmvChart = lineChart({ series: pairSeries((r) => (r?.gmv ?? 0) / 100), yFmt: compactIdr, xFmt: xd, height: 230, aria: 'GMV' });
   const ordChart = lineChart({ series: pairSeries((r) => r?.n ?? 0), xFmt: xd, height: 230, aria: bt(L, 'orders') });
@@ -991,7 +1000,7 @@ ${kpi(bt(L, 'refund_rate'), pct(rfCur.refunded, a.gmv), rateDelta(a.gmv ? rfCur.
 
   // 地区
   const regRows = regions.slice(0, 15).map(
-    (r) => `<tr>${td(esc(r.prov), r.prov)}${td(String(r.n), r.n)}${td(money(r.gmv, curCy), r.gmv)}${td(pct(r.gmv, a.gmv), a.gmv ? r.gmv / a.gmv : 0)}${td(pct(r.cod, r.n), r.n ? r.cod / r.n : 0)}${td(pct(r.rejected, r.n), r.n ? r.rejected / r.n : 0)}</tr>`,
+    (r) => `<tr>${td(esc(r.prov), r.prov)}${td(String(r.n), r.n)}${td(money(r.gmv, curCy), r.gmv)}${td(pct(r.gmv, a.gmv), a.gmv ? r.gmv / a.gmv : 0)}${td(pct(r.cod, r.n), r.n ? r.cod / r.n : 0)}${td(pct(r.rejected, r.rejected + r.delivered), rejectRate(r) ?? -1)}</tr>`,
   );
   const regionsCard = `<div class="card sec-anchor" id="regions">${panelHead(bt(L, 'regions'), `${bt(L, 'cod_share')} ${pct(a.cod, a.n)}`)}${sortTable(
     [bt(L, 'province'), bt(L, 'orders'), bt(L, 'gmv'), bt(L, 'share'), bt(L, 'cod_share'), bt(L, 'reject_rate')],
@@ -1414,11 +1423,11 @@ export async function homeDigest(env: Env, u: SessionUser, L: Lang, shops: Array
     const w = sumDays(wk);
     const avgGmv = w.gmv / 7;
     const cr = a.n ? a.cancel / a.n : 0, wcr = w.n ? w.cancel / w.n : 0;
-    const rr = a.n ? a.rejected / a.n : 0, wrr = w.n ? w.rejected / w.n : 0;
+    const rr = rejectRate(a) ?? 0, wrr = rejectRate(w) ?? 0;
     const pr = a.n ? a.post / a.n : 0, wpr = w.n ? w.post / w.n : 0;
     if (avgGmv > 0 && a.gmv < avgGmv * 0.7) alert(s.id,'gmv',`${esc(s.name)} · ${esc(bt(L, 'a_gmv'))} ${(((avgGmv - a.gmv) / avgGmv) * 100).toFixed(0)}%`);
     if (a.n >= 10 && cr - wcr >= 0.05) alert(s.id,'cancel',`${esc(s.name)} · ${esc(bt(L, 'a_cancel'))} ${((cr - wcr) * 100).toFixed(1)} pt`);
-    if (a.n >= 10 && rr - wrr >= 0.05) alert(s.id,'rejected',`${esc(s.name)} · ${esc(bt(L, 'a_reject'))} ${((rr - wrr) * 100).toFixed(1)} pt`);
+    if (a.rejected + a.delivered >= 10 && rr - wrr >= 0.05) alert(s.id,'rejected',`${esc(s.name)} · ${esc(bt(L, 'a_reject'))} ${((rr - wrr) * 100).toFixed(1)} pt`);
     if (a.n >= 10 && pr - wpr >= 0.05) alert(s.id,'post',`${esc(s.name)} · ${esc(bt(L, 'a_post'))} ${((pr - wpr) * 100).toFixed(1)} pt`);
     const runs = (
       await env.DB.prepare(

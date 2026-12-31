@@ -23,6 +23,15 @@ const T = {
   manualCopy: ['请手动复制下方文字', 'Copy the selected text below', 'Salin teks yang dipilih di bawah'],
   copyHelp: ['仅复制店名、日期和同步状态，不含买家人数、占比或 Pixel 编号。', 'Copies shop, dates and status only. Excludes buyer counts, percentages and Pixel IDs.', 'Hanya nama toko, tanggal dan status. Tanpa jumlah pembeli, persentase atau ID Pixel.'],
   pixelCheck: ['最近一次 Pixel 核对', 'Latest Pixel check', 'Pemeriksaan Pixel terakhir'],
+  areaRestricted: ['平台提示地区限制', 'Region restricted by platform', 'Batasan wilayah dari platform'],
+  shopRestricted: ['平台提示店铺或功能开通限制', 'Shop or feature eligibility restricted', 'Akses toko atau fitur dibatasi'],
+  permissionIssue: ['平台提示授权或权限问题', 'Authorization or access issue', 'Masalah otorisasi atau izin'],
+  invalidInput: ['平台提示请求参数有误', 'Invalid request parameters', 'Parameter permintaan salah'],
+  noReport: ['平台提示暂无相关数据', 'Platform reports no related data', 'Platform melaporkan tidak ada data terkait'],
+  serviceError: ['平台提示服务暂时异常', 'Temporary platform service issue', 'Layanan platform bermasalah sementara'],
+  unclassified: ['原因待确认', 'Cause unconfirmed', 'Penyebab belum diketahui'],
+  pixelPaused: ['同店 Pixel 列表连续报错，等待复查', 'Repeated Pixel list error for this shop, awaiting recheck', 'Daftar Pixel toko ini berulang kali gagal, menunggu pemeriksaan ulang'],
+  pixelHelp: ['Pixel 查询失败时无法确认是否已绑定。系统会自动复查，付款人数和订单汇总继续核对。', 'A failed lookup cannot confirm whether a Pixel is linked. Rechecks are automatic. Buyer and order checks continue.', 'Jika pemeriksaan gagal, koneksi Pixel belum dapat dipastikan. Pemeriksaan ulang otomatis. Data pembeli dan pesanan tetap diperiksa.'],
   attempted: ['已核对', 'Checked', 'Diperiksa'],
   withProfile: ['有画像', 'With profiles', 'Ada profil'],
   allGroups: ['八类齐全', 'All eight dimensions', 'Delapan dimensi lengkap'],
@@ -150,6 +159,10 @@ const coverageSql = `SELECT week_start,checked_at,checks_json,
 type CoverageRow = Pick<AudienceWeek, 'week_start'|'checked_at'|'checks_json'|'customers_at'|'orders_at'>
   & Record<typeof dimensions[number], number|null>;
 
+function checkText(t: ReturnType<typeof words>, c: Check) {
+  return [t(c.status), c.code, c.http && 'HTTP ' + c.http, c.reason && t(c.reason)].filter(Boolean).join(' · ');
+}
+
 function coverage(L: Lang, shop: number, name: string, weeks: string[], rows: CoverageRow[]) {
   const t = words(L);
   const items = rows.map(row => {
@@ -169,12 +182,13 @@ function coverage(L: Lang, shop: number, name: string, weeks: string[], rows: Co
   const span = weeks[weeks.length - 1] + ' – ' + shiftDay(weeks[0], 6);
   const byGroup = dimensions.map(k => [t(k),counts(items.filter(i => i.groups.includes(k)).length)]);
   const dims = byGroup.map(([k,n]) => `<div><dt>${esc(k)}</dt><dd>${n}</dd></div>`).join('');
-  const result = (c: Check) => t(c.status) + (c.code ? ' · ' + c.code : '');
+  const result = (c: Check) => checkText(t,c);
   const pixel = (c: Check) => c.status === 'ok' ? t('ok') + ' · ' + c.count :
     c.status === 'empty' ? t('noRecentPixel') : result(c);
   // Pixel 列表按查询时间核对。最近一条实际回执可能来自历史周回填。
   const last = items.filter(i => i.checks.pixels.status !== 'skipped').sort((a,b) => b.row.checked_at - a.row.checked_at)[0];
   const recent = last ? pixel(last.checks.pixels) + ' · ' + ts(last.row.checked_at) : t('pending');
+  const failed = last && ['failed','unavailable','limited','invalid'].includes(last.checks.pixels.status);
   const problems = items.filter(({checks:c}) => c.ordersFailed || [c.pixels,c.portrait,c.buyers]
     .some(check => !['ok','skipped','empty'].includes(check.status))).length;
   const retained = items.filter(({groups,row}) => [row.customers_at,row.orders_at,...groups.map(k => row[k])]
@@ -208,6 +222,11 @@ function coverage(L: Lang, shop: number, name: string, weeks: string[], rows: Co
       t('buyers') + ' · ' + result(checks.buyers) + old(row.customers_at),
       t('orderSource') + ' · ' + orders + old(row.orders_at),
     ];
+    if (checks.catalog) {
+      const hits = dimensions.filter(k => checks.candidates?.includes(k)).map(k => t(k));
+      const pending = checks.catalog.status === 'ok' && !hits.length ? t('noMatches') : '';
+      channels.push([t('catalog'),result(checks.catalog),hits.length ? t('candidates') + ' · ' + hits.join(' / ') : pending].filter(Boolean).join(' · '));
+    }
     const groupsText = [list('received',groups.filter(k => row[k] === row.checked_at)),
       list('retained',groups.filter(k => row[k]! < row.checked_at))].filter(Boolean);
     summary.push([w,ts(row.checked_at),...channels,...groupsText].join(' | '));
@@ -222,6 +241,7 @@ function coverage(L: Lang, shop: number, name: string, weeks: string[], rows: Co
   return `<section class="card aud-audit" id="aud-check">${panelHead(t('audit'),span,copy)}
     <div class="aud-strip">${totals}</div>
     <p class="aud-note">${esc(t('pixelCheck'))} · ${esc(recent)}</p>
+    ${failed ? `<p class="aud-note">${esc(t('pixelHelp'))}</p>` : ''}
     ${gaps ? `<p class="aud-note">${esc(gaps)}</p>` : ''}
     <p class="aud-note">${esc(t('auditHelp'))}</p>
     <details><summary>${esc(t('weeksByGroup'))} · ${esc(t('byWeek'))}</summary>
@@ -255,9 +275,9 @@ function content(L: Lang, row: AudienceWeek, previous: AudienceWeek | undefined,
   ].join('');
   function flag(key: Key, c: Check) {
     const label = key === 'portrait' && c.count ? c.count + ' / ' + dimensions.length + (c.status === 'partial' ? ' · ' + t('partial') : '') :
-      key === 'pixels' && c.count != null ? String(c.count) : t(c.status);
+      key === 'pixels' && c.count != null ? String(c.count) : checkText(t,c);
     const tone = c.status === 'ok' ? ' ok' : ['failed','partial','invalid','unavailable'].includes(c.status) ? ' bad' : '';
-    return `<span>${esc(t(key))} <b class="pill${tone}">${esc(label)}${c.code ? ' · ' + esc(c.code) : ''}</b></span>`;
+    return `<span>${esc(t(key))} <b class="pill${tone}">${esc(label)}</b></span>`;
   }
   const flags = flag('pixels', check.pixels) + flag('portrait', check.portrait) + flag('buyers', check.buyers)
     + (check.catalog ? flag('catalog', check.catalog) : '');

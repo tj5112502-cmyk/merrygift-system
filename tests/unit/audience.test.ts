@@ -227,6 +227,87 @@ test('首轮 Pixel 和付款人数暂时失败不阻断历史周，调度相差�
   assert.equal(JSON.parse(row().checks_json).portrait.status,'ok');
 });
 
+test('同店连续相同 Pixel 业务错误让路，先完成十二周付款和订单核对，恢复后补取遗漏画像',async t=>{
+  const {env,db,list,respond,row}=await setup(t);
+  const other=(u: URL)=>u.searchParams.get('shop_cipher')==='s9';
+  const count=(shop9: boolean)=>list.filter(u=>u.pathname===routes.pixels && other(u)===shop9).length;
+  respond(u=>!other(u) && u.pathname===routes.pixels ? response({},731124) : sample(u));
+  const start=at+1800;
+  for(let i=0;i<=12;i++){
+    if(i===10)continue; // 17:43 留给日报，第十二轮恰满六小时
+    await syncAudience(env,start+i*1800);
+  }
+  assert.equal(count(false),2);
+  assert.equal(count(true),12);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM shop_audience_weeks WHERE customers_at IS NOT NULL').get().n,24);
+  for(let i=0;i<12;i++){
+    const w=shiftDay(week,-7*i);
+    const item=row(6,w);
+    assert.equal(item.customers,734);
+    assert.equal(item.portrait_json,'{}');
+    assert.equal(JSON.parse(item.checks_json).pixels.reason,i<2?'unclassified':'pixelPaused');
+    assert.equal(JSON.parse(row(9,w).checks_json).portrait.status,'ok');
+  }
+  assert.equal(JSON.parse(row(6).orders_json).valid,4);
+  respond(sample);
+  for(let i=13;i<25;i++)await syncAudience(env,start+i*1800);
+  assert.equal(count(false),14);
+  assert.equal(count(true),12);
+  for(let i=0;i<12;i++)assert.equal(JSON.parse(row(6,shiftDay(week,-7*i)).checks_json).portrait.status,'ok');
+});
+
+test('旧 Pixel 回执上线后先实查，同码新回执只保留分类，未知原因不猜地区和绑定情况',async t=>{
+  t.mock.method(Date,'now',()=>at*1000);
+  const {env,db,list,respond,row}=await setup(t);
+  const message=(u: URL)=>u.searchParams.get('shop_cipher')==='s6'
+    ?'This feature is not available in this region.':'No permission to access this API.';
+  respond(u=>u.pathname===routes.pixels ? Response.json({code:731124,message:message(u)+' secret-value <img src=x>',request_id:'private-id'}) : sample(u));
+  for(let i=0;i<2;i++)await syncAudience(env,at+i*1800);
+  db.exec("UPDATE shop_audience_weeks SET checks_json=json_remove(checks_json,'$.pixels.http','$.pixels.reason')");
+  await syncAudience(env,at+3600);
+  await syncAudience(env,at+5400);
+  assert.equal(list.filter(u=>u.pathname===routes.pixels).length,6);
+  const auth=await session(db,'admin','*');
+  for(const n of [6,9]){
+    const recent=row(n,shiftDay(week,-14));
+    assert.deepEqual(JSON.parse(recent.checks_json).pixels,{status:'failed',code:731124,http:200,reason:n===6?'areaRestricted':'permissionIssue'});
+    const html=await (await web.request('https://shop.test/orders/audience?shop='+n,auth,env)).text();
+    const summary=html.match(/<textarea hidden readonly id="aud-status"[^>]*>([\s\S]*?)<\/textarea>/)![1];
+    assert.match(summary,n===6?/平台提示地区限制/:/平台提示授权或权限问题/);
+    assert.doesNotMatch(summary,n===6?/平台提示授权或权限问题/:/平台提示地区限制/);
+    assert.match(summary,/Pixel 核对 · 查询失败 · 731124 · HTTP 200/);
+    assert.match(summary,/同店 Pixel 列表连续报错，等待复查/);
+    assert.match(summary,/备选报表目录 · 可用 · 目录同名维度，仅供核对 · 年龄段/);
+    assert.match(summary,/有画像 0 \/ 12/);
+    assert.match(summary,/年龄段 0 \/ 12/);
+    assert.doesNotMatch(summary,/%|734|private-pixel|Demo city/);
+    assert.doesNotMatch(recent.checks_json+html,/secret-value|private-id|<img src=x>|No permission|This feature is not available/);
+  }
+});
+
+test('Pixel 不同错误、平台故障和单次失败均不暂停，成功即恢复',async t=>{
+  const {env,list,respond,row}=await setup(t);
+  const cases: [number,number,string,string][]=[
+    [200,620001,'invalid request params','invalidInput'],
+    [200,620002,'not in the whitelist','shopRestricted'],
+    [200,620003,'cannot find any related data','noReport'],
+    [503,620003,'error','unclassified'],
+    [503,620003,'error','unclassified'],
+    [200,620003,'internal server error','serviceError'],
+    [200,620003,'system busy, try again later','serviceError'],
+  ];
+  for(const [i,[status,code,message,reason]] of cases.entries()){
+    respond(u=>u.pathname===routes.pixels?Response.json({code,message},{status}):sample(u));
+    await syncAudience(env,at+i*1800);
+    const c=JSON.parse(row(6,shiftDay(week,-7*i)).checks_json).pixels;
+    assert.deepEqual(c,{status:'failed',code,http:status,reason});
+  }
+  respond(sample);
+  await syncAudience(env,at+cases.length*1800);
+  assert.equal(list.filter(u=>u.pathname===routes.pixels).length,2*(cases.length+1));
+  assert.equal(JSON.parse(row(6,shiftDay(week,-7*cases.length)).checks_json).portrait.status,'ok');
+});
+
 test('最早一周出错后六小时优先重试，其他成功周不必重读',async t=>{
   const {env,row,list,respond}=await setup(t);
   const oldest=shiftDay(week,-77);

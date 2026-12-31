@@ -20,7 +20,9 @@ type Dimension = typeof dimensions[number];
 type Share = { label: string; pct: number | null };
 export type Portrait = Partial<Record<Dimension, { at: number; rows: Share[] }>>;
 type Status = 'ok' | 'partial' | 'empty' | 'invalid' | 'unavailable' | 'limited' | 'failed' | 'skipped' | 'not_ready';
-export type Check = { status: Status; code?: number; count?: number };
+type PixelReason = 'areaRestricted' | 'shopRestricted' | 'permissionIssue' | 'invalidInput' | 'noReport'
+  | 'serviceError' | 'unclassified' | 'pixelPaused';
+export type Check = { status: Status; code?: number; count?: number; http?: number; reason?: PixelReason };
 export type Checks = {
   pixels: Check; portrait: Check; buyers: Check; catalog?: Check; candidates?: Dimension[]; ordersFailed?: boolean;
 };
@@ -133,17 +135,37 @@ function catalog(data: unknown): Pick<Checks, 'catalog' | 'candidates'> {
   return { catalog: { status: data.dimensions.length ? 'ok' : 'empty', count: candidates.length }, candidates };
 }
 
-function failure(e: unknown): Check {
+// 仅在内存中识别平台明确给出的提示。相同业务码可能有不同原因，不能推断没绑定 Pixel。
+// 不保留或转发 message、request_id、原始字段或从消息中截取的内容。
+function pixelReason(message: string): PixelReason {
+  const s = message.slice(0, 600).toLowerCase().replace(/[_-]+/g, ' ');
+  const blocked = /not (?:yet )?(?:available|open|supported|enabled|eligible|allowed)|(?:does not|doesn't|do not) support|unsupported|unavailable (?:in|for)|only (?:available|open|supported)|restricted to|不支持|未开放|未开通|tidak (?:didukung|tersedia)/.test(s);
+  if (blocked && /\b(region|market|country|countries|markets|regions|locale|wilayah|negara)\b|地区|区域|国家/.test(s)) return 'areaRestricted';
+  if (/whitelist|white list|allowlist|allow list|not eligible|白名单|无资格/.test(s)) return 'shopRestricted';
+  if (/no permission|permission denied|insufficient permission|(?:lack|have|has|need|require).{0,30}permission|access denied|not authori[sz]ed|unauthori[sz]ed|invalid token|token.{0,25}expired|无权限|未授权|权限不足|tidak memiliki izin/.test(s)) return 'permissionIssue';
+  if (blocked && /\b(shop|shops|seller|sellers|merchant|merchants|store|account)\b|店铺|商家/.test(s)) return 'shopRestricted';
+  if (/no (?:related |available |matching )?(?:data|report|pixel)|(?:cannot|can't|unable to) find (?:any )?(?:related )?(?:data|report|pixel)|(?:data|report|pixel) (?:not found|not ready)|暂无数据|没有相关数据|无相关数据/.test(s)) return 'noReport';
+  if (/invalid (?:request )?param|missing (?:required )?param|invalid argument|param.{0,32}(?:invalid|required|missing)|参数错误|参数无效|缺少参数/.test(s)) return 'invalidInput';
+  if (/internal (?:server |service )?error|service unavailable|system (?:busy|error)|try again later|稍后重试|系统繁忙/.test(s)) return 'serviceError';
+  return 'unclassified';
+}
+
+function failure(e: unknown, pixelList: boolean): Check {
   if (!(e instanceof TtsError)) return { status: 'failed' };
   const code = e.code > 0 && Number.isSafeInteger(e.code) && e.code < 1e9 ? e.code :
     e.httpStatus && e.httpStatus >= 400 ? e.httpStatus : undefined;
-  return { status: e.isRateLimited ? 'limited' : e.httpStatus === 401 || e.httpStatus === 403 ||
+  const check: Check = { status: e.isRateLimited ? 'limited' : e.httpStatus === 401 || e.httpStatus === 403 ||
     e.httpStatus === 404 ? 'unavailable' : 'failed', code };
+  if (pixelList && !e.isRateLimited) {
+    check.http = e.httpStatus;
+    check.reason = pixelReason(e.message);
+  }
+  return check;
 }
 
 const transient = (check: Check) => ['failed','limited','not_ready'].includes(check.status);
 
-async function platform(env: Env, shop: number, week: string, at: number, latest: boolean, previous?: Checks) {
+async function platform(env: Env, shop: number, week: string, at: number, latest: boolean, previous: Checks | undefined, pausePixels: boolean) {
   const skipped: Check = { status: 'skipped' };
   const checks: Checks = { pixels: skipped, portrait: skipped, buyers: skipped };
   let patch: Portrait = {};
@@ -162,14 +184,16 @@ async function platform(env: Env, shop: number, week: string, at: number, latest
     try {
       return { data: await ttsCall<unknown>(env, ctx, path, { query, retries: 0 }) };
     } catch (e) {
-      const error = failure(e);
+      const error = failure(e, path === paths.pixels);
       limited = error.status === 'limited';
       return { error };
     }
   };
 
   // 明确无 Pixel 或无权限时，历史周不反复探测。最近周一次临时失败不能阻断其他周。
-  if (latest || (previous && (previous.pixels.status === 'ok' || transient(previous.pixels)))) {
+  if (!latest && pausePixels) {
+    checks.pixels = { status: 'skipped', reason: 'pixelPaused' };
+  } else if (latest || (previous && (previous.pixels.status === 'ok' || transient(previous.pixels)))) {
     const p = await read(paths.pixels);
     const result = pixels(p.data);
     checks.pixels = p.error ?? result.check;
@@ -224,6 +248,17 @@ async function localBuyers(env: Env, shop: number, week: string): Promise<LocalB
 
 type Attempt = Pick<AudienceWeek, 'week_start' | 'checked_at' | 'checks_json'>;
 
+// Pixel 列表只与店铺有关，与报告周无关。连续两次相同业务错误才暂停历史周的重复调用。
+// 旧版没有 HTTP 分类，至少再核对一次。网络故障、服务端故障和限流不使用此规则。
+function repeatedPixelError(history: Attempt[], at: number) {
+  const [a,b] = history.map(r => ({ at:r.checked_at, pixel:(JSON.parse(r.checks_json) as Checks).pixels }))
+    .filter(r => r.pixel.status !== 'skipped').sort((x,y) => y.at - x.at);
+  if (!a || !b || at - a.at >= 6 * 3600 || a.at - b.at > 6 * 3600) return false;
+  const business = (c: Check) => c.status === 'failed' && (c.code ?? 0) > 599 && c.reason !== 'serviceError'
+    && (c.http == null || c.http === 200 || c.http === 400);
+  return a.pixel.http != null && business(a.pixel) && business(b.pixel) && a.pixel.code === b.pixel.code;
+}
+
 function needsRetry(checks: Checks) {
   return checks.ordersFailed || [checks.pixels, checks.portrait, checks.buyers].some(transient);
 }
@@ -235,10 +270,12 @@ function due(history: Attempt[], latest: string, at: number) {
   // 定时触发在每个半小时的第 13 分。按时段去重，避免前一轮晚几秒就吞掉下一轮。
   if (history.some(row => row.checked_at >= Math.floor(at / 1800) * 1800)) return;
   const checks: Checks = JSON.parse(current.checks_json);
-  if (at - current.checked_at >= (needsRetry(checks) ? 6 * 3600 : daySeconds)) return latest;
+  if (at - current.checked_at >= daySeconds) return latest;
   const earlier = reportWeeks(latest).slice(1);
   const missing = earlier.find(w => !byWeek.has(w));
+  // 首轮回填最后一格可能恰好满六小时。先保住尚未核对的周，下一轮再复查临时失败。
   if (missing) return missing;
+  if (at - current.checked_at >= 6 * 3600 && needsRetry(checks)) return latest;
   // 已经有快照不等于已经取到数据。优先补即将滚出窗口的临时失败，再按从近到远补恢复授权后漏查的周。
   const oldest = byWeek.get(earlier[earlier.length - 1])!;
   if (at - oldest.checked_at >= 6 * 3600 && needsRetry(JSON.parse(oldest.checks_json))) return oldest.week_start;
@@ -247,7 +284,7 @@ function due(history: Attempt[], latest: string, at: number) {
     const old: Checks = JSON.parse(row.checks_json);
     const age = at - row.checked_at;
     if (current.checked_at > row.checked_at && (
-      (checks.pixels.status === 'ok' && ['skipped','empty'].includes(old.pixels.status)) ||
+      (checks.pixels.status === 'ok' && ['skipped','empty','failed'].includes(old.pixels.status)) ||
       (checks.buyers.status === 'ok' && old.buyers.status === 'skipped'))) return week;
     if (age < daySeconds) continue;
     if (week === earlier[0] || age >= 7 * daySeconds || needsRetry(old) ||
@@ -268,7 +305,7 @@ async function syncShop(env: Env, shop: number, at: number, latest: string, hist
 
   const last = history.find(row => row.week_start === latest);
   const { checks, patch, count } = await platform(env, shop, week, at, week === latest,
-    last ? JSON.parse(last.checks_json) : undefined);
+    last ? JSON.parse(last.checks_json) : undefined, repeatedPixelError(history,at));
   let local: LocalBuyers | null = null;
   try {
     local = await localBuyers(env, shop, week);

@@ -23,6 +23,8 @@ const T = {
   manualCopy: ['请手动复制下方文字', 'Copy the selected text below', 'Salin teks yang dipilih di bawah'],
   copyHelp: ['仅复制店名、日期和同步状态，不含买家人数、占比或 Pixel 编号。', 'Copies shop, dates and status only. Excludes buyer counts, percentages and Pixel IDs.', 'Hanya nama toko, tanggal dan status. Tanpa jumlah pembeli, persentase atau ID Pixel.'],
   pixelCheck: ['最近一次 Pixel 核对', 'Latest Pixel check', 'Pemeriksaan Pixel terakhir'],
+  buyerRetry: ['单独补查', 'Rechecked separately', 'Diperiksa ulang terpisah'],
+  areaHelp: ['请向 TikTok Shop 核实本店所在地区能否使用站外分析接口。付款人数和订单汇总继续核对。', 'Check off-site analytics availability in this market with TikTok Shop. Buyer and order checks continue.', 'Konfirmasikan ketersediaan analitik di luar situs untuk wilayah toko ini dengan TikTok Shop. Data pembeli dan pesanan tetap diperiksa.'],
   areaRestricted: ['平台提示地区限制', 'Region restricted by platform', 'Batasan wilayah dari platform'],
   shopRestricted: ['平台提示店铺或功能开通限制', 'Shop or feature eligibility restricted', 'Akses toko atau fitur dibatasi'],
   permissionIssue: ['平台提示授权或权限问题', 'Authorization or access issue', 'Masalah otorisasi atau izin'],
@@ -116,7 +118,8 @@ const style = `<style>
 .aud-time{padding-top:12px;border-top:1px solid var(--hairline);margin-top:14px}
 .aud-time strong{font-size:16px;letter-spacing:-.01em}
 .aud-strip{padding:12px 0;border-block:1px solid var(--hairline);font-size:13px}
-.aud-strip span{display:inline-flex;align-items:baseline;gap:6px;flex-wrap:wrap}
+.aud-strip span{display:inline-flex;align-items:baseline;gap:6px;flex-wrap:wrap;min-width:0;max-width:100%}
+.aud-strip .pill{min-width:0;max-width:100%;white-space:normal}
 .aud-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 32px}
 .aud-columns>section{min-width:0;padding:17px 0 8px}
 .aud-columns>section:nth-child(n+3){border-top:1px solid var(--hairline)}
@@ -160,7 +163,8 @@ type CoverageRow = Pick<AudienceWeek, 'week_start'|'checked_at'|'checks_json'|'c
   & Record<typeof dimensions[number], number|null>;
 
 function checkText(t: ReturnType<typeof words>, c: Check) {
-  return [t(c.status), c.code, c.http && 'HTTP ' + c.http, c.reason && t(c.reason)].filter(Boolean).join(' · ');
+  return [t(c.status), c.code, c.http && 'HTTP ' + c.http, c.reason && t(c.reason),
+    c.retriedAt && t('buyerRetry') + ' ' + ts(c.retriedAt)].filter(Boolean).join(' · ');
 }
 
 function coverage(L: Lang, shop: number, name: string, weeks: string[], rows: CoverageRow[]) {
@@ -241,7 +245,7 @@ function coverage(L: Lang, shop: number, name: string, weeks: string[], rows: Co
   return `<section class="card aud-audit" id="aud-check">${panelHead(t('audit'),span,copy)}
     <div class="aud-strip">${totals}</div>
     <p class="aud-note">${esc(t('pixelCheck'))} · ${esc(recent)}</p>
-    ${failed ? `<p class="aud-note">${esc(t('pixelHelp'))}</p>` : ''}
+    ${failed ? `<p class="aud-note">${esc(t(last.checks.pixels.reason === 'areaRestricted' ? 'areaHelp' : 'pixelHelp'))}</p>` : ''}
     ${gaps ? `<p class="aud-note">${esc(gaps)}</p>` : ''}
     <p class="aud-note">${esc(t('auditHelp'))}</p>
     <details><summary>${esc(t('weeksByGroup'))} · ${esc(t('byWeek'))}</summary>

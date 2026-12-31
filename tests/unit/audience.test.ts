@@ -308,6 +308,128 @@ test('Pixel 不同错误、平台故障和单次失败均不暂停，成功即�
   assert.equal(JSON.parse(row(6,shiftDay(week,-7*cases.length)).checks_json).portrait.status,'ok');
 });
 
+test('首轮缺周优先，随后单独补查失败的历史付款人数，保留整周其他回执和时间',async t=>{
+  t.mock.method(Date,'now',()=>at*1000);
+  const {env,row,list,respond,db}=await setup(t);
+  const missed=shiftDay(week,-35);
+  respond(u=>{
+    if(u.searchParams.get('shop_cipher')==='s9'){
+      if(u.pathname===routes.pixels)return Response.json({code:731124,message:'Not supported in this region.'});
+      if(u.pathname===routes.buyers && u.searchParams.get('start_date_ge')===missed)return response({},816204);
+    }
+    return sample(u);
+  });
+  for(let i=0;i<=12;i++)if(i!==10)await syncAudience(env,at+i*1800);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM shop_audience_weeks").get().n,24);
+  const before=row(9,missed),unaffected=row(6,missed);
+  assert.equal(before.customers_at,null);
+  const original=JSON.parse(before.checks_json);
+  assert.equal(original.buyers.status,'failed');
+  assert.equal(original.pixels.reason,'pixelPaused');
+  const n=list.length, retry=at+13*1800;
+  respond(u=>u.pathname===routes.buyers?response({performance:{intervals:[{
+    start_date:missed,end_date:shiftDay(missed,7),sales:{customers_count:0}}]}}):sample(u));
+  await Promise.all([syncAudience(env,retry),syncAudience(env,retry)]);
+  await syncAudience(env,retry+2);
+  assert.deepEqual(list.slice(n).map(u=>[u.pathname,...['shop_cipher','start_date_ge','end_date_lt','granularity'].map(k=>u.searchParams.get(k))]),
+    [[routes.buyers,'s9',missed,shiftDay(missed,7),'ALL']]);
+  const saved=row(9,missed);
+  assert.equal(saved.customers,0);
+  assert.equal(saved.customers_at,retry);
+  for(const k of ['checked_at','portrait_json','orders_at','orders_json'])assert.equal(saved[k],before[k]);
+  assert.deepEqual(JSON.parse(saved.checks_json),{...original,buyers:{status:'ok',retriedAt:retry}});
+  assert.deepEqual(row(6,missed),unaffected);
+  const html=await (await web.request('https://shop.test/orders/audience?shop=9',await session(db,'supervisor','9'),env)).text();
+  assert.match(html,/有付款人数 12 \/ 12/);
+  assert.match(html,/付款买家数 · 可用 · 单独补查 .*? WIB/);
+  assert.match(html,/最近一次 Pixel 核对 · 查询失败 .*?平台提示地区限制/);
+  assert.doesNotMatch(html,/816204|do-not-record|test-B/);
+});
+
+test('只补无成功值的临时失败，未到一小时、已成功或上次已补查过的不重复查询',async t=>{
+  const {env,db,row,list,respond}=await setup(t);
+  for(let i=0;i<12;i++)await syncAudience(env,at+i*1800);
+  const bad=shiftDay(week,-35), retained=shiftDay(week,-49);
+  const n=list.length;
+  const mark=db.prepare("UPDATE shop_audience_weeks SET checks_json=json_set(checks_json,'$.buyers.status','failed') WHERE shop_id=6 AND week_start=?");
+  mark.run(retained);
+  mark.run(bad);
+  db.prepare("UPDATE shop_audience_weeks SET customers=NULL, customers_at=NULL, checked_at=? WHERE shop_id=6 AND week_start=?")
+    .run(at+11*1800,bad);
+  const previous=row(6,bad), old=row(6,retained);
+  respond(()=>response({},826304,503));
+  await syncAudience(env,at+12*1800);
+  assert.equal(list.length,n);
+  await syncAudience(env,at+13*1800);
+  assert.equal(list.length,n+1);
+  assert.equal(list[n].searchParams.get('start_date_ge'),bad);
+  assert.equal(row(6,bad).customers,null);
+  assert.equal(row(6,bad).portrait_json,previous.portrait_json);
+  assert.equal(row(6,bad).checked_at,previous.checked_at);
+  assert.equal(JSON.parse(row(6,bad).checks_json).buyers.retriedAt,at+13*1800);
+  await syncAudience(env,at+18*1800);
+  assert.equal(list.length,n+1);
+  assert.deepEqual(row(6,retained),old);
+});
+
+test('付款单独补查守住同店租约、授权状态和已写入的成功值，不覆盖迟到期间的更新',async t=>{
+  const {env,db,row,respond}=await setup(t);
+  const first=shiftDay(week,-35), second=shiftDay(week,-28);
+  respond(u=>u.pathname===routes.buyers && [first,second].includes(u.searchParams.get('start_date_ge')!)
+    ?response({},826304,503):sample(u));
+  for(let i=0;i<12;i++)await syncAudience(env,at+i*1800);
+  const retry=at+12*1800;
+  respond(u=>{
+    if(u.searchParams.get('shop_cipher')==='s6'){
+      db.prepare("UPDATE sync_cursors SET updated_at=?,lease_until=? WHERE shop_id=6 AND resource='shop_audience'").run(retry+1800,retry+2700);
+    } else db.exec("UPDATE shops SET status='deauthorized' WHERE id=9");
+    return sample(u);
+  });
+  const beforeA=row(6,first),beforeB=row(9,first);
+  await syncAudience(env,retry);
+  assert.deepEqual(row(6,first),beforeA);
+  assert.deepEqual(row(9,first),beforeB);
+  assert.equal(db.prepare("SELECT lease_until FROM sync_cursors WHERE shop_id=6 AND resource='shop_audience'").get().lease_until,retry+2700);
+  respond(u=>{
+    db.prepare("UPDATE shop_audience_weeks SET customers=37,customers_at=? WHERE shop_id=6 AND week_start=?").run(retry+3700,first);
+    return sample(u);
+  });
+  await syncAudience(env,retry+3600);
+  assert.equal(row(6,first).customers,37);
+  assert.deepEqual(row(6,first).checks_json,beforeA.checks_json);
+});
+
+test('单项补查遇限流后另一店先取，权限不足、空值和报告未就绪不作为临时失败补取',async t=>{
+  const {env,db,row,respond,list}=await setup(t);
+  const target=shiftDay(week,-35);
+  respond(u=>{
+    if(u.pathname!==routes.buyers)return sample(u);
+    switch(u.searchParams.get('start_date_ge')){
+      case target:return response({},816401);
+      case shiftDay(week,-42):return response({},816402,403);
+      case shiftDay(week,-49):return response({performance:{intervals:[]}});
+      case shiftDay(week,-56):return response({performance:{intervals:[{
+        start_date:shiftDay(week,-56),end_date:shiftDay(week,-49),sales:{}}]}});
+      default:return sample(u);
+    }
+  });
+  for(let i=0;i<12;i++)await syncAudience(env,at+i*1800);
+  const n=list.length;
+  respond(()=>response({},36009002,429));
+  await syncAudience(env,at+12*1800);
+  assert.equal(list.length,n+1);
+  assert.equal(JSON.parse(row(6,target).checks_json).buyers.status,'limited');
+  assert.equal(JSON.parse(row(9,target).checks_json).buyers.status,'failed');
+  db.exec("DELETE FROM api_cache WHERE key='tts:cooldown'");
+  respond(sample);
+  await syncAudience(env,at+13*1800);
+  assert.equal(list.length,n+2);
+  assert.equal(list[n+1].searchParams.get('shop_cipher'),'s9');
+  assert.equal(row(9,target).customers,734);
+  assert.equal(row(6,target).customers,null);
+  assert(list.slice(n).every(u=>u.pathname===routes.buyers && u.searchParams.get('start_date_ge')===target));
+});
+
 test('最早一周出错后六小时优先重试，其他成功周不必重读',async t=>{
   const {env,row,list,respond}=await setup(t);
   const oldest=shiftDay(week,-77);

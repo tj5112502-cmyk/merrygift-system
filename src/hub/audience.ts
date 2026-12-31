@@ -22,7 +22,7 @@ export type Portrait = Partial<Record<Dimension, { at: number; rows: Share[] }>>
 type Status = 'ok' | 'partial' | 'empty' | 'invalid' | 'unavailable' | 'limited' | 'failed' | 'skipped' | 'not_ready';
 type PixelReason = 'areaRestricted' | 'shopRestricted' | 'permissionIssue' | 'invalidInput' | 'noReport'
   | 'serviceError' | 'unclassified' | 'pixelPaused';
-export type Check = { status: Status; code?: number; count?: number; http?: number; reason?: PixelReason };
+export type Check = { status: Status; code?: number; count?: number; http?: number; reason?: PixelReason; retriedAt?: number };
 export type Checks = {
   pixels: Check; portrait: Check; buyers: Check; catalog?: Check; candidates?: Dimension[]; ordersFailed?: boolean;
 };
@@ -165,7 +165,9 @@ function failure(e: unknown, pixelList: boolean): Check {
 
 const transient = (check: Check) => ['failed','limited','not_ready'].includes(check.status);
 
-async function platform(env: Env, shop: number, week: string, at: number, latest: boolean, previous: Checks | undefined, pausePixels: boolean) {
+type Mode = 'latest' | 'history' | 'pausePixels' | 'retryBuyers';
+async function platform(env: Env, shop: number, week: string, at: number, mode: Mode, previous?: Checks) {
+  const latest = mode === 'latest';
   const skipped: Check = { status: 'skipped' };
   const checks: Checks = { pixels: skipped, portrait: skipped, buyers: skipped };
   let patch: Portrait = {};
@@ -191,9 +193,9 @@ async function platform(env: Env, shop: number, week: string, at: number, latest
   };
 
   // 明确无 Pixel 或无权限时，历史周不反复探测。最近周一次临时失败不能阻断其他周。
-  if (!latest && pausePixels) {
+  if (mode === 'pausePixels') {
     checks.pixels = { status: 'skipped', reason: 'pixelPaused' };
-  } else if (latest || (previous && (previous.pixels.status === 'ok' || transient(previous.pixels)))) {
+  } else if (latest || (mode === 'history' && previous && (previous.pixels.status === 'ok' || transient(previous.pixels)))) {
     const p = await read(paths.pixels);
     const result = pixels(p.data);
     checks.pixels = p.error ?? result.check;
@@ -205,7 +207,7 @@ async function platform(env: Env, shop: number, week: string, at: number, latest
       if (checks.portrait.status !== 'empty') break;
     }
   }
-  if (latest || (previous && (['ok','empty'].includes(previous.buyers.status) || transient(previous.buyers)))) {
+  if (mode === 'retryBuyers' || latest || (previous && (['ok','empty'].includes(previous.buyers.status) || transient(previous.buyers)))) {
     const raw = await read(paths.buyers, {
       start_date_ge: week, end_date_lt: shiftDay(week, 7), currency: 'LOCAL', granularity: 'ALL',
     });
@@ -246,7 +248,10 @@ async function localBuyers(env: Env, shop: number, week: string): Promise<LocalB
   return { ...counts, provinces: JSON.parse(provinces) };
 }
 
-type Attempt = Pick<AudienceWeek, 'week_start' | 'checked_at' | 'checks_json'>;
+type Attempt = Pick<AudienceWeek, 'week_start' | 'checked_at' | 'checks_json'> & {
+  missing_buyers: number; retried_at: number | null;
+};
+const lastAttempt = (r: Attempt) => Math.max(r.checked_at, r.retried_at ?? 0);
 
 // Pixel 列表只与店铺有关，与报告周无关。连续两次相同业务错误才暂停历史周的重复调用。
 // 旧版没有 HTTP 分类，至少再核对一次。网络故障、服务端故障和限流不使用此规则。
@@ -263,18 +268,29 @@ function needsRetry(checks: Checks) {
   return checks.ordersFailed || [checks.pixels, checks.portrait, checks.buyers].some(transient);
 }
 
-function due(history: Attempt[], latest: string, at: number) {
+// 返回周日期时核对整周。返回已有记录时只补缺失的付款人数，仍占本店这一轮唯一的时段。
+function due(history: Attempt[], latest: string, at: number): string | Attempt | undefined {
   const byWeek = new Map(history.map(row => [row.week_start, row]));
   const current = byWeek.get(latest);
   if (!current) return latest;
   // 定时触发在每个半小时的第 13 分。按时段去重，避免前一轮晚几秒就吞掉下一轮。
-  if (history.some(row => row.checked_at >= Math.floor(at / 1800) * 1800)) return;
+  if (history.some(row => lastAttempt(row) >= Math.floor(at / 1800) * 1800)) return;
   const checks: Checks = JSON.parse(current.checks_json);
   if (at - current.checked_at >= daySeconds) return latest;
   const earlier = reportWeeks(latest).slice(1);
   const missing = earlier.find(w => !byWeek.has(w));
   // 首轮回填最后一格可能恰好满六小时。先保住尚未核对的周，下一轮再复查临时失败。
   if (missing) return missing;
+  // 同店最近周的付款接口可用，历史周失败且没有成功值时，等待一小时后按最早周优先补一次。
+  // 空返回、未就绪和权限问题维持常规核对。补查仍失败也不会逐轮重试。
+  if (checks.buyers.status === 'ok') {
+    for (const week of earlier.slice().reverse()) {
+      const row = byWeek.get(week)!;
+      if (!row.missing_buyers || row.retried_at != null || at - row.checked_at < 3600) continue;
+      const { buyers }: Checks = JSON.parse(row.checks_json);
+      if (buyers.status === 'failed' || buyers.status === 'limited') return row;
+    }
+  }
   if (at - current.checked_at >= 6 * 3600 && needsRetry(checks)) return latest;
   // 已经有快照不等于已经取到数据。优先补即将滚出窗口的临时失败，再按从近到远补恢复授权后漏查的周。
   const oldest = byWeek.get(earlier[earlier.length - 1])!;
@@ -293,19 +309,38 @@ function due(history: Attempt[], latest: string, at: number) {
 }
 
 async function syncShop(env: Env, shop: number, at: number, latest: string, history: Attempt[]) {
-  const week = due(history, latest, at);
-  if (!week) return;
+  const task = due(history, latest, at);
+  if (!task) return;
   // 同店的定时任务重投 / 并发投递只认一个批次。租约过期的迟到结果不能回写或解锁新任务。
   const claimed = await env.DB.prepare(`INSERT INTO sync_cursors (shop_id,resource,watermark,lease_until,updated_at)
     VALUES (?,'shop_audience',0,?,?) ON CONFLICT(shop_id,resource) DO UPDATE SET
     lease_until=excluded.lease_until,updated_at=excluded.updated_at
-    WHERE sync_cursors.lease_until<=excluded.updated_at AND sync_cursors.updated_at<excluded.updated_at`)
-    .bind(shop, at + 900, at).run();
+    WHERE sync_cursors.lease_until<=excluded.updated_at AND sync_cursors.updated_at<?`)
+    .bind(shop, at + 900, at, Math.floor(at / 1800) * 1800).run();
   if (!claimed.meta.changes) return;
 
+  const release = env.DB.prepare(`UPDATE sync_cursors SET watermark=?,lease_until=0
+    WHERE shop_id=? AND resource='shop_audience' AND updated_at=?`).bind(at, shop, at);
+  if (typeof task !== 'string') {
+    // 只取这一周的去重付款人数，不重扫订单、不刷新 Pixel 时间、不覆盖并发写回的有效值。
+    const { checks, count } = await platform(env, shop, task.week_start, at, 'retryBuyers');
+    await env.DB.batch([
+      env.DB.prepare(`UPDATE shop_audience_weeks SET
+        checks_json=json_set(checks_json,'$.buyers',json(?)),customers=?,customers_at=?
+        WHERE shop_id=? AND week_start=? AND checked_at=? AND checks_json=?
+          AND customers IS NULL AND customers_at IS NULL
+          AND EXISTS (SELECT 1 FROM sync_cursors WHERE shop_id=? AND resource='shop_audience' AND updated_at=?)
+          AND EXISTS (SELECT 1 FROM shops WHERE id=? AND status='active')`)
+        .bind(JSON.stringify({ ...checks.buyers, retriedAt: at }), count ?? null, count == null ? null : at,
+          shop, task.week_start, task.checked_at, task.checks_json, shop, at, shop),
+      release,
+    ]);
+    return checks.buyers.status === 'limited';
+  }
+  const week = task;
   const last = history.find(row => row.week_start === latest);
-  const { checks, patch, count } = await platform(env, shop, week, at, week === latest,
-    last ? JSON.parse(last.checks_json) : undefined, repeatedPixelError(history,at));
+  const mode = week === latest ? 'latest' : repeatedPixelError(history,at) ? 'pausePixels' : 'history';
+  const { checks, patch, count } = await platform(env, shop, week, at, mode, last ? JSON.parse(last.checks_json) : undefined);
   let local: LocalBuyers | null = null;
   try {
     local = await localBuyers(env, shop, week);
@@ -329,8 +364,7 @@ async function syncShop(env: Env, shop: number, at: number, latest: string, hist
       WHERE excluded.checked_at>shop_audience_weeks.checked_at`)
       .bind(shop, week, at, JSON.stringify(checks), JSON.stringify(patch), count ?? null, count == null ? null : at,
         local ? JSON.stringify(local) : null, local ? at : null, shop, at, shop),
-    env.DB.prepare(`UPDATE sync_cursors SET watermark=?,lease_until=0
-      WHERE shop_id=? AND resource='shop_audience' AND updated_at=?`).bind(at, shop, at),
+    release,
   ]);
   return [checks.pixels, checks.portrait, checks.buyers, checks.catalog].some(c => c?.status === 'limited');
 }
@@ -341,12 +375,14 @@ export async function syncAudience(env: Env, at: number) {
   const shops = await activeShops(env);
   if (!shops.length) return;
   const attempts = await env.DB.batch<Attempt>(shops.map(s => env.DB.prepare(
-    `SELECT week_start,checked_at,checks_json FROM shop_audience_weeks WHERE shop_id=? AND week_start BETWEEN ? AND ?
+    `SELECT week_start,checked_at,checks_json,customers IS NULL AND customers_at IS NULL AS missing_buyers,
+       json_extract(checks_json,'$.buyers.retriedAt') AS retried_at
+     FROM shop_audience_weeks WHERE shop_id=? AND week_start BETWEEN ? AND ?
      ORDER BY week_start DESC LIMIT ?`).bind(s.id, shiftDay(latest, -7 * (audienceWindow - 1)), latest, audienceWindow)));
   // 首次和最久未核对的店先取。上一轮限流时，下一轮优先给被跳过的店。
   const queue = shops.map((shop, i) => {
     const history = attempts[i].results;
-    return { shop, history, lastAttempt: Math.max(0, ...history.map(h => h.checked_at)) };
+    return { shop, history, lastAttempt: Math.max(0, ...history.map(lastAttempt)) };
   });
   queue.sort((a,b) => a.lastAttempt - b.lastAttempt);
   for (const { shop, history } of queue) {

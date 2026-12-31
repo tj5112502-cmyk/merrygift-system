@@ -4,6 +4,7 @@ import { loadShopCtx, ttsCall, ttsCooling, TtsError } from '../lib/tts';
 import { activeShops } from './sync';
 
 const daySeconds = 86400;
+export const audienceWindow = 12;
 const paths = {
   pixels: '/analytics/202610/off_site/pixels',
   portrait: '/analytics/202610/off_site/insights',
@@ -40,6 +41,10 @@ export function shiftDay(day: string, n: number) {
 export function lastClosedWeek(at: number) {
   const today = jakartaDay(at)!;
   return shiftDay(today, -7 - new Date(today).getUTCDay());
+}
+
+export function reportWeeks(latest: string) {
+  return Array.from({ length: audienceWindow }, (_, i) => shiftDay(latest, -7 * i));
 }
 
 function object(v: unknown): v is Record<string, unknown> {
@@ -88,16 +93,16 @@ export function parsePortrait(data: unknown, week: string, at: number): { patch:
   return { patch, check: { status, count } };
 }
 
-function pixels(data: unknown): { check: Check; id?: string } {
-  if (!object(data) || !Array.isArray(data.pixels)) return { check: { status: 'invalid' } };
+function pixels(data: unknown): { check: Check; ids: string[] } {
+  if (!object(data) || !Array.isArray(data.pixels)) return { check: { status: 'invalid' }, ids: [] };
   const ids = new Set<string>();
   for (const row of data.pixels) {
     const id = object(row) && typeof row.pixel_id === 'string' ? row.pixel_id.trim() : '';
     if (id && id !== '0' && id.length <= 256 && !/\s/.test(id)) ids.add(id);
   }
-  if (!ids.size && data.pixels.length) return { check: { status: 'invalid' } };
-  // 每份报告包含同店买家分布。多个 Pixel 选稳定的一个查询，不能叠加百分比。
-  return { check: { status: ids.size ? 'ok' : 'empty', count: ids.size }, id: [...ids].sort()[0] };
+  if (!ids.size && data.pixels.length) return { check: { status: 'invalid' }, ids: [] };
+  // 只有第一份为空才用同店另一个 Pixel 补查一次。始终只取一份分布，不能叠加百分比。
+  return { check: { status: ids.size ? 'ok' : 'empty', count: ids.size }, ids: [...ids].sort().slice(0, 2) };
 }
 
 function customers(data: unknown, week: string): { check: Check; n?: number } {
@@ -136,6 +141,8 @@ function failure(e: unknown): Check {
     e.httpStatus === 404 ? 'unavailable' : 'failed', code };
 }
 
+const transient = (check: Check) => ['failed','limited','not_ready'].includes(check.status);
+
 async function platform(env: Env, shop: number, week: string, at: number, latest: boolean, previous?: Checks) {
   const skipped: Check = { status: 'skipped' };
   const checks: Checks = { pixels: skipped, portrait: skipped, buyers: skipped };
@@ -161,19 +168,20 @@ async function platform(env: Env, shop: number, week: string, at: number, latest
     }
   };
 
-  // 回填不反复探测没有可用 Pixel 的店。已关闭周的活跃检查每天都会独立重试。
-  if (latest || previous?.pixels.status === 'ok') {
+  // 明确无 Pixel 或无权限时，历史周不反复探测。最近周一次临时失败不能阻断其他周。
+  if (latest || (previous && (previous.pixels.status === 'ok' || transient(previous.pixels)))) {
     const p = await read(paths.pixels);
     const result = pixels(p.data);
     checks.pixels = p.error ?? result.check;
-    if (result.id) {
-      const raw = await read(paths.portrait, { date: week, pixel_id: result.id, attribution_setting: 'VIEW_14D' });
+    for (const id of result.ids) {
+      const raw = await read(paths.portrait, { date: week, pixel_id: id, attribution_setting: 'VIEW_14D' });
       const portrait = parsePortrait(raw.data, week, at);
       checks.portrait = raw.error ?? portrait.check;
       patch = portrait.patch;
+      if (checks.portrait.status !== 'empty') break;
     }
   }
-  if (latest || previous?.buyers.status === 'ok' || previous?.buyers.status === 'not_ready') {
+  if (latest || (previous && (['ok','empty'].includes(previous.buyers.status) || transient(previous.buyers)))) {
     const raw = await read(paths.buyers, {
       start_date_ge: week, end_date_lt: shiftDay(week, 7), currency: 'LOCAL', granularity: 'ALL',
     });
@@ -216,28 +224,34 @@ async function localBuyers(env: Env, shop: number, week: string): Promise<LocalB
 
 type Attempt = Pick<AudienceWeek, 'week_start' | 'checked_at' | 'checks_json'>;
 
+function needsRetry(checks: Checks) {
+  return checks.ordersFailed || [checks.pixels, checks.portrait, checks.buyers].some(transient);
+}
+
 function due(history: Attempt[], latest: string, at: number) {
   const byWeek = new Map(history.map(row => [row.week_start, row]));
   const current = byWeek.get(latest);
   if (!current) return latest;
-  // 一店一轮只补一周，首轮后最多半小时一次，优先重取最近一周。
-  if (history.some(row => at - row.checked_at < 1800)) return;
+  // 定时触发在每个半小时的第 13 分。按时段去重，避免前一轮晚几秒就吞掉下一轮。
+  if (history.some(row => row.checked_at >= Math.floor(at / 1800) * 1800)) return;
   const checks: Checks = JSON.parse(current.checks_json);
-  const retry = [checks.pixels, checks.portrait, checks.buyers]
-    .some(c => ['failed', 'limited', 'not_ready'].includes(c.status)) || checks.ordersFailed;
-  if (at - current.checked_at >= (retry ? 6 * 3600 : daySeconds)) return latest;
-  const earlier = Array.from({ length: 11 }, (_, i) => shiftDay(latest, -7 * (i + 1)));
+  if (at - current.checked_at >= (needsRetry(checks) ? 6 * 3600 : daySeconds)) return latest;
+  const earlier = reportWeeks(latest).slice(1);
   const missing = earlier.find(w => !byWeek.has(w));
   if (missing) return missing;
-  // 最近两周每天重核。恢复权限后次日补之前跳过的周，其余周每七天补一次迟到的订单或报告。
+  // 已经有快照不等于已经取到数据。优先补即将滚出窗口的临时失败，再按从近到远补恢复授权后漏查的周。
+  const oldest = byWeek.get(earlier[earlier.length - 1])!;
+  if (at - oldest.checked_at >= 6 * 3600 && needsRetry(JSON.parse(oldest.checks_json))) return oldest.week_start;
   for (const week of earlier) {
     const row = byWeek.get(week)!;
-    const age = at - row.checked_at;
-    if (age < daySeconds) continue;
     const old: Checks = JSON.parse(row.checks_json);
-    if (week === earlier[0] || age >= 7 * daySeconds || old.ordersFailed ||
-        (checks.portrait.count && old.portrait.status === 'skipped') ||
-        (checks.buyers.status === 'ok' && old.buyers.status === 'skipped')) return week;
+    const age = at - row.checked_at;
+    if (current.checked_at > row.checked_at && (
+      (checks.pixels.status === 'ok' && ['skipped','empty'].includes(old.pixels.status)) ||
+      (checks.buyers.status === 'ok' && old.buyers.status === 'skipped'))) return week;
+    if (age < daySeconds) continue;
+    if (week === earlier[0] || age >= 7 * daySeconds || needsRetry(old) ||
+        [old.pixels, old.portrait, old.buyers].some(c => ['partial','invalid'].includes(c.status))) return week;
   }
 }
 
@@ -281,6 +295,7 @@ async function syncShop(env: Env, shop: number, at: number, latest: string, hist
     env.DB.prepare(`UPDATE sync_cursors SET watermark=?,lease_until=0
       WHERE shop_id=? AND resource='shop_audience' AND updated_at=?`).bind(at, shop, at),
   ]);
+  return [checks.pixels, checks.portrait, checks.buyers, checks.catalog].some(c => c?.status === 'limited');
 }
 
 export async function syncAudience(env: Env, at: number) {
@@ -290,14 +305,17 @@ export async function syncAudience(env: Env, at: number) {
   if (!shops.length) return;
   const attempts = await env.DB.batch<Attempt>(shops.map(s => env.DB.prepare(
     `SELECT week_start,checked_at,checks_json FROM shop_audience_weeks WHERE shop_id=? AND week_start BETWEEN ? AND ?
-     ORDER BY week_start DESC LIMIT 12`).bind(s.id, shiftDay(latest, -77), latest)));
+     ORDER BY week_start DESC LIMIT ?`).bind(s.id, shiftDay(latest, -7 * (audienceWindow - 1)), latest, audienceWindow)));
   // 首次和最久未核对的店先取。上一轮限流时，下一轮优先给被跳过的店。
-  const queue = shops.map((shop, i) => ({ shop, history: attempts[i].results }));
-  queue.sort((a,b) => (a.history[0]?.checked_at ?? 0) - (b.history[0]?.checked_at ?? 0));
+  const queue = shops.map((shop, i) => {
+    const history = attempts[i].results;
+    return { shop, history, lastAttempt: Math.max(0, ...history.map(h => h.checked_at)) };
+  });
+  queue.sort((a,b) => a.lastAttempt - b.lastAttempt);
   for (const { shop, history } of queue) {
     if (await ttsCooling(env)) break;
     try {
-      await syncShop(env, shop.id, at, latest, history);
+      if (await syncShop(env, shop.id, at, latest, history)) break;
     } catch {
       console.warn('[audience] sync incomplete');
     }

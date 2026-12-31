@@ -3,7 +3,7 @@ import type { Env, SessionUser } from '../env';
 import { now } from '../env';
 import { inShopScope } from '../lib/db';
 import { activeShops } from '../hub/sync';
-import { dimensions, lastClosedWeek, shiftDay, type AudienceWeek, type Check, type Checks, type LocalBuyers, type Portrait } from '../hub/audience';
+import { audienceWindow, dimensions, lastClosedWeek, reportWeeks, shiftDay, type AudienceWeek, type Check, type Checks, type LocalBuyers, type Portrait } from '../hub/audience';
 import { canSeeBiz } from './section_access';
 import type { Lang } from './i18n';
 import { esc, panelHead, subnav, ts } from './layout';
@@ -17,6 +17,24 @@ const T = {
   previousData: ['查看最近有画像的周', 'Latest week with a buyer profile', 'Lihat minggu terakhir dengan data profil'],
   asOf: ['最近核对', 'Last checked', 'Terakhir diperiksa'],
   previous: ['上周', 'Prior week', 'Minggu sebelumnya'],
+  audit: ['近 12 周同步核对', 'Last 12 weeks of syncs', 'Sinkronisasi 12 minggu terakhir'],
+  copyAudit: ['复制核对状态', 'Copy sync status', 'Salin status sinkronisasi'],
+  copied: ['已复制核对状态', 'Sync status copied', 'Status tersalin'],
+  manualCopy: ['请手动复制下方文字', 'Copy the selected text below', 'Salin teks yang dipilih di bawah'],
+  copyHelp: ['仅复制店名、日期和同步状态，不含买家人数、占比或 Pixel 编号。', 'Copies shop, dates and status only. Excludes buyer counts, percentages and Pixel IDs.', 'Hanya nama toko, tanggal dan status. Tanpa jumlah pembeli, persentase atau ID Pixel.'],
+  pixelCheck: ['最近一次 Pixel 核对', 'Latest Pixel check', 'Pemeriksaan Pixel terakhir'],
+  attempted: ['已核对', 'Checked', 'Diperiksa'],
+  withProfile: ['有画像', 'With profiles', 'Ada profil'],
+  allGroups: ['八类齐全', 'All eight dimensions', 'Delapan dimensi lengkap'],
+  buyerWeeks: ['有付款人数', 'With buyer counts', 'Ada jumlah pembeli'],
+  localWeeks: ['有订单汇总', 'With order summaries', 'Ada ringkasan pesanan'],
+  weeksByGroup: ['各维度有数据的周数', 'Weeks with data by dimension', 'Jumlah minggu berisi data per dimensi'],
+  byWeek: ['逐周核对记录', 'Weekly check details', 'Rincian pemeriksaan mingguan'],
+  pending: ['待核对', 'Pending', 'Menunggu pemeriksaan'],
+  problems: ['异常或未就绪', 'Error or not ready', 'Gagal atau belum siap'],
+  noRecentPixel: ['近 56 天无可分析 Pixel', 'No analyzable Pixel in the last 56 days', 'Tidak ada Pixel yang dapat dianalisis dalam 56 hari terakhir'],
+  received: ['本次取得', 'Received this time', 'Diperoleh kali ini'],
+  auditHelp: ['按已保存的数据统计，含上次成功结果。只要有一类有效占比就计为有画像。', 'Coverage includes retained results. A profile needs at least one valid distribution.', 'Cakupan mencakup hasil tersimpan. Profil memerlukan setidaknya satu distribusi yang valid.'],
   waiting: ['这一周还没有快照。系统先核对最近完整周，再逐周补齐最近 12 周。', 'No snapshot for this week. The latest full week is checked first, then the previous 11 weeks.', 'Belum ada data minggu ini. Sistem memeriksa minggu penuh terakhir, lalu 11 minggu sebelumnya.'],
   outside: ['这一周没有留存的报告，已超出最近 12 周的自动回填范围。', 'No saved report. This week is outside the 12-week backfill window.', 'Tidak ada laporan tersimpan. Minggu ini di luar rentang 12 minggu yang diisi otomatis.'],
   emptyShop: ['暂无可查看的已启用店铺', 'No active shops in your scope', 'Tidak ada toko aktif dalam akses Anda'],
@@ -97,6 +115,21 @@ const style = `<style>
 .audience .bars>div{grid-template-columns:minmax(0,1fr) auto;margin-bottom:11px}
 .aud-note{font-size:13px;color:var(--text-2);margin:10px 0 0}
 .audience .kpi .l{overflow-wrap:anywhere}
+.aud-audit .aud-strip{gap:8px 22px}
+.aud-audit .aud-strip b{font-size:15px}
+.aud-audit summary{min-height:44px;line-height:1.5;padding:11px 0;color:var(--accent-link);font-weight:550}
+.aud-audit ol{list-style:none;margin:0;padding:0}
+.aud-audit li{padding:10px 0;border-top:1px solid var(--hairline)}
+.aud-audit .page-tools{margin:0}
+.aud-audit .aud-channels{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px}
+.aud-audit .aud-channels span{min-width:0}
+.aud-audit .aud-dims{margin:8px 0 2px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(185px,100%),1fr));gap:4px 22px;font-size:13px}
+.aud-dims div{display:flex;justify-content:space-between;gap:8px}
+.aud-dims dd{margin:0;font-weight:550;white-space:nowrap}
+.aud-audit .aud-note{margin-top:6px}
+.aud-audit button{min-height:44px;max-width:100%;white-space:normal}
+.aud-audit textarea{width:100%;min-height:120px;margin-top:8px}
+.aud-audit textarea[hidden]{display:none}
 @media(max-width:899px){.audience>.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:680px){
 .aud-columns{grid-template-columns:minmax(0,1fr)}
@@ -105,6 +138,99 @@ const style = `<style>
 .aud-time .page-tools{gap:8px 16px}
 }
 </style>`;
+
+// 近 12 周只取各维度的成功时间。页面不为验收拉回 12 份画像、人数及订单 JSON。
+const coverageSql = `SELECT week_start,checked_at,checks_json,
+  CASE WHEN customers IS NOT NULL THEN customers_at END customers_at,
+  CASE WHEN orders_json IS NOT NULL THEN orders_at END orders_at,
+  ${dimensions.map(k => `CASE WHEN json_array_length(portrait_json,'$.${k}.rows')>0
+    THEN json_extract(portrait_json,'$.${k}.at') END AS ${k}`).join(',')}
+  FROM shop_audience_weeks WHERE shop_id=? AND week_start BETWEEN ? AND ?
+  ORDER BY week_start DESC LIMIT ?`;
+type CoverageRow = Pick<AudienceWeek, 'week_start'|'checked_at'|'checks_json'|'customers_at'|'orders_at'>
+  & Record<typeof dimensions[number], number|null>;
+
+function coverage(L: Lang, shop: number, name: string, weeks: string[], rows: CoverageRow[]) {
+  const t = words(L);
+  const items = rows.map(row => {
+    const checks: Checks = JSON.parse(row.checks_json);
+    const groups = dimensions.filter(k => row[k] != null && row[k]! > 0 && row[k]! <= row.checked_at);
+    return { row, checks, groups };
+  });
+  const counts = (n: number) => n + ' / ' + weeks.length;
+  const metrics: [Key,number][] = [
+    ['attempted',items.length],
+    ['withProfile',items.filter(i => i.groups.length).length],
+    ['allGroups',items.filter(i => i.groups.length === dimensions.length).length],
+    ['buyerWeeks',items.filter(i => i.row.customers_at != null).length],
+    ['localWeeks',items.filter(i => i.row.orders_at != null).length],
+  ];
+  const totals = metrics.map(([k,n]) => `<span>${esc(t(k))} <b>${counts(n)}</b></span>`).join('');
+  const span = weeks[weeks.length - 1] + ' – ' + shiftDay(weeks[0], 6);
+  const byGroup = dimensions.map(k => [t(k),counts(items.filter(i => i.groups.includes(k)).length)]);
+  const dims = byGroup.map(([k,n]) => `<div><dt>${esc(k)}</dt><dd>${n}</dd></div>`).join('');
+  const result = (c: Check) => t(c.status) + (c.code ? ' · ' + c.code : '');
+  const pixel = (c: Check) => c.status === 'ok' ? t('ok') + ' · ' + c.count :
+    c.status === 'empty' ? t('noRecentPixel') : result(c);
+  // Pixel 列表按查询时间核对。最近一条实际回执可能来自历史周回填。
+  const last = items.filter(i => i.checks.pixels.status !== 'skipped').sort((a,b) => b.row.checked_at - a.row.checked_at)[0];
+  const recent = last ? pixel(last.checks.pixels) + ' · ' + ts(last.row.checked_at) : t('pending');
+  const problems = items.filter(({checks:c}) => c.ordersFailed || [c.pixels,c.portrait,c.buyers]
+    .some(check => !['ok','skipped','empty'].includes(check.status))).length;
+  const retained = items.filter(({groups,row}) => [row.customers_at,row.orders_at,...groups.map(k => row[k])]
+    .some(value => value != null && value < row.checked_at)).length;
+  const gaps = [
+    items.length < weeks.length && t('pending') + ' ' + counts(weeks.length-items.length),
+    problems > 0 && t('problems') + ' ' + counts(problems),
+    retained > 0 && t('retained') + ' ' + counts(retained),
+  ].filter(Boolean).join(' · ');
+  // 仅由核对字段生成。禁止从整个页面提取文字，周报中的买家数量和占比不进入剪贴板。
+  const summary = [
+    name.replace(/[\r\n]+/g,' ') + ' · ' + t('audit') + ' · ' + span,
+    t('pixelCheck') + ' · ' + recent,
+    metrics.map(([k,n]) => t(k)+' '+counts(n)).join(' · '), gaps,
+    byGroup.map(([k,n]) => k+' '+n).join(' · '),
+  ];
+  const details = weeks.map(w => {
+    const item = items.find(i => i.row.week_start === w);
+    const title = `<div class="page-tools"><a href="${esc(link(shop, w))}">${range(w)}</a>
+      <span class="muted">${esc(item ? ts(item.row.checked_at) : t('pending'))}</span></div>`;
+    if (!item) {
+      summary.push(w + ' · ' + t('pending'));
+      return `<li>${title}</li>`;
+    }
+    const {row,checks,groups} = item;
+    const old = (at: number|null) => at && at < row.checked_at ? ' · ' + t('retained') : '';
+    const list = (key: Key, keys: typeof groups) => keys.length ? t(key) + ' · ' + keys.map(k => t(k)).join(' / ') : '';
+    const orders = checks.ordersFailed ? t('failed') : row.orders_at === row.checked_at ? t('ok') : t('noOrders');
+    const channels = [
+      'Pixel · ' + pixel(checks.pixels), t('portrait') + ' · ' + result(checks.portrait),
+      t('buyers') + ' · ' + result(checks.buyers) + old(row.customers_at),
+      t('orderSource') + ' · ' + orders + old(row.orders_at),
+    ];
+    const groupsText = [list('received',groups.filter(k => row[k] === row.checked_at)),
+      list('retained',groups.filter(k => row[k]! < row.checked_at))].filter(Boolean);
+    summary.push([w,ts(row.checked_at),...channels,...groupsText].join(' | '));
+    return `<li>${title}<div class="aud-channels">${channels.map(s => `<span>${esc(s)}</span>`).join('')}</div>
+      ${groupsText.map(s => `<p class="aud-note">${esc(s)}</p>`).join('')}</li>`;
+  }).join('');
+  const copy = `<button type="button" class="ghost" aria-describedby="aud-copy-help"
+    data-done="${esc(t('copied'))}" data-manual="${esc(t('manualCopy'))}"
+    onclick="const x=document.getElementById('aud-status'),s=document.getElementById('aud-feedback');
+    const manual=()=>{x.hidden=false;x.focus();x.select();s.textContent=this.dataset.manual};
+    if(navigator.clipboard?.writeText)navigator.clipboard.writeText(x.value).then(()=>{s.textContent=this.dataset.done},manual);else manual()">${esc(t('copyAudit'))}</button>`;
+  return `<section class="card aud-audit" id="aud-check">${panelHead(t('audit'),span,copy)}
+    <div class="aud-strip">${totals}</div>
+    <p class="aud-note">${esc(t('pixelCheck'))} · ${esc(recent)}</p>
+    ${gaps ? `<p class="aud-note">${esc(gaps)}</p>` : ''}
+    <p class="aud-note">${esc(t('auditHelp'))}</p>
+    <details><summary>${esc(t('weeksByGroup'))} · ${esc(t('byWeek'))}</summary>
+      <dl class="aud-dims">${dims}</dl><ol>${details}</ol>
+    </details>
+    <p class="aud-note" id="aud-copy-help">${esc(t('copyHelp'))} <span id="aud-feedback" role="status"></span></p>
+    <textarea hidden readonly id="aud-status" aria-label="${esc(t('audit'))}">${esc(summary.filter(Boolean).join('\n'))}</textarea>
+    </section>`;
+}
 
 function content(L: Lang, row: AudienceWeek, previous: AudienceWeek | undefined, lastLink: string) {
   const t = words(L);
@@ -179,11 +305,14 @@ export async function audiencePage(env: Env, u: SessionUser, L: Lang, q: Record<
       !Number.isFinite(Date.parse(day)) || shiftDay(day, 0) !== day) return null;
   const week = shiftDay(day, -new Date(day).getUTCDay());
   const prior = shiftDay(week, -7);
-  const [rows, ready] = await env.DB.batch<AudienceWeek>([
+  const weeks = reportWeeks(latest);
+  const first = weeks[weeks.length - 1];
+  const [rows, ready, history] = await env.DB.batch<AudienceWeek & CoverageRow>([
     env.DB.prepare(`SELECT week_start,checked_at,checks_json,portrait_json,customers,customers_at,orders_json,orders_at
       FROM shop_audience_weeks WHERE shop_id=? AND week_start IN (?,?)`).bind(shop.id, week, prior),
     env.DB.prepare(`SELECT week_start FROM shop_audience_weeks WHERE shop_id=? AND portrait_json<>'{}'
       AND week_start<=? ORDER BY week_start DESC LIMIT 1`).bind(shop.id, latest),
+    env.DB.prepare(coverageSql).bind(shop.id, first, latest, audienceWindow),
   ]);
   const row = rows.results.find(r => r.week_start === week);
   const previous = rows.results.find(r => r.week_start === prior);
@@ -200,5 +329,6 @@ export async function audiencePage(env: Env, u: SessionUser, L: Lang, q: Record<
     <div class="aud-time"><strong>${esc(shop.name)} · ${range(week)}</strong>
     <div class="page-tools">${prior >= '1970-01-04' ? jump(prior, 'back') : ''}${week < latest ? jump(shiftDay(week, 7), 'next') + jump(latest, 'latest') : ''}</div></div>
     <p class="aud-note">${esc(t('schedule'))}</p>${stale ? `<p class="bad">${esc(t('stale'))}</p>` : ''}</section>
-    ${row ? content(L, row, previous, lastLink) : `<section class="card">${esc(t(week < shiftDay(latest,-77) ? 'outside' : 'waiting'))}${lastLink}</section>`}</div>`;
+    ${coverage(L,shop.id,shop.name || '#' + shop.id,weeks,history.results)}
+    ${row ? content(L, row, previous, lastLink) : `<section class="card">${esc(t(week < first ? 'outside' : 'waiting'))}${lastLink}</section>`}</div>`;
 }

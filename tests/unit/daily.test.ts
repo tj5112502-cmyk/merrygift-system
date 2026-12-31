@@ -46,6 +46,9 @@ test('随机状态变化与跨店改日后逐单核对日表、SKU 件数、商�
       assert.equal(p?.n??0,rs.length);
       assert.equal(p?.units??0,rs.length*2);
       if(!rs.length)continue;
+      const prov=JSON.parse(d.provinces);
+      for(const k of ['rejected','delivered','redelivery'] as const)
+        assert.equal(prov.reduce((s:number,x:any)=>s+x[k],0),rs.filter((r:any)=>fate(r)[k]).length);
       assert.equal(d.units,rs.length*2);
       assert.equal(d.gmv,rs.reduce((s:number,r:any)=>s+r.total_minor,0));
       assert.equal(d.valid_gmv,rs.reduce((s:number,r:any)=>
@@ -78,6 +81,11 @@ test('跨店选择需两店都连续七晚，漏跑、发现差异、未重算�
   assert.equal(one('SELECT COUNT(*) n FROM summary_queue').n,2);
   assert.equal(await gate([1,2]),null);assert.ok(await gate([2]));
   await drainDays(env,1);assert.ok(await gate([1,2]));
+  // 旧口径日表（省份里没有 delivered）不能读，下一轮自动重算
+  run(`UPDATE order_days SET provinces='[{"prov":null,"n":1,"rejected":1}]' WHERE shop_id=2`);
+  assert.equal(await gate([2]),null);assert.ok(await gate([1]));
+  await drainDays(env,2);assert.ok(await gate([1,2]));
+  assert.equal(JSON.parse(one('SELECT provinces FROM order_days WHERE shop_id=2').provinces)[0].delivered,1);
   run("UPDATE order_days SET gmv=4 WHERE shop_id=2; DELETE FROM summary_checks WHERE shop_id=2 AND day='2026-12-21'");
   assert.ok((await reconcile(env,2,at))!>0);
   assert.equal(one("SELECT gmv FROM order_days WHERE shop_id=2").gmv,270);

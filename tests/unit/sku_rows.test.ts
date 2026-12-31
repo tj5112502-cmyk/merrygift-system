@@ -22,12 +22,13 @@ for (const seed of [1, 7, 42]) {
       const o = orders.get(`${i.shop_id}:${i.order_id}`);
       if (!o || o.order_type !== 'sale' || o.day < d30) continue;
       const k = `${i.shop_id}:${i.sku_id}`;
-      const w = want.get(k) ?? { u7: 0, u14: 0, u30: 0, s30: 0, rej30: 0, ret30: 0 };
+      const w = want.get(k) ?? { u7: 0, u14: 0, u30: 0, s30: 0, rej30: 0, dlv30: 0, ret30: 0 };
       w.u30++;
       if (o.day >= d7) w.u7++;
       if (o.day >= d14) w.u14++;
       w.s30 += i.sale_price_minor ?? 0;
       if (fate(o).rejected) w.rej30++;
+      if (fate(o).delivered) w.dlv30++;
       if (returned.has(`${i.shop_id}:${i.line_id}`)) w.ret30++;
       want.set(k, w);
     }
@@ -36,8 +37,8 @@ for (const seed of [1, 7, 42]) {
     assert.equal(rows.length, live.n, '每个未删除商品的 SKU 一行');
     let checked = 0;
     for (const r of rows) {
-      const w = want.get(`${r.shop_id}:${r.sku_id}`) ?? { u7: 0, u14: 0, u30: 0, s30: 0, rej30: 0, ret30: 0 };
-      assert.deepEqual({ u7: r.u7, u14: r.u14, u30: r.u30, s30: r.s30, rej30: r.rej30, ret30: r.ret30 }, w, `${r.shop_id}:${r.sku_id}`);
+      const w = want.get(`${r.shop_id}:${r.sku_id}`) ?? { u7: 0, u14: 0, u30: 0, s30: 0, rej30: 0, dlv30: 0, ret30: 0 };
+      assert.deepEqual({ u7: r.u7, u14: r.u14, u30: r.u30, s30: r.s30, rej30: r.rej30, dlv30: r.dlv30, ret30: r.ret30 }, w, `${r.shop_id}:${r.sku_id}`);
       if (w.u30) checked++;
     }
     assert.ok(checked > 100, `有销量的 SKU 太少（${checked}），对拍没意义`);

@@ -25,7 +25,10 @@ const T = {
   pre_cancel: { zh: '发货前取消', en: 'Cancelled before shipping', id: 'Batal sebelum kirim' },
   shipped: { zh: '已发货', en: 'Shipped', id: 'Dikirim' },
   rejected: { zh: '拒收（派送失败）', en: 'Rejected (failed delivery)', id: 'Ditolak (gagal kirim)' },
-  rejected_def: { zh: '快递派送失败、没有签收（按订单去重）', en: 'Courier delivery failed, not delivered (unique orders)', id: 'Kurir gagal mengantar, tidak diterima (unik per pesanan)' },
+  rejected_def: { zh: '派送失败且订单已取消（按订单去重）', en: 'Delivery failed and order cancelled (unique orders)', id: 'Gagal kirim dan pesanan dibatalkan (unik per pesanan)' },
+  redelivery: { zh: '派送失败待定', en: 'Failed attempt, pending', id: 'Gagal antar, menunggu' },
+  redelivery_def: { zh: '派送失败过、还没取消，可能重派成功或退回，不算拒收', en: 'Delivery attempt failed, not cancelled yet; may be redelivered or returned', id: 'Pernah gagal diantar, belum dibatalkan; bisa diantar ulang atau dikembalikan' },
+  of_result: { zh: '签收 + 拒收', en: 'of delivered + rejected', id: 'dari diterima + ditolak' },
   post_cancel: { zh: '发货后取消', en: 'Cancelled after shipping', id: 'Batal setelah kirim' },
   post_cancel_def: { zh: '已发货、途中被取消退回，没有派送失败记录', en: 'Shipped, cancelled in transit, no failed delivery', id: 'Sudah dikirim, dibatalkan di jalan, tanpa gagal kirim' },
   post_cancel_short: { zh: '发货后取消', en: 'Post-ship cancel', id: 'Batal stlh kirim' },
@@ -35,7 +38,7 @@ const T = {
   by_id: { zh: '按 Order ID 去重', en: 'Unique by order ID', id: 'Unik per ID pesanan' },
   of_total: { zh: '总订单', en: 'of all orders', id: 'dari semua pesanan' },
   by_ship_time: { zh: '按揽收时间', en: 'By carrier pickup time', id: 'Berdasarkan waktu pickup' },
-  open_def: { zh: '已发货 − 拒收 − 发货后取消 − 签收', en: 'Shipped − rejected − post-ship cancel − delivered', id: 'Dikirim − ditolak − batal stlh kirim − diterima' },
+  open_def: { zh: '已发货 − 签收 − 拒收 − 发货后取消，含派送失败待定', en: 'Shipped − delivered − rejected − post-ship cancel, incl. failed attempts pending', id: 'Dikirim − diterima − ditolak − batal stlh kirim, termasuk gagal antar menunggu' },
   samples_excluded: { zh: '样品 {n} 笔自动排除', en: '{n} sample orders excluded', id: '{n} pesanan sampel dikecualikan' },
   dup_found: { zh: '疑似重复 {n} 笔', en: '{n} suspected duplicates', id: '{n} dugaan pesanan ganda' },
   tab_overview: { zh: '履约概览', en: 'Overview', id: 'Ringkasan' },
@@ -107,15 +110,16 @@ const T = {
   order_ids: { zh: '订单', en: 'Orders', id: 'Pesanan' },
   no_buyer: { zh: '（无买家 ID）', en: '(no buyer ID)', id: '(tanpa ID pembeli)' },
   st_reject: { zh: '拒收', en: 'Rejected', id: 'Ditolak' },
+  st_redeliver: { zh: '派送失败待定', en: 'Failed attempt, pending', id: 'Gagal antar, menunggu' },
   st_post: { zh: '发货后取消', en: 'Post-ship cancel', id: 'Batal stlh kirim' },
   st_pre: { zh: '发货前取消', en: 'Pre-ship cancel', id: 'Batal sblm kirim' },
   st_sign: { zh: '签收', en: 'Delivered', id: 'Diterima' },
   st_open: { zh: '配送中', en: 'In delivery', id: 'Dalam pengiriman' },
   st_wait: { zh: '未发货', en: 'Not shipped', id: 'Belum dikirim' },
   note: {
-    zh: '拒收率、签收率的分母是本组全部订单；取消率的分母也是本组全部订单。未完结的订单不能当作拒收；新老批次要分开比较。',
-    en: 'Rejection, delivery and cancellation rates use all orders in the group as the denominator. Open orders are not counted as rejected; compare old and new batches separately.',
-    id: 'Penyebut tingkat tolak, terima, dan batal adalah semua pesanan di grup. Pesanan yang belum selesai tidak dihitung ditolak; bandingkan batch lama dan baru secara terpisah.',
+    zh: '拒收率 = 拒收 ÷（签收 + 拒收），只看有最终结果的订单；签收率、取消率的分母是本组全部订单。派送失败但还没取消的单列为「派送失败待定」，不算拒收；新老批次要分开比较。',
+    en: 'Rejection rate = rejected ÷ (delivered + rejected), final results only. Delivery and cancellation rates use all orders in the group. Failed attempts that are not cancelled yet are listed as pending, not rejected; compare old and new batches separately.',
+    id: 'Tingkat tolak = ditolak ÷ (diterima + ditolak), hanya pesanan yang sudah final. Tingkat terima dan batal memakai semua pesanan di grup. Gagal antar yang belum dibatalkan dicatat sebagai menunggu, bukan ditolak; bandingkan batch lama dan baru secara terpisah.',
   },
   by_pay: { zh: '按支付方式', en: 'By payment method', id: 'Per metode pembayaran' },
   by_day: { zh: '按下单日追踪', en: 'By order date', id: 'Per tanggal pesanan' },
@@ -187,6 +191,8 @@ export const isFailedReason = (reason: string | null | undefined) => {
   return !!r && FAILED_REASON_PATTERNS.some((p) => r.includes(p));
 };
 const FAILED_SQL = `(o.delivery_failed_at IS NOT NULL OR ${FAILED_REASON_PATTERNS.map((p) => `LOWER(IFNULL(o.cancel_reason, '')) LIKE '%${p}%'`).join(' OR ')})`;
+/** 拒收率 = 拒收 ÷（签收 + 拒收），只看有最终结果的单；没有结果时为 null */
+export const rejectRate = (r: { rejected: number; delivered: number }) => (r.rejected + r.delivered ? r.rejected / (r.rejected + r.delivered) : null);
 // 同一套口径的 SQL 写法（经营看板按天/按 SKU 聚合用），改口径时两处一起改。表别名 o = orders
 const SHIPPED_SQL = `(o.collection_time IS NOT NULL OR IFNULL(o.status, '') IN ('IN_TRANSIT','DELIVERED','COMPLETED'))`;
 const DELIVERED_SQL = `(IFNULL(o.status, '') IN ('DELIVERED','COMPLETED'))`;
@@ -194,8 +200,10 @@ export const FATE_SQL = {
   shipped: SHIPPED_SQL,
   delivered: DELIVERED_SQL,
   preCancel: `(IFNULL(o.status, '') = 'CANCELLED' AND o.collection_time IS NULL)`,
-  // 拒收 = 已发货、没签收、派送失败
-  rejected: `(${SHIPPED_SQL} AND NOT ${DELIVERED_SQL} AND ${FAILED_SQL})`,
+  // 拒收 = 已发货、没签收、派送失败，且订单已取消（有最终结果，2026-12-31 机主定）
+  rejected: `(${SHIPPED_SQL} AND NOT ${DELIVERED_SQL} AND IFNULL(o.status, '') = 'CANCELLED' AND ${FAILED_SQL})`,
+  // 派送失败待定 = 已发货、没签收、派送失败，但订单还没取消：可能重派成功，也可能退回，不算拒收
+  redelivery: `(${SHIPPED_SQL} AND NOT ${DELIVERED_SQL} AND IFNULL(o.status, '') != 'CANCELLED' AND ${FAILED_SQL})`,
   // 发货后取消 = 已发货、没签收、订单取消、没有派送失败（途中被退回）
   postCancel: `(${SHIPPED_SQL} AND NOT ${DELIVERED_SQL} AND IFNULL(o.status, '') = 'CANCELLED' AND NOT ${FAILED_SQL})`,
 };
@@ -204,11 +212,12 @@ export function fate(r: Pick<Row, "status" | "collection_time" | "delivery_faile
   const cancelled = r.status === 'CANCELLED';
   const delivered = r.status === 'DELIVERED' || r.status === 'COMPLETED';
   const failed = r.delivery_failed_at != null || isFailedReason(r.cancel_reason);
-  // 签收优先；拒收 = 已发货没签收且派送失败；发货后取消 = 已发货没签收、取消了、没有派送失败（途中退回）。每单只算一类
+  // 签收优先；拒收 = 已发货没签收、派送失败且已取消；派送失败待定 = 同样派送失败但还没取消；发货后取消 = 已发货没签收、取消了、没有派送失败（途中退回）。每单只算一类
   return {
     preCancel: cancelled && !shipped,
     shipped,
-    rejected: shipped && !delivered && failed,
+    rejected: shipped && !delivered && cancelled && failed,
+    redelivery: shipped && !delivered && !cancelled && failed,
     postCancel: shipped && !delivered && cancelled && !failed,
     delivered,
   };
@@ -263,13 +272,14 @@ interface Agg {
   cancel: number;
   shipped: number;
   rejected: number;
+  redelivery: number;
   postCancel: number;
   delivered: number;
   gmv: number;
   currency: string | null;
 }
 function newAgg(key: string): Agg {
-  return { key, orders: 0, cancel: 0, shipped: 0, rejected: 0, postCancel: 0, delivered: 0, gmv: 0, currency: null };
+  return { key, orders: 0, cancel: 0, shipped: 0, rejected: 0, redelivery: 0, postCancel: 0, delivered: 0, gmv: 0, currency: null };
 }
 function add(a: Agg, r: Row) {
   const f = fate(r);
@@ -277,6 +287,7 @@ function add(a: Agg, r: Row) {
   if (f.preCancel) a.cancel++;
   if (f.shipped) a.shipped++;
   if (f.rejected) a.rejected++;
+  if (f.redelivery) a.redelivery++;
   if (f.postCancel) a.postCancel++;
   if (f.delivered) a.delivered++;
   a.gmv += r.total_minor ?? 0;
@@ -330,7 +341,7 @@ const pct = (n: number, d: number) => (d ? `${((n / d) * 100).toFixed(2)}%` : '�
 function table(L: Lang, title: string, aggs: Agg[], opts: { sortByKey?: boolean; label?: (k: string) => string; thumb?: (k: string) => string } = {}) {
   const list = [...aggs].sort((a, b) => (opts.sortByKey ? b.key.localeCompare(a.key) : b.orders - a.orders));
   if (!list.length) return `<h3>${esc(title)}</h3><p class="muted">—</p>`;
-  const head = ['group', 'orders', 'cancel', 'cancel_rate', 'shipped', 'reject', 'reject_rate', 'post_cancel_short', 'post_cancel_rate', 'sign', 'sign_rate', 'open_short', 'gmv', 'hint'] as K[];
+  const head = ['group', 'orders', 'cancel', 'cancel_rate', 'shipped', 'reject', 'reject_rate', 'redelivery', 'post_cancel_short', 'post_cancel_rate', 'sign', 'sign_rate', 'open_short', 'gmv', 'hint'] as K[];
   return `<h3 style="margin:18px 0 8px">${esc(title)}</h3><div style="overflow-x:auto"><table class="sortable"><thead><tr>${head
     .map((h, i) => `<th data-i="${i}" style="cursor:pointer;white-space:nowrap">${esc(tr(L, h))}</th>`)
     .join('')}</tr></thead><tbody>${list
@@ -343,7 +354,8 @@ function table(L: Lang, title: string, aggs: Agg[], opts: { sortByKey?: boolean;
         [pct(a.cancel, a.orders), a.orders ? a.cancel / a.orders : 0],
         [String(a.shipped), a.shipped],
         [String(a.rejected), a.rejected],
-        [pct(a.rejected, a.orders), a.orders ? a.rejected / a.orders : 0],
+        [pct(a.rejected, a.rejected + a.delivered), rejectRate(a) ?? -1],
+        [String(a.redelivery), a.redelivery],
         [String(a.postCancel), a.postCancel],
         [pct(a.postCancel, a.orders), a.orders ? a.postCancel / a.orders : 0],
         [String(a.delivered), a.delivered],
@@ -445,7 +457,8 @@ export async function fulfillmentSection(env: Env, u: SessionUser, L: Lang, q: R
 ${card('orders', tot.orders, tr(L, 'by_id'))}
 ${card('pre_cancel', tot.cancel, `${pct(tot.cancel, tot.orders)} · ${tot.cancel} / ${tot.orders} ${tr(L, 'of_total')}`)}
 ${card('shipped', tot.shipped, tr(L, 'by_ship_time'))}
-${card('rejected', tot.rejected, `${pct(tot.rejected, tot.orders)} · ${tot.rejected} / ${tot.orders} ${tr(L, 'of_total')} · ${tr(L, 'rejected_def')}`)}
+${card('rejected', tot.rejected, `${pct(tot.rejected, tot.rejected + tot.delivered)} · ${tot.rejected} / ${tot.rejected + tot.delivered} ${tr(L, 'of_result')} · ${tr(L, 'rejected_def')}`)}
+${card('redelivery', tot.redelivery, tr(L, 'redelivery_def'))}
 ${card('post_cancel', tot.postCancel, `${pct(tot.postCancel, tot.orders)} · ${tot.postCancel} / ${tot.orders} ${tr(L, 'of_total')} · ${tr(L, 'post_cancel_def')}`)}
 ${card('delivered', tot.delivered, `${pct(tot.delivered, tot.orders)} · ${tot.delivered} / ${tot.orders} ${tr(L, 'of_total')}`)}
 ${card('open', open, tr(L, 'open_def'))}</div>`;
@@ -512,6 +525,7 @@ function stateKey(r: Row): K {
   const f = fate(r);
   if (f.delivered) return 'st_sign';
   if (f.rejected) return 'st_reject';
+  if (f.redelivery) return 'st_redeliver';
   if (f.postCancel) return 'st_post';
   if (f.preCancel) return 'st_pre';
   return f.shipped ? 'st_open' : 'st_wait';

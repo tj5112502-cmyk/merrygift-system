@@ -8,7 +8,7 @@ import {esc, money, pageOf, pager, ts, panelHead} from './layout';
 const words={
   orders:['订单','Orders','Pesanan'],all:['全部','All','Semua'],sale:['销售单','Sales','Penjualan'],sample:['样品单','Samples','Sampel'],zero:['零元单','Zero value','Tanpa biaya'],
   pre:['发货前取消','Cancelled before shipment','Batal sebelum dikirim'],post:['发货后取消','Cancelled after shipment','Batal setelah dikirim'],
-  rejected:['拒收','Rejected','Ditolak'],delivered:['已签收','Delivered','Diterima'],shipped:['已发货','Shipped','Dikirim'],
+  rejected:['拒收','Rejected','Ditolak'],redelivery:['派送失败待定','Failed attempt, pending','Gagal antar, menunggu'],delivered:['已签收','Delivered','Diterima'],shipped:['已发货','Shipped','Dikirim'],
   creator:['达人订单','Creator orders','Pesanan kreator'],refund:['已退款','Refunded','Dikembalikan'],
   id:['订单号','Order ID','ID pesanan'],fate:['订单范围','Order filter','Filter pesanan'],type:['类型','Type','Jenis'],
   from:['起始日','From','Dari'],to:['截止日','To','Sampai'],source:['来源','Source','Sumber'],
@@ -24,7 +24,7 @@ const label=(L:Lang,key:keyof typeof words)=>esc(words[key][L==='zh'?0:L==='id'?
 export const refundDone=`(a.kind = 'return' AND (a.status LIKE '%COMPLETE%' OR a.status LIKE '%SUCCESS%'))`;
 export const orderSource=`COALESCE(UPPER((SELECT MAX(aff.content_type) FROM affiliate_orders aff
     WHERE aff.shop_id=o.shop_id AND aff.order_id=o.order_id)), CASE WHEN o.creator_username IS NOT NULL THEN 'creator' ELSE 'own' END)`;
-const states={pre:f.preCancel,rejected:f.rejected,post:f.postCancel,delivered:f.delivered,shipped:f.shipped,
+const states={pre:f.preCancel,rejected:f.rejected,redelivery:f.redelivery,post:f.postCancel,delivered:f.delivered,shipped:f.shipped,
   creator:'o.creator_username IS NOT NULL',
   refund:`EXISTS(SELECT 1 FROM after_sales a WHERE a.shop_id=o.shop_id AND a.order_id=o.order_id AND ${refundDone})`,
 };

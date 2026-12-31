@@ -44,7 +44,7 @@ export async function projectSales(env: Env, shopIds: number[], from: string, to
       `SELECT p.project, i.shop_id, i.product_id, MAX(i.product_name) AS name, (SELECT images_json FROM products pr WHERE pr.shop_id = i.shop_id AND pr.product_id = i.product_id) AS images_json, COUNT(*) AS units, COUNT(DISTINCT i.order_id) AS orders,
               SUM(IFNULL(i.sale_price_minor, 0)) AS gmv, MAX(i.currency) AS cur,
               SUM(CASE WHEN o.creator_username IS NOT NULL AND o.creator_username <> '' THEN IFNULL(i.sale_price_minor, 0) ELSE 0 END) AS kol_gmv,
-              SUM(${FATE_SQL.preCancel}) AS cancel, SUM(${FATE_SQL.rejected}) AS rejected
+              SUM(${FATE_SQL.preCancel}) AS cancel, SUM(${FATE_SQL.rejected}) AS rejected, SUM(${FATE_SQL.delivered}) AS delivered
          FROM orders o CROSS JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id
          JOIN video_project_products p ON p.shop_id = i.shop_id AND p.product_id = i.product_id
         WHERE o.shop_id IN (${ph}) AND o.order_type = 'sale' AND o.day BETWEEN ? AND ?
@@ -52,7 +52,7 @@ export async function projectSales(env: Env, shopIds: number[], from: string, to
         GROUP BY p.project, i.shop_id, i.product_id`,
     )
       .bind(...shopIds, from, to)
-      .all<{ project: string; shop_id: number; product_id: string; name: string | null; images_json: string | null; units: number; orders: number; gmv: number; cur: string | null; kol_gmv: number; cancel: number; rejected: number }>()
+      .all<{ project: string; shop_id: number; product_id: string; name: string | null; images_json: string | null; units: number; orders: number; gmv: number; cur: string | null; kol_gmv: number; cancel: number; rejected: number; delivered: number }>()
   ).results;
 }
 

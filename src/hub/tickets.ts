@@ -74,7 +74,7 @@ async function candidates(env: Env, shopId: number): Promise<Candidate[]> {
   const failed = (
     await env.DB.prepare(
       `SELECT o.order_id, o.shipping_provider, o.tracking_number, o.cancel_reason, o.is_cod FROM orders o
-        WHERE o.shop_id = ? AND ${FATE_SQL.rejected} AND COALESCE(o.delivery_failed_at, o.cancel_time, o.update_time) >= ?`,
+        WHERE o.shop_id = ? AND (${FATE_SQL.rejected} OR ${FATE_SQL.redelivery}) AND COALESCE(o.delivery_failed_at, o.cancel_time, o.update_time) >= ?`,
     )
       .bind(shopId, t - 3 * 86400)
       .all<any>()

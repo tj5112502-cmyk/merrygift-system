@@ -51,9 +51,9 @@ const P = {
   none: ['还没有商品数据：等每小时的同步，或到「店铺管理」点「同步商品」', 'No products yet: wait for the hourly sync or click "Sync products" in Shops', 'Belum ada produk: tunggu sinkron per jam atau klik "Sinkron produk"'],
   show_all: ['显示全部 {n} 行', 'Show all {n} rows', 'Tampilkan semua {n} baris'],
   note: [
-    '可售天数 = 库存 ÷ 近 14 天日均销量，不足 7 天标红；销量、销售额、拒收率按下单日统计（近 30 天，不含样品单）。改价、改库存、上下架由管理员和电商主管发起，发起人核对确认后才会改动店铺。',
-    'Days of stock = stock ÷ average daily units over 14 days; under 7 days in red. Units, sales and reject rate by order date (30 days, excluding samples). Editing price, stock and listing comes later and will need human confirmation.',
-    'Hari stok = stok ÷ rata-rata unit harian 14 hari; di bawah 7 hari merah. Unit, penjualan, tingkat tolak berdasar tanggal pesanan (30 hari, tanpa sampel). Ubah harga, stok, status oleh admin dan supervisor, dikonfirmasi pembuatnya sebelum toko berubah.',
+    '可售天数 = 库存 ÷ 近 14 天日均销量，不足 7 天标红；销量、销售额、拒收率按下单日统计（近 30 天，不含样品单），拒收率 = 拒收 ÷（签收 + 拒收）。改价、改库存、上下架由管理员和电商主管发起，发起人核对确认后才会改动店铺。',
+    'Days of stock = stock ÷ average daily units over 14 days; under 7 days in red. Units, sales and reject rate by order date (30 days, excluding samples); reject rate = rejected ÷ (delivered + rejected). Editing price, stock and listing comes later and will need human confirmation.',
+    'Hari stok = stok ÷ rata-rata unit harian 14 hari; di bawah 7 hari merah. Unit, penjualan, tingkat tolak berdasar tanggal pesanan (30 hari, tanpa sampel); tingkat tolak = ditolak ÷ (diterima + ditolak). Ubah harga, stok, status oleh admin dan supervisor, dikonfirmasi pembuatnya sebelum toko berubah.',
   ],
   low: ['库存不足 7 天的 SKU', 'SKUs with under 7 days of stock', 'SKU dengan stok < 7 hari'],
 } as const;
@@ -119,6 +119,7 @@ export interface SkuRow {
   u30: number;
   s30: number;
   rej30: number;
+  dlv30: number;
   ret30: number;
   cost: number | null;
   cost_at: number | null;
@@ -132,7 +133,7 @@ export async function skuRows(env: Env, shopIds: number[]): Promise<SkuRow[]> {
   const ph = shopIds.map(() => '?').join(',');
   const details=`       SELECT k.shop_id, s.name AS shop_name, k.product_id, p.title, p.status, k.image_k, p.images_json, k.sku_id, k.seller_sku, k.sku_name, k.currency, k.list_price_minor, k.sale_price_minor,
               k.stock, k.synced_at, IFNULL(a.u7, 0) AS u7, IFNULL(a.u14, 0) AS u14, IFNULL(a.u30, 0) AS u30, IFNULL(a.s30, 0) AS s30,
-              IFNULL(a.rej30, 0) AS rej30, IFNULL(a.ret30, 0) AS ret30, c.cost_minor AS cost,c.updated_at AS cost_at,
+              IFNULL(a.rej30, 0) AS rej30, IFNULL(a.dlv30, 0) AS dlv30, IFNULL(a.ret30, 0) AS ret30, c.cost_minor AS cost,c.updated_at AS cost_at,
               (c.cny_milli IS NOT NULL OR c.idr_part_minor IS NOT NULL OR COALESCE(c.currency,'IDR')!='IDR') AS split_cost
          FROM product_skus k JOIN products p ON p.shop_id = k.shop_id AND p.product_id = k.product_id JOIN shops s ON s.id = k.shop_id
          LEFT JOIN agg a ON a.shop_id = k.shop_id AND a.sku_id = k.sku_id
@@ -141,7 +142,7 @@ export async function skuRows(env: Env, shopIds: number[]): Promise<SkuRow[]> {
   const byDay=env.DB.prepare(`WITH agg AS (
       SELECT shop_id,sku_id,SUM(CASE WHEN day>=? THEN units ELSE 0 END) u7,
         SUM(CASE WHEN day>=? THEN units ELSE 0 END) u14,SUM(units) u30,
-        SUM(sales) s30,SUM(rejected) rej30,SUM(returned) ret30 FROM sku_days
+        SUM(sales) s30,SUM(rejected) rej30,SUM(delivered) dlv30,SUM(returned) ret30 FROM sku_days
       WHERE shop_id IN (${ph}) AND day>=? GROUP BY shop_id,sku_id)
     ${details}`).bind(d7,d14,...shopIds,d30,...shopIds);
   const fast=await dailyBatch(env,shopIds,d30,'9999-12-31',[byDay]);
@@ -152,12 +153,12 @@ export async function skuRows(env: Env, shopIds: number[]): Promise<SkuRow[]> {
       // 退货的 EXISTS 原来只能用到 (shop_id, kind) 前缀、逐行扫全店退货，迁移 0053 加了 (shop_id, line_id, kind) 索引。
       // 结果和原写法一致：tests/unit/sku_rows.test.ts 对拍
       `WITH it AS (
-         SELECT i.shop_id, i.sku_id, i.line_id, i.sale_price_minor, o.day, ${FATE_SQL.rejected} AS rej
+         SELECT i.shop_id, i.sku_id, i.line_id, i.sale_price_minor, o.day, ${FATE_SQL.rejected} AS rej, ${FATE_SQL.delivered} AS dlv
            FROM orders o CROSS JOIN order_items i ON i.shop_id = o.shop_id AND i.order_id = o.order_id
           WHERE o.shop_id IN (${ph}) AND o.order_type = 'sale' AND o.day >= ?),
        agg AS (
          SELECT it.shop_id, it.sku_id,
-                SUM(it.day >= ?) AS u7, SUM(it.day >= ?) AS u14, COUNT(*) AS u30, SUM(IFNULL(it.sale_price_minor, 0)) AS s30, SUM(it.rej) AS rej30,
+                SUM(it.day >= ?) AS u7, SUM(it.day >= ?) AS u14, COUNT(*) AS u30, SUM(IFNULL(it.sale_price_minor, 0)) AS s30, SUM(it.rej) AS rej30, SUM(it.dlv) AS dlv30,
                 SUM(EXISTS (SELECT 1 FROM after_sale_items x WHERE x.shop_id = it.shop_id AND x.kind = 'return' AND x.line_id = it.line_id)) AS ret30
            FROM it GROUP BY it.shop_id, it.sku_id)
 ${details}`,
@@ -254,7 +255,7 @@ ${!data&&biz&&ids.length?`<p class="bad">${esc(pt(L,'unavailable'))}</p>`:''}</d
         [String(r.u7), r.u7],
         [biz?orderLink(String(r.u30),r.shop_id,addDays(today,-29),today,'all',{sku:r.sku_id}):String(r.u30),r.u30],
         [money(r.s30, r.currency), r.s30],
-        [pct(r.rej30, r.u30), r.u30 ? r.rej30 / r.u30 : 0],
+        [pct(r.rej30, r.rej30 + r.dlv30), r.rej30 + r.dlv30 ? r.rej30 / (r.rej30 + r.dlv30) : -1],
         [String(r.ret30), r.ret30],
         ...(biz
           ? ([

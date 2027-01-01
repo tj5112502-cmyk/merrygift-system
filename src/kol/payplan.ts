@@ -56,7 +56,7 @@ export async function projectBudget(env: Env, projectId: number, scope='*') {
   return env.DB.prepare(`SELECT p.name,CASE WHEN p.shop_id IS NOT NULL OR ?='*' THEN p.budget_minor END budget_minor,
       SUM(CASE WHEN (${APPROVED_AT_SQL}) IS NOT NULL THEN COALESCE(k.gross_minor,k.quote_minor,0) ELSE 0 END) used,
       SUM(CASE WHEN k.stage='contract_review' THEN COALESCE(k.gross_minor,k.quote_minor,0) ELSE 0 END) review
-    FROM kol_projects p LEFT JOIN kol_collabs k ON k.project_id=p.id AND k.is_koc=0 AND ${SHOP_FILTER}
+    FROM kol_projects p LEFT JOIN kol_collabs k ON k.project_id=p.id AND (p.shop_id IS NULL OR p.shop_id=k.shop_id) AND k.is_koc=0 AND ${SHOP_FILTER}
     WHERE p.id=? AND (p.shop_id IS NULL OR ?='*' OR p.shop_id IN (SELECT value FROM json_each(?)))
     GROUP BY p.id`).bind(scope,...scopeArgs(scope),projectId,...scopeArgs(scope))
     .first<{name:string;budget_minor:number|null;used:number;review:number}>();

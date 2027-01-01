@@ -33,6 +33,7 @@ const T = {
   no_budget: ['没设预算', 'No budget', 'Tanpa anggaran'],
   show_closed: ['已结束的项目', 'Closed projects', 'Proyek selesai'],
   edit: ['编辑项目', 'Edit project', 'Ubah proyek'],
+  plan_link: ['按层级和月份看预算 →', 'Budget by tier and month →', 'Anggaran per tingkatan dan bulan →'],
   pay_link: ['看这个项目的付款日程 →', 'Payment schedule for this project →', 'Jadwal pembayaran proyek ini →'],
   board_note: [
     '只计本轮全部通过的合同，优先用含税金额。审批中单列，退回和取消释放占用，已付流水保留。跨店项目只在完整权限下显示总预算。',
@@ -267,7 +268,7 @@ ${shops.length > 1 ? `<label>${t(L, 'shop')}<select name="shop">${opt('', shopSe
       .map(p=>!p.shop_id && u.shop_scope!=='*' ? {...p,budget_minor:null} : p);
     const shops = (await env.DB.prepare(`SELECT id, name FROM shops WHERE status = 'active' ORDER BY id`).all<{ id: number; name: string }>()).results.filter(s=>inShopScope(u.shop_scope,s.id));
     const cols = (
-      await env.DB.prepare(`SELECT id, project_id, stage, shop_id, quote_minor, gross_minor, published_at, (${APPROVED_AT_SQL}) approved_at FROM kol_collabs k WHERE project_id IS NOT NULL AND k.is_koc=0 AND ${SHOP_FILTER}`).bind(...scopeArgs(u.shop_scope)).all<any>()
+      await env.DB.prepare(`SELECT id, project_id, stage, shop_id, quote_minor, gross_minor, published_at, (${APPROVED_AT_SQL}) approved_at FROM kol_collabs k WHERE EXISTS(SELECT 1 FROM kol_projects p WHERE p.id=k.project_id AND (p.shop_id IS NULL OR p.shop_id=k.shop_id)) AND k.is_koc=0 AND ${SHOP_FILTER}`).bind(...scopeArgs(u.shop_scope)).all<any>()
     ).results.filter((r) => inShopScope(u.shop_scope, r.shop_id));
     const ids = cols.map((x) => x.id);
     const [signed, pays] = await Promise.all([
@@ -376,7 +377,7 @@ ${kpi(t(L, 'in_review'), money(a.review, cur), sub(esc(t(L, 'in_review_hint'))))
 <div style="overflow-x:auto"><table><thead><tr><th></th><th>${t(L, 'paid')}</th><th>${t(L, 'unpaid')}</th><th>${t(L, 'overdue')}</th><th>${t(L, 'soon')}</th></tr></thead><tbody>
 ${payRow(t(L, 'head'), a.head)}${payRow(t(L, 'tail'), a.tail)}<tr style="font-weight:600">${payRow(t(L, 'total'), tot).slice(4)}</tbody></table></div>
 ${a.noPlan ? `<p class="bad" style="font-size:13px">${esc(t(L, 'no_plan'))} ${money(a.noPlan, cur)}</p>` : ''}
-<p><a href="/kol/progress?only=all&amp;project=${p.id}">${k(L,'progress_tab')} →</a> · <a href="/kol/progress/payments?project=${p.id}">${esc(t(L, 'pay_link'))}</a></p>
+<p><a href="/kol/progress?only=all&amp;project=${p.id}">${k(L,'progress_tab')} →</a> · <a href="/kol/progress/payments?project=${p.id}">${esc(t(L, 'pay_link'))}</a> · <a href="/kol/progress/budget?project=${p.id}">${esc(t(L, 'plan_link'))}</a></p>
 ${p.shop_id||u.shop_scope==='*'?`<details><summary class="muted">${esc(t(L, 'edit'))}</summary>${form(p)}</details>`:''}</div>`;
     };
     const unassigned = (

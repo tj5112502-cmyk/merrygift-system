@@ -89,7 +89,10 @@ export function commandPages(u:SessionUser,L:Lang){
     // 侧栏合并后的原入口仍可按原名搜索，直接打开对应页面。
     add('/kol',k(L,'collabs'));
     add('/kol/work/samples',k(L,'wd_archive'));
-    if(lead)add('/kol/progress/projects',k(L,'budget_tab'),k(L,'progress'));
+    if(lead){
+      add('/kol/progress/projects',k(L,'budget_tab'),k(L,'progress'));
+      add('/kol/progress/budget',k(L,'budget_plan'),k(L,'progress'));
+    }
     add('/kol/progress/payments',k(L,'pay_board'));
     add('/kol/lives',k(L,'creator_lives'));
     add('/kol/results/content',k(L,'by_content'));

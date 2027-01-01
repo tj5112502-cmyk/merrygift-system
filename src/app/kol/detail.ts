@@ -11,6 +11,7 @@ import { canFollow } from '../../kol/followups';
 import { careMarks } from '../../kol/koc_care';
 import { planScores } from '../../kol/koc_score';
 import { paymentStamp } from '../../kol/payment_ledger';
+import { tierCheck } from '../../kol/budget_plan';
 import { dueOf, listProjects, projectBudget, signedAtMap } from '../../kol/payplan';
 import { investor } from '../../kol/reinvestment';
 import { reviewer } from '../../kol/result_windows';
@@ -107,13 +108,16 @@ export function registerCollaborationDetail(kol: KolRouter) {
       (a.step!=='contract' || (a.ref_id && !approvals.some(x=>x.step==='contract' && x.ref_id===a.ref_id && x.decided_by===u.id))));
     // 合同审批时给审批人看项目预算：已占用 + 本单 → 通过后剩余
     const pb = mine.some((a) => a.step === 'contract') && col.project_id ? await projectBudget(c.env, col.project_id, u.shop_scope) : null;
+    const tc = pb ? await tierCheck(c.env, col, u.shop_scope) : null;
+    const signed2 = (v:number,left:'pb_tier_left'|'pb_month_left',over:'pb_tier_over'|'pb_month_over') => `<span class="${v < 0 ? 'bad' : ''}">${k(L, v < 0 ? over : left)} ${money(Math.abs(v), 'IDR')}</span>`;
+    const tierLine = tc ? `<br>${k(L, 'pb_tier')}：${tc.tier ? `<b>${esc(tc.tier.name)}</b> · ${signed2(tc.tierLeft ?? 0, 'pb_tier_left', 'pb_tier_over')}${tc.overUnit ? ` · <span class="bad">${k(L, 'pb_unit_over')} ${money(tc.overUnit, 'IDR')}</span>` : ''}` : `<span class="bad">${k(L, 'pb_no_tier')}</span>`}${tc.monthLeft != null ? ` · ${esc(tc.month)} ${signed2(tc.monthLeft, 'pb_month_left', 'pb_month_over')}` : ''}` : '';
     const budgetLine = pb
       ? (() => {
           const thisOne = Number(col.gross_minor ?? col.quote_minor ?? 0);
           const after = pb.budget_minor != null ? pb.budget_minor - pb.used - thisOne : null;
           return `<div class="card" style="background:var(--hover)">${k(L, 'project')}：<b>${esc(pb.name)}</b> · ${k(L, 'pb_budget')} ${pb.budget_minor != null ? money(pb.budget_minor, 'IDR') : '—'} · ${k(L, 'pb_used')} ${money(pb.used, 'IDR')} · ${k(L, 'pb_this')} ${money(thisOne, 'IDR')}${
             after != null ? ` · <span class="${after < 0 ? 'bad' : ''}">${k(L, after < 0 ? 'pb_over' : 'pb_after')} ${money(Math.abs(after), 'IDR')}</span>` : ''
-          }</div>`;
+          }${tierLine}</div>`;
         })()
       : '';
     const [review, contractVersions, revision] = await Promise.all([

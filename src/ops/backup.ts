@@ -11,7 +11,7 @@ export const BACKUP_TABLES = [
   'shop_credentials', 'sku_costs', 'products', 'product_skus', 'product_changes', 'product_perf_days',
   'after_sales', 'after_sale_items', 'tickets', 'fin_statements', 'fin_transactions',
   'ad_spend_manual', 'ads_upload_days', 'ads_stores', 'ads_campaigns', 'ads_days',
-  'creators', 'creator_radar', 'kol_projects', 'kol_collabs', 'kol_versions', 'kol_reviews', 'kol_ai_checks',
+  'creators', 'creator_radar', 'kol_projects', 'kol_collabs', 'kol_budget_tiers', 'kol_budget_picks', 'kol_versions', 'kol_reviews', 'kol_ai_checks',
   'kol_changes', 'kol_approvals', 'kol_payments', 'kol_deliverables', 'kol_assets', 'kol_events', 'kol_issues',
   'kol_ratings', 'kol_scores', 'kol_sample_plans', 'kol_samples', 'kol_conversations', 'kol_messages',
   'outreach_templates', 'outreach_batches', 'outreach_items',
